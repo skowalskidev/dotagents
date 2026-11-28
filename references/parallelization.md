@@ -140,7 +140,7 @@ on a single slice while three workers idled. Sizing slices evenly is worth more 
 mechanism.
 
 **The runnable form is `/sk:work-superspeed`** (engine: `~/.agents/bin/superspeed-dispatch.sh`, waste
-analysis: `~/.agents/bin/superspeed-analyse.py`). Run `/sk:claude-config-self-optimize-analysis-after-run` on the run
+analysis: `~/.agents/bin/superspeed-analyse.py`). Run `/sk:agent-config-self-optimize-analysis-after-run` on the run
 directory afterwards.
 
 **`/sk:work-hyperspeed` is a two-level layer ON TOP of this** — an OUTER human relay (you paste each
@@ -223,7 +223,7 @@ consecutive runs whose identical rework counts came from opposite causes.
 
 **DO analyse every run before hand-back.** Apply `references/session-performance.md` and
 `rules/self-healing-config.md`; the active session owns any resulting repair. Use
-`/sk:claude-config-self-optimize-analysis-after-run <run-dir>` after assembly and cleanup.
+`/sk:agent-config-self-optimize-analysis-after-run <run-dir>` after assembly and cleanup.
 Populate `parts`/`rounds`/`rework` from `reconcile.json`. TEST: the emitted row has no null partition
 field. Weigh optimization candidates against measured dispatch overhead and prior runs; a one-off
 slow round is insufficient evidence for a new rule. A demonstrated config defect needs no invented
@@ -244,7 +244,7 @@ that RECUR. Then improve in two tiers:
   warms, what is heavy) to the project's COMMITTED `CLAUDE.md` when project guidance is allowed; a
   machine-local fact to that project's `CLAUDE.local.md` when allowed; a GENERIC-methodology fact (the pattern itself)
   to this reference. Apply the automatic repair policy above to own-config fixes through
-  `/sk:claude-config-update`. Project edits retain their project policy and authorization.
+  `/sk:agent-config-update`. Project edits retain their project policy and authorization.
   TEST: every durable fix has an owner, evidence and a reported outcome.
 
 ## The hand-run session handoff — START, paste-block, poll (shared)
@@ -281,7 +281,7 @@ STATUS_DIR="$(git rev-parse --show-toplevel)/.context/<harness>/<run-id>/status"
 ### 3. The self-contained paste-block skeleton
 Each spun-off session gets ONE block, pasteable into a COLD session with zero other context. It carries,
 in order: a first-line title `Session <n> (<name>):`; the front-door invoke
-`/sk:meta-dotclaude-copilot-start-here-for-any-task` so the slice runs the right harness autonomously and
+`/sk:meta-dotagents-copilot-start-here-for-any-task` so the slice runs the right harness autonomously and
 uses the recorded authorization — STATE the approved scope in the block and return unresolved
 consequential choices to the orchestrator instead of starting a generic confirmation interview; the git
 branch-off-START ritual below; when permitted, reproduce the repo's fresh-worktree setup ritual
@@ -301,7 +301,7 @@ share ONE key-set; a part that keyed `commits`, dropped `goals`, or made `notes`
 schema. Throughout, it ALSO writes two files the self-improve loop needs, and — load-bearing — the
 orchestrator MUST copy BOTH instructions into every generated block verbatim: summarising this section
 down into a paste-block is exactly where they get silently dropped (three hyperspeed rounds ran with
-neither, so the analyser saw "no slices" and the dotclaude row logged all-null — the loop learned
+neither, so the analyser saw "no slices" and the dotagents row logged all-null — the loop learned
 nothing). `<STATUS_DIR>/<name>.log` gets a UTC timestamp at each phase boundary (install start/end, build
 start/end, work start/end) so the orchestrator sees WHERE the wall-clock went; `<STATUS_DIR>/<name>.friction.md`
 lists everything that slowed it or it had to fix (a node_modules symlink, a missing setup step, a cold

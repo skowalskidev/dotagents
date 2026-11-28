@@ -34,7 +34,7 @@ SECOND CHECK: THE LIVE CONFIG CHECKOUT (deny, from any session)
 Several sessions repair ~/.agents at once. An Edit/Write straight into the live checkout's tracked
 files puts their changes in one shared working tree, where they clash and one session's commit
 sweeps up another's WIP. Every tracked config change goes through its own `config-update/<slug>`
-worktree (skills/sk/skills/claude-config-update Step 5). So a target under the live checkout
+worktree (skills/sk/skills/agent-config-update Step 5). So a target under the live checkout
 (realpath of ~/.agents, or $AGENT_LIVE_HOME for tests) that is NOT under its
 `.claude/worktrees/` and NOT git-ignored there is denied, with the worktree command to run instead.
 A deny, not an ask: the redirect is always available, so the agent re-routes with no prompt to Simon.
@@ -94,12 +94,12 @@ def live_config_denial(fp: str):
     return (
         f"This edit targets a tracked file in the LIVE config checkout:\n  {real}\n\n"
         "Parallel sessions share that working tree, so direct edits there clash. Make the change "
-        "in this task's own config worktree instead (claude-config-update Step 5):\n"
+        "in this task's own config worktree instead (agent-config-update Step 5):\n"
         "  git -C ~/.agents fetch origin\n"
         "  git -C ~/.agents worktree add ~/.agents/.claude/worktrees/config-update-<slug> "
         "-b config-update/<slug> origin/main\n"
         f"then edit  ~/.agents/.claude/worktrees/config-update-<slug>/{rel}  and land it with "
-        "/sk:claude-config-sync."
+        "/sk:agent-config-sync."
     )
 
 

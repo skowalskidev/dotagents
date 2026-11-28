@@ -145,4 +145,4 @@ any skipped entries with why. Then, when a build ran, its result in one line.
 
 When a divergence traces to how this skill works, an extraction that misses a copy kind, an anchor
 scheme that mis-locates a write, a capture that drifts, propose the durable fix to this skill through
-`/sk:claude-config-update`. That is the `self-healing-config` loop.
+`/sk:agent-config-update`. That is the `self-healing-config` loop.

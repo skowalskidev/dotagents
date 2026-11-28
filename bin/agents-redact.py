@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The ONE need-to-know minimization layer for dotclaude metrics.
+"""The ONE need-to-know minimization layer for dotagents metrics.
 
 Every path that stores or commits a metrics event routes through here BEFORE anything leaves the
 machine, so redaction lives in one place and cannot be half-applied. It enforces, in order:
@@ -16,7 +16,7 @@ Why DROP, not tokenize: config optimization never needs to RECOVER a specific, s
 would add risk for no benefit. Dropping is simpler and lower-risk.
 
 Pure functions, no I/O, no network — so it is unit-testable in isolation and imported by
-dotclaude-log.py and config-metrics-record.py. Run as a script (`echo '{...}' | dotclaude-redact.py`)
+agents-log.py and config-metrics-record.py. Run as a script (`echo '{...}' | agents-redact.py`)
 it reads one JSON event on stdin and prints the minimized event, for shell hooks without Python glue.
 """
 from __future__ import annotations

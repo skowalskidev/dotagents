@@ -419,7 +419,7 @@ TEST: the mockup opened by Simon is the file the table covers.
 
 **DO fix the CLASS and fold it forward.** When a divergence traces to how this skill works — a
 measurement it skips, a token it never reads, a state it forgets — propose the durable fix to this skill
-through `/sk:claude-config-update` so the next mockup is exact from the first render. That is the
+through `/sk:agent-config-update` so the next mockup is exact from the first render. That is the
 `self-healing-config` loop.
 
 **DO iterate on the mockup until he EXPLICITLY confirms implementation — mockup-only, no platform

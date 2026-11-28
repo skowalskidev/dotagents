@@ -14,7 +14,7 @@ touched.
 This is a SPINE. It composes the parts below at each stage — invoke each, never restate it:
 `/sk:plan-stable-persistent-dynamic-complete-full-plan`, `/sk:ship-check-merge-readiness`,
 `/sk:work-full-detailed-workflow`, `/sk:ship-full-detailed-workflow`,
-`/sk:meta-dotclaude-copilot-start-here-for-any-task`. Read `references/parallelization.md` for the fan-out
+`/sk:meta-dotagents-copilot-start-here-for-any-task`. Read `references/parallelization.md` for the fan-out
 craft and `references/git-pr-deploy.md` for the branch/PR/deploy rules.
 
 ## Step 0 — Establish the inputs, confirm the two forks, never touch the base
@@ -107,4 +107,4 @@ resolve, or FLAG (don't delete) a real-but-unwired feature. A suppression carrie
   only awaits a background suite it already launched, adding nothing, is wasted — kick off the gate, keep
   building or drafting the PR while it runs.
 - **A run triggers self-healing** (`rules/self-healing-config.md`): fold any new pitfall this run surfaced
-  back into this skill via `/sk:claude-config-update` before handing back.
+  back into this skill via `/sk:agent-config-update` before handing back.

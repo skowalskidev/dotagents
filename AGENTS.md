@@ -13,7 +13,7 @@ execute the steps in order; they're idempotent.
 - Only push to this config repo (Simon's own account).
 - Track **only Simon's own** config. Do not add third-party skills (gstack / impeccable / agency-agents)
   or runtime data — they're excluded on purpose.
-- When Simon's config changes, commit it here via the **`/sk:claude-config-sync`** skill (reviews the diff +
+- When Simon's config changes, commit it here via the **`/sk:agent-config-sync`** skill (reviews the diff +
   secret-scans first), or `git -C ~/.agents add -A && git -C ~/.agents commit && git -C ~/.agents push`.
   A `gitleaks` pre-commit hook + the allowlist `.gitignore` block any staged secret. No background daemon or LaunchAgent.
 

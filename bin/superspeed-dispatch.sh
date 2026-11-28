@@ -140,7 +140,7 @@ case "$REPO" in
       echo "A headless claude -p cannot write under ~/.claude — the harness denies Write, Edit and"
       echo "Bash redirects there, with no prompt a headless session can answer. Five slices once"
       echo "spent \$10.57 discovering this and produced nothing."
-      echo "Do config edits in the interactive session, through /sk:claude-config-update."
+      echo "Do config edits in the interactive session, through /sk:agent-config-update."
     } | tee -a "$OUT/run.log" >&2
     exit 5
     ;;
@@ -369,7 +369,7 @@ RUN_T0=$(date +%s)
 echo "$(loadnow)" > "$OUT/load.start"
 
 # ---- RUN INSTRUMENTATION (standing, not temporary) ------------------------------------------------
-# Feeds /sk:claude-config-self-optimize-analysis-after-run so every run can be made faster than the
+# Feeds /sk:agent-config-self-optimize-analysis-after-run so every run can be made faster than the
 # last. RECORD ONLY: it never blocks, never fails a run, and never changes dispatch behaviour.
 #
 # It started as a one-off check on whether slices really run in parallel. Measured 2026-08-07 across
@@ -652,13 +652,13 @@ PYEOF
 # Durable run capture: record that this run happened (pending optimization) in the metrics store, so
 # the optimization opportunity is not use-it-or-lose-it. A later pass reads runs where optimized=false
 # and clears the backlog in aggregate. Best-effort, never fails the dispatch.
-if [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
+if [ -f "$HOME/.agents/bin/agents-log.py" ]; then
   SPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$SPY" ] || SPY="$(command -v python3 || true)"
   if [ -n "$SPY" ]; then
     _nslices="$(ls -1 "$OUT/slices" 2>/dev/null | wc -l | tr -d ' ')"
     printf '{"run_id":"%s","captured_at":"%s","optimized":false,"slices":%s,"kind":"run"}' \
       "$(basename "$OUT")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_nslices:-0}" \
-      | "$SPY" "$HOME/.agents/bin/dotclaude-log.py" runs >/dev/null 2>&1 || true
+      | "$SPY" "$HOME/.agents/bin/agents-log.py" runs >/dev/null 2>&1 || true
   fi
 fi
 
@@ -669,7 +669,7 @@ log "  1. Reconcile here, warm: assemble the slices, fix the seams, run the affe
 log "     The full gate follows rules/process.md, not this run."
 log "     Then record what you fixed:  $OUT/reconcile.json"
 log "  2. python3 ~/.agents/bin/superspeed-analyse.py $OUT"
-log "  3. /sk:claude-config-self-optimize-analysis-after-run $OUT"
+log "  3. /sk:agent-config-self-optimize-analysis-after-run $OUT"
 log "     Step 3 is the one that makes the NEXT run faster. Skipping it throws the run's"
 log "     evidence away, and a run whose logs nobody reads teaches nothing."
 echo "$OUT"

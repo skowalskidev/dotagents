@@ -106,7 +106,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
-            "Holds an fcntl.flock on claude-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
+            "Holds an fcntl.flock on agent-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
             "Runs the contract suite at most once per tree: a clean full pass recorded for the exact merged HEAD^{tree} in the shared Git directory within 24 h, by the suite itself or an earlier landing, is reused and named; a pass on another tree or an older one is not.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
@@ -141,7 +141,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Shared lifecycle for ordinary, gauntlet and asynchronous multi-session performance analysis.",
         "criteria": [
             "Run analysis and config learning once at the session's end on Simon's go, never per task batch; preserve the reserved item through handoff and avoid recursive analysis of analysis.",
-            "Own § End-of-session learning: read every message Simon typed this session (no peer or harness text), one learning line or no-change verdict per message, each routed through claude-config-update with private text paraphrased, landed via claude-config-sync, then the learning note and the archive line.",
+            "Own § End-of-session learning: read every message Simon typed this session (no peer or harness text), one learning line or no-change verdict per message, each routed through agent-config-update with private text paraphrased, landed via agent-config-sync, then the learning note and the archive line.",
             "Participants publish without waiting for peers; delegated participants return evidence, and the active session owns authorized repairs without draining the shared cloud backlog.",
             "Keep late and missing reports pending until reviewed or the user changes the roster; a file write never claims to wake a dormant chat.",
             "Separate observed data, unknowns and inference; clean up only resources with established ownership.",
@@ -661,7 +661,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Keeps ~/.agents in sync with its public GitHub mirror.",
         "criteria": [
             "A structural change updates README inventory in the same commit.",
-            "Never commit a secret; sync goes through /sk:claude-config-sync which secret-scans.",
+            "Never commit a secret; sync goes through /sk:agent-config-sync which secret-scans.",
             "At rest, live main is clean and synced, with zero finished local or origin branches; inventory at session start and hand-back, retaining evidenced active, unique, recovery or blocked work.",
             "Keep GitHub delete_branch_on_merge enabled for this config repo; branch deletion follows a reviewed merge.",
             "Routes config completion mechanics to references/git-pr-deploy.md, including safe merged-ref retirement while preserving an open workspace.",
@@ -1062,7 +1062,7 @@ CONTRACTS: dict[str, dict] = {
             "now:X bar is echoed alongside it, each response and each poll tick.",
             "A sub-process shows its own nested bar under the main one; both update the moment a step "
             "changes state, not at the end.",
-            "Owned here; /sk:meta-dotclaude-copilot and /sk:work-hyperspeed point to it and do not "
+            "Owned here; /sk:meta-dotagents-copilot and /sk:work-hyperspeed point to it and do not "
             "restate the format.",
         ],
     },
@@ -1418,7 +1418,7 @@ CONTRACTS: dict[str, dict] = {
             "duplicate copy of them.",
             "Uses an in-session Workflow fan-out when angles need WebSearch or connectors, because "
             "headless work-superspeed slices have no permission allowlist and block on those calls.",
-            "Self-improves at the end via /sk:claude-config-update and proposes nothing when the run was clean.",
+            "Self-improves at the end via /sk:agent-config-update and proposes nothing when the run was clean.",
         ],
     },
     "skills/sk/skills/ship-full-detailed-workflow/SKILL.md": {
@@ -1766,9 +1766,9 @@ CONTRACTS: dict[str, dict] = {
             "commit, paste-block skeleton, status POLL) with references/parallelization.md and "
             "/sk:work-superspeed; composes them, does not restate them.",
             "Records each round in a reconcile.json (same schema and causes as /sk:work-superspeed), "
-            "emits a compact run row to the dotclaude `runs` collection via bin/dotclaude-log.py so the "
+            "emits a compact run row to the dotagents `runs` collection via bin/agents-log.py so the "
             "parallel engine is not invisible to the optimizer, analyses it with "
-            "/sk:claude-config-self-optimize-analysis-after-run, and folds only recurring findings into "
+            "/sk:agent-config-self-optimize-analysis-after-run, and folds only recurring findings into "
             "this skill via the automatic repair policy.",
             "Workers keep a timestamped phase log + friction report; the orchestrator harvests them to "
             "self-diagnose the bottleneck each round and has workers reuse the shared build cache instead "
@@ -1893,7 +1893,7 @@ CONTRACTS: dict[str, dict] = {
             "serial.",
         ],
     },
-    "skills/sk/skills/claude-config-self-development-research/SKILL.md": {
+    "skills/sk/skills/agent-config-self-development-research/SKILL.md": {
         "mission": "This config stays current with outside practice, on evidence rather than on habit.",
         "purpose": "Researches current practice, proposes new choices and routes proven existing defects to the repair policy.",
         "criteria": [
@@ -1926,11 +1926,11 @@ CONTRACTS: dict[str, dict] = {
             "Always ends by analysing the run. A run whose logs nobody reads teaches nothing.",
         ],
     },
-    "skills/sk/skills/claude-config-self-optimize-analysis-after-run/SKILL.md": {
+    "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md": {
         "mission": "Every run leaves this config measurably better at shipping Simon's work, never better at one local metric.",
         "purpose": "Run the end-of-session config learning on Simon's go and publish the run's evidence for the next run or assigned coordinator.",
         "criteria": [
-            "Runs once per session on Simon's go after every task is verified: reads every message he typed (ledger asks and transcript, never peer or harness text), turns each correction, preference and how-it-works explanation into a learning routed through claude-config-update, and reports one line per learning with where it landed.",
+            "Runs once per session on Simon's go after every task is verified: reads every message he typed (ledger asks and transcript, never peer or harness text), turns each correction, preference and how-it-works explanation into a learning routed through agent-config-update, and reports one line per learning with where it landed.",
             "Publish local findings at that end-of-session pass; the active session applies the automatic repair policy, while delegated participants return evidence without draining the global backlog.",
             "Every suggestion names its evidence (file, number, log line) and the specific change. "
             "No evidence, no finding.",
@@ -2107,7 +2107,7 @@ CONTRACTS: dict[str, dict] = {
             "defaulting to the superseded design, is the violation.",
             "Diffs every overlaid and new-state component against a real render before showing him, "
             "and when a divergence traces to the skill folds the fix forward through "
-            "/sk:claude-config-update. That is the self-healing-config loop.",
+            "/sk:agent-config-update. That is the self-healing-config loop.",
             "Derives a numbered inventory FROM THE APPROVED ARTIFACT before writing code — each row "
             "naming what changes, the file, and the CALL SITE, across every storyboard step. A prop "
             "no caller passes is the default: three landed identically 2026-08-11.",
@@ -2184,7 +2184,7 @@ CONTRACTS: dict[str, dict] = {
             "every run is a nuisance rather than a feature.",
         ],
     },
-    "skills/sk/skills/meta-dotclaude-copilot-make-best-decision/SKILL.md": {
+    "skills/sk/skills/meta-dotagents-copilot-make-best-decision/SKILL.md": {
         "mission": "Each alert, thread or ticket ends with the best-evidenced decision, and only items where a PR is clearly right get one.",
         "purpose": "Per item: research the popular best practice, inventory the code, verify with read-only prod data, decide among no action, a Simon action, a config change, a PR or a re-architecture, and report.",
         "criteria": [
@@ -2194,7 +2194,7 @@ CONTRACTS: dict[str, dict] = {
             "Hands Simon exact action points with a deadline, never opens a PR for a no-action, Simon-action or re-architecture verdict, and replies in the source thread when the item came from a bot or alert thread.",
         ],
     },
-    "skills/sk/skills/meta-dotclaude-copilot-start-here-for-any-task/SKILL.md": {
+    "skills/sk/skills/meta-dotagents-copilot-start-here-for-any-task/SKILL.md": {
         "mission": "Simon calls one skill for any task, immediately gets its complete dashboard, and finishes with no skill forgotten and no tangent dropped.",
         "purpose": "The single user-invocable front door: open the session record, route the task, show progress and drive it to a verified finish.",
         "criteria": [
@@ -2359,7 +2359,7 @@ CONTRACTS: dict[str, dict] = {
             "request and never auto-rewrites his copy.",
         ],
     },
-    "skills/sk/skills/claude-config-sync/SKILL.md": {
+    "skills/sk/skills/agent-config-sync/SKILL.md": {
         "mission": "Every config change reaches the public mirror, and no secret or real account ever does.",
         "purpose": "Safe commit and push of this repo.",
         "criteria": [
@@ -2373,7 +2373,7 @@ CONTRACTS: dict[str, dict] = {
             "contradicting example.",
         ],
     },
-    "skills/sk/skills/claude-config-update/SKILL.md": {
+    "skills/sk/skills/agent-config-update/SKILL.md": {
         "mission": "A correction Simon makes once is a rule Claude follows next time, in the right file, at the right altitude.",
         "purpose": "The one sanctioned path to change ~/.agents: routes a correction or a new part to its right home.",
         "criteria": [
@@ -3141,7 +3141,7 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     # --- Config metrics + self-analysis subsystem ---------------------------------------------
-    "bin/dotclaude-redact.py": {
+    "bin/agents-redact.py": {
         "mission": "Nothing sensitive ever leaves the machine — only what config optimization needs to know does.",
         "purpose": "The one need-to-know minimization layer: scrub secrets + PII, drop content, before any store or commit.",
         "criteria": [
@@ -3153,7 +3153,7 @@ CONTRACTS: dict[str, dict] = {
             "Pure functions, no I/O or network, so it is unit-testable in isolation.",
         ],
     },
-    "bin/dotclaude-log.py": {
+    "bin/agents-log.py": {
         "mission": "Every collector's events land in one place, minimized, and a session is never blocked or lost.",
         "purpose": "The one shared Firestore writer: minimize, boundary-scope, outbox-first, batched flush, TTL.",
         "criteria": [
@@ -3161,7 +3161,7 @@ CONTRACTS: dict[str, dict] = {
             "Capture-first: appends every event to the local outbox before any network write, so nothing is lost.",
             "Flushes in batched commits under a time budget; whatever does not flush drains next run.",
             "Fails closed on project: refuses to write when the key's project_id mismatches the configured one.",
-            "Passes every event through dotclaude-redact.minimize_event, honoring the work boundary.",
+            "Passes every event through agents-redact.minimize_event, honoring the work boundary.",
             "Names no specific project, account, or org — public-template-safe; unconfigured, it no-ops to the outbox.",
         ],
     },
@@ -3212,20 +3212,20 @@ CONTRACTS: dict[str, dict] = {
             "Silent and non-blocking when the recorder or interpreter is absent.",
         ],
     },
-    "references/dotclaude-setup.md": {
+    "references/dotagents-setup.md": {
         "mission": "Anyone forking the public template can stand up their own metrics project with nothing of the author's leaked.",
-        "purpose": "Generic, placeholder-only setup for the dotclaude metrics project and its rules.",
+        "purpose": "Generic, placeholder-only setup for the dotagents metrics project and its rules.",
         "criteria": [
             "Names no specific account, project, or org — placeholders only.",
             "States the zero-setup no-op behavior and the least-privilege + owner-read security model.",
             "Lists the env knobs and what is captured (need-to-know) versus dropped.",
         ],
     },
-    "skills/sk/skills/claude-config-metrics-self-analysis/SKILL.md": {
+    "skills/sk/skills/agent-config-metrics-self-analysis/SKILL.md": {
         "mission": "Underused and silently-dead parts get surfaced and fixed to be used, so the config earns its keep.",
         "purpose": "Read the metrics store, score every part, and propose a trigger fix for the dead/underused ones.",
         "criteria": [
-            "Proposes only; every change routes through /sk:claude-config-update.",
+            "Proposes only; every change routes through /sk:agent-config-update.",
             "The default action is to fix the trigger so a part gets used; removal is a rare last resort.",
             "Never flags a warranted-dormant safety or stub part on low usage.",
             "Reads two axes: dead needs unreachable AND unused; denial rates are Wilson-bounded.",

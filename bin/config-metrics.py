@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Score every config part by usage + error rate, two-axis, and render it.
 
-The self-analysis engine behind /sk:claude-config-metrics-self-analysis. Deterministic, no model
+The self-analysis engine behind /sk:agent-config-metrics-self-analysis. Deterministic, no model
 calls (like superspeed-analyse.py backs its skill). It:
 
   - loads the canonical parts list from contracts/config_contracts.py (never a hardcoded copy — so a
-    part added via /sk:claude-config-update appears here automatically; a parity check enforces it),
+    part added via /sk:agent-config-update appears here automatically; a parity check enforces it),
   - reads part_criticality.py (safety / planned-stub tags),
-  - reads usage from the dotclaude store INCREMENTALLY: a persisted cumulative tally
+  - reads usage from the dotagents store INCREMENTALLY: a persisted cumulative tally
     (aggregates/tally) plus only the session_events at/after its watermark, never a full re-scan,
     then layers the local outbox on top for scoring,
   - computes reachability (the static axis) so "dead" needs unreachable AND unused,
@@ -150,19 +150,19 @@ def _grep_blob(dirs: list[str]) -> str:
 # ---------------------------------------------------------------------------- usage (from the store)
 def _firestore():
     key = os.environ.get("AGENT_METRICS_SA_KEY") or os.path.join(
-        _HOME, ".config", "firebase-keys", "dotclaude.json")
+        _HOME, ".config", "firebase-keys", "dotagents.json")
     if not os.path.exists(key):
         return None
     try:
         import firebase_admin
         from firebase_admin import credentials, firestore
         try:
-            app = firebase_admin.get_app("dotclaude-read")
+            app = firebase_admin.get_app("dotagents-read")
         except ValueError:
             with open(key) as fh:
                 proj = json.load(fh).get("project_id")
             app = firebase_admin.initialize_app(credentials.Certificate(key),
-                                                {"projectId": proj}, name="dotclaude-read")
+                                                {"projectId": proj}, name="dotagents-read")
         return firestore.client(app)
     except Exception:
         return None
@@ -376,10 +376,10 @@ def print_scoreboard(rows: list[dict], have_store: bool) -> None:
     rows = sorted(rows, key=lambda r: (order.get(r["classification"], 9), -r["uses"]))
     if not have_store:
         print("⚠  No metrics project reachable — showing config inventory only (0 usage). "
-              "Configure dotclaude (see references/dotclaude-setup.md) to collect data.\n")
+              "Configure dotagents (see references/dotagents-setup.md) to collect data.\n")
     from collections import Counter
     counts = Counter(r["classification"] for r in rows)
-    print("dotclaude config metrics — %d parts" % len(rows))
+    print("dotagents config metrics — %d parts" % len(rows))
     print("  " + "  ".join("%s:%d" % (k, counts[k]) for k in sorted(counts)))
     print()
     print("%-52s %-10s %5s %5s %6s  %s" % ("part", "class", "uses", "errs", "deny", "reach"))
@@ -415,7 +415,7 @@ def write_html(rows: list[dict], path: str) -> None:
 
 
 _HTML_TEMPLATE = """<!doctype html><html><head><meta charset=utf-8>
-<title>dotclaude config metrics</title><meta name=viewport content="width=device-width,initial-scale=1">
+<title>dotagents config metrics</title><meta name=viewport content="width=device-width,initial-scale=1">
 <style>
 :root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--line:#e5e5e5;--acc:#2563eb}
 @media(prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#999;--line:#2a2a2a;--acc:#60a5fa}}
@@ -433,8 +433,8 @@ th{color:var(--mut);font-weight:600}
 tr.dead td,tr.erroring td{color:#dc2626}tr.safety td,tr.hot td{color:var(--mut)}
 section{margin-top:28px}
 </style></head><body>
-<h1>dotclaude config metrics</h1>
-<p class=sub>per-part usage &amp; health · best/worst · classification. Data from dotclaude.</p>
+<h1>dotagents config metrics</h1>
+<p class=sub>per-part usage &amp; health · best/worst · classification. Data from dotagents.</p>
 <div>{{CHIPS}}</div>
 <section><h2>Most used</h2>{{BARS}}</section>
 <section><h2>All parts</h2>
@@ -467,7 +467,7 @@ def _sibling(mod_file: str, name: str):
 def import_logs() -> int:
     """One-time: push legacy ~/.agents/logs/*.jsonl into their Firestore collections, then soft-
     archive the local files to logs/migrated/. Nothing is deleted (soft-archive policy)."""
-    writer = _sibling("dotclaude-log.py", "dotclaude_log").write_events
+    writer = _sibling("agents-log.py", "agents_log").write_events
     logs_dir = os.path.join(_CLAUDE, "logs")
     mapping = {
         "retro-triggers.jsonl": "retro_triggers",
@@ -506,7 +506,7 @@ def backfill(days: int = 30, cap: int = 8000) -> int:
     """Seed usage from historical transcripts (bounded, personal-boundary only, capped to respect the
     free-tier write quota). Reuses the recorder's parser so backfilled events match live ones."""
     rec = _sibling("config-metrics-record.py", "config_metrics_record")
-    writer = _sibling("dotclaude-log.py", "dotclaude_log").write_events
+    writer = _sibling("agents-log.py", "agents_log").write_events
     ident = rec._identity()
     proj_dir = os.path.join(_CLAUDE, "projects")
     if not os.path.isdir(proj_dir):

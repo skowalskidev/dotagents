@@ -1152,8 +1152,8 @@ note)
       '{ts:$ts,repo:$repo,asks:$asks,sources:$sources,pivots:$pivots,stop_forced:$forced}' 2>/dev/null)"
     # ONE home: route through the shared writer (metrics store, else local outbox), never both.
     RPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$RPY" ] || RPY="$(command -v python3 || true)"
-    if [ -n "$rline" ] && [ -n "$RPY" ] && [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
-      printf '%s' "$rline" | "$RPY" "$HOME/.agents/bin/dotclaude-log.py" intent_reconcile >/dev/null 2>&1 || true
+    if [ -n "$rline" ] && [ -n "$RPY" ] && [ -f "$HOME/.agents/bin/agents-log.py" ]; then
+      printf '%s' "$rline" | "$RPY" "$HOME/.agents/bin/agents-log.py" intent_reconcile >/dev/null 2>&1 || true
     elif [ -n "$rline" ]; then
       mkdir -p "$LOGDIR" 2>/dev/null && printf '%s\n' "$rline" >> "$LOGDIR/intent-reconcile.jsonl" 2>/dev/null || true
     fi

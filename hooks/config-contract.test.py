@@ -31,7 +31,7 @@ HOW TO RUN
 
 Run it as a double tap (references/testing-strategy.md § Double tap): one full run that collects
 every failure, one batch of fixes, one confirming run. --last-failed reads the failed ids the last
-run wrote to <worktree git dir>/claude-config-contract-lastfailed.json and runs every criterion when
+run wrote to <worktree git dir>/agent-config-contract-lastfailed.json and runs every criterion when
 none are recorded. A full run that passes on a clean checkout records HEAD^{tree} for
 bin/config-land-check.py, which then reuses that pass instead of running the suite again.
 
@@ -387,7 +387,7 @@ CRITERIA: list[tuple[str, str]] = [
      "bin/skill-context.py command for the worker to run from the checkout instead."),
     ("metrics-inventory-matches-contract-coverage",
      "The metrics aggregator derives its parts list from config_contracts.py, never a hardcoded "
-     "copy, so a part added via /sk:claude-config-update is scored automatically. Parity with the "
+     "copy, so a part added via /sk:agent-config-update is scored automatically. Parity with the "
      "contract coverage set is asserted, so the inventory can never silently drift."),
 ]
 
@@ -2689,8 +2689,8 @@ def check_automatic_config_repair_lifecycle() -> None:
     check('Standing authorization' in policy and 'Do not ask again' in policy,
           'Repair policy lost scoped standing authorization')
     for relative in ('rules/config-repo.md', 'references/parallelization.md',
-                     'skills/sk/skills/claude-config-update/SKILL.md',
-                     'skills/sk/skills/claude-config-sync/SKILL.md'):
+                     'skills/sk/skills/agent-config-update/SKILL.md',
+                     'skills/sk/skills/agent-config-sync/SKILL.md'):
         content = (ROOT / relative).read_text().lower()
         for stale in ('never auto-applies', 'auto-analyse, never auto-optimize',
                       'offer to commit + push', 'still preview and confirm as normal'):
@@ -3082,17 +3082,17 @@ def check_config_branch_ownership() -> None:
           "settings.json must wire hooks/config-branch-gate.py on Stop and on PostToolUse Bash.")
     check("config_branches.py" in (ROOT / "hooks/config-status.sh").read_text(),
           "hooks/config-status.sh no longer names adoptable branches via bin/config_branches.py.")
-    skill = " ".join((ROOT / "skills/sk/skills/claude-config-update/SKILL.md").read_text().split())
-    check("config_branches.py" in skill, "claude-config-update no longer points at the ownership and adoption flow.")
+    skill = " ".join((ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text().split())
+    check("config_branches.py" in skill, "agent-config-update no longer points at the ownership and adoption flow.")
 
 
 def check_config_landing_serializes_concurrent_landers() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config-land-check.test.py")],
                  timeout=max(180, RUN_TIMEOUT_S))
     check(result.returncode == 0, "Config landing lock regression: " + result.stdout + result.stderr)
-    sync = " ".join((ROOT / "skills/sk/skills/claude-config-sync/SKILL.md").read_text().split())
+    sync = " ".join((ROOT / "skills/sk/skills/agent-config-sync/SKILL.md").read_text().split())
     for required in ("landing lock", "exits 75 naming the holder", "--lock-wait SECONDS"):
-        check(required in sync, "claude-config-sync no longer documents the landing lock: " + required)
+        check(required in sync, "agent-config-sync no longer documents the landing lock: " + required)
 
 
 def check_pr_landing_gate_refuses_missing_rows() -> None:
@@ -3472,8 +3472,8 @@ def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
     check("KPIS.md" in read("CLAUDE.md"), "CLAUDE.md no longer points at KPIS.md.")
     check('"KPI:"' in read("bin/config-land-check.py"), "The land check no longer refuses a landing without a KPI: line.")
     for rel in ("references/session-performance.md",
-                "skills/sk/skills/claude-config-self-optimize-analysis-after-run/SKILL.md",
-                "skills/sk/skills/claude-config-update/SKILL.md"):
+                "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
+                "skills/sk/skills/agent-config-update/SKILL.md"):
         check("KPIS.md" in read(rel), f"{rel} no longer steers by KPIS.md.")
     result = run(["python3", str(ROOT / "bin/kpi.test.py")])
     check(result.returncode == 0, f"bin/kpi.test.py failed:\n{result.stdout[-1500:]}")
@@ -3532,7 +3532,7 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
 
 
 EXIT_LOAD_TIMEOUT = 75  # every failed criterion only timed out under load; bin/config-land-check.py retries
-LAST_FAILED_NAME = "claude-config-contract-lastfailed.json"
+LAST_FAILED_NAME = "agent-config-contract-lastfailed.json"
 
 
 def _git_in_root(*args: str) -> tuple[bool, str]:

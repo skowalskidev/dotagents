@@ -1,4 +1,4 @@
-# ~/.claude config repo — ALLOWLIST gitignore.
+# ~/.agents config repo — ALLOWLIST gitignore.
 # Ignore EVERYTHING by default, then opt in only the config I actually maintain. This is the safe
 # pattern for a repo that gets pushed: a new secret/runtime file added later can't leak in unless I
 # explicitly track it. See README.md for the full inventory + reproduce-on-a-new-machine steps.

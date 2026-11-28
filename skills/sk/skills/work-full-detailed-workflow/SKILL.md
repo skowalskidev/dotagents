@@ -12,7 +12,7 @@ One harness for every task that produces a change: the full detailed workflow's 
 session record, reconciliation, engines and judge, and the ship harness as the final stage.
 
 DO run this as the spine of every task-bearing request, including one that names another skill or
-arrives through `/sk:meta-dotclaude-copilot-start-here-for-any-task`: the named or routed skill runs as
+arrives through `/sk:meta-dotagents-copilot-start-here-for-any-task`: the named or routed skill runs as
 a stage inside it. Scale each stage to the task; a stage with nothing to do gets an N/A and its reason
 in the plan.
 DON'T skip the session record, request reconciliation or stage 10 because the task looks small, and

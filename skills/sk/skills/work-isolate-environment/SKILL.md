@@ -191,7 +191,7 @@ Every run appends a line to `~/.agents/logs/isolate-runs.jsonl`. Read it back at
 **Propose a durable change only when a pattern shows up across three runs, or two consecutive ones.**
 A single run is a sample of one, and `rules/self-healing-config.md` is explicit that its evidence bar
 drags every fix toward the incident that produced it. Route anything real through
-`/sk:claude-config-update`, propose at most one thing, and **say nothing when nothing recurs** —
+`/sk:agent-config-update`, propose at most one thing, and **say nothing when nothing recurs** —
 silence is the normal outcome, and a skill that proposes something every run is a nuisance, not a
 feature.
 

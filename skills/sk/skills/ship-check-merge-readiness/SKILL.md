@@ -229,7 +229,7 @@ the verdict already answered it.
   lets N runs coexist without clobbering each other. Before rebasing or force-pushing its own branch,
   apply `references/git-pr-deploy.md` § Force-pushing a shared PR branch.
 - **A ship-check run itself triggers self-healing** (`rules/self-healing-config.md`): fold any new
-  pitfall this run surfaced back into this skill via `/sk:claude-config-update` before handing back.
+  pitfall this run surfaced back into this skill via `/sk:agent-config-update` before handing back.
 - **Read the other side's real code**, not the types on this side, before asserting a contract
   holds or a dependency is satisfied (`rules/process.md` cross-repo rule).
 - **Never weaken to get green** — no skipped gate, no baseline rewrite, no "we'll fix it after

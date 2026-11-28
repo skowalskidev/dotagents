@@ -282,7 +282,7 @@ touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR 
 
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
 
-Outside the own-config exception (`/sk:claude-config-sync` lands a head verified by
+Outside the own-config exception (`/sk:agent-config-sync` lands a head verified by
 `bin/config-land-check.py` with no confirmation) and § Monitoring-only changes, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to the remote default
 branch.** A general "merge everything", "proceed", or "continue" authorizes the direction, never the
 specific irreversible merge.

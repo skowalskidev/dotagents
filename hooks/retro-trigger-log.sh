@@ -17,7 +17,7 @@
 #   rules/self-healing-config.md fires per-task and sees one occurrence, so it can only ever judge
 #   durability from a sample of one. This log is the class-level view: "this guard denied me nine
 #   times across four projects this month" is a finding the per-task path structurally cannot
-#   produce. /sk:claude-config-self-development-research reads it as an evidence surface.
+#   produce. /sk:agent-config-self-development-research reads it as an evidence surface.
 #   This is rules/process.md's "fix the CLASS of failure, not the one instance" applied to the config.
 #
 # Privacy: records COUNTS and matched signature names. Never prompt text, never file contents.
@@ -68,11 +68,11 @@ line="$(jq -n -c \
     permission_denials:$permission_denials}' 2>/dev/null)"
 [ -n "$line" ] || exit 0
 
-# ONE home: route through the shared writer, which lands it in the dotclaude `retro_triggers`
+# ONE home: route through the shared writer, which lands it in the dotagents `retro_triggers`
 # collection, or the local outbox when no project is configured (zero-setup still works, never both).
 PY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$PY" ] || PY="$(command -v python3 || true)"
-if [ -n "$PY" ] && [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
-  printf '%s' "$line" | "$PY" "$HOME/.agents/bin/dotclaude-log.py" retro_triggers >/dev/null 2>&1 || true
+if [ -n "$PY" ] && [ -f "$HOME/.agents/bin/agents-log.py" ]; then
+  printf '%s' "$line" | "$PY" "$HOME/.agents/bin/agents-log.py" retro_triggers >/dev/null 2>&1 || true
 else
   # No interpreter/writer available: fall back to the legacy local line so nothing is lost.
   mkdir -p "$LOG_DIR" 2>/dev/null && printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true

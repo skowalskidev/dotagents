@@ -39,7 +39,7 @@ link_safe() {
   fi
 }
 
-echo "Setting up your Claude config in $ROOT"
+echo "Setting up your agent config in $ROOT"
 echo
 
 # 1) Placement. The hooks in settings.json use \$HOME/.agents/... paths, so Claude Code must load this

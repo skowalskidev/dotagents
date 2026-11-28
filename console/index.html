@@ -2,16 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>dotclaude config metrics</title>
+<title>dotagents config metrics</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!--
-  Hosted metrics console for the dotclaude project. Owner-only:
+  Hosted metrics console for the dotagents project. Owner-only:
   Firebase Auth Google sign-in gates it, and the Firestore rules allow reading `aggregates/*`
-  ONLY to the owner (see references/dotclaude-setup.md). Raw session_events stay deny-all,
+  ONLY to the owner (see references/dotagents-setup.md). Raw session_events stay deny-all,
   so this page never sees them — only the computed rollup the Python aggregator wrote.
 
   Committed source carries PLACEHOLDERS. The real Firebase web config is injected at deploy time from
-  machine-local config (~/.config/dotclaude/), so nothing project-specific is committed to the
+  machine-local config (~/.config/dotagents/), so nothing project-specific is committed to the
   public template.
 -->
 <style>
@@ -35,7 +35,7 @@ section{margin-top:28px}
 </style>
 </head>
 <body>
-<h1>dotclaude config metrics</h1>
+<h1>dotagents config metrics</h1>
 <p class="sub">per-part usage &amp; health — best/worst, classification, trends. Owner-only.</p>
 <div id="gate"><button id="signin">Sign in with Google</button><p class="sub" id="status"></p></div>
 <div id="app" style="display:none">

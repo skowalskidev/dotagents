@@ -292,7 +292,7 @@ It reports idle capacity, imbalance ratio, cache read/write ratio, inference con
 leaks, duplicated reads, reconcile rework, failed slices, and whether fanning out was worth it at all.
 Every finding carries the specific change to make next time.
 
-## Step 5 — `/sk:claude-config-self-optimize-analysis-after-run <run-dir>`, automatically after every run
+## Step 5 — `/sk:agent-config-self-optimize-analysis-after-run <run-dir>`, automatically after every run
 
 **Run this automatically after every run — don't wait to offer it.** Step 4 is mechanical and finds
 what the numbers show; this reads the prompts, the `BLOCKED.md` files and the thrashing slices to find
@@ -314,7 +314,7 @@ analyses: comparing them across runs is what makes the next partition better.
 ## Self-optimisation — standing, every run
 
 **Nothing here changes how a run behaves.** It records, never blocks. Every run feeds
-`/sk:claude-config-self-optimize-analysis-after-run` so the next partition is better than this one.
+`/sk:agent-config-self-optimize-analysis-after-run` so the next partition is better than this one.
 
 ### What was measured, so this is not re-litigated
 

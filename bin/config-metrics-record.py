@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse one ended session's transcript into minimized metric events → dotclaude.
+"""Parse one ended session's transcript into minimized metric events → dotagents.
 
 Called by the SessionEnd hook (config-metrics-log.sh) with the hook payload on stdin
 ({transcript_path, session_id, reason, cwd}). It walks the transcript ONCE and emits, per session:
@@ -10,7 +10,7 @@ Called by the SessionEnd hook (config-metrics-log.sh) with the hook payload on s
   - error       events — a tool_result with is_error
 
 Then a `sessions` metadata doc and a `pipeline_health` row. Everything routes through the shared
-writer (dotclaude-log.write_events), which minimizes, boundary-scopes, stamps TTL, and flushes to
+writer (agents-log.write_events), which minimizes, boundary-scopes, stamps TTL, and flushes to
 Firestore or the outbox. This script NEVER raises — a bad transcript must not fail SessionEnd.
 
 Boundary: work vs personal is read from ~/.agents/identity.local.json (workOrgMatch / workCloud
@@ -30,8 +30,8 @@ _HOME = os.path.expanduser("~")
 
 def _load_writer():
     import importlib.util
-    path = os.path.join(_HERE, "dotclaude-log.py")
-    spec = importlib.util.spec_from_file_location("dotclaude_log", path)
+    path = os.path.join(_HERE, "agents-log.py")
+    spec = importlib.util.spec_from_file_location("agents_log", path)
     mod = importlib.util.module_from_spec(spec)  # type: ignore
     spec.loader.exec_module(mod)  # type: ignore
     return mod.write_events

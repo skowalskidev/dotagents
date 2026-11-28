@@ -335,8 +335,8 @@ log_run() {
 
   # ONE home: route through the shared writer (metrics store, else local outbox), never both.
   IPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$IPY" ] || IPY="$(command -v python3 || true)"
-  if [ -n "$IPY" ] && [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
-    printf '%s' "$iline" | "$IPY" "$HOME/.agents/bin/dotclaude-log.py" isolate_runs >/dev/null 2>&1 || return 0
+  if [ -n "$IPY" ] && [ -f "$HOME/.agents/bin/agents-log.py" ]; then
+    printf '%s' "$iline" | "$IPY" "$HOME/.agents/bin/agents-log.py" isolate_runs >/dev/null 2>&1 || return 0
     return 0
   fi
 

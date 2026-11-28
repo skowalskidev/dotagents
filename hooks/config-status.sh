@@ -19,7 +19,7 @@ status="$(git -C "$REPO" status --porcelain 2>/dev/null)"
 ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
 behind="$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)"
 
-# A change /sk:claude-config-update drafted and has not landed. The branch is the record, so naming
+# A change /sk:agent-config-update drafted and has not landed. The branch is the record, so naming
 # it at every session start keeps unfinished owned repairs visible.
 pending="$(git -C "$REPO" for-each-ref --no-merged origin/main \
   --format='  %(refname:short) (%(committerdate:relative)): %(contents:subject)' \
@@ -42,13 +42,13 @@ ${ahead} local commit(s) not yet pushed."
   [ "${behind:-0}" -gt 0 ] && msg="${msg}
 ${behind} commit(s) on GitHub not activated — inspect ownership and checkout state before safe activation"
   msg="${msg}
-Resume owned authorized repairs via /sk:claude-config-sync after validation and secret scanning. Never stage unrelated changes."
+Resume owned authorized repairs via /sk:agent-config-sync after validation and secret scanning. Never stage unrelated changes."
 fi
 if [ -n "$pending" ]; then
   [ -n "$msg" ] && msg="${msg}
 
 "
-  msg="${msg}NOTE: config change(s) drafted by /sk:claude-config-update are NOT on main yet:
+  msg="${msg}NOTE: config change(s) drafted by /sk:agent-config-update are NOT on main yet:
 ${pending}
 Inspect each branch's owner, evidence and current purpose in the end-of-session learning, after this session's tasks. Resume ready authorized repairs then; preserve active, superseded or blocked work until its disposition is established. Do not present a generic land-or-drop question."
   adopt="$(python3 "$REPO/bin/config_branches.py" --root "$REPO" adoptable 2>/dev/null)"

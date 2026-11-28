@@ -12,8 +12,8 @@
 # config, nothing project-specific.
 set -euo pipefail
 
-REPO_URL="https://github.com/skowalskidev/dotclaude.git"
-DOT="$HOME/dotclaude"          # where the config is cloned (kept git-updatable)
+REPO_URL="https://github.com/skowalskidev/dotagents.git"
+DOT="$HOME/dotagents"          # where the config is cloned (kept git-updatable)
 CC="$HOME/.agents"             # where Claude Code reads it
 AGENT_SKILLS="$HOME/.agents/skills" # where Codex reads shared agent skills
 
@@ -48,7 +48,7 @@ link "$DOT/settings.json" "$CC/settings.json"
 python3 "$DOT/bin/agent_runtime.py" install
 
 # 5. Identity overlay (untracked). Scaffolded from the template so the work/personal guard has a file;
-#    EDIT ~/dotclaude/identity.local.json with your real accounts. NEVER commit real accounts/secrets.
+#    EDIT ~/dotagents/identity.local.json with your real accounts. NEVER commit real accounts/secrets.
 [ -f "$DOT/identity.local.json" ] || cp "$DOT/identity.example.json" "$DOT/identity.local.json"
 link "$DOT/identity.local.json" "$CC/identity.local.json"
 

@@ -389,7 +389,7 @@ DEFAULT_BRANCHES = {"main", "master"}
 
 # Written by bin/config-land-check.py into the config repo's shared Git directory, so every worktree
 # of that repo reads the same record. It lists head shas that passed the land checks.
-LAND_MARKER = "claude-config-land.json"
+LAND_MARKER = "agent-config-land.json"
 
 # Push options that cannot change WHAT lands. Anything else (force, delete, mirror, all, tags,
 # no-verify, a push option) leaves the config push on the ordinary confirmation path.

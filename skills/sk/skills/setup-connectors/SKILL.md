@@ -176,4 +176,4 @@ second, agent-run only as the gated exception). For the platform's `enabledOnDem
 
 A brand-new skill FOLDER needs a Claude Code restart to appear in the slash menu; edits to an existing
 SKILL.md are live. Newly-registered MCP servers load on the NEXT session (advise a restart). After any
-tracked change under `~/.agents`, finish `/sk:claude-config-sync` within the repair policy above. Never commit secrets or ignored overlays; the registry roots are local and never committed.
+tracked change under `~/.agents`, finish `/sk:agent-config-sync` within the repair policy above. Never commit secrets or ignored overlays; the registry roots are local and never committed.

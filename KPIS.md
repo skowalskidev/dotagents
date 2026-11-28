@@ -51,7 +51,7 @@ verify/test subagents held 33% of active time and full-harness requests a 71-min
   carry no `KPI:` line, e.g. `KPI: speed +, quality =, coverage = (one fewer Stop block per request)`.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
-  `/sk:claude-config-self-optimize-analysis-after-run` ranks findings by KPI (coverage, then quality,
+  `/sk:agent-config-self-optimize-analysis-after-run` ranks findings by KPI (coverage, then quality,
   then speed), repairs the SLO furthest from target first, and proposes nothing that worsens coverage
   or quality.
 - **Size the work and the effort to the task.** A Light change or a follow-up takes the quick path:

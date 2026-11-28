@@ -792,7 +792,7 @@ print(f"\nwritten: {RUN}/analysis.json")
 # The last line is the one that gets read, so spend it on the step most likely to be skipped.
 # This analysis is mechanical: it finds what the numbers show. Reading the prompts, the BLOCKED.md
 # files and the thrashing slices is what finds WHY, and that is a different job.
-print(f"\n>>> NEXT: /sk:claude-config-self-optimize-analysis-after-run {RUN}")
+print(f"\n>>> NEXT: /sk:agent-config-self-optimize-analysis-after-run {RUN}")
 if findings:
     hi = sum(1 for f in findings if f["severity"] == "high")
     print(f"    {len(findings)} finding(s){f', {hi} high severity' if hi else ''}. It ranks these by "

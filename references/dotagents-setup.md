@@ -1,4 +1,4 @@
-# dotclaude metrics — set up your own project
+# dotagents metrics — set up your own project
 
 Generic setup for the config metrics system. Nothing here names a specific account, project, or org:
 this repo is a public template, so anyone can stand up their own instance. Your specifics live
@@ -8,7 +8,7 @@ machine-local and gitignored; only placeholders are ever committed.
 
 A SessionEnd hook parses each session's transcript into minimized per-part events and writes them to a
 personal Cloud Firestore project. `bin/config-metrics.py` scores every config part by usage + error
-rate and renders a scoreboard + HTML console. `/sk:claude-config-metrics-self-analysis` reads it and
+rate and renders a scoreboard + HTML console. `/sk:agent-config-metrics-self-analysis` reads it and
 proposes trigger fixes for dead/underused parts.
 
 **Zero-setup is fine.** With no project configured the collectors no-op to a local outbox and never
@@ -34,9 +34,9 @@ error — the system just collects nothing until you provision a project.
    gcloud projects add-iam-policy-binding $PROJ --member="serviceAccount:$SA" \
      --role="roles/datastore.user" --account=$ACC --condition=None
    mkdir -p ~/.config/firebase-keys
-   gcloud iam service-accounts keys create ~/.config/firebase-keys/dotclaude.json \
+   gcloud iam service-accounts keys create ~/.config/firebase-keys/dotagents.json \
      --iam-account=$SA --project=$PROJ --account=$ACC
-   chmod 600 ~/.config/firebase-keys/dotclaude.json
+   chmod 600 ~/.config/firebase-keys/dotagents.json
    ```
    Rotate this key at least every 90 days.
 
@@ -84,7 +84,7 @@ Every doc carries an `expireAt` field. Two ways to expire old data:
 
 ## Config knobs (environment, all optional)
 
-- `AGENT_METRICS_SA_KEY` — key path (default `~/.config/firebase-keys/dotclaude.json`).
+- `AGENT_METRICS_SA_KEY` — key path (default `~/.config/firebase-keys/dotagents.json`).
 - `AGENT_METRICS_PROJECT` — expected project id; if set, the writer refuses to write to any other
   project (fail-closed). If unset, it trusts the key's own `project_id`.
 - `AGENT_METRICS_RETENTION_DAYS` — TTL horizon (default 365).
@@ -93,7 +93,7 @@ Every doc carries an `expireAt` field. Two ways to expire old data:
 ## What is captured (need-to-know only)
 
 Which part fired, how it was triggered (the request's shape), the outcome, the error. Secrets and PII
-are scrubbed and file/code content is dropped by `bin/dotclaude-redact.py` before anything leaves the
+are scrubbed and file/code content is dropped by `bin/agents-redact.py` before anything leaves the
 machine. Work-boundary sessions (see `identity.local.json`) contribute the config-part signal but
 never their request text — work content never reaches a personal project.
 

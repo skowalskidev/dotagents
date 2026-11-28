@@ -8,10 +8,10 @@ accidental push without asking anyone:
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, then, holding the landing lock, merges
                        the fresh remote main, runs the checks below and, only if every one passes,
-                       records HEAD's sha in <git-common-dir>/claude-config-land.json and pushes it.
+                       records HEAD's sha in <git-common-dir>/agent-config-land.json and pushes it.
 
 The landing lock serializes concurrent landers on this machine (fcntl.flock on
-<git-common-dir>/claude-config-land.lock, shared by every worktree). A lander holds it from the fetch
+<git-common-dir>/agent-config-land.lock, shared by every worktree). A lander holds it from the fetch
 and merge of the remote main through the checks to the push, so a second lander queues instead of
 racing and rerunning the whole check. While it waits it prints who holds the lock and since when;
 after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kernel releases the lock
@@ -26,7 +26,7 @@ Checks, all on the exact HEAD that will be pushed:
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
   - the contract suite passes: /usr/bin/python3 hooks/config-contract.test.py. A clean full pass
     already recorded for this exact tree (`git rev-parse HEAD^{tree}`, in <git-common-dir>/
-    claude-config-suite-pass.json, written by the suite itself or an earlier landing) within
+    agent-config-suite-pass.json, written by the suite itself or an earlier landing) within
     SUITE_PASS_MAX_AGE_S is reused instead of run a second time. The run's timeout scales with host
     load; a whole-suite timeout, or a suite that failed only on its children's load timeouts (exit 75),
     says "timed out under load" and gets ONE retry (the timed-out criteria only, for exit 75);
@@ -50,14 +50,14 @@ import subprocess
 import sys
 import time
 
-MARKER = "claude-config-land.json"
-LOCK = "claude-config-land.lock"
+MARKER = "agent-config-land.json"
+LOCK = "agent-config-land.lock"
 KEEP = 20
 LOCK_WAIT_S = 1800
 LOCK_POLL_S = 0.5
 LOCK_NOTE_EVERY_S = 60
 EXIT_LOCK_TIMEOUT = 75
-SUITE_PASS = "claude-config-suite-pass.json"
+SUITE_PASS = "agent-config-suite-pass.json"
 SUITE_PASS_MAX_AGE_S = 24 * 3600
 SUITE_PASS_KEEP = 40
 EXIT_LOAD_TIMEOUT = 75  # the contract suite's exit when every failed criterion only timed out under load

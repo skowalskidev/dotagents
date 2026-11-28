@@ -1,6 +1,6 @@
 # Show progress — a bar the human can always read
 
-Reference catalog entry — load on demand. Used by `/sk:meta-dotclaude-copilot-start-here-for-any-task`
+Reference catalog entry — load on demand. Used by `/sk:meta-dotagents-copilot-start-here-for-any-task`
 and `/sk:work-hyperspeed`.
 
 When a task runs across many steps, or waits on something, Simon must always see how far along he is

@@ -129,7 +129,7 @@ subprocess.run(["git", "init", "-q", "-b", "main"], cwd=CONFIG, check=True)
 subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty",
                 "--allow-empty-message", "-F", "/dev/null"], cwd=CONFIG, check=True)
 (CONFIG / ".git" / "info" / "exclude").write_text(".intent-ledger/\n.context/\n")
-LAND = CONFIG / ".git" / "claude-config-land.json"
+LAND = CONFIG / ".git" / "agent-config-land.json"
 
 
 def transcript(name: str, turn: list) -> Path:
@@ -333,8 +333,8 @@ CASES = [
                      "2. Reply \"merge #1490\"."), ("open", "merge it")]), False, ""),
 
     ("FB his 12:54 'doesn't stop till ... work' after 'merge #1297' is no merge hold", dict(
-        command=f"{M} 1297 -R acme/web", turn=[("open", "merge #1297"), ("handback", ""), ("open", "also look at the sre bots own prs it was supposed to merge did it use the skills from my dotclaude? i don't think so because the pr doesnt look like my structure so i think it's not using dotclaude fully as ii am"),
-                                              ("handback", ""), ("open", "debug in a loop to fix the sre bot to do what i've asked you for it to do /sk:ship-report-and-ensure-correct-user-system-journey and fix the config so that it automatically loops and checks for that and doesn't stop till the things ive asked for work and are all implemented /sk:meta-dotclaude-copilot-start-here-for-any-task")]), False, ""),
+        command=f"{M} 1297 -R acme/web", turn=[("open", "merge #1297"), ("handback", ""), ("open", "also look at the sre bots own prs it was supposed to merge did it use the skills from my dotagents? i don't think so because the pr doesnt look like my structure so i think it's not using dotagents fully as ii am"),
+                                              ("handback", ""), ("open", "debug in a loop to fix the sre bot to do what i've asked you for it to do /sk:ship-report-and-ensure-correct-user-system-journey and fix the config so that it automatically loops and checks for that and doesn't stop till the things ive asked for work and are all implemented /sk:meta-dotagents-copilot-start-here-for-any-task")]), False, ""),
     ("FB 'stop the bot posting alerts' is no merge hold", dict(command=f"{M} 1297 -R acme/web", turn=[
         ("open", "merge #1297"), ("handback", ""), ("open", "stop the bot posting alerts")]), False, ""),
     ("FB 'pause the walker' is no merge hold", dict(command=f"{M} 1297 -R acme/web", turn=[

@@ -1,6 +1,6 @@
 ---
-name: claude-config-self-optimize-analysis-after-run
-description: The end-of-session config learning, run once on Simon's go after every task in the session is delivered and verified, in gauntlet and ordinary sessions alike. Reads every message he typed this session, folds each correction, preference and how-it-should-work explanation into the config through claude-config-update, publishes a bounded local run report and applies evidence-backed repairs under the standing self-healing authorization. Use for "go" after the end-of-session learning ask, "learn from my messages", "self-improve on this session", "make the config learn from what I asked", "why was that slow", "analyse the run", "optimise this", "what did we waste", "self optimise", "CPU contention", "collect session reports", or "analyse all sessions". Supports superspeed logs and asynchronous reports from multiple sessions. Delegated participants report to the active session, which owns its authorized repairs.
+name: agent-config-self-optimize-analysis-after-run
+description: The end-of-session config learning, run once on Simon's go after every task in the session is delivered and verified, in gauntlet and ordinary sessions alike. Reads every message he typed this session, folds each correction, preference and how-it-should-work explanation into the config through agent-config-update, publishes a bounded local run report and applies evidence-backed repairs under the standing self-healing authorization. Use for "go" after the end-of-session learning ask, "learn from my messages", "self-improve on this session", "make the config learn from what I asked", "why was that slow", "analyse the run", "optimise this", "what did we waste", "self optimise", "CPU contention", "collect session reports", or "analyse all sessions". Supports superspeed logs and asynchronous reports from multiple sessions. Delegated participants report to the active session, which owns its authorized repairs.
 argument-hint: "[run directory | current session | all sessions] [incident batch]"
 ---
 
@@ -13,14 +13,14 @@ change.
 
 **This skill runs the session's end-of-session learning** (`references/session-performance.md`
 § End-of-session learning): every message Simon typed becomes a learning line routed through
-`/sk:claude-config-update`, and the run's execution is judged in the same pass. Apply that reference
+`/sk:agent-config-update`, and the run's execution is judged in the same pass. Apply that reference
 for registration, bounded observations, publishing and asynchronous coordinator review. Ordinary sessions
 need no superspeed directory. A coordinator aggregates only when assigned that scope.
 
-It is not `/sk:claude-config-self-development-research`, which audits the whole config against outside practice on a
+It is not `/sk:agent-config-self-development-research`, which audits the whole config against outside practice on a
 quarterly cadence. Different input (a run log vs the internet), different cadence (per run vs
 quarterly), different output (a partition change vs a config change). When a finding here turns out to
-be about the config rather than the run, hand it to `/sk:claude-config-update`.
+be about the config rather than the run, hand it to `/sk:agent-config-update`.
 
 ## Method
 
@@ -39,7 +39,7 @@ leaks, duplicated reads, reconcile rework, failed slices, and a fan-out-worth-it
 aggregation does not trigger this step. Routine participants publish locally and never query or
 drain it. Check connector identity and write authorization first.
 Every dispatch records a `runs` row with
-`optimized: false` in the `dotclaude` store, so an un-analysed run is never lost when you skip
+`optimized: false` in the `dotagents` store, so an un-analysed run is never lost when you skip
 this step. When you do run it, also pull the backlog and analyse it in aggregate — a finding that
 recurs across runs is a config defect, not a one-off:
 
@@ -48,7 +48,7 @@ recurs across runs is a config defect, not a one-off:
 import firebase_admin, os
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
-app=firebase_admin.initialize_app(credentials.Certificate(os.path.expanduser("~/.config/firebase-keys/dotclaude.json")))
+app=firebase_admin.initialize_app(credentials.Certificate(os.path.expanduser("~/.config/firebase-keys/dotagents.json")))
 db=firestore.client(app)
 for d in db.collection("runs").where(filter=FieldFilter("optimized","==",False)).stream():
     print(d.id, d.to_dict())
@@ -154,7 +154,7 @@ finished inside 90s and then sat idle.
    prompt instead of having every slice read it.
 ```
 
-Then route config findings through `/sk:claude-config-update` under `rules/self-healing-config.md`.
+Then route config findings through `/sk:agent-config-update` under `rules/self-healing-config.md`.
 Apply and sync in-scope fixes before hand-back; report a concrete blocker instead of offering another
 manual skill invocation. No-finding runs need no edit.
 

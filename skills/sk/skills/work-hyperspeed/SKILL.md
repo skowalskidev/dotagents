@@ -93,7 +93,7 @@ this order:
    its `owns` (may edit), `reads` (read-only), `forbid` (the look-alikes another part owns), an
    `accept` line, and a runnable `verify` command scoped to its owned files.
 3. **Run the slice through the full harness — autonomously, and superspeed WITHIN it.** The part's FIRST
-   instruction to its session is to invoke `/sk:meta-dotclaude-copilot-start-here-for-any-task` — the
+   instruction to its session is to invoke `/sk:meta-dotagents-copilot-start-here-for-any-task` — the
    single front door that routes the slice to the right spine per `references/skill-stack.md` and drives
    it to a verified finish — so each session reaches its full potential without Simon ever going in to
    remind it. That front door lands a code/build slice on `/sk:work-full-detailed-workflow` (which takes a
@@ -335,12 +335,12 @@ fixed file's cause, analyse every run, heal only what RECURS — is shared and d
 - **Write the round's log to `.context/hyperspeed/<run-id>/reconcile.json`** (durable per
   `rules/process.md`), in that section's schema, plus `parts`, `rounds` and each part's status file (the
   run's `status/` dir sits right beside this log) so the analysis sees the partition, not only the fixes.
-  **Then emit a compact run row to the dotclaude store, so the parallel engine stops being invisible to
+  **Then emit a compact run row to the dotagents store, so the parallel engine stops being invisible to
   the optimizer** (`bin/superspeed-analyse.py` and `bin/superspeed-dispatch.sh` currently read `uses:0`
   because they execute in headless slices that never report back): pipe a summary — `run_id`,
   `kind:"hyperspeed"`, `parts`, `rounds`, the rework count, `optimized:false`, and `boundary` — to the
-  ONE shared writer, `echo '<event-json>' | ~/.agents/bin/dotclaude-log.py runs`. That `runs` collection
-  is exactly what `/sk:claude-config-self-optimize-analysis-after-run`'s backlog query already reads, so
+  ONE shared writer, `echo '<event-json>' | ~/.agents/bin/agents-log.py runs`. That `runs` collection
+  is exactly what `/sk:agent-config-self-optimize-analysis-after-run`'s backlog query already reads, so
   this closes the loop (nothing writes `runs` today). Run that analysis `<run-dir>` after each round.
 - **A hand-run round leaves reconcile + partition data, not `claude -p` token/timing telemetry**, so the
   analyser judges partition quality and rework, not idle-capacity. That is the honest limit, and it is

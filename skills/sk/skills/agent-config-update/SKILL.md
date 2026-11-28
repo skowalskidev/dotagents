@@ -1,10 +1,10 @@
 ---
-name: claude-config-update
+name: agent-config-update
 description: The only route for changing Simon's own ~/.agents config or a CLAUDE.md he maintains — rules, references, sk/sk-work skills, hooks, bin engines (gauntlet dashboard, mockup shell), connector manifests, settings wiring. Takes pasted corrections or a stated new part, picks where it belongs, checks standing authorization, validates, and syncs in-scope repairs without repeated approval. Use for "keep the config improving itself", "audit each session automatically", any config change, "ignore project instructions", "create a new skill", "make this correction permanent", "add this rule to my UI conventions", "make the gauntlet dashboard open the mockup in a new tab", "record this lesson for later", or "make this stick". Not the built-in /update-config.
 argument-hint: "paste the correction-prompts / rule to fold in — the target is proposed for you"
 ---
 
-# Change the private Claude config, always through this flow
+# Change the private agent config, always through this flow
 
 The premise: some part of `~/.agents` should change — Claude did something wrong, the user has a new
 standing rule, OR the user wants a whole new part built (a new skill, rule, reference, hook, `bin`
@@ -122,9 +122,9 @@ symlink's real target `~/.agents/work/sk-work/`; a skill that isn't one of their
 offer to capture the learning in one of their own files instead.
 If the name matches both plugins, show the matches and ask which.
 
-**This skill can target ITSELF.** When the correction is about how `claude-config-update` itself
+**This skill can target ITSELF.** When the correction is about how `agent-config-update` itself
 behaves — how it extracts, generalizes, what altitude/example it writes, its gate, this very
-process — the target is its own SKILL.md (`~/.agents/skills/sk/skills/claude-config-update/SKILL.md`);
+process — the target is its own SKILL.md (`~/.agents/skills/sk/skills/agent-config-update/SKILL.md`);
 fold it in like any other `sk` skill. You're editing the skill mid-run, so the change takes
 effect after re-reading the current file. Resolve authorization through Step 5.
 
@@ -275,7 +275,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
 
 DO record the evidence and standing authorization for an in-scope repair in the existing plan.
 Do not ask again to apply, commit, merge, push or clean up: a validated repair lands on main
-automatically through `/sk:claude-config-sync` and `bin/config-land-check.py`, which the commit guard
+automatically through `/sk:agent-config-sync` and `bin/config-land-check.py`, which the commit guard
 accepts with no confirmation and no `AGENT_ALLOW_MAIN_COMMIT` prefix. Ask only for an excluded decision
 (a new preference, a safeguard change failing `rules/self-healing-config.md` § Safeguard changes,
 private information, another owner's files, spending, or credentials) or a missing value/access that
@@ -403,7 +403,7 @@ is clean; a third full run needs a stated new cause.
   `CLAUDE.md`**, remind the user the change is unstaged in the current worktree and ships when the branch's PR
   merges; for a **`CLAUDE.local.md`**, it stays on this machine (in the main checkout) and is never committed.
 - **DO land and activate authorized tracked repairs in the same run.** Hand the validated branch to
-  `/sk:claude-config-sync`; it owns merge, push, live activation and temporary-worktree cleanup.
+  `/sk:agent-config-sync`; it owns merge, push, live activation and temporary-worktree cleanup.
   Re-read the current rules afterwards. Do not close with a request to commit an in-scope repair.
 - **DO retain an unlanded branch only for a concrete blocker.** Record failed checks, missing access,
   active ownership, conflicts or an excluded decision in the plan and resume when it clears. Never

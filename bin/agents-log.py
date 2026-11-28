@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The ONE shared writer for dotclaude metrics — every collector routes its events through here.
+"""The ONE shared writer for dotagents metrics — every collector routes its events through here.
 
 DRY/SRP: one place owns the cloud sink, the redaction call, the boundary rule, the outbox fallback,
 the fail-closed project check, and the TTL stamp. Each collector keeps its own responsibility for
@@ -13,15 +13,15 @@ Contract it must never break:
     event is ever lost, even with no project configured (the default state until setup).
   - Fail-closed on project: refuses to write if the key's project_id doesn't match the configured
     personal project — config telemetry never lands in the wrong (e.g. work) project.
-  - Minimized before it leaves the machine: every event passes dotclaude_redact.minimize_event; a
+  - Minimized before it leaves the machine: every event passes agents_redact.minimize_event; a
     work-boundary event drops its free-text intent (work content never reaches a personal project).
 
 Public-template-safe: nothing here names a specific project, account, or org. The project id comes
 from the key itself (or AGENT_METRICS_PROJECT); paths come from env with conventional defaults. A
 fork with no key configured simply no-ops to the outbox.
 
-Usage (CLI):  echo '<event-json-or-list>' | dotclaude-log.py <collection>
-Usage (lib):  from dotclaude_log import write_events; write_events("retro_triggers", [event])
+Usage (CLI):  echo '<event-json-or-list>' | agents-log.py <collection>
+Usage (lib):  from agents_log import write_events; write_events("retro_triggers", [event])
 """
 from __future__ import annotations
 
@@ -33,9 +33,9 @@ import sys
 # Load the sibling redaction layer by path (filename is hyphenated, so not importable by name).
 def _load_redact():
     import importlib.util
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dotclaude-redact.py")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agents-redact.py")
     try:
-        spec = importlib.util.spec_from_file_location("dotclaude_redact", path)
+        spec = importlib.util.spec_from_file_location("agents_redact", path)
         mod = importlib.util.module_from_spec(spec)  # type: ignore
         spec.loader.exec_module(mod)  # type: ignore
         return mod.minimize_event
@@ -47,7 +47,7 @@ minimize_event = _load_redact()
 
 _HOME = os.path.expanduser("~")
 KEY_PATH = os.environ.get("AGENT_METRICS_SA_KEY") or os.path.join(
-    _HOME, ".config", "firebase-keys", "dotclaude.json"
+    _HOME, ".config", "firebase-keys", "dotagents.json"
 )
 OUTBOX = os.environ.get("AGENT_METRICS_OUTBOX") or os.path.join(_HOME, ".agents", "metrics", "outbox.jsonl")
 RETENTION_DAYS = int(os.environ.get("AGENT_METRICS_RETENTION_DAYS", "365"))
@@ -105,7 +105,7 @@ def _firestore_client():
     except Exception:
         return None  # firebase-admin not installed (default state) → outbox only
     try:
-        app_name = "dotclaude"
+        app_name = "dotagents"
         try:
             app = firebase_admin.get_app(app_name)
         except ValueError:

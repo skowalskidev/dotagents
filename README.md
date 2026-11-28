@@ -1,4 +1,4 @@
-# Simon's Claude config (`~/.agents`)
+# Simon's agent config (`~/.agents`)
 
 Version-controlled subset of `~/.agents`: my global instructions, hooks, guards, and my own
 skills. The **files here are the source of truth** and `git log` is the change history — there's no
@@ -8,7 +8,7 @@ Made by Simon. Fork it and make it yours.
 
 ## Make it yours (quickstart)
 
-1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotclaude.git ~/.agents` (or clone elsewhere and point Claude Code at it).
+1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (or clone elsewhere and point Claude Code at it).
 2. Install the tools: `brew bundle --file dotfiles/Brewfile` (gitleaks, jq, ffmpeg, pillow), then Playwright: `npm install -g playwright && npx playwright install chromium`.
 3. Run `bash dotfiles/bootstrap.sh`. It wires the safe parts (Claude + Codex skill links, dotfile symlinks, hook bits, the secret-scan gate), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`.
 4. Edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
@@ -29,7 +29,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 
 > ## 🤖 For an AI agent
 > **These are setup instructions written for you to execute.** If the user points you at this repo and asks
-> you to set up their Claude config on a machine, follow **[§ Agent setup](#-agent-setup-run-in-order)**
+> you to set up their agent config on a machine, follow **[§ Agent setup](#-agent-setup-run-in-order)**
 > below, in order. The steps are **idempotent** — safe to run again on a machine that's already set up.
 >
 > **Hard rules (do not break):**
@@ -56,13 +56,13 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `contracts/config_contracts.py` | What every config part is FOR and what must stay true about it. Enforced both ways by the contract test: a part with no entry fails, an entry naming a missing file fails |
 | `contracts/routing_scenarios.py` | Which part should fire for a given request, in Simon's own words, plus deterministic hook-matcher cases. Catches the silent failure where a skill never triggers because its description speaks the wrong language. Zero model calls |
 | `contracts/skill_naming.py` | The `<group>-<what-it-does>` prefixes skills are named by, so typing a group narrows the slash menu instead of scrolling all 16. The suite fails on a skill matching no group; the principle behind it is in `references/code-best-practices.md` |
-| `hooks/retro-trigger-log.sh` | SessionEnd hook — appends one JSON line of guard-denial counts to `~/.agents/logs/`. Detects and reports only; `/sk:claude-config-self-development-research` reads it for class-level findings |
+| `hooks/retro-trigger-log.sh` | SessionEnd hook — appends one JSON line of guard-denial counts to `~/.agents/logs/`. Detects and reports only; `/sk:agent-config-self-development-research` reads it for class-level findings |
 | `bin/install-third-party-skills.sh` | Clones the third-party skill packs `references/skill-stack.md` stacks on |
 | `hooks/work-resource-guard.sh` | PreToolUse work/personal isolation guard — Bash + data-driven `mcp__.*` connector boundary (from the connector registry through `bin/connector_registry.py`, shared-account routes included) + Firebase prod write-guard + a route's `quietWindow` (denies its MCP tools during the declared minutes of the hour). Also denies a CLI left unpinned when its own default profile belongs to the other boundary. A command that only mentions the other boundary's literal (a grep pattern, a doc line) is cleared by the Haiku step; no verdict keeps the deny |
 | `hooks/work-resource-guard.test.py` | Its both-directions suite, driven through the hook's real stdin contract. The 9 must-NOT-fire cases pin that a name in prose is never a block |
 | `hooks/git-commit-guard.test.py` | Both directions for the merge/push guard with a fake `gh`: every false-block example Simon hit passes, every real hold denies, obfuscated merges deny. `--only <text>` runs a subset |
 | `hooks/git-commit-guard.py` | PreToolUse Bash guard for a PR merge or enqueue into the default branch and a default-branch push; everything else runs. It judges only commands the shell runs. A monitoring-only PR merges at its bar; any other merge needs his own typed order: "merge #N", or a referent like "merge both" answering a hand-back that asked a merge word for #N, with no later hold. A message that mentions merging goes to the Haiku step (`bin/haiku_judge.py`), whose verdict decides; the keyword rule is its prefilter and its fallback. A default-branch push needs `AGENT_ALLOW_MAIN_COMMIT` in the session's starting environment plus his "push"; in this config repo a main push passes when `bin/config-land-check.py` verified the head |
-| `bin/config-land-check.py` (+ `bin/config-land-check.test.py`) | Lands a config head: holding a machine-wide `fcntl.flock` landing lock (`claude-config-land.lock` in the shared Git directory), merges the fresh `origin/main`, verifies the head (contract suite, range secret scan, hash-bound diff review, fast-forward), records it for the guard and pushes it, so concurrent landers queue instead of racing. A waiter prints the holder and exits 75 after `--lock-wait` (30 min). Reuses a contract-suite pass recorded for the same `HEAD^{tree}` (`claude-config-suite-pass.json`); a timeout under load gets one retry. Python standard library |
+| `bin/config-land-check.py` (+ `bin/config-land-check.test.py`) | Lands a config head: holding a machine-wide `fcntl.flock` landing lock (`agent-config-land.lock` in the shared Git directory), merges the fresh `origin/main`, verifies the head (contract suite, range secret scan, hash-bound diff review, fast-forward), records it for the guard and pushes it, so concurrent landers queue instead of racing. A waiter prints the holder and exits 75 after `--lock-wait` (30 min). Reuses a contract-suite pass recorded for the same `HEAD^{tree}` (`agent-config-suite-pass.json`); a timeout under load gets one retry. Python standard library |
 | `hooks/background-process-guard.py` | PreToolUse Bash guard — blocks installing a persistent process (crontab install, `launchctl load`, `systemctl enable`, LaunchAgents/Daemons writes). Override: `AGENT_ALLOW_DAEMON=1` in the session's starting environment only; an inline prefix in the command is denied, so an agent cannot approve its own install |
 | `references/usage-limits.md` | Usage pacing: read the claude.ai usage meter through Claude in Chrome, check at task boundaries and every 30-60 minutes, pause agents at 90-95 percent and wait for the reset; never click a reset or buy credits. Replaced the hourly resume watchdog |
 | `hooks/emulate-viewport-guard.py` | PreToolUse `mcp__chrome-devtools__emulate` guard — denies an emulated viewport taller than the test window (height, or width when landscape) above its `MAX_VIEWPORT_H` cap. Override for a taller window: `AGENT_TEST_VIEWPORT_MAX_H` |
@@ -95,7 +95,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `connectors/` | Public templates only (`index.json.example`, `project.json.example`, `provider.json.example`, `common-index.json.example`, `common-docker.json.example`) for the local connector registry, which lives outside this repo in one root per boundary plus an optional account-free `common` root. No secrets, only paths |
 | `skills/sk/skills/work-full-detailed-workflow/` | `/sk:work-full-detailed-workflow` — the one work harness: full detailed workflow plus the session gauntlet (Ralph or independent judgement when requested), ending with `/sk:ship-full-detailed-workflow` on every PR it opened or pushed |
 | `skills/sk/skills/monitor-daily-health-conversion-capacity-errors/` | `/sk:monitor-daily-health-conversion-capacity-errors` — daily read-only health check for any repo with connectors; builds the repo's `monitor` block on first run, then runs `bin/health-pulse.py`, triages and tunes |
-| `skills/sk/skills/meta-dotclaude-copilot-make-best-decision/` | `/sk:meta-dotclaude-copilot-make-best-decision` — per alert, thread or ticket: research best practice, verify with read-only prod data, decide no action / Simon action / config / PR / re-architecture; PRs only where clearly right |
+| `skills/sk/skills/meta-dotagents-copilot-make-best-decision/` | `/sk:meta-dotagents-copilot-make-best-decision` — per alert, thread or ticket: research best practice, verify with read-only prod data, decide no action / Simon action / config / PR / re-architecture; PRs only where clearly right |
 | `skills/sk/skills/work-investigate-and-fix/` | `/sk:work-investigate-and-fix` — front door for pasted production alerts and error reports; composes `/sk:work-full-detailed-workflow` as the build spine |
 | `skills/sk/skills/work-verify-regressions-against-original/` | `/sk:work-verify-regressions-against-original` — records main's vanilla web and iPhone flows and the branch's on one local stack, classifies every logic, visual and payment difference, then walks the new flow end to end; a stage of both harnesses |
 | `skills/sk/skills/work-ralph-loop/` | `/sk:work-ralph-loop` — direct or composed fresh-worker completion |
@@ -128,12 +128,12 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/session_learning.py` | One record per session that the end-of-session learning covers it (`~/.agents/state/session-learning/<sid>.json`), copied from the ledger's learning note by `hooks/intent-ledger.sh`. Every cleanup path gates on `covered`; `pending` lists ended sessions still unlearned; `prune-state` owns `.intent-ledger` / `.session-root` / `.session-intake` pruning (age AND learned) |
 | `.githooks/pre-commit` + `dotfiles/secret-scan.sh` | Secret gate (gitleaks + grep fallback) — blocks any commit staging a secret |
 | `.githooks/commit-msg` | Conventional-commit gate — rejects a non-conforming subject line. The written standard lives in `references/git-pr-deploy.md`; this makes it bite in this repo |
-| `dotfiles/sync-config.sh` | On-demand commit + push of config changes (used by `/sk:claude-config-sync`) |
+| `dotfiles/sync-config.sh` | On-demand commit + push of config changes (used by `/sk:agent-config-sync`) |
 | `dotfiles/cloud-setup.sh` | Cloud counterpart to `bootstrap.sh` — clones this repo and non-destructively symlinks it into `~/.agents` on a fresh cloud box (Claude Code on the web, a container). Paste its contents into the environment's setup-script field; comment out the hook-layer lines for a skills-only install |
 | `dotfiles/Brewfile` | Reproducible CLI deps (gitleaks, jq, ffmpeg, pillow) — `brew bundle` |
-| `skills/sk/skills/claude-config-sync/` | The `/sk:claude-config-sync` skill — safe commit + push of this repo |
+| `skills/sk/skills/agent-config-sync/` | The `/sk:agent-config-sync` skill — safe commit + push of this repo |
 | `skills/sk/skills/setup-connectors/` | The `/sk:setup-connectors` skill — guided connector setup + doctor + migration audit (no arg does all three) |
-| `skills/sk/skills/claude-config-self-development-research/` | The `/sk:claude-config-self-development-research` skill — quarterly research pass over the config, the skills, the packs and the CLI deps against primary sources; proposes, never applies |
+| `skills/sk/skills/agent-config-self-development-research/` | The `/sk:agent-config-self-development-research` skill — quarterly research pass over the config, the skills, the packs and the CLI deps against primary sources; proposes, never applies |
 | `bin/superspeed-dispatch.sh` | Engine for `/sk:work-superspeed`: launches provider-matched workers with exclusive file ownership, checks each effective Claude child's verification against user/project/local permissions before launch, verifies artifacts on disk, and records timing and status. Static preflight refuses unsupported commands; it never grants permissions. |
 | `bin/superspeed-dispatch.test.sh` | Regression test for the dispatcher, with `claude` stubbed so it spends nothing. Asserts the one failure no other signal catches: that the run EXITS once its slices do. A bare `wait` also waits on the concurrency sampler it kills afterwards, which deadlocks a run whose slices all succeeded. Also asserts the sampler stops, the per-slice completion lines and parallel summary are printed, and each slice writes its own status so a killed run still holds the truth |
 | `bin/screenshot-report.py` (+ `bin/screenshot-report.test.py`) | Offline screenshot report renderer for `/sk:ship-screenshot-changes`; schema and procedure in `references/screenshot-review.md`. Uses Python standard library; no new dependency or credential |
@@ -150,16 +150,16 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/mockup-shots.py` | Screenshots a built mockup headlessly (Node Playwright, spec extracted in Python): `shell.png` plus one PNG per variant x persona x state with JavaScript running; exits 1 on any page error. `/sk:ship-mockup-before-after` names it in its real-app check |
 | `bin/superspeed-analyse.py` | Turns one superspeed run directory into waste metrics and actions: idle capacity, slice imbalance, cache read/write ratio, inference concurrency, ownership leaks, duplicated reads, reconcile rework, dead slices, fan-out-worth-it, plus the log's own `INSTRUMENTATION GAPS`. Writes `analysis.json` |
 | `references/session-performance.md` + `bin/session-performance.py` | End-of-session learning and analysis protocol (run once on Simon's go; the ledger Stop hook holds the archive line until a `session learning` note) and local report helper; UUID registrations, bounded snapshots, atomic reports/addenda and hash-based review receipts, and `aggregate` + `reviewed-manifest` run the all-sessions pass. Runtime reports stay untracked under `~/.agents/logs/performance-reviews/`; no watcher or cloud dependency. Offline tests: `python3 bin/session-performance.test.py` |
-| `bin/dotclaude-redact.py` | The one need-to-know minimization layer for config metrics — scrubs secrets + PII and drops file/code/command content before any event is stored or committed. Fail-closed; pure functions |
-| `bin/dotclaude-log.py` | The one shared writer for config metrics — minimizes, boundary-scopes, appends to a local outbox first, then batch-flushes to the `dotclaude` Firestore project. Never blocks or fails a session; no-ops to the outbox when no project is configured |
+| `bin/agents-redact.py` | The one need-to-know minimization layer for config metrics — scrubs secrets + PII and drops file/code/command content before any event is stored or committed. Fail-closed; pure functions |
+| `bin/agents-log.py` | The one shared writer for config metrics — minimizes, boundary-scopes, appends to a local outbox first, then batch-flushes to the `dotagents` Firestore project. Never blocks or fails a session; no-ops to the outbox when no project is configured |
 | `bin/config-metrics-record.py` | SessionEnd recorder — parses the ended session's transcript into minimized per-part events (prompt/tool_call/hook_deny/error) and writes them via the shared writer. Work-boundary sessions contribute the signal but no request text |
 | `bin/config-metrics.py` | The self-analysis engine — scores every config part two-axis (reachable × used) from the store, classifies dead/underused/erroring/instrumentation-gap/new/safety/stub, writes `aggregates/*`, and renders a terminal scoreboard + `--html` console. Parts list comes only from `contracts/config_contracts.py` |
 | `hooks/config-metrics-log.sh` | SessionEnd hook — hands the transcript to `bin/config-metrics-record.py` under the metrics venv (else system python3). Detects and records only; never proposes, prompts, or edits |
 | `contracts/part_criticality.py` | Tags the parts whose low usage is expected — safety/compliance (warranted-dormant) and deliberate stubs (planned) — so the metrics self-analysis never flags them as defects |
-| `references/dotclaude-setup.md` | Generic, placeholder-only setup for your own `dotclaude` Firebase project (create project, least-privilege key, venv, locked rules). Public-template-safe |
-| `skills/sk/skills/claude-config-metrics-self-analysis/` | The `/sk:claude-config-metrics-self-analysis` skill — reads the metrics store, scores every part, and proposes a trigger FIX so a dead/underused part gets used (never a removal by default). Proposes only |
+| `references/dotagents-setup.md` | Generic, placeholder-only setup for your own `dotagents` Firebase project (create project, least-privilege key, venv, locked rules). Public-template-safe |
+| `skills/sk/skills/agent-config-metrics-self-analysis/` | The `/sk:agent-config-metrics-self-analysis` skill — reads the metrics store, scores every part, and proposes a trigger FIX so a dead/underused part gets used (never a removal by default). Proposes only |
 | `skills/sk/skills/work-superspeed/` | The `/sk:work-superspeed` skill — cut a task into 3-5 exclusively-owned slices, dispatch them as parallel sessions, reconcile warm in the orchestrator, then analyse the run. Measured 2026-08-06: beat in-session subagents in all 4 configs and all 14 reps, by a fixed ~33s |
-| `skills/sk/skills/claude-config-self-optimize-analysis-after-run/` | The `/sk:claude-config-self-optimize-analysis-after-run` skill — the end-of-session config learning on Simon's go: reads every message he typed this session, routes each learning through `/sk:claude-config-update`, and judges the run's partition and instrumentation |
+| `skills/sk/skills/agent-config-self-optimize-analysis-after-run/` | The `/sk:agent-config-self-optimize-analysis-after-run` skill — the end-of-session config learning on Simon's go: reads every message he typed this session, routes each learning through `/sk:agent-config-update`, and judges the run's partition and instrumentation |
 | `skills/sk/skills/ship-mockup-before-after/` | `/sk:ship-mockup-before-after` — real product captures, versioned design targets and feedback inside the shared dashboard; approved target becomes implementation evidence reference |
 | `skills/sk/skills/ship-merge-batch/` | `/sk:ship-merge-batch`; method in `references/git-pr-deploy.md` § Merging several PRs at once |
 | `skills/sk/skills/ship-preview-eyeball-with-prod-data/` | `/sk:ship-preview-eyeball-with-prod-data`; shared procedure in `references/testing-strategy.md` |
@@ -288,11 +288,11 @@ Native adapter details and verified upstream references live in `references/agen
 
 ### Steps
 1. **Clone the repo into `~/.agents`.**
-   - If `~/.agents` does **not** exist yet (Claude Code never run): `git clone https://github.com/skowalskidev/dotclaude.git ~/.agents`
+   - If `~/.agents` does **not** exist yet (Claude Code never run): `git clone https://github.com/skowalskidev/dotagents.git ~/.agents`
    - If `~/.agents` **already exists** (Claude Code created defaults): this overwrites config files — **back up first and confirm with the user before running:**
      ```bash
      cp -R ~/.agents ~/.claude.bak-$(date +%Y%m%d)   # backup
-     cd ~/.agents && git init && git remote add origin https://github.com/skowalskidev/dotclaude.git
+     cd ~/.agents && git init && git remote add origin https://github.com/skowalskidev/dotagents.git
      git fetch origin && git checkout -f main         # ASK THE USER — overwrites tracked config files
      ```
    - Then run `bash ~/.agents/dotfiles/bootstrap.sh`: it does steps 2–4 and 6 below (the safe, idempotent parts) and prints a fail-loud checklist of the rest. The steps below are what it automates, plus the human-judgment parts (secrets, shell edits) it leaves to you.
@@ -341,7 +341,7 @@ Native adapter details and verified upstream references live in `references/agen
    `bin/mockup-shell.test.py` and the browser cases of `bin/workflow-dashboard.test.py` import Python
    Playwright: run them as `uv run --with playwright python3 bin/mockup-shell.test.py`.
    The SessionStart sync-reminder hook is already wired in `settings.json` (no separate install). There is
-   **no sync daemon** — syncing runs at task completion or on demand via the `/sk:claude-config-sync` skill.
+   **no sync daemon** — syncing runs at task completion or on demand via the `/sk:agent-config-sync` skill.
    This config installs no LaunchAgent.
 5. **Install the third-party skill packs** (intentionally NOT tracked here — they're other people's
    repos, ~1.6 GB, and reinstallable):
@@ -416,7 +416,7 @@ background sync daemon** (deliberately, to avoid idle CPU; there is no scheduled
   The startup hook reports uncommitted, unpushed and unpulled changes for ownership-aware resumption. It
   also kicks off a detached `git fetch` at most once every 4 hours, purely to keep `@{upstream}`
   fresh across machines. That fetch never blocks session start and is not a background process.
-- **The sync itself:** the **`/sk:claude-config-sync`** skill (reviews the diff, secret-scans, writes a
+- **The sync itself:** the **`/sk:agent-config-sync`** skill (reviews the diff, secret-scans, writes a
   conventional commit, pushes) — or the one-shot script `bash ~/.agents/dotfiles/sync-config.sh`.
 - **Completed branches:** keep **Settings → General → Pull Requests → Automatically delete head
   branches** enabled in this config's GitHub repository (`delete_branch_on_merge=true`). Each config
@@ -508,7 +508,7 @@ needed; at user level there is no equivalent, so those rules just load, each wit
 the top telling Claude when to skip it.
 
 ## Changing the config
-When your Claude config changes (this `CLAUDE.md`, a hook, an `sk` skill, `settings.json`),
+When your agent config changes (this `CLAUDE.md`, a hook, an `sk` skill, `settings.json`),
 commit it here: `git -C ~/.agents add -A && git -C ~/.agents commit -m "..."`. Never commit a secret — the
 allowlist `.gitignore` + belt guard it; scan staged content before pushing.
 

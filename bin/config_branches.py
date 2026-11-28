@@ -2,7 +2,7 @@
 """Ownership records for config-update/* branches, so a drafted change cannot be lost.
 
 A drafting session owns its branch until it lands. This module keeps one JSON record per branch in
-<git-common-dir>/claude-config-branches/ (shared by every worktree) and answers three questions:
+<git-common-dir>/agent-config-branches/ (shared by every worktree) and answers three questions:
 
   stop-gate   which unlanded branches this session owns with no recorded blocker (the Stop hook blocks
               hand-back on them, the way the ship gate blocks an unrecorded PR head);
@@ -27,7 +27,7 @@ from pathlib import Path
 # session idle for the whole window loses the claim, and adopting is a merge plus a validated landing.
 ADOPT_AFTER_HOURS = 4
 PREFIX = "config-update/"
-RECORDS = "claude-config-branches"
+RECORDS = "agent-config-branches"
 
 
 def git(root, *args):

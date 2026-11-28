@@ -5,7 +5,7 @@
 This config lives in `~/.agents`, a git repo mirrored to your **public** GitHub repo.
 Keep this single source of truth synced; verify both working-tree state and branch completion.
 
-- **DO finish tracked config changes through `/sk:claude-config-sync`** under the standing authority
+- **DO finish tracked config changes through `/sk:agent-config-sync`** under the standing authority
   in `rules/self-healing-config.md`. Do not leave a verified repair waiting for a commit question.
   Its land check (`bin/config-land-check.py`) pushes to main with no confirmation, one lander at a time.
   **Not `work/` or `skills/sk-work`** (untracked; the diff would be empty).
@@ -21,8 +21,8 @@ Keep this single source of truth synced; verify both working-tree state and bran
   org, project or email**; those stay in the untracked overlay. The allowlist `.gitignore` + `gitleaks`
   gate cover secrets only, so read the diff yourself; if unsure, ask.
 - Keep config **only** in `~/.agents` so the repo captures everything; anything that belongs in my
-  Claude config goes under `~/.agents` so `git status` catches it.
-- **Route EVERY `~/.agents` change through `/sk:claude-config-update` — mandatory, whenever Simon asks
+  agent config goes under `~/.agents` so `git status` catches it.
+- **Route EVERY `~/.agents` change through `/sk:agent-config-update` — mandatory, whenever Simon asks
   for a config change, "create a new skill" included, unprompted.** It fits the structure (thin
   `CLAUDE.md` index, one concern per `rules/*.md`, deep how-to in `references/*.md`, enforcement in
   `hooks/`, engine in `bin/`, flows in `skills/`), checks authorization, drafts in its own

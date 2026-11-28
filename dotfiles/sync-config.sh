@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sync ~/.agents config to your public GitHub repo: stage, secret-scan,
-# commit, push. Idempotent (no-op when nothing changed). ON-DEMAND — run manually or via /sk:claude-config-sync;
+# commit, push. Idempotent (no-op when nothing changed). ON-DEMAND — run manually or via /sk:agent-config-sync;
 # there is NO daemon. See README § "Staying in sync".
 # SAFETY: aborts the commit if any credential-format value is staged, so a secret can never be
 # auto-pushed. The allowlist .gitignore is the first line of defense; this is the second.
