@@ -48,6 +48,14 @@ SCRIPT_SPAWN = re.compile(
 RUNNERS = {"python", "python3", "bash", "sh", "zsh", "node", "deno", "bun", "ruby", "perl"}
 
 
+def unquoted(command):
+    """The command with quoted text and heredoc bodies blanked: words inside '...', inside a "..." with
+    no $( or backtick, or after a << marker are data (a message, a note), not a command position."""
+    command = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?.*?^\s*\1\s*$", "<<", command, flags=re.S | re.M)
+    command = re.sub(r"'[^']*'", "''", command)
+    return re.sub(r'"(?:[^"\\$`]|\\.)*"', '""', command)
+
+
 def scripts(command):
     """Local files the command runs: the argument of an interpreter, or a ./path or /path executable."""
     out = []
@@ -95,7 +103,7 @@ def main() -> int:
             return 0
         cwd = payload.get("cwd") or os.getcwd()
         where = ""
-        if TYPED_SPAWN.search(command):
+        if TYPED_SPAWN.search(unquoted(command)):
             where = "this command starts the binary directly (a wrapper or path skips the launcher function)"
         else:
             script = spawning_script(command, cwd)

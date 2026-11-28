@@ -54,6 +54,9 @@ with tempfile.TemporaryDirectory() as d:
         ("an unrelated script", "python3 plain.py"),
         ("interactive claude, no print flag", "timeout 30 claude --version"),
         ("grep for the words", "grep -rn 'claude -p' docs/"),
+        ("quoted text naming the commands", "printf 'guard (unmarked claude -p/codex exec) landed' > n.md"),
+        ("a double-quoted message", 'git commit -m "timeout 60 claude -p is now blocked"'),
+        ("a heredoc body naming the commands", "cat > n.md <<'EOF'\nrun timeout 60 claude -p here\nEOF\nwc -l n.md"),
         ("the config's own bin script", f"python3 {GUARD.parent.parent / 'bin' / 'haiku_judge.py'} --help"),
     ]
     for name, cmd in must_fire:
