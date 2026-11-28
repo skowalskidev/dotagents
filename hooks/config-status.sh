@@ -8,6 +8,10 @@ REPO="$HOME/.agents"
 
 [ -d "$REPO/.git" ] || exit 0
 
+# Link drift: the files Claude Code reads in ~/.claude are links into this repo (bin/agents-link.sh).
+# Repair quietly (one lstat per link); report only what it had to fix.
+linkfix="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
+
 # Rate-limited, non-blocking background fetch (keeps @{upstream} fresh across machines).
 stamp="$REPO/.git/.last-config-fetch"
 if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +240 2>/dev/null)" ]; then
@@ -60,6 +64,10 @@ ${adopt}
 In the end-of-session learning of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
   fi
 fi
+[ -n "$linkfix" ] && msg="${msg}
+
+LINKS REPAIRED (bin/agents-link.sh):
+${linkfix}"
 
 if command -v jq >/dev/null 2>&1; then
   jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'

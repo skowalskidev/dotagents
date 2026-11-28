@@ -14,7 +14,7 @@ owned change is already there. Verify its common Git directory matches `~/.agent
 origin before staging. Read status, the full diff and recent commits from that same checkout.
 Never stage the live checkout while the task's changes are in a worktree.
 
-`~/.agents` is a git repo and Simon's **single source of truth** for his Claude setup, mirrored to a
+`~/.agents` is a git repo and Simon's **single source of truth** for his agent setup, mirrored to a
 **public** GitHub repo. An uncommitted change there = out of sync. This
 skill commits + pushes those changes safely.
 

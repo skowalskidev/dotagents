@@ -42,8 +42,9 @@ link_safe() {
 echo "Setting up your agent config in $ROOT"
 echo
 
-# 1) Placement. The hooks in settings.json use \$HOME/.agents/... paths, so Claude Code must load this
-#    repo AS ~/.agents — clone it there, or point ~/.agents at it with a symlink.
+# 1) Placement. The hooks in settings.json use \$HOME/.agents/... paths, so the repo must sit AT
+#    ~/.agents — clone it there, or point ~/.agents at it with a symlink. bin/agents-link.sh then
+#    links what Claude Code reads (CLAUDE.md, settings.json, rules/, the sk plugin) into ~/.claude.
 echo "1. Location"
 if [ "$ROOT" = "$HOME/.agents" ]; then
   ok "repo is at ~/.agents"
@@ -78,11 +79,21 @@ echo
 echo "3. Wiring"
 chmod +x "$ROOT"/hooks/*.sh "$ROOT"/hooks/*.py "$ROOT"/bin/*.py "$ROOT"/.githooks/* 2>/dev/null && did "hooks + launchers + git-hooks made executable"
 git -C "$ROOT" config core.hooksPath .githooks 2>/dev/null && did "secret-scan + commit-msg gate enabled (core.hooksPath)"
-mkdir -p "$HOME/.agents/skills"
-for plugin in "$ROOT"/skills/sk "$ROOT"/skills/sk-*; do
-  [ -e "$plugin" ] || continue
-  link_safe "$plugin" "$HOME/.agents/skills/${plugin##*/}"
-done
+# Codex reads ~/.agents/skills. With the repo AT ~/.agents the sk plugin is already there.
+if [ "$ROOT" != "$HOME/.agents" ]; then
+  mkdir -p "$HOME/.agents/skills"
+  for plugin in "$ROOT"/skills/sk "$ROOT"/skills/sk-*; do
+    [ -e "$plugin" ] || continue
+    link_safe "$plugin" "$HOME/.agents/skills/${plugin##*/}"
+  done
+fi
+if [ -f "$ROOT/bin/agents-link.sh" ]; then
+  AGENT_HOME="$ROOT" bash "$ROOT/bin/agents-link.sh" install >/dev/null 2>&1 \
+    && did "linked CLAUDE.md, settings.json, rules/ and the sk plugin into ~/.claude (bin/agents-link.sh)" \
+    || todo "bin/agents-link.sh install failed — run it by hand and read its output"
+else
+  todo "bin/agents-link.sh missing — Claude Code will not see this config"
+fi
 if have python3; then
   python3 "$ROOT/bin/agent_runtime.py" install || todo "native Codex instructions need review — see README section Native Codex setup"
 else

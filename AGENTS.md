@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Simon's personal Claude Code config (`~/.agents`), version-controlled in this config repo.
+Simon's personal agent config (Claude Code and Codex) (`~/.agents`), version-controlled in this config repo.
 
 **To set up / reproduce this on a machine:** follow **[README.md](README.md) § "🤖 Agent setup"** —
 execute the steps in order; they're idempotent.

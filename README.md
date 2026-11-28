@@ -8,9 +8,9 @@ Made by Simon. Fork it and make it yours.
 
 ## Make it yours (quickstart)
 
-1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (or clone elsewhere and point Claude Code at it).
+1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents` (the hooks call `$HOME/.agents/...`, so it has to sit there).
 2. Install the tools: `brew bundle --file dotfiles/Brewfile` (gitleaks, jq, ffmpeg, pillow), then Playwright: `npm install -g playwright && npx playwright install chromium`.
-3. Run `bash dotfiles/bootstrap.sh`. It wires the safe parts (Claude + Codex skill links, dotfile symlinks, hook bits, the secret-scan gate), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`.
+3. Run `bash dotfiles/bootstrap.sh`. It wires the safe parts (`bin/agents-link.sh` links `CLAUDE.md`, `settings.json`, `rules/` and the `sk` plugin into `~/.claude`; dotfile symlinks, hook bits, the secret-scan gate), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`.
 4. Edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
 5. Set `connectorRoots` in `identity.local.json` (one local registry root per boundary, plus an optional account-free `common` root, outside every repo), then set up connectors with `/sk:setup-connectors` (or copy the `connectors/*.json.example` templates into each root). Schema and steps in `references/connectors-setup.md`.
 
@@ -151,6 +151,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/superspeed-analyse.py` | Turns one superspeed run directory into waste metrics and actions: idle capacity, slice imbalance, cache read/write ratio, inference concurrency, ownership leaks, duplicated reads, reconcile rework, dead slices, fan-out-worth-it, plus the log's own `INSTRUMENTATION GAPS`. Writes `analysis.json` |
 | `references/session-performance.md` + `bin/session-performance.py` | End-of-session learning and analysis protocol (run once on Simon's go; the ledger Stop hook holds the archive line until a `session learning` note) and local report helper; UUID registrations, bounded snapshots, atomic reports/addenda and hash-based review receipts, and `aggregate` + `reviewed-manifest` run the all-sessions pass. Runtime reports stay untracked under `~/.agents/logs/performance-reviews/`; no watcher or cloud dependency. Offline tests: `python3 bin/session-performance.test.py` |
 | `bin/agents-redact.py` | The one need-to-know minimization layer for config metrics — scrubs secrets + PII and drops file/code/command content before any event is stored or committed. Fail-closed; pure functions |
+| `bin/agents-link.sh` (+ `bin/agents-link.test.sh`) | Links the repo at `~/.agents` into each host: `CLAUDE.md`, `settings.json`, `rules/` and the `sk` plugin (a real folder, one link per skill) into `~/.claude`; `work/sk-*` into both agents; the Codex and shell dotfiles. `install`, `check` (exit 1 on drift) and `repair` (run by `hooks/config-status.sh` each session start). Never deletes a real file |
 | `bin/agents-log.py` | The one shared writer for config metrics — minimizes, boundary-scopes, appends to a local outbox first, then batch-flushes to the `dotagents` Firestore project. Never blocks or fails a session; no-ops to the outbox when no project is configured |
 | `bin/config-metrics-record.py` | SessionEnd recorder — parses the ended session's transcript into minimized per-part events (prompt/tool_call/hook_deny/error) and writes them via the shared writer. Work-boundary sessions contribute the signal but no request text |
 | `bin/config-metrics.py` | The self-analysis engine — scores every config part two-axis (reachable × used) from the store, classifies dead/underused/erroring/instrumentation-gap/new/safety/stub, writes `aggregates/*`, and renders a terminal scoreboard + `--html` console. Parts list comes only from `contracts/config_contracts.py` |
@@ -288,31 +289,29 @@ Native adapter details and verified upstream references live in `references/agen
 
 ### Steps
 1. **Clone the repo into `~/.agents`.**
-   - If `~/.agents` does **not** exist yet (Claude Code never run): `git clone https://github.com/skowalskidev/dotagents.git ~/.agents`
-   - If `~/.agents` **already exists** (Claude Code created defaults): this overwrites config files — **back up first and confirm with the user before running:**
+   - If `~/.agents` does **not** exist yet: `git clone https://github.com/skowalskidev/dotagents.git ~/.agents`
+   - If `~/.agents` **already exists** (the skills CLI installs third-party skills into `~/.agents/skills`, which the allowlist `.gitignore` leaves untracked): **back up first and confirm with the user before running:**
      ```bash
-     cp -R ~/.agents ~/.claude.bak-$(date +%Y%m%d)   # backup
+     cp -R ~/.agents ~/.agents.bak-$(date +%Y%m%d)   # backup
      cd ~/.agents && git init && git remote add origin https://github.com/skowalskidev/dotagents.git
      git fetch origin && git checkout -f main         # ASK THE USER — overwrites tracked config files
      ```
    - Then run `bash ~/.agents/dotfiles/bootstrap.sh`: it does steps 2–4 and 6 below (the safe, idempotent parts) and prints a fail-loud checklist of the rest. The steps below are what it automates, plus the human-judgment parts (secrets, shell edits) it leaves to you.
-2. **Expose your `sk` plugins to Codex, then wire the shell snippet.** Keep the plugin directories under
-   `~/.agents/skills` as the single source of truth; Codex receives symlinks, never copies. The `sk-*`
-   glob also exposes any machine-local work plugin after you restore it:
+2. **Link the config into each agent, then wire the shell snippet.** The repo at `~/.agents` is the
+   single source of truth. Codex reads `~/.agents/skills` natively. Claude Code keeps `~/.claude` as
+   its runtime home, so `bin/agents-link.sh install` links what it reads there: `CLAUDE.md`,
+   `settings.json` and `rules/` as links, and `~/.claude/skills/sk` as a real folder holding a copy of
+   `plugin.json` plus one link per skill (the shape both the CLI and the desktop app load). It also
+   wires machine-local `work/sk-*` plugins into both agents and links the dotfiles below, leaving any
+   real file in place:
    ```bash
-   mkdir -p ~/.agents/skills
-   for plugin in ~/.agents/skills/sk ~/.claude/skills/sk-*; do
-     [ -e "$plugin" ] || continue
-     ln -sfn "$plugin" ~/.agents/skills/"${plugin##*/}"
-   done
-   ln -sf ~/.agents/dotfiles/zsh-work-codex.zsh ~/.zsh-work-codex.zsh
-   ln -sf ~/.agents/dotfiles/gitignore_global ~/.gitignore_global
+   bash ~/.agents/bin/agents-link.sh install
+   bash ~/.agents/bin/agents-link.sh check     # exit 0 = every link in place
    git config --global core.excludesFile ~/.gitignore_global
    ```
-   Codex loads these plugins from `~/.agents/skills`; Claude Code continues to load them from
-   `~/.agents/skills`. Restart open Codex or Conductor sessions after first wiring so their skill
-   catalogs refresh. Updating a skill under `~/.agents/skills` updates both agents immediately through
-   the symlink.
+   The SessionStart hook `hooks/config-status.sh` runs `agents-link.sh repair` on every session, so a
+   new or renamed skill, or a `settings.json` Claude Code rewrote as a real file, is relinked and named.
+   Restart open Codex or Conductor sessions after first wiring so their skill catalogs refresh.
    Ensure this exact line is present in **both** `~/.zprofile` and `~/.zshrc` (append if missing — ask the user before editing their shell files):
    ```bash
    [ -f "$HOME/.zsh-work-codex.zsh" ] && source "$HOME/.zsh-work-codex.zsh"
