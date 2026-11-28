@@ -13,7 +13,7 @@
 # Codex reads ~/.agents/skills natively; machine-local work plugins (work/sk-*) get a link there.
 # Outside links: ~/.codex/AGENTS.md, ~/.gitignore_global, ~/.zsh-work-codex.zsh. A real file there
 # is reported and left alone, never moved.
-# Cost: one lstat per link, no network; safe on every session start.
+# Cost: builtin tests only (one cmp per plugin manifest), no network; safe on every session start.
 set -u
 
 MODE="${1:-check}"
@@ -27,7 +27,8 @@ fixed() { printf 'agents-link: %s\n' "$*" >&2; }
 link() {
   local target="$1" path="$2"
   [ -e "$target" ] || { say "missing target: $target"; drift=1; return; }
-  if [ -L "$path" ] && [ "$(readlink "$path")" = "$target" ]; then return; fi
+  # Builtins only (no readlink subprocess): this runs on every session start.
+  if [ -L "$path" ] && [ "$path" -ef "$target" ]; then return; fi
   drift=1
   if [ "$MODE" = check ]; then say "drift: $path -> $target"; return; fi
   if [ -e "$path" ] && [ ! -L "$path" ]; then
@@ -39,7 +40,7 @@ link() {
     mv "$path" "$path.pre-agents-link.$(date +%Y%m%d%H%M%S)"
     fixed "moved a real $path aside"
   fi
-  mkdir -p "$(dirname "$path")"
+  mkdir -p "${path%/*}"
   ln -sfn "$target" "$path"
   fixed "linked $path -> $target"
 }
@@ -62,7 +63,7 @@ plugin() {
   fi
   for s in "$src"/skills/*/; do
     [ -d "$s" ] || continue
-    link "${s%/}" "$dst/skills/$(basename "$s")"
+    s="${s%/}"; link "$s" "$dst/skills/${s##*/}"
   done
   # A skill removed or renamed at the source leaves a dangling link: drop it.
   for l in "$dst"/skills/*; do
@@ -83,8 +84,8 @@ plugin "$A/skills/sk" "$C/skills/sk"
 for w in "$A"/work/sk-*/; do
   [ -d "$w" ] || continue
   w="${w%/}"
-  plugin "$w" "$C/skills/$(basename "$w")"
-  link "$w" "$A/skills/$(basename "$w")"
+  plugin "$w" "$C/skills/${w##*/}"
+  link "$w" "$A/skills/${w##*/}"
 done
 link "$A/dotfiles/codex-AGENTS.md" "$HOME/.codex/AGENTS.md" outside
 link "$A/dotfiles/gitignore_global" "$HOME/.gitignore_global" outside
