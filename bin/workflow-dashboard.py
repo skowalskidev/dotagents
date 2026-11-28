@@ -839,12 +839,34 @@ def resolve_nvm_bin():
     return str(candidates[-1] / 'bin')
 
 
+def ensure_deps(env, app_dir=None, run=subprocess.run):
+    """Install the app's locked dependencies when the lockfile changed since the last install.
+
+    A merged dependency bump (a Dependabot security fix, say) changes package-lock.json but not the
+    node_modules the server runs from; on 2026-11-29 the live app still ran next 16.3.6 two bumps
+    later. The stamp is the lockfile's sha256 at the last successful `npm ci`."""
+    app_dir = Path(app_dir or APP_DIR)
+    lock = app_dir / 'package-lock.json'
+    if not lock.is_file():
+        return False
+    stamp = app_dir / 'node_modules' / '.lock-sha256'
+    want = hashlib.sha256(lock.read_bytes()).hexdigest()
+    if stamp.is_file() and stamp.read_text().strip() == want:
+        return False
+    run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=app_dir, env=env, check=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(want + '\n')
+    return True
+
+
 def start_app(port):
     """Spawn the gauntlet Next.js dev server on `port` and wait for it to become healthy."""
     node_bin = resolve_nvm_bin()
     env = dict(os.environ)
     env['PATH'] = node_bin + os.pathsep + env.get('PATH', '')
     APP_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_deps(env)
     log_path = APP_DIR / '.gauntlet.log'
     with log_path.open('ab') as log:
         process = subprocess.Popen(

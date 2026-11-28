@@ -283,7 +283,8 @@ Native adapter details and verified upstream references live in `references/agen
 - **Node 24** via `nvm`: run `nvm install 24 && nvm alias default 24` once.
   Source `bin/node-runtime.zsh` as described in step 2 so terminal and agent shells use the
   same installed Node 24 patch, including commands run from project subdirectories.
-  For the gauntlet app, run `cd apps/gauntlet && npm install` once.
+  The gauntlet app needs no manual install: `bin/workflow-dashboard.py` runs `npm ci` in
+  `apps/gauntlet` before starting it whenever `package-lock.json` changed since the last install.
 - **uv** (Astral's Python runner) for the two Python Playwright tests: `uv --version`; if missing, `brew install uv`.
 - **Username:** `settings.json` hook commands use absolute `$HOME/...` paths. If your `settings.json`
   still carries a hardcoded home dir, repoint the paths at your own `$HOME`: `sed -i '' "s#/Users/<olduser>#$HOME#g" ~/.agents/settings.json`.

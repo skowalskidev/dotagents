@@ -381,6 +381,20 @@ class DashboardTests(unittest.TestCase):
                       'Session record', 'renderRecord', "r.modal==='record'"):
             self.assertIn(token, source)
 
+    def test_app_reinstalls_locked_deps_only_when_the_lockfile_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            calls = []
+            run = lambda cmd, **kw: calls.append(cmd)
+            self.assertFalse(d.ensure_deps({}, app, run), 'no lockfile, nothing to install')
+            (app / 'package-lock.json').write_text('{"v": 1}')
+            self.assertTrue(d.ensure_deps({}, app, run), 'a fresh checkout installs')
+            self.assertEqual(calls[-1][:2], ['npm', 'ci'])
+            self.assertFalse(d.ensure_deps({}, app, run), 'an unchanged lockfile does not reinstall')
+            (app / 'package-lock.json').write_text('{"v": 2}')
+            self.assertTrue(d.ensure_deps({}, app, run), 'a merged dependency bump reinstalls')
+            self.assertEqual(len(calls), 2)
+
     def test_run_waits_for_options_and_names_need_platforms(self):
         s = fixture(); s['optionsConfirmedAt'] = None
         with self.assertRaisesRegex(ValueError, 'Select run options'): d.validate(s)
