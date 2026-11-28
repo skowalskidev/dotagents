@@ -66,5 +66,19 @@ with tempfile.TemporaryDirectory() as tmp:
           kpi.check_segments("cd pkg && CI=1 npx vitest run a.test.ts | tail -5") == [("pkg", "npx vitest run a.test.ts")],
           "reads are not checks; a check keeps its cd and drops the pipe")
 
+# Transcripts are Claude Code's runtime data under ~/.claude/projects, never under the config root
+# (~/.agents). Every reader of them defaults there; the 2026-11-28 move left three pointing at the config.
+import os, re, subprocess
+claude_projects = str(Path.home() / ".claude" / "projects")
+env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECTS_DIR", "AGENT_HOME")}
+for mod in ("kpi.py", "session_learning.py"):
+    probe = (f"import importlib.util;s=importlib.util.spec_from_file_location('m',{str(Path(__file__).with_name(mod))!r});"
+             "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);print(m.PROJECTS)")
+    got = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env).stdout.strip()
+    check(got == claude_projects, f"{mod} reads transcripts from ~/.claude/projects by default: {got}")
+src = Path(__file__).with_name("config-metrics.py").read_text()
+check(not re.search(r'os\.path\.join\(_CLAUDE,\s*"projects"\)', src) and '".claude", "projects"' in src,
+      "config-metrics.py reads transcripts from ~/.claude/projects")
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

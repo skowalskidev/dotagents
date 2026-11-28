@@ -508,7 +508,7 @@ def backfill(days: int = 30, cap: int = 8000) -> int:
     rec = _sibling("config-metrics-record.py", "config_metrics_record")
     writer = _sibling("agents-log.py", "agents_log").write_events
     ident = rec._identity()
-    proj_dir = os.path.join(_CLAUDE, "projects")
+    proj_dir = os.path.join(_HOME, ".claude", "projects")  # Claude Code's transcripts, not the config's
     if not os.path.isdir(proj_dir):
         print("no projects/ dir to backfill from")
         return 0

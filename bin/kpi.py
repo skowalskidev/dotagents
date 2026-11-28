@@ -26,7 +26,7 @@ from pathlib import Path
 HOME = Path(os.path.expanduser("~"))
 CONFIG = Path(os.environ.get("AGENT_HOME") or HOME / ".agents")
 CODE = Path(__file__).resolve().parents[1]
-PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or CONFIG / "projects")
+PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or HOME / ".claude" / "projects")  # Claude Code's, not the config's
 HISTORY = Path(os.environ.get("AGENT_KPI_HISTORY") or CONFIG / "state" / "kpi-history.jsonl")
 MAX_TRANSCRIPT = 64 * 1024 * 1024
 DAY = 86400
