@@ -72,7 +72,7 @@ def search_groups(cwd=None, env=None) -> list:
     if top:
         groups.append(("other worktrees of this repo",
                        [pathlib.Path(w, d, "node_modules") for w in worktrees for d in package_dirs][:MAX_DIRS]))
-    groups.append(("~/.agents", [pathlib.Path(env.get("HOME", str(pathlib.Path.home())), ".claude", "node_modules")]))
+    groups.append(("~/.agents", [pathlib.Path(env.get("HOME", str(pathlib.Path.home())), ".agents", "node_modules")]))
     return groups
 
 

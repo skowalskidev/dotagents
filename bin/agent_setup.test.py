@@ -654,7 +654,7 @@ else:
     def test_normal_repo_grants_checkout_git_and_state_only(self):
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
         self.assertEqual(self.print_roots(),
-                         [str(self.repo.resolve()), str(self.home.resolve() / '.claude/state'),
+                         [str(self.repo.resolve()), str(self.home.resolve() / '.agents/state'),
                           str((self.repo / '.git').resolve())])
 
     def test_linked_worktree_adds_both_git_directories(self):
@@ -668,7 +668,7 @@ else:
                         'worker', str(linked)], check=True)
         self.repo = linked
         self.assertEqual(self.print_roots(),
-                         [str(linked.resolve()), str(self.home.resolve() / '.claude/state'),
+                         [str(linked.resolve()), str(self.home.resolve() / '.agents/state'),
                           str((main / '.git/worktrees/linked-worktree').resolve()),
                           str((main / '.git').resolve())])
 

@@ -24,7 +24,7 @@ MUST_FIRE = [
     # the incident and its spellings
     ("the incident", 'pkill -f "local-capacity.py run"'),
     ("incident with a shared bin path", "pkill -f ~/.agents/bin/local-capacity.py"),
-    ("incident with an absolute shared bin path", "pkill -f /Users/me/.claude/bin/local-capacity.py"),
+    ("incident with an absolute shared bin path", "pkill -f /Users/me/.agents/bin/local-capacity.py"),
     ("shared bin tool by stem", "pkill -f bin/port-slot"),
     ("shared hooks dir", 'pkill -f "$HOME/.agents/hooks"'),
     # bare names and path-free patterns

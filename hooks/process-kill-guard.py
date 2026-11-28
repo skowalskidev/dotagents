@@ -82,7 +82,7 @@ def _shared_tool_re():
                     names.add(re.escape(p.stem) + r"(?=$|[\s'\"])")
     except OSError:
         pass
-    alts = [r"\.claude/(bin|hooks)(/|$)", r"\.claude/?$"] + sorted(names)
+    alts = [r"\.(claude|agents)/(bin|hooks)(/|$)", r"\.(claude|agents)/?$"] + sorted(names)
     return re.compile(r"(^|[/\s])(" + "|".join(alts) + ")")
 
 

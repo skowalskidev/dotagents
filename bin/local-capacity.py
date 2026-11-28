@@ -127,7 +127,7 @@ def retry_state_lock(operation, deadline):
 
 def root_path(value):
     if value is None:
-        return Path.home().resolve() / ".claude/state/local-capacity"
+        return Path.home().resolve() / ".agents/state/local-capacity"
     return Path(value).expanduser()
 
 

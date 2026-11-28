@@ -1607,7 +1607,7 @@ def check_retro_log_detects_without_acting() -> None:
         check(p.stdout == "" and p.stderr == "",
               f"Logger emitted output. SessionEnd output is never read, so anything printed is "
               f"noise or a crash. stdout={p.stdout!r} stderr={p.stderr!r}")
-        log = h1 / ".claude" / "logs" / "retro-triggers.jsonl"
+        log = h1 / ".agents" / "logs" / "retro-triggers.jsonl"
         lines = log.read_text().splitlines() if log.exists() else []
         check(len(lines) == 1, f"Expected exactly 1 log line, got {len(lines)}.")
         if lines:
@@ -1618,7 +1618,7 @@ def check_retro_log_detects_without_acting() -> None:
             except json.JSONDecodeError as e:
                 check(False, f"Log line is not valid JSON ({e}): {lines[0]!r}")
         stray = [str(f.relative_to(h1)) for f in h1.rglob("*")
-                 if f.is_file() and ".claude/logs/" not in str(f)]
+                 if f.is_file() and ".agents/logs/" not in str(f)]
         check(not stray, f"Logger wrote outside ~/.agents/logs/: {stray}")
 
         # Clean session: no file at all.
@@ -1627,7 +1627,7 @@ def check_retro_log_detects_without_acting() -> None:
         h2 = base / "home2"
         p2 = run_hook(str(clean), h2)
         check(p2.stdout == "" and p2.stderr == "", "Logger emitted output on a clean session.")
-        check(not (h2 / ".claude" / "logs" / "retro-triggers.jsonl").exists(),
+        check(not (h2 / ".agents" / "logs" / "retro-triggers.jsonl").exists(),
               "Logger wrote a row for a session with no triggers. That dilutes the signal it exists "
               "to carry.")
 
@@ -3408,7 +3408,7 @@ def check_process_inspection_keeps_arguments_private() -> None:
         check(set(signals.read_text().splitlines()) == {"-TERM 71001", "-TERM 71006"},
               "Initial signals and rescan must preserve agent roots and their children while clearing eligible framework families")
         state.unlink(missing_ok=True)
-        home_bin = fixture / ".claude/bin"
+        home_bin = fixture / ".agents/bin"
         home_bin.mkdir(parents=True)
         (home_bin / "kill-orphan-workers.sh").symlink_to(killer)
         previous_signals = signals.read_text()

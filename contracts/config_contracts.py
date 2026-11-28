@@ -2986,6 +2986,30 @@ CONTRACTS: dict[str, dict] = {
             "Use an isolated state root in offline tests and boot no simulator.",
         ],
     },
+    "bin/agents-link.sh": {
+        "mission": "Every host reads the one config at ~/.agents, and a broken link is found and fixed at the next session start rather than by a missing skill.",
+        "purpose": "Links the repo at $AGENT_HOME into ~/.claude (CLAUDE.md, settings.json, rules/, the sk "
+                   "plugin and work/sk-* plugins), into ~/.agents/skills for work plugins, and into the Codex "
+                   "and shell dotfiles; install, check and repair modes.",
+        "criteria": [
+            "~/.claude/skills/<plugin> is a real folder with a copied plugin.json and one link per skill, "
+            "the shape measured to load in Claude Code; dangling skill links are removed.",
+            "A real file where a ~/.claude host link belongs is moved aside with a timestamp, never "
+            "deleted; a real outside dotfile is reported and left in place.",
+            "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
+            "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
+            "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
+        ],
+    },
+    "bin/agents-link.test.sh": {
+        "mission": "A change to the link layout cannot hide the config from a host without a failing check.",
+        "purpose": "Checks for agents-link.sh in a throwaway HOME.",
+        "criteria": [
+            "Asserts install, a renamed skill, a replaced settings.json link, a real outside dotfile, "
+            "a clean check, silent repair and the refusal of a non-repo AGENT_HOME separately.",
+            "Runs under a temporary HOME; never reads or writes the real ~/.claude or ~/.agents.",
+        ],
+    },
     "bin/port-registry.test.sh": {
         "mission": "A deleted workspace can never hold a port lane, and a live one never loses its lane.",
         "purpose": "Offline reconcile checks against a temporary registry file and unbound ports.",

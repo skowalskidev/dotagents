@@ -118,7 +118,7 @@ def dispatcher_completion(repo, directory, spec, index, base):
 
 def writable_roots(cwd):
     """Grant shared coordination state and only external Git metadata for linked worktrees."""
-    roots = [str(cwd.resolve()), str(Path.home().resolve() / '.claude/state')]
+    roots = [str(cwd.resolve()), str(Path.home().resolve() / '.agents/state')]
     probe = subprocess.run(['git', '-C', str(cwd), 'rev-parse',
                             '--path-format=absolute', '--git-dir', '--git-common-dir'],
                            capture_output=True, text=True, timeout=10)
