@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for the landing lock in bin/config-land-check.py.
 
-Standard library only. Each case builds a throwaway ~/.claude repo (HOME points at a temp dir) with
+Standard library only. Each case builds a throwaway ~/.agents repo (HOME points at a temp dir) with
 a bare origin, a stub contract suite and a stub secret scan, so nothing touches the real config, its
 lock or the network. Covers: two landers serialize and both land; a waiter names the holder; the
 bounded wait ends non-zero; a killed holder releases the lock; a suite pass recorded for the same tree
@@ -59,12 +59,12 @@ def git(cwd, *args):
 
 
 class Repo:
-    """A temp HOME whose ~/.claude is a git repo with a bare origin and stub checks."""
+    """A temp HOME whose ~/.agents is a git repo with a bare origin and stub checks."""
 
     def __init__(self, tmp):
         self.tmp = Path(tmp)
         self.home = self.tmp / "home"
-        self.config = self.home / ".claude"
+        self.config = self.home / ".agents"
         self.origin = self.tmp / "origin.git"
         self.config.mkdir(parents=True)
         git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))

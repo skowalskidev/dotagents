@@ -20,8 +20,8 @@ confirmed is the one being built. Agile, human in the loop every round, the oppo
 - `/sk:work-full-detailed-workflow` — the full plan-first harness for a single build. This is the
   lighter, interface-first loop that grows a feature with him a slice at a time.
 
-Read, don't restate: `~/.claude/references/tldr-report-formats.md` (the glance test — the shape every
-check-in passes) and `~/.claude/references/user-journey-review.md` (what to look for as he walks a
+Read, don't restate: `~/.agents/references/tldr-report-formats.md` (the glance test — the shape every
+check-in passes) and `~/.agents/references/user-journey-review.md` (what to look for as he walks a
 flow). The preview mechanics and the journey report are owned by the two skills above; this skill
 sequences them, it does not re-explain them.
 

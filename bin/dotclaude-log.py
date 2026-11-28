@@ -49,7 +49,7 @@ _HOME = os.path.expanduser("~")
 KEY_PATH = os.environ.get("CLAUDE_METRICS_SA_KEY") or os.path.join(
     _HOME, ".config", "firebase-keys", "dotclaude.json"
 )
-OUTBOX = os.environ.get("CLAUDE_METRICS_OUTBOX") or os.path.join(_HOME, ".claude", "metrics", "outbox.jsonl")
+OUTBOX = os.environ.get("CLAUDE_METRICS_OUTBOX") or os.path.join(_HOME, ".agents", "metrics", "outbox.jsonl")
 RETENTION_DAYS = int(os.environ.get("CLAUDE_METRICS_RETENTION_DAYS", "365"))
 FLUSH_BUDGET_S = float(os.environ.get("CLAUDE_METRICS_FLUSH_BUDGET_S", "5"))
 # Optional explicit expected project; when unset we trust the key's own project_id.

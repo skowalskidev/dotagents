@@ -6,7 +6,7 @@ one, or debugging the provisioner/guard.
 
 ## Shape (DRY/SRP)
 
-- **Generic engine, once, in `~/.claude`:** `bin/connector_registry.py` (the ONE loader and the route
+- **Generic engine, once, in `~/.agents`:** `bin/connector_registry.py` (the ONE loader and the route
   resolver), `bin/connectors-provision.sh`, `hooks/session-connectors.sh`, `hooks/work-resource-guard.sh`,
   `bin/agent_runtime.py`, `bin/health-pulse.py`, the `/sk:setup-connectors` skill and
   `rules/connectors.md`. None of these hard-codes a project, and none parses a registry file itself.
@@ -15,7 +15,7 @@ one, or debugging the provisioner/guard.
   folder beside the org key directory, and one in the personal-projects folder).
   `CLAUDE_CONNECTOR_ROOTS="work=/a,personal=/b"` overrides both for tests. An optional
   `connectorRoots.common` root holds account-free routes both boundaries layer in (§ Lookup layers).
-  `~/.claude/connectors/` holds only the public `*.example` templates.
+  `~/.agents/connectors/` holds only the public `*.example` templates.
 - **Secrets never live in the registry.** Records carry only paths and names. Real secrets live in AWS
   Secrets Manager (work runtime), machine-local files outside every repo at each route's `secret.path`
   (`~/.config/**`, or an org key directory: a shared `.env` plus one `<project>.env` per project, each
@@ -97,8 +97,8 @@ Keep host-specific authentication separate. A Conductor workspace does not merge
 - `health.json` — written only by `record`, `chmod 600`, under a lock with an atomic replace.
 
 DO change a live root reader-first: land and activate any engine change the new records need on
-`~/.claude` main, write the changed files into a COPY of the root, and run the LIVE engine over the copy,
-`python3 ~/.claude/bin/connector_registry.py validate <copy>` (expect `PASS`), before moving them in.
+`~/.agents` main, write the changed files into a COPY of the root, and run the LIVE engine over the copy,
+`python3 ~/.agents/bin/connector_registry.py validate <copy>` (expect `PASS`), before moving them in.
 DON'T write a record shape the live engine does not read yet into a live root: one unreadable file makes
 `resolve` and both launchers fail for every session (the fix for vault pointers written before their
 reader was live). TEST: every live-root change follows a `validate` PASS from the live checkout.
@@ -106,10 +106,10 @@ reader was live). TEST: every live-root change follows a `validate` PASS from th
 ## Resolve, try, record
 
 ```
-python3 ~/.claude/bin/connector_registry.py resolve slack.send            # ordered routes for this repo
-python3 ~/.claude/bin/connector_registry.py record slack codex-app ok     # after a success
-python3 ~/.claude/bin/connector_registry.py record slack claude-ai fail --reason "not loaded on this login"
-python3 ~/.claude/bin/connector_registry.py list | roots | manifest | project <name>
+python3 ~/.agents/bin/connector_registry.py resolve slack.send            # ordered routes for this repo
+python3 ~/.agents/bin/connector_registry.py record slack codex-app ok     # after a success
+python3 ~/.agents/bin/connector_registry.py record slack claude-ai fail --reason "not loaded on this login"
+python3 ~/.agents/bin/connector_registry.py list | roots | manifest | project <name>
 ```
 
 The resolver returns only the session boundary's routes whose capabilities match the query (the
@@ -308,7 +308,7 @@ command in its `recipe`; the record holds the app id. Every `codex-app` run (ver
 2. Passes `-C <dir>` and absolute file paths (exec otherwise runs in the repo directory and relative
    paths break), and `-s workspace-write -c sandbox_workspace_write.network_access=true` when the run
    uploads bytes with `curl`.
-3. Measures the draft first: `python3 ~/.claude/bin/outbound_message.py check <draft-file>`;
+3. Measures the draft first: `python3 ~/.agents/bin/outbound_message.py check <draft-file>`;
    expect `ok`, and cut the draft on exit 1. The PreToolUse guard does not see a `codex exec` prompt.
 4. Verifies the workspace by display name OR URL subdomain (a workspace-list tool can return either)
    and the signed-in identity, runs the thread dedupe check below, sends exactly once, never retries,
@@ -369,7 +369,7 @@ that reads the vault (a management-API token route), `name` is the exact Vault s
 spaces included, and `env` is the variable the consumer reads.
 DO use both stores: try the routes in `resolve` order (local first by default), and on a failure
 `record` it and take the vault pointer, or the local key, in the same turn.
-DO read a key only through `python3 ~/.claude/bin/connector_registry.py run <provider> <route> -- <cmd>`:
+DO read a key only through `python3 ~/.agents/bin/connector_registry.py run <provider> <route> -- <cmd>`:
 it loads a local key from its file, or a vault value through the `via` route's token and the Supabase
 management API query endpoint, into the child's environment only. The command reads `$<env>`.
 DON'T print, log, write to disk or commit a value, and don't paste one into a command line; test
@@ -381,7 +381,7 @@ owns that path. Note in the root's `index.json` `notes` that the Vault holds the
 TEST: `resolve <provider>` lists both the local and the vault route with their key locations; the
 `run` output and transcript carry no value.
 
-## Secret homes (never committed, never in `~/.claude`)
+## Secret homes (never committed, never in `~/.agents`)
 
 DO keep work runtime secrets in AWS Secrets Manager, loaded by `apps/api` `dogfood()` at startup;
 DON'T hand-add them to a per-worktree `.env`. Every other key is a `chmod 600` file outside every repo
@@ -424,7 +424,7 @@ TEST: a secret handoff with no test-then-store step fails; so does a step report
 real run behind it.
 
 **Personal files stay OUT of team repos.** Everything above lives outside every project repo (in
-`~/.claude`, `~/.config` or a registry root), so no personal connector artifact lands in a team repo and
+`~/.agents`, `~/.config` or a registry root), so no personal connector artifact lands in a team repo and
 no project's committed `.gitignore` is ever touched. If some tool genuinely forces a personal file to sit inside a
 project repo, ignore it in a NON-committed local layer teammates never see — `.git/info/exclude` (that
 repo only) or the global `core.excludesFile` (`~/.gitignore_global`, all repos) — never in the shared
@@ -433,7 +433,7 @@ repo only) or the global `core.excludesFile` (`~/.gitignore_global`, all repos) 
 DO commit the shared behavior and ignore the personal parts (settings, credentials), which teammates
 never see. DO keep them uncommitted, not just ignored: `~/.gitignore_global` ignores the secret patterns
 (`*serviceAccountKey*.json`, `.firebase/`, `.env.op`) so a stray whole-tree add never stages them; gitleaks or
-pre-commit scans content on commit (the `~/.claude` repo gates with gitleaks; team repos rely on their
+pre-commit scans content on commit (the `~/.agents` repo gates with gitleaks; team repos rely on their
 own CI). DON'T commit or force-add a personal or secret file past `.gitignore`; git commands themselves stay unblocked.
 
 ## Scope: shared-account vs per-project
@@ -525,7 +525,7 @@ Docker MCP profile, each in its own container with signed images and secrets in 
 1. Add `<root>/projects/<project>.json` with `match` (a git-origin substring), in the root of the
    project's boundary.
 2. Add its routes: append to an existing `<provider>.json` (add the project to `serves`, or nothing
-   for a shared-account route), or create one from `~/.claude/connectors/provider.json.example`.
+   for a shared-account route), or create one from `~/.agents/connectors/provider.json.example`.
 3. Run `/sk:setup-connectors` in that project — it provisions. The SessionStart hook only reports; it never provisions.
 4. Do any manual steps it reports red (create a read-only SA, `stripe login --project-name=…`, …).
 

@@ -9,15 +9,15 @@ argument-hint: "[what to prove / the real scenario to anchor to]"
 Prove an approach against the real platform before building it into the product. This is an
 experiment, not an implementation — the output is a verified recipe and the confidence to build it,
 not shipped code. Pairs with `full-detailed-workflow`'s "Verify foundation pillars" spike and
-`~/.claude/references/api-empirical-iteration.md` — this is the interactive, user-driven version of that.
+`~/.agents/references/api-empirical-iteration.md` — this is the interactive, user-driven version of that.
 
 ## Anchor to the real platform and real data
 - Reproduce the ACTUAL scenario: run the platform's own code path / service functions and real
   endpoints, on real session or production data, in localhost exactly as production would run it.
   No mocks or stubs for the thing under test — a spike against an approximation proves nothing.
-- **Take a lane before that localhost binds anything.** `~/.claude/bin/port-slot.sh` gives this worktree
+- **Take a lane before that localhost binds anything.** `~/.agents/bin/port-slot.sh` gives this worktree
   its own ports so the spike cannot attach to a neighbouring session's stack and prove the wrong thing;
-  protocol in `~/.claude/references/dev-server-hygiene.md`.
+  protocol in `~/.agents/references/dev-server-hygiene.md`.
 - Pin the scenario to a concrete real case (e.g. a specific failing session id) and keep every input
   identical to the real request except the one thing being tested.
 - Use the project's OWN keys/env the way the app loads them (its dotenv/config), scoped to THIS

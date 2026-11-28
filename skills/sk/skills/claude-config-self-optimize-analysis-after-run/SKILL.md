@@ -29,7 +29,7 @@ analysis first. For other tasks, read the task record, command outcomes and boun
 this command rather than analyzing an unrelated newest run:
 
 ```bash
-python3 ~/.claude/bin/superspeed-analyse.py <run-dir>
+python3 ~/.agents/bin/superspeed-analyse.py <run-dir>
 ```
 
 That yields idle capacity, imbalance ratio, cache read/write ratio, inference concurrency, ownership

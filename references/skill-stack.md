@@ -40,7 +40,7 @@ config suite; this is the reading of it.
 
 | Prefix | Holds | Count |
 |---|---|---:|
-| `claude-config-` | Changes `~/.claude` itself | 4 |
+| `claude-config-` | Changes `~/.agents` itself | 4 |
 | `work-` | Starting or running a piece of work | 18 |
 | `plan-` | Researching and deciding before building | 2 |
 | `ship-` | Getting a change out, and reporting on it | 10 |
@@ -53,9 +53,9 @@ config suite; this is the reading of it.
 ## Where my own skills live
 
 Verified against the official Claude Code docs:
-- New personal skills go in `~/.claude/skills/sk/skills/<name>/SKILL.md`. Never put my skills loose in
+- New personal skills go in `~/.agents/skills/sk/skills/<name>/SKILL.md`. Never put my skills loose in
   `~/.claude/skills/` or `~/.claude/commands/`.
-- **Work-only skills go in `~/.claude/work/sk-work/skills/<name>/`** (`skills/sk-work` symlinks
+- **Work-only skills go in `~/.agents/work/sk-work/skills/<name>/`** (`skills/sk-work` symlinks
   to it). `work/` is untracked, so a work skill is never committed, synced, or backed up.
 - Grouping subfolders in `~/.claude/skills/` are NOT supported (nested discovery only works for
   project `.claude/skills/`) — always use the plugin-folder pattern above.
@@ -109,7 +109,7 @@ Verified against the official Claude Code docs:
 | Handing finished work back | `/sk:ship-report-and-ensure-correct-user-system-journey` | — | User journey, system journey, the mismatches between them, and what changed on this branch — then it judges those journeys against the criteria the plan validated, turns each verdict into a test it writes, runs and commits, closes the gaps in code (one commit each), and loops until they hold. No plan or ticket found means it reports and asks rather than inventing criteria or tests, and a worktree's `.context/intent-ledger.md` does not count as one unless it holds a plan he ratified, since the hook writes that file everywhere. Runs in `/sk:work-full-detailed-workflow` before its final build/verify, so it should rarely need asking for. Shares its blocks with `/sk:ship-pr` via `references/tldr-report-formats.md`. |
 | Saying what he did this week, out loud | `/sk:meta-report-standup-weekly` | — | Reads git, `gh` and Linear over a window, collapses eighty commits into twelve spoken bullets, and refuses to call a draft PR shipped. Deliberately NOT the row above: that one judges one change against its plan, this one narrates a person's week to a room. Never asks him what he did. |
 | Clearing finished worktrees/branches or reclaiming Conductor disk space, including archived caches or explicit archive deletion | `/sk:meta-cleanup-worktrees` | — | Apply the cleanup skill’s lifecycle, cache-pruning or explicit archive-deletion scope and whole-root disk verification. Reuses `bin/port-registry.sh` + `bin/kill-orphan-workers.sh` and the teardown rules in `rules/process.md`. Distinct from `/sk:work-isolate-environment` (releases a port LANE, not the worktree) and `/sk:maintenance-code-cleanup-repo` (dead code, not worktrees). |
-| Changing `~/.claude` | `/sk:claude-config-update` → `/sk:claude-config-sync` | — | The router picks the right home; the sync secret-scans and pushes. Never hand-edit and forget the sync. |
+| Changing `~/.agents` | `/sk:claude-config-update` → `/sk:claude-config-sync` | — | The router picks the right home; the sync secret-scans and pushes. Never hand-edit and forget the sync. |
 | "What am I missing?" — is the config itself current | `/sk:claude-config-self-development-research` | — | Audits the whole CONFIG against primary sources and the retro log, quarterly or on demand. `/sk:claude-config-self-optimize-analysis-after-run` judges one RUN; this judges the setup. Propose new practices; route existing defects through `rules/self-healing-config.md`. |
 | Connector or credential setup | `/sk:setup-connectors` | — | Reads the connector registry through `bin/connector_registry.py`. Ask-first per `rules/connectors.md`. |
 | Proving a platform can do the thing at all | `/sk:work-platform-anchor-test-feature-poc-works-before-building` | — | The empirical spike before committing to a design. |

@@ -25,7 +25,7 @@ sees where it is heading, not only what is locked. Keep both in sync on EVERY ch
 resolves, or a default that shifts, updates the journeys at the top in the SAME edit. They are DERIVED
 from the resolved plan, so they never drift from it (`rules/engineering-standards.md` § single-source-of-truth).
 
-The format is owned by `~/.claude/references/tldr-report-formats.md` § Block 1 (user) + Block 2
+The format is owned by `~/.agents/references/tldr-report-formats.md` § Block 1 (user) + Block 2
 (system), including the cross-check between them — read it there, don't restate it. It is what makes a
 proposal judgeable before it is built: a plan described in components reads as fine right up until
 someone tries to use it.
@@ -175,7 +175,7 @@ requirement left only in chat becomes a missed point.
 
 ## Track every ask to completion — never drop items
 
-Owned by **`~/.claude/rules/process.md` § "Track every task to completion"**, which is always-on and
+Owned by **`~/.agents/rules/process.md` § "Track every task to completion"**, which is always-on and
 so already loaded. Not restated here — two copies of a completion rule is how one of them ends up
 saying "done" while the other still has open items.
 
@@ -217,7 +217,7 @@ Owned by `rules/communication.md` § Close the session. Detail:
 
 - **End-of-session learning comes before the archive line, always.** Once every ask is delivered and
   verified, line 1 of the hand-back is `Action needed: say go to run the end-of-session config learning
-  over your N messages in this session`, N from `~/.claude/hooks/intent-ledger.sh learning-count` (this
+  over your N messages in this session`, N from `~/.agents/hooks/intent-ledger.sh learning-count` (this
   session's asks since its last learning note). On go, run `references/session-performance.md`
   § End-of-session learning; on skip, record it. Either way record `intent-ledger.sh note learning
   <scratch.md>` holding `session learning: done` or `session learning: skipped`, then give the archive
@@ -322,7 +322,7 @@ scheduled tasks: one run for the most recent missed time, within 7 days.
 - DO schedule a promised resume ("resume at 7am", "check at 2am") with CronCreate as usual; the PostToolUse
   hook records it and CronDelete cancels it. No extra step.
 - DO act on the hook lines at SessionStart and on each prompt: OVERDUE means run its prompt first, once,
-  tell Simon it ran late and why, then `python3 ~/.claude/bin/scheduled_tasks.py done <id> --root <project>`;
+  tell Simon it ran late and why, then `python3 ~/.agents/bin/scheduled_tasks.py done <id> --root <project>`;
   PENDING means run CronList and CronCreate the same cron and prompt again only when it is missing.
 - DO tell Simon, when promising a time, that it fires only while this session is open, and that a restart
   with no prompt runs it at his next message. On-time runs across a restart need an external waker, a
@@ -341,7 +341,7 @@ a five-point ask was built.
 root, under a lock, and announces `INTENT LEDGER ACTIVE` once per session. **No announcement means no
 ledger for this worktree: do not create one by hand.** It refuses where writing would be unsafe (a
 path that is git-tracked, or one that is not git-ignored) and says so once with the exact fix, so a
-silent ledger is never mistaken for an empty one. Inside `~/.claude` it redirects out of the tracked
+silent ledger is never mistaken for an empty one. Inside `~/.agents` it redirects out of the tracked
 tree rather than refusing, because that repo is pushed and its allowlist `.gitignore` makes
 `check-ignore` useless as a guard there.
 
@@ -380,7 +380,7 @@ fulfilled each ask. Its stop feedback is bounded to once per unchanged ledger sn
 `stop_hook_active`; remaining work must still be reported honestly.
 
 **Ship gate.** `hooks/intent-ledger.sh push` (PostToolUse) records each successful `git push` of a
-non-default branch from a repo other than `~/.claude`. After `/sk:ship-full-detailed-workflow` runs on
+non-default branch from a repo other than `~/.agents`. After `/sk:ship-full-detailed-workflow` runs on
 the pushed head, record it with `intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]`
 (BLOCKED, N/A and a light or standard PASS need a reason; a standard or deep BLOCKED reason
 holds `All stages ran` or `Not run: <stage>, <stage>`, a standard or deep PASS holds `All stages ran`

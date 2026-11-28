@@ -344,7 +344,7 @@ DON'T trim, cut, speed up or reorder any part, waits and loading included; DON'T
 or intro card, `screencast.showActions`, `showChapter`, `showOverlay`, the video config's `show`, or any
 other text over the UI; DON'T pause longer than 1 s anywhere: a still over 1 s that the script made is
 a recorder defect, fixed in the script.
-DO compose with `python3 ~/.claude/bin/pr-evidence.py run --clip <raw.webm> --title "<scenario>"
+DO compose with `python3 ~/.agents/bin/pr-evidence.py run --clip <raw.webm> --title "<scenario>"
 --caption "<description>" --out .context/pr-evidence/run-<slug>.mp4`. Its band above the frame, holding
 the scenario name and description for the whole video, is the only edit; it prints every still stretch
 of 2 s or more. The caption is one line that never wraps: at most 80 characters at 390 px.
@@ -438,11 +438,11 @@ DO build every before/after image and video posted to a PR with `bin/pr-evidence
 every run reuses, so evidence looks the same on every PR:
 
 ```sh
-python3 ~/.claude/bin/pr-evidence.py shots --before B.png --after A.png --pr <n> \
+python3 ~/.agents/bin/pr-evidence.py shots --before B.png --after A.png --pr <n> \
   --before-caption "<what happens on the base>" --after-caption "<the result on this PR>" \
   [--context "<shared action>"] [--before-callout x0,y0,x1,y1] [--after-callout x0,y0,x1,y1] \
   --out .context/pr-evidence/<point>-<platform>.png
-python3 ~/.claude/bin/pr-evidence.py video --before B.mp4 --after A.mp4 --pr <n> \
+python3 ~/.agents/bin/pr-evidence.py video --before B.mp4 --after A.mp4 --pr <n> \
   --before-caption "<what happens>" --after-caption "<the result>" --out .context/pr-evidence/<journey>.mp4
 ```
 
@@ -484,7 +484,7 @@ PR whose 23 phone and gallery frames each filled the reviewer's screen, three da
 rule for mobile frames was written for the offline report).
 TEST: the fetched `body_html` has zero `<img>` without a `width`, every mobile or iOS frame reads 300 (600
 for a pair), and `grep -c '!\[' body.md` over image lines is 0.
-**DO write those tags with `python3 ~/.claude/bin/pr-evidence.py size-images body.md --width <300|600>`**
+**DO write those tags with `python3 ~/.agents/bin/pr-evidence.py size-images body.md --width <300|600>`**
 (alts naming Desktop get 800): it HTML-escapes each alt, and a raw `"` in an alt ends the attribute, so
 GitHub shows the whole tag as text (the fix for 2 of 17 PR images whose alts quoted UI copy).
 TEST: `bin/pr-landing-gate.py` passes its Images row: `body_html` renders at least one `<img>` per image
@@ -505,14 +505,14 @@ screenshot skill's destination and attachment fallback before using a comment. V
 nonzero size and each video is served as `video/mp4`, then the browser playback checks still decide.
 TEST: every posted pair shows both bands above its frames and no caption over the UI, every `<details>` in `body_html` carries `open` (GitHub's own video wrapper is one), every affected
 scenario has its own composed video and a row in the scenario table, no two posted images show the same
-state at two viewports without a stated layout difference, and `python3 ~/.claude/bin/pr-evidence.test.py` passes.
+state at two viewports without a stated layout difference, and `python3 ~/.agents/bin/pr-evidence.test.py` passes.
 
 ## Build the review
 
 DO save a JSON manifest and captures under a private workspace `.context/` directory. Render with:
 
 ```sh
-python3 ~/.claude/bin/screenshot-report.py .context/screenshot-review/manifest.json --output .context/screenshot-review/review.html
+python3 ~/.agents/bin/screenshot-report.py .context/screenshot-review/manifest.json --output .context/screenshot-review/review.html
 ```
 
 DO use schemaVersion 1 and the following shape (illustrative unrun case, not product evidence):
@@ -611,7 +611,7 @@ page bottom; check every page before hand-back.
 
 ## Hand-off check: every state of the artifact you hand over
 
-DO run `python3 ~/.claude/bin/visual-check.py <artifact.html|URL> --out <dir>` on the exact file or URL
+DO run `python3 ~/.agents/bin/visual-check.py <artifact.html|URL> --out <dir>` on the exact file or URL
 Simon will open, before any hand-off of a visual artifact (design board, mockup, dashboard, report,
 HTML artifact, stitched image wrapped in an HTML page). Pass one `--state NAME=JS` per state he can
 switch to, one `--viewport WxH` per size he will use (default 1440x900), one `--region CSS` per element

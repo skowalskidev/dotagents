@@ -1,20 +1,20 @@
 ---
 name: claude-config-sync
-description: Commit + push changes to Simon's ~/.claude config repo (his config source of truth — a public GitHub repo) SAFELY. Review the diff, NEVER commit secrets, write a conventional commit, push, confirm in sync. Use whenever ~/.claude has uncommitted config changes (the SessionStart hook flags them), right after editing any config under ~/.claude (CLAUDE.md, a hook, an sk/sk-work skill, settings.json), or when Simon says "sync my config" / "commit my config".
+description: Commit + push changes to Simon's ~/.agents config repo (his config source of truth — a public GitHub repo) SAFELY. Review the diff, NEVER commit secrets, write a conventional commit, push, confirm in sync. Use whenever ~/.agents has uncommitted config changes (the SessionStart hook flags them), right after editing any config under ~/.agents (CLAUDE.md, a hook, an sk/sk-work skill, settings.json), or when Simon says "sync my config" / "commit my config".
 allowed-tools:
-  - Bash(git -C ~/.claude *)
+  - Bash(git -C ~/.agents *)
 ---
 
 # Sync Simon's Claude config repo
 
 ## Resolve the checkout
 
-DO resolve `sync_root` to the owned config-update worktree for this task, or `~/.claude` when the
-owned change is already there. Verify its common Git directory matches `~/.claude` and inspect its
+DO resolve `sync_root` to the owned config-update worktree for this task, or `~/.agents` when the
+owned change is already there. Verify its common Git directory matches `~/.agents` and inspect its
 origin before staging. Read status, the full diff and recent commits from that same checkout.
 Never stage the live checkout while the task's changes are in a worktree.
 
-`~/.claude` is a git repo and Simon's **single source of truth** for his Claude setup, mirrored to a
+`~/.agents` is a git repo and Simon's **single source of truth** for his Claude setup, mirrored to a
 **public** GitHub repo. An uncommitted change there = out of sync. This
 skill commits + pushes those changes safely.
 
@@ -47,7 +47,7 @@ skill commits + pushes those changes safely.
    Review the staged diff and run the secret scanner before committing.
 4. **Commit with the message in a FILE, never `-m`:** write it with the Write tool, then
    `git -C "$sync_root" commit -F <file>`. The shell interprets `-m` and heredocs (a backtick runs, a
-   `$VAR` expands) and it fails SILENTLY, which is why `~/.claude/references/git-pr-deploy.md` makes
+   `$VAR` expands) and it fails SILENTLY, which is why `~/.agents/references/git-pr-deploy.md` makes
    `-F` absolute at any length. That catalog also owns the subject and body shape — read it there
    rather than composing a message from scratch. Two hooks gate the result: `.githooks/commit-msg`
    rejects a non-conforming subject, and the pre-commit hook runs `gitleaks` (or the grep fallback)
@@ -62,9 +62,9 @@ skill commits + pushes those changes safely.
 **A branch from a worktree:** inspect the full `origin/main..<branch>` diff, its evidence and owner.
 For a validated repair within standing scope, commit with `-F` if needed, then land it automatically,
 with no question to Simon and no `CLAUDE_ALLOW_MAIN_COMMIT` prefix:
-1. `/usr/bin/python3 ~/.claude/bin/config-land-check.py --root <literal worktree path> --diff`; read
+1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
    the whole diff it prints (the change since the branch left `origin/main`).
-2. `/usr/bin/python3 ~/.claude/bin/config-land-check.py --root <path> --reviewed <diff-sha256>`, run in
+2. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <path> --reviewed <diff-sha256>`, run in
    the background. It takes the machine-wide landing lock, then fetches and merges `origin/main`, runs
    the contract suite and the range secret scan on that exact head, records it and pushes it to main.
    A second lander queues on the lock instead of racing: while it waits it prints the holder and since
@@ -81,7 +81,7 @@ and had to be recovered from a dangling merge). TEST: no cleanup command runs in
 the landing. A manual `git -C <literal path> push origin HEAD:main` of a recorded head still passes
 `hooks/git-commit-guard.py`; a `$VAR` or force keeps its block.
 
-DO activate in `~/.claude` only with a clean tracked tree and no merge/rebase in progress. Preserve its
+DO activate in `~/.agents` only with a clean tracked tree and no merge/rebase in progress. Preserve its
 branch: fast-forward to `origin/main` when possible; otherwise merge it without discarding unrelated
 commits. On a conflict, preserve all work and record the exact activation blocker. Re-read current
 rules and verify the changed files are present in the live checkout before claiming active.
@@ -95,7 +95,7 @@ TEST: a completed sync has a remote commit, verified live files and no owned tem
 a blocked sync names its exact blocker without another generic commit/merge question.
 
 ## Notes
-- Manual one-shot equivalent: `bash ~/.claude/dotfiles/sync-config.sh` (stages, secret-scans, commits with
+- Manual one-shot equivalent: `bash ~/.agents/dotfiles/sync-config.sh` (stages, secret-scans, commits with
   a timestamp message, pushes). Prefer a descriptive commit via the steps above for real changes; the
   script is the catch-all.
 - If `gitleaks` flags a genuine false positive (e.g. a detection pattern in a scanner file), add a narrow

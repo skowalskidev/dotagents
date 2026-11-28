@@ -2,7 +2,7 @@
 
 How Claude uses external connectors in work and personal projects. Schema, route kinds and recipes:
 `references/connectors-setup.md`. The registry is local data, one root per boundary (`connectorRoots`
-in `identity.local.json`), never in `~/.claude`.
+in `identity.local.json`), never in `~/.agents`.
 
 For Codex setup and diagnostics, apply `references/agent-hosts.md`.
 TEST: identify the host, credential home and registry project before diagnosing unavailable tools.
@@ -10,7 +10,7 @@ TEST: identify the host, credential home and registry project before diagnosing 
 ## Resolve the routes FIRST, then fall back on your own
 
 Before any work that REACHES a service (auth, login, screenshots, a DB or cloud read/write, an API, a
-message, a real backend), **DO run `python3 ~/.claude/bin/connector_registry.py resolve <capability>`**
+message, a real backend), **DO run `python3 ~/.agents/bin/connector_registry.py resolve <capability>`**
 in the repo (e.g. `slack.send`, `supabase.read`, `twilio`) and read `references/connectors-setup.md`
 (plus `browser-debugging.md` for login/screenshots). Use a listed route, never an improvised cloud-CLI
 or boot recipe (it produces a bogus auth gate).
@@ -68,7 +68,7 @@ resources. The resolver returns only the session boundary's root; a fallback nev
   between them, via `connector_registry.py run`** (catalog § Hybrid secrets).
 - **Model APIs go through `pal` only,** inside its boundary and with Simon's per-call yes; DON'T call
   OpenAI or Gemini from the shell. Detail and TEST: `references/connectors-setup.md` § Model-API keys.
-- **Never** commit a secret, and never write one into `~/.claude` (a pushed git repo). The
+- **Never** commit a secret, and never write one into `~/.agents` (a pushed git repo). The
   `work-resource-guard.sh` hook enforces the boundary on MCP tools (data-driven from the registry) and
   Bash; if it blocks something I need, tell me plainly (per `security.md`).
 - **Keep personal config and keys OUT of team repos and never commit them:** `engineering-standards.md`

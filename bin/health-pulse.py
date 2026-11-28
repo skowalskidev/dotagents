@@ -39,7 +39,7 @@ printed; error text is scrubbed. A probe that cannot run reports
 
 Output: a markdown digest ranked worst first, a check that was green in the previous snapshot is
 marked NEW (or --json). A dated snapshot of plain numbers and the digest (.json + .md) go to
-~/.claude/monitor/<project>/ (untracked) for growth, trend and new-since-yesterday baselines.
+~/.agents/monitor/<project>/ (untracked) for growth, trend and new-since-yesterday baselines.
 --draft prints the generic monitor block a first run derives from the manifest's connectors.
 Exit 0: report written, nothing critical. Exit 1: at least one critical check. Exit 2: usage or
 manifest error. Python 3.9+, standard library only.
@@ -64,7 +64,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-HOME_CLAUDE = Path(os.environ.get("CLAUDE_HOME", Path.home() / ".claude"))
+HOME_CLAUDE = Path(os.environ.get("CLAUDE_HOME", Path.home() / ".agents"))
 STATE_DIR = HOME_CLAUDE / "monitor"
 SUPABASE_API = "https://api.supabase.com/v1"
 RC_API = "https://api.revenuecat.com/v2"

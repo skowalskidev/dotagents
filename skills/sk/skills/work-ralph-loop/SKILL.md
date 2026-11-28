@@ -6,7 +6,7 @@ argument-hint: "[goal | --resume plan-path] [--judge on|off] [--max-iterations N
 
 # Ralph loop
 
-DO read `~/.claude/references/workflow-loops.md` and run its Ralph execution stage.
+DO read `~/.agents/references/workflow-loops.md` and run its Ralph execution stage.
 DO use `engine=ralph`. On direct invocation, run the shared upfront options interview with that
 engine fixed; recommend the judge off, and record the user's answer before dispatch.
 When composed by a supervisor with confirmed options, reuse its plan and answer; do not ask again,

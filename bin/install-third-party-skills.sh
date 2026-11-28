@@ -3,7 +3,7 @@
 #
 # WHY THEY ARE NOT IN THE REPO
 # They are other people's repos (~1.6 GB together) and they are reinstallable. Vendoring them would
-# make `git -C ~/.claude status` — the whole sync litmus test — permanently noisy.
+# make `git -C ~/.agents status` — the whole sync litmus test — permanently noisy.
 #
 # WHY THIS SCRIPT EXISTS ANYWAY
 # Until now README step 5 said "ask the user for the source URLs; do not fabricate them", which meant a

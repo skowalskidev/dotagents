@@ -765,7 +765,7 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         self.assertEqual(call['args'][-3:], ['review', '--base', 'master'])
 
     def test_shell_codex_function_uses_print_launcher(self):
-        shared = self.home / '.claude'
+        shared = self.home / '.agents'
         shared.mkdir()
         (shared / 'bin').symlink_to(self.bin, target_is_directory=True)
         result = subprocess.run(['zsh', '-f', '-c',

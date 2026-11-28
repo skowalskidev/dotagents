@@ -8,7 +8,7 @@ at most 5 lines; references/tldr-report-formats.md § Message for someone else h
 hooks/outbound-message-guard.py imports this for Slack and Gmail sends; every route the hook cannot
 see (a codex-app Slack run, `gh pr comment`, `gh api .../replies`) runs the CLI on the draft first:
 
-  python3 ~/.claude/bin/outbound_message.py check <file|->
+  python3 ~/.agents/bin/outbound_message.py check <file|->
 
 prints `ok` and exits 0 when the draft fits; prints each problem and the Fix shape and exits 1.
 

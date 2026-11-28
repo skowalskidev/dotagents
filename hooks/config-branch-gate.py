@@ -23,7 +23,7 @@ WORKTREE_ADD = re.compile(r"git\b[^\n;&|]*\bworktree\s+add\b[^\n;&|]*?\s-b\s+(co
 
 
 def state_file(session):
-    root = Path(os.environ.get("CLAUDE_CONFIG_STATE", str(Path.home() / ".claude" / "state"))) / "config-branch-gate"
+    root = Path(os.environ.get("CLAUDE_CONFIG_STATE", str(Path.home() / ".agents" / "state"))) / "config-branch-gate"
     root.mkdir(parents=True, exist_ok=True)
     return root / re.sub(r"[^A-Za-z0-9._-]", "", session)
 
@@ -31,7 +31,7 @@ def state_file(session):
 def main():
     payload = json.loads(sys.stdin.read() or "{}")
     session = re.sub(r"[^A-Za-z0-9._-]", "", str(payload.get("session_id", ""))) or "unknown"
-    root = os.environ.get("CLAUDE_CONFIG_ROOT", str(Path.home() / ".claude"))
+    root = os.environ.get("CLAUDE_CONFIG_ROOT", str(Path.home() / ".agents"))
     if payload.get("hook_event_name") == "PostToolUse" or payload.get("tool_name"):
         found = WORKTREE_ADD.search(str((payload.get("tool_input") or {}).get("command", "")))
         if found and session != "unknown":
@@ -59,11 +59,11 @@ def main():
     reason = (
         "This session drafted config-update branches that are not on origin/main, and a drafted rule that "
         "never lands never takes effect:\n" + names + "\nLand each now, before the archive line: "
-        "then `python3 ~/.claude/bin/config-land-check.py --root <worktree> --diff`, read it, `--reviewed <sha256>`. "
+        "then `python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff`, read it, `--reviewed <sha256>`. "
         "If something outside your control blocks it, record the blocker and its next action:\n"
-        "  python3 ~/.claude/bin/config_branches.py block <branch> \"<blocker; next action>\"\n"
+        "  python3 ~/.agents/bin/config_branches.py block <branch> \"<blocker; next action>\"\n"
         "or, when a landed change replaces it:\n"
-        "  python3 ~/.claude/bin/config_branches.py supersede <branch> \"<evidence: landed sha or PR>\"\n"
+        "  python3 ~/.agents/bin/config_branches.py supersede <branch> \"<evidence: landed sha or PR>\"\n"
         "Another session adopts an unlanded branch after " + str(cb.ADOPT_AFTER_HOURS) + " h idle."
     )
     print(json.dumps({"decision": "block", "reason": reason}))

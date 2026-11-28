@@ -33,10 +33,10 @@ Simon named explicitly.
 #### The shared port registry — how parallel sessions stay out of each other's way
 
 Several sessions run at once in different worktrees, all wanting the same `:3000` and `:4000`, and
-none of them can see the others. `~/.claude/port-registry.md` is the machine-wide record of who holds
+none of them can see the others. `~/.agents/port-registry.md` is the machine-wide record of who holds
 what. It sits at the top level because ports are a machine-wide resource, and it is deliberately
 untracked: the config knows the path and the protocol, the contents are local state. Drive it with
-`~/.claude/bin/port-registry.sh` — never by hand-editing it while sessions are live.
+`~/.agents/bin/port-registry.sh` — never by hand-editing it while sessions are live.
 
 - **`claim <port>… --for "<what>"` before binding.** It reconciles first, then claims. Exit 3 means
   another live session holds it: tell Simon who holds it, what for, and how long, add yourself with
@@ -61,7 +61,7 @@ untracked: the config knows the path and the protocol, the contents are local st
 A **slot** is 0..9. Slot N means `base + N*10` for every base port the project uses, so slot 1 of a
 `{web 3000, api 4000}` project is `{3010, 4010}`. The slot is derived from the worktree path, so it is
 stable across restarts without anything being stored, and then arbitrated by the registry: if that
-lane is held, probe the next one. `~/.claude/bin/port-slot.sh` is the only thing that should compute
+lane is held, probe the next one. `~/.agents/bin/port-slot.sh` is the only thing that should compute
 this. `/sk:work-isolate-environment` is the skill that drives it and decides the per-project wiring.
 
 **Why 10 and not 100.** `3000/3100/3200` reads better and was the first design. It walks into ports
@@ -250,8 +250,8 @@ the same owner asking twice gets exit 75 naming `stage` (also when it meets its 
 legacy native lock), and a nested `run` exits 1.
 
 ```sh
-python3 ~/.claude/bin/local-capacity.py status
-python3 ~/.claude/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
+python3 ~/.agents/bin/local-capacity.py status
+python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
 DO fill spare capacity beside the primary, waiting and resuming automatically and yielding at safe command
@@ -344,7 +344,7 @@ exit code. TEST: no retry loop treats 124 like 75, and two PRs' merge preps neve
 fix for four queues that stalled behind their own retained leases, and for two PRs serialised under
 one owner with a heavy slot free).
 
-DO run `python3 ~/.claude/bin/local-capacity.py cpu` before starting a heavy command outside `run` and
+DO run `python3 ~/.agents/bin/local-capacity.py cpu` before starting a heavy command outside `run` and
 before dispatching parallel agents or a workflow. It prints one line, `GO` or `DEFER` with idle % and load, and exits 75 on `DEFER`. On `DEFER`, use the
 prioritized foreground allowance below when authorized; otherwise wait for the
 next task boundary. TEST: no bare heavy command or parallel dispatch starts while the line reads `DEFER`.
@@ -358,8 +358,8 @@ message asked. WHY: a record reserves admission capacity, so only Simon decides 
 (the fix for a prioritised session that waited 25 minutes behind two other sessions' 60-minute runs).
 
 ```sh
-python3 ~/.claude/bin/local-capacity.py prioritize --owner <session-id> [--minutes 60]
-python3 ~/.claude/bin/local-capacity.py prioritize --clear --owner <session-id>
+python3 ~/.agents/bin/local-capacity.py prioritize --owner <session-id> [--minutes 60]
+python3 ~/.agents/bin/local-capacity.py prioritize --clear --owner <session-id>
 ```
 
 DO read the `prioritize` result: one machine-wide record exists, and setting it while another owner's
@@ -513,14 +513,14 @@ action if the bounded shutdown attempt fails. Use a foreground script with fail-
 shutdown trap; the runner checks shutdown again before release:
 
 ```sh
-python3 ~/.claude/bin/local-capacity.py claim-sim --udid "$UDID" --owner "$SESSION_ID"
-python3 ~/.claude/bin/local-capacity.py run --owner "$SESSION_ID" --simulator "$UDID" -- sh -eu -c '
+python3 ~/.agents/bin/local-capacity.py claim-sim --udid "$UDID" --owner "$SESSION_ID"
+python3 ~/.agents/bin/local-capacity.py run --owner "$SESSION_ID" --simulator "$UDID" -- sh -eu -c '
   udid=$1; app=$2
-  cleanup() { python3 ~/.claude/bin/local-capacity.py stage --timeout-seconds 60 -- xcrun simctl shutdown "$udid" || true; }  # harmless: the runner re-checks Shutdown before release
+  cleanup() { python3 ~/.agents/bin/local-capacity.py stage --timeout-seconds 60 -- xcrun simctl shutdown "$udid" || true; }  # harmless: the runner re-checks Shutdown before release
   trap cleanup EXIT
-  python3 ~/.claude/bin/local-capacity.py stage --timeout-seconds 60 -- xcrun simctl boot "$udid"
-  python3 ~/.claude/bin/local-capacity.py stage --timeout-seconds 120 -- xcrun simctl bootstatus "$udid"
-  python3 ~/.claude/bin/local-capacity.py stage --timeout-seconds 120 -- xcrun simctl install "$udid" "$app"
+  python3 ~/.agents/bin/local-capacity.py stage --timeout-seconds 60 -- xcrun simctl boot "$udid"
+  python3 ~/.agents/bin/local-capacity.py stage --timeout-seconds 120 -- xcrun simctl bootstatus "$udid"
+  python3 ~/.agents/bin/local-capacity.py stage --timeout-seconds 120 -- xcrun simctl install "$udid" "$app"
   # Run the scoped native test here, with an explicit job cap and its own bounded stage.
 ' _ "$UDID" "$APP"
 ```
@@ -551,7 +551,7 @@ Each release prints `auto-released heavy slot <n> of 3: holder=<owner>` and writ
 event. TEST: a lease with a running group member, a booted or unread simulator, a pending launch, no
 recorded group or a failed probe stays held, and a killed runner whose simulator is Shutdown frees its
 slot on its owner's next `run`. Keep shut-down simulators, derived data and caches for the next scoped run.
-If an older lease schema is reported, run `python3 ~/.claude/bin/local-capacity.py migrate` to
+If an older lease schema is reported, run `python3 ~/.agents/bin/local-capacity.py migrate` to
 upgrade that receipt under lock before any new admission; the owner and child identity remain held.
 
 DO stop a native run by sending SIGTERM to its `run` supervisor, the `pid=` on `status`'s `holder=` line:
@@ -605,7 +605,7 @@ TEST: the first reply after a `watchdog:` line naming this session's owner runs 
 handing back with such a line broke the rule.
 
 DO reclaim a simulator whose claim owner has ended with the command the line prints, and only then:
-`python3 ~/.claude/bin/local-capacity.py reclaim-sim --udid <udid>` (also `native-slot.sh reclaim-sim <udid>`).
+`python3 ~/.agents/bin/local-capacity.py reclaim-sim --udid <udid>` (also `native-slot.sh reclaim-sim <udid>`).
 The engine prints it on the `watchdog:` lines, the `run`/`claim-sim` simulator refusals and `status` only
 when the recorded claim workspace has no live owner and no lease holds the device. New claims record their
 checkout and use the shared workspace ownership check, including live parents of nested linked worktrees.
@@ -624,8 +624,8 @@ DO take a stack lease before starting any local Docker dev stack (`supabase star
 and release it after stopping the stack:
 
 ```sh
-python3 ~/.claude/bin/local-capacity.py stack-acquire --owner <session-id> --workspace "$(git rev-parse --show-toplevel)"
-python3 ~/.claude/bin/local-capacity.py stack-release --workspace "$(git rev-parse --show-toplevel)"
+python3 ~/.agents/bin/local-capacity.py stack-acquire --owner <session-id> --workspace "$(git rev-parse --show-toplevel)"
+python3 ~/.agents/bin/local-capacity.py stack-release --workspace "$(git rev-parse --show-toplevel)"
 ```
 
 DEFAULT: `max_stacks()` derives the cap from measured Docker VM memory. With at least one running stack
@@ -663,7 +663,7 @@ DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no
 second slot or simulator ledger. Its `--wait-min` delegates to the same bounded admission loop.
 If an older project still uses file locks, write an untracked
-`~/.claude/state/local-capacity/bridge.json` containing
+`~/.agents/state/local-capacity/bridge.json` containing
 `{"lockPaths":["/absolute/existing-lock-path"]}` so native `run` checks each BSD lock without
 blocking inside an admission attempt. Keep project-specific lock paths out of git. A configured bridge makes `acquire` refuse,
 since a separate multi-call lease cannot hold the legacy lock safely. A held legacy lock is passed
@@ -732,10 +732,10 @@ newest tag per Supabase stack repository, and per-worktree stack volumes whose f
 `system prune -a --volumes`, so the next stack start downloads nothing. Every path is learn-first: it
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
-each verdict; its log is `~/.claude/state/session-reaper/log.jsonl`.
+each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
 
 
-**The RULE is owned by `~/.claude/rules/process.md` § "Clean up after yourself"**, which is always-on
+**The RULE is owned by `~/.agents/rules/process.md` § "Clean up after yourself"**, which is always-on
 and so already loaded: track every process you start, stop it when its authorized lifecycle ends,
 verify it's gone by checking the port rather than by trusting the kill, and sweep orphaned framework AND agent-spawned workers
 (`chrome-devtools-mcp`, `wrangler`/`workerd`, headless `codex exec`) machine-wide rather than only your

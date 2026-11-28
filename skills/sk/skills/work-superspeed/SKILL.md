@@ -11,7 +11,7 @@ it better next time.
 
 ## Read this before using it
 
-First read `~/.claude/references/parallelization.md` § Choose and preserve the agent setup.
+First read `~/.agents/references/parallelization.md` § Choose and preserve the agent setup.
 Derive the setup from the actual chat before partitioning; reconcile stale saved choices before retries.
 The benchmarks and Claude-specific cache, permission and billing claims here are historical Claude
 evidence, not Astra measurements. Astra uses native Codex permissions and reports unknown telemetry.
@@ -188,7 +188,7 @@ orchestrator is the OpenAI top tier. The validator derives an omitted setup and 
 or inference. A stale Claude example cannot authorize Claude workers in an OpenAI chat.
 
 ```bash
-~/.claude/bin/superspeed-dispatch.sh slices.json .superspeed/run-1
+~/.agents/bin/superspeed-dispatch.sh slices.json .superspeed/run-1
 ```
 
 **DO launch the dispatcher as a tracked background job (Claude: the Bash tool's `run_in_background`;
@@ -285,7 +285,7 @@ EOF
 ## Step 4 — analyse the run, always
 
 ```bash
-python3 ~/.claude/bin/superspeed-analyse.py .superspeed/run-1
+python3 ~/.agents/bin/superspeed-analyse.py .superspeed/run-1
 ```
 
 It reports idle capacity, imbalance ratio, cache read/write ratio, inference concurrency, ownership

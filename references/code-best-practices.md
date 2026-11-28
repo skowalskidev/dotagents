@@ -306,7 +306,7 @@ context should stay generic, and a reusable utility named after its first caller
 not a better one. Length is the consequence of clarity, never the target. If a shorter name is
 equally unambiguous to someone who has not read the code, it wins.
 
-**Worked example, `~/.claude` itself:** skills are `<group>-<what-it-does>` because they appear in a
+**Worked example, `~/.agents` itself:** skills are `<group>-<what-it-does>` because they appear in a
 flat global menu. The group list is data in `contracts/skill_naming.py` and the config suite fails on
 a skill that matches no group.
 
@@ -345,10 +345,10 @@ hand-off whose new artifacts carry a loose term while a standard one exists fail
 `rules/engineering-standards.md`, read with its legacy policy of no dead code): the reading code keeps the
 one current shape and filters on `archived`. No read-time fallbacks, no second shape.
 
-Owned by **`~/.claude/rules/engineering-standards.md` § "Single source of truth"**, which is always-on
+Owned by **`~/.agents/rules/engineering-standards.md` § "Single source of truth"**, which is always-on
 and so already loaded whenever you are reading this. Not restated here.
 
-Worked example: `~/.zsh-work-codex.zsh` and the `~/.claude` repo are one live location each,
+Worked example: `~/.zsh-work-codex.zsh` and the `~/.agents` repo are one live location each,
 symlinked/tracked so `git status` is the whole test. Apply the same discipline in code.
 
 Examples moved here from the rule (each still binding):

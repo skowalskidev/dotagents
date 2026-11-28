@@ -652,13 +652,13 @@ PYEOF
 # Durable run capture: record that this run happened (pending optimization) in the metrics store, so
 # the optimization opportunity is not use-it-or-lose-it. A later pass reads runs where optimized=false
 # and clears the backlog in aggregate. Best-effort, never fails the dispatch.
-if [ -f "$HOME/.claude/bin/dotclaude-log.py" ]; then
+if [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
   SPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$SPY" ] || SPY="$(command -v python3 || true)"
   if [ -n "$SPY" ]; then
     _nslices="$(ls -1 "$OUT/slices" 2>/dev/null | wc -l | tr -d ' ')"
     printf '{"run_id":"%s","captured_at":"%s","optimized":false,"slices":%s,"kind":"run"}' \
       "$(basename "$OUT")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_nslices:-0}" \
-      | "$SPY" "$HOME/.claude/bin/dotclaude-log.py" runs >/dev/null 2>&1 || true
+      | "$SPY" "$HOME/.agents/bin/dotclaude-log.py" runs >/dev/null 2>&1 || true
   fi
 fi
 
@@ -668,7 +668,7 @@ log "NEXT, in order. Do not stop after step 1; the run is only finished at step 
 log "  1. Reconcile here, warm: assemble the slices, fix the seams, run the affected checks."
 log "     The full gate follows rules/process.md, not this run."
 log "     Then record what you fixed:  $OUT/reconcile.json"
-log "  2. python3 ~/.claude/bin/superspeed-analyse.py $OUT"
+log "  2. python3 ~/.agents/bin/superspeed-analyse.py $OUT"
 log "  3. /sk:claude-config-self-optimize-analysis-after-run $OUT"
 log "     Step 3 is the one that makes the NEXT run faster. Skipping it throws the run's"
 log "     evidence away, and a run whose logs nobody reads teaches nothing."

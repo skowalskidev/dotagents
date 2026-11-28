@@ -2405,7 +2405,7 @@ class ReclaimTests(unittest.TestCase):
             with self.assertRaises(gate.Busy) as ended:
                 gate.acquire(self.root, "beta", os.getpid(), None)
             self.assertIn("booted simulators %s" % SIM, str(ended.exception))
-            self.assertIn("claim owner harbor has no live session; reclaim it: python3 ~/.claude/bin/local-capacity.py " + command,
+            self.assertIn("claim owner harbor has no live session; reclaim it: python3 ~/.agents/bin/local-capacity.py " + command,
                           str(ended.exception))
             with self.assertRaises(gate.Busy) as capped:
                 gate.claim_sim(self.root, SIM2, "beta")

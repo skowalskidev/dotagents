@@ -6,7 +6,7 @@ description: Reply in bare-metal TLDR from now on — only what needs Simon's de
 # Reply in TLDR — decision-only, until told otherwise
 
 Simon invoked this because the replies are too long and bury the one line he needed. From now, every
-reply is bare metal. This is the terse, on-demand form of `~/.claude/rules/communication.md` (which
+reply is bare metal. This is the terse, on-demand form of `~/.agents/rules/communication.md` (which
 owns answer-first + questions-at-the-END + the five Ws); apply that, harder.
 
 - **DO lead with the answer, or the decision he owes, in ONE line — then ≤5 short bullets at most.**

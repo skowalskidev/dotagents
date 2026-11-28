@@ -35,7 +35,7 @@ message reminds the agent to update the plan. The finish hook requires a reconci
 the latest ask, plan or pivot. These hooks check capture and freshness; the agent checks meaning and
 completion evidence. On hosts without working hooks, the written per-message protocol still applies. Ask for
 the dashboard link from any later session, or run
-`python3 "$HOME/.claude/bin/workflow-dashboard.py" link`; it regenerates the offline export and prints
+`python3 "$HOME/.agents/bin/workflow-dashboard.py" link`; it regenerates the offline export and prints
 the live `http://127.0.0.1:4747/p?plan=…` URL when the gauntlet app is running and the plan is
 registered, else the canonical absolute HTML path. The exported file stays for sharing outside this
 machine, not as the primary view.

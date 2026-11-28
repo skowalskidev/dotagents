@@ -623,7 +623,7 @@ class RuntimeTests(unittest.TestCase):
     def test_skill_file_read_maps_to_the_skill_event(self):
         values = runtime.adapted_payloads({'tool_name': 'exec_command', 'tool_input': {'cmd':
                  'sed -n 1,200p ~/.agents/skills/sk/skills/ship-review/SKILL.md && '
-                 'cat ~/.claude/skills/sk/skills/ship-review/SKILL.md'}})
+                 'cat ~/.agents/skills/sk/skills/ship-review/SKILL.md'}})
         self.assertEqual([v['tool_name'] for v in values], ['Bash', 'Skill'])
         self.assertEqual(values[1]['tool_input'], {'skill': 'sk:ship-review'})
         self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command',

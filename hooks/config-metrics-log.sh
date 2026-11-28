@@ -20,7 +20,7 @@ set -uo pipefail
 payload="$(cat 2>/dev/null || true)"
 [ -n "$payload" ] || exit 0
 
-REC="$HOME/.claude/bin/config-metrics-record.py"
+REC="$HOME/.agents/bin/config-metrics-record.py"
 [ -f "$REC" ] || exit 0
 
 PY="$HOME/.config/claude-metrics-venv/bin/python"

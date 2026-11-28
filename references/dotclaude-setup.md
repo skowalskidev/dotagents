@@ -88,7 +88,7 @@ Every doc carries an `expireAt` field. Two ways to expire old data:
 - `CLAUDE_METRICS_PROJECT` — expected project id; if set, the writer refuses to write to any other
   project (fail-closed). If unset, it trusts the key's own `project_id`.
 - `CLAUDE_METRICS_RETENTION_DAYS` — TTL horizon (default 365).
-- `CLAUDE_METRICS_OUTBOX` — outbox path (default `~/.claude/metrics/outbox.jsonl`).
+- `CLAUDE_METRICS_OUTBOX` — outbox path (default `~/.agents/metrics/outbox.jsonl`).
 
 ## What is captured (need-to-know only)
 

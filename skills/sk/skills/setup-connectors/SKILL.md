@@ -8,8 +8,8 @@ argument-hint: "[add | migrate | enable-prod-write <platform>]  — no arg = set
 
 The premise: connectors + credentials are declared once in the local registry (one root per boundary,
 `connectorRoots` in `identity.local.json`; one `<provider>.json` per provider, projects in
-`projects/<project>.json`), read only through `~/.claude/bin/connector_registry.py`, and driven by a
-generic engine (`~/.claude/bin/connectors-provision.sh` + the guard + the SessionStart hook). This skill is the guided front door. On a plain `/sk:setup-connectors` (no args) it AUTOMATICALLY takes
+`projects/<project>.json`), read only through `~/.agents/bin/connector_registry.py`, and driven by a
+generic engine (`~/.agents/bin/connectors-provision.sh` + the guard + the SessionStart hook). This skill is the guided front door. On a plain `/sk:setup-connectors` (no args) it AUTOMATICALLY takes
 care of the whole setup for the current project — provisions what it can, diagnoses the rest
 green/yellow/red (like `flutter doctor`), AND audits for insecure local approaches to migrate — then
 proposes everything (auth steps + migrations) in ONE consolidated pass and waits for Simon's decisions.
@@ -38,16 +38,16 @@ once with a receipt, or remains visibly blocked with the exact missing recipient
 
 ## Mode: setup + doctor (default)
 
-1. **Resolve the project.** `~/.claude/bin/connectors-provision.sh --manifest` prints this project's
+1. **Resolve the project.** `~/.agents/bin/connectors-provision.sh --manifest` prints this project's
    effective connector set (its routes, then the shared-account routes); `connector_registry.py roots`
    shows both roots. If nothing matches, show the repo's `git remote get-url origin` and collect the
    missing setup in `add` mode. A shared-account route needs no duplicate project record.
-2. **Provision what's automatable.** Run `~/.claude/bin/connectors-provision.sh`. It registers the
+2. **Provision what's automatable.** Run `~/.agents/bin/connectors-provision.sh`. It registers the
    registry's MCP servers at local scope and warns about any declared key file that is missing. It
    fetches nothing — there is no vault. If it reports "NEW MCP servers were registered", they load
    NEXT session — per the auth-gate, tell Simon up front: "restart the session/app to load <servers>,
    then reply restarted", and wait.
-3. **Diagnose each connector (green / yellow / red).** Run `~/.claude/bin/connectors-provision.sh --check`
+3. **Diagnose each connector (green / yellow / red).** Run `~/.agents/bin/connectors-provision.sh --check`
    and combine with live signals:
    - **mcp-\*** — `registered` + not in `~/.claude/mcp-needs-auth-cache.json` = green; `registered` +
      flagged = yellow (needs `/mcp` re-auth); `missing` = yellow (provisioned, restart to load).
@@ -101,7 +101,7 @@ once with a receipt, or remains visibly blocked with the exact missing recipient
    otherwise the root of this repo's boundary. Add `repoFiles` globs when the repo carries its own
    setup for the provider (`references/connectors-setup.md` § Lookup layers).
 2. Add the route to `<root>/<provider>.json` in the chosen root (create it from
-   `~/.claude/connectors/provider.json.example`; create `<root>/projects/<project>.json` with a `match`
+   `~/.agents/connectors/provider.json.example`; create `<root>/projects/<project>.json` with a `match`
    from the git origin if the project has none). An existing provider gets a new route in preference
    order, never a second file. **jq-validate** the file, then run `connector_registry.py list`.
 3. Run the default mode to provision + diagnose the new connector. The data-driven guard covers its
@@ -176,4 +176,4 @@ second, agent-run only as the gated exception). For the platform's `enabledOnDem
 
 A brand-new skill FOLDER needs a Claude Code restart to appear in the slash menu; edits to an existing
 SKILL.md are live. Newly-registered MCP servers load on the NEXT session (advise a restart). After any
-tracked change under `~/.claude`, finish `/sk:claude-config-sync` within the repair policy above. Never commit secrets or ignored overlays; the registry roots are local and never committed.
+tracked change under `~/.agents`, finish `/sk:claude-config-sync` within the repair policy above. Never commit secrets or ignored overlays; the registry roots are local and never committed.

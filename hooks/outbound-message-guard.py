@@ -7,7 +7,7 @@ himself, is line 1 the ask or verdict, then one fact per bullet, at most 5 lines
 and drafts to teammates still ran long and dense until Simon asked again, so this is the backstop on
 the send path. The measure lives in ONE owner, bin/outbound_message.py, which every route the hook
 cannot see (a codex-app run, `gh pr comment`, `gh api .../replies`) runs as
-`python3 ~/.claude/bin/outbound_message.py check <file|->`.
+`python3 ~/.agents/bin/outbound_message.py check <file|->`.
 
 WHAT IT BLOCKS: a PreToolUse call to a Slack or Gmail MCP tool that sends, replies, posts,
 schedules, forwards or saves a draft, whose message text fails bin/outbound_message.py problems():
@@ -67,7 +67,7 @@ def is_send(tool_name: str) -> bool:
 def main() -> int:
     if len(sys.argv) > 1:
         print("This is a PreToolUse hook; measure a draft with "
-              "python3 ~/.claude/bin/outbound_message.py check <file|->", file=sys.stderr)
+              "python3 ~/.agents/bin/outbound_message.py check <file|->", file=sys.stderr)
         return 2
     try:
         payload = json.load(sys.stdin)

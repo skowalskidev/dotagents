@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-STATE = Path(os.environ.get("CLAUDE_CHECK_CACHE_DIR") or Path.home() / ".claude" / "state" / "check-cache")
+STATE = Path(os.environ.get("CLAUDE_CHECK_CACHE_DIR") or Path.home() / ".agents" / "state" / "check-cache")
 KEEP_S = 2 * 86400
 MAX_HASHED = 1 << 20  # untracked files above 1 MB are keyed by size and mtime
 OVERRIDE = re.compile(r"(^|[\s;&|(])CLAUDE_RERUN_OK=1\b")

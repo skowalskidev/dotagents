@@ -422,7 +422,7 @@ def reviewed_manifest(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default=str(Path.home() / ".claude/logs/performance-reviews"))
+    parser.add_argument("--root", default=str(Path.home() / ".agents/logs/performance-reviews"))
     parser.add_argument("--batch", default="sessions")
     sub = parser.add_subparsers(dest="action", required=True)
     registration = sub.add_parser("register")

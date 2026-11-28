@@ -37,7 +37,7 @@ Output: DIR/<viewport>-<state>.png per row, DIR/pass-table.md, the same table on
 Exit code: 0 every row passes, 1 any row fails, 2 usage or browser-runtime error.
 
 Python 3.9+, standard library only. Browser work runs in Node Playwright, found by bin/node_playwright.py
-(explicit env, the current repo and its other worktrees, the global npm root, ~/.claude); when none is found it
+(explicit env, the current repo and its other worktrees, the global npm root, ~/.agents); when none is found it
 exits 2 and lists every place it looked.
 """
 import argparse

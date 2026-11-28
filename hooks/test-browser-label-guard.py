@@ -61,10 +61,10 @@ def main() -> int:
             "permissionDecisionReason": (
                 "Blocked: navigate_page without the tab label, so the tab would show only the app's own "
                 "title and Simon cannot tell which window is this walk's.\n"
-                "Fix: run `python3 ~/.claude/bin/test-browser-tabs.py label --task \"<PR or ticket>\" "
+                "Fix: run `python3 ~/.agents/bin/test-browser-tabs.py label --task \"<PR or ticket>\" "
                 "[--persona \"<WHO tail>\"]` and pass its output as `initScript` on this and every "
                 "navigate_page (reload, back and forward included).\n"
-                "Rule: ~/.claude/references/browser-debugging.md § Tab labels and stale tabs."
+                "Rule: ~/.agents/references/browser-debugging.md § Tab labels and stale tabs."
             ),
         }
     }))

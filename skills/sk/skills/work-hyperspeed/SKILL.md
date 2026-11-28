@@ -161,7 +161,7 @@ this order:
    repo root (what and why) and a stop, not an edit.
 
 **Every skill name a part tells its session to load must be VERIFIED installed FIRST.** Glob it —
-`find -L ~/.claude/skills -name SKILL.md` — or confirm it in the runtime skill listing before you write
+`find -L ~/.claude/skills ~/.agents/skills -name SKILL.md` — or confirm it in the runtime skill listing before you write
 it into a part; never write a skill name from memory. One wrong or non-existent name in the shared
 template derails ALL parallel sessions at once, and you only find out after paying for N sessions (e.g.
 the mockup run told every session to load a non-existent `artifact-design`; the installed mockup flow was
@@ -339,7 +339,7 @@ fixed file's cause, analyse every run, heal only what RECURS — is shared and d
   the optimizer** (`bin/superspeed-analyse.py` and `bin/superspeed-dispatch.sh` currently read `uses:0`
   because they execute in headless slices that never report back): pipe a summary — `run_id`,
   `kind:"hyperspeed"`, `parts`, `rounds`, the rework count, `optimized:false`, and `boundary` — to the
-  ONE shared writer, `echo '<event-json>' | ~/.claude/bin/dotclaude-log.py runs`. That `runs` collection
+  ONE shared writer, `echo '<event-json>' | ~/.agents/bin/dotclaude-log.py runs`. That `runs` collection
   is exactly what `/sk:claude-config-self-optimize-analysis-after-run`'s backlog query already reads, so
   this closes the loop (nothing writes `runs` today). Run that analysis `<run-dir>` after each round.
 - **A hand-run round leaves reconcile + partition data, not `claude -p` token/timing telemetry**, so the

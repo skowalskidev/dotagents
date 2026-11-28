@@ -13,7 +13,7 @@ Then a `sessions` metadata doc and a `pipeline_health` row. Everything routes th
 writer (dotclaude-log.write_events), which minimizes, boundary-scopes, stamps TTL, and flushes to
 Firestore or the outbox. This script NEVER raises — a bad transcript must not fail SessionEnd.
 
-Boundary: work vs personal is read from ~/.claude/identity.local.json (workOrgMatch / workCloud
+Boundary: work vs personal is read from ~/.agents/identity.local.json (workOrgMatch / workCloud
 projects). A work-boundary session emits the config-part SIGNAL but no request text (the writer drops
 `intent` when boundary=='work'). If identity.local.json is absent (a fork), everything is personal.
 """
@@ -49,7 +49,7 @@ _DENY_SIGNATURES = {
 
 def _identity() -> dict:
     try:
-        with open(os.path.join(_HOME, ".claude", "identity.local.json"), encoding="utf-8") as fh:
+        with open(os.path.join(_HOME, ".agents", "identity.local.json"), encoding="utf-8") as fh:
             return json.load(fh)
     except Exception:
         return {}
@@ -217,7 +217,7 @@ def main() -> int:
         pass
     # Pipeline self-health (dogfooding + fail-loud): record that capture ran and how it went.
     try:
-        outbox = os.path.join(_HOME, ".claude", "metrics", "outbox.jsonl")
+        outbox = os.path.join(_HOME, ".agents", "metrics", "outbox.jsonl")
         depth = sum(1 for _ in open(outbox, encoding="utf-8")) if os.path.exists(outbox) else 0
         write_events("pipeline_health", [{
             "session_id": session_id, "machine": machine, "boundary": boundary,

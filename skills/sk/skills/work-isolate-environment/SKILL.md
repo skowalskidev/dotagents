@@ -16,9 +16,9 @@ project uses, so slot 1 of a `{web 3000, api 4000}` project is `{3010, 4010}`.
 
 ## What is already built, and what is yours to do
 
-`~/.claude/bin/port-slot.sh` owns the deterministic half and you should never re-derive it: picking a
+`~/.agents/bin/port-slot.sh` owns the deterministic half and you should never re-derive it: picking a
 slot, arbitrating it against `port-registry.sh`, sweeping what previous sessions left, recording the
-run. `~/.claude/references/dev-server-hygiene.md` owns the protocol, including the liveness table the
+run. `~/.agents/references/dev-server-hygiene.md` owns the protocol, including the liveness table the
 sweep implements and the preflight and teardown rules.
 
 **Yours is the judgement half:** which services in THIS project bind a host port, which env knob
@@ -29,16 +29,16 @@ carries a port into each one, which ports cannot move at all, and what to do whe
 
 Ports are one shared resource; a native build and a simulator are the other, and they are shared by
 the whole machine, not by a lane. When the project has a native app (an Xcode project, a Swift
-package, a Gradle build), apply `~/.claude/references/dev-server-hygiene.md` §
+package, a Gradle build), apply `~/.agents/references/dev-server-hygiene.md` §
 "Machine-wide capacity", which owns the protocol:
 
 1. This session's OWN simulator, named for the workspace, claimed with
-   `~/.claude/bin/native-slot.sh claim-sim <udid> --for "<what>"`. Exit 75 defers use of a device
+   `~/.agents/bin/native-slot.sh claim-sim <udid> --for "<what>"`. Exit 75 defers use of a device
    owned by another session.
 2. This worktree's OWN derived-data path, passed on the command line (`-derivedDataPath`), never a
    tracked setting.
 3. Every build, test run and boot enters the shared lease through `native-slot.sh run` or
-   `python3 ~/.claude/bin/local-capacity.py run --owner <session-id> -- <command>`; exit 75 defers
+   `python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <command>`; exit 75 defers
    that heavy step.
 
 TEST: `native-slot.sh list` names this session beside its simulator, and no build of this session
@@ -47,7 +47,7 @@ runs outside the shared lease.
 ## Phase 0 — sweep and take a lane
 
 ```bash
-~/.claude/bin/port-slot.sh                 # sweeps, then prints the lane. Claims nothing yet.
+~/.agents/bin/port-slot.sh                 # sweeps, then prints the lane. Claims nothing yet.
 ```
 
 Read the sweep output aloud to Simon if it did anything. Claiming is **lazy** on purpose: a run that
@@ -73,7 +73,7 @@ Go and look, in this order:
 Then hand the real map to the allocator and record it, so the next run in this worktree is instant:
 
 ```bash
-~/.claude/bin/port-slot.sh --base web=3000,api=4000,esipc=8080 --claim
+~/.agents/bin/port-slot.sh --base web=3000,api=4000,esipc=8080 --claim
 ```
 
 The map is cached in `.claude-slot.json` in the worktree, ignored through `~/.gitignore_global`.
@@ -176,7 +176,7 @@ Confirm each app talks to **its own** lane, not its neighbour's. A portal on 301
 Kill the process group, release the lane, then verify the port AND the registry are clear.
 
 ```bash
-~/.claude/bin/port-slot.sh --release
+~/.agents/bin/port-slot.sh --release
 ```
 
 If teardown never happens, the next run's sweep recovers it. That is the design, not an excuse to skip
@@ -186,7 +186,7 @@ DO apply `references/ios-simulator.md` for the native lifecycle, including reque
 
 ## Phase 6 — learn, and only when it recurs
 
-Every run appends a line to `~/.claude/logs/isolate-runs.jsonl`. Read it back at the end.
+Every run appends a line to `~/.agents/logs/isolate-runs.jsonl`. Read it back at the end.
 
 **Propose a durable change only when a pattern shows up across three runs, or two consecutive ones.**
 A single run is a sample of one, and `rules/self-healing-config.md` is explicit that its evidence bar
@@ -217,7 +217,7 @@ Verified 2026-08-07 so a future run does not re-derive it. **Not one tracked fil
 lane is `{3010 web, 4010 api, 8090 es-ipc}`:
 
 ```bash
-eval "$(~/.claude/bin/port-slot.sh --base web=3000,api=4000,esipc=8080 --claim --env | sed 's/^/export /')"
+eval "$(~/.agents/bin/port-slot.sh --base web=3000,api=4000,esipc=8080 --claim --env | sed 's/^/export /')"
 
 # API + supporting services. --env-mode=loose is what carries HEALTH_PORT through, instead of
 # editing turbo.json. BACK_PORT survives because apps/api/.env does not define it.
@@ -268,5 +268,5 @@ Why each piece, checked in the code:
 
 ## Read these
 
-`~/.claude/references/dev-server-hygiene.md` for the protocol, the liveness table and teardown.
-`~/.claude/rules/process.md` for cleanup and the ask-before-browser rule.
+`~/.agents/references/dev-server-hygiene.md` for the protocol, the liveness table and teardown.
+`~/.agents/rules/process.md` for cleanup and the ask-before-browser rule.

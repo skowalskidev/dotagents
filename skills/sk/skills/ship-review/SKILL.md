@@ -14,8 +14,8 @@ its own and say that is what you did — don't spend the model passes to get the
 ## Step 1 — Detect context (required)
 Run both facts from the PR's checkout, each as its own command (a session whose cwd is another
 checkout reads that checkout's diff otherwise):
-- Repo origin: `cd <PR checkout> && python3 ~/.claude/bin/skill-context.py origin`
-- Diff scope: `cd <PR checkout> && python3 ~/.claude/bin/skill-context.py diff-scope`
+- Repo origin: `cd <PR checkout> && python3 ~/.agents/bin/skill-context.py origin`
+- Diff scope: `cd <PR checkout> && python3 ~/.agents/bin/skill-context.py diff-scope`
 
 Rule: if the origin matches your work org (workOrgMatch in your identity overlay) → **WORK** repo. Otherwise → **PERSONAL** repo.
 Before reviewing, state in one line the detected context and exactly which reviewers/resources you will use.
@@ -47,12 +47,12 @@ Read `references/parallelization.md` and reconcile the saved setup with the curr
 Project databases, cloud accounts and other service credentials still follow Step 1's boundary.
 
 1. Run a fresh correctness/security pass over the complete diff using the selected subscription model.
-   OpenAI uses `~/.claude/bin/codex-launch.py -C <the PR's checkout> -m <saved-openai-model> --sandbox read-only review --base <base-ref>`
+   OpenAI uses `~/.agents/bin/codex-launch.py -C <the PR's checkout> -m <saved-openai-model> --sandbox read-only review --base <base-ref>`
    (the launcher refuses a review with no `-C`).
    Full Claude uses fresh Claude reviewers on the existing subscription, with model tiers from the
    saved workflow. Check the active authentication method before starting a headless Claude reviewer.
 2. Run a separate fresh adversarial pass on the first pass's top findings using the same setup.
-   For OpenAI, use `~/.claude/bin/codex-launch.py -p "<findings and diff review brief>" -C <the PR's checkout> --model <saved-openai-model> --sandbox read-only`.
+   For OpenAI, use `~/.agents/bin/codex-launch.py -p "<findings and diff review brief>" -C <the PR's checkout> --model <saved-openai-model> --sandbox read-only`.
    Verify every finding against the source before accepting it. A finding that moves money, access
    or data also goes before `references/research.md` § Independent judges, one judge per provider.
 3. **When a fix round would follow, run independent lenses IN PARALLEL before fixing anything**:
@@ -133,7 +133,7 @@ fix before signing off — a branch with no test that no one exercised is not "r
 
 ## Step 6 — Walk it as a first-time user
 
-Read **`~/.claude/references/user-journey-review.md`** and run its method against this change. That
+Read **`~/.agents/references/user-journey-review.md`** and run its method against this change. That
 catalog is the sole owner of the journey method; don't restate it here.
 
 Run this pass whenever the change touches anything a person meets — a screen, a flow, a message, an

@@ -6,7 +6,7 @@ Same-engine renders keep pixelmatch as the comparator; this script works on any 
 rendered by one tool, a capture from a browser or simulator) and reports where they differ.
 
 Usage:
-  python3 ~/.claude/bin/design-diff.py DESIGN.png BUILT.png --out PANEL.png \
+  python3 ~/.agents/bin/design-diff.py DESIGN.png BUILT.png --out PANEL.png \
       [--dpr 2] [--mask X,Y,W,H ...] [--threshold 0.1] [--max-changed 0.5] [--top 10] [--json]
 
   --dpr          device pixels per CSS px of both images (default 1); masks and regions are CSS px

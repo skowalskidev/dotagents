@@ -20,7 +20,7 @@
 #
 # `claude` is stubbed, so this spends nothing and needs no network.
 #
-# Usage: bash ~/.claude/bin/superspeed-dispatch.test.sh
+# Usage: bash ~/.agents/bin/superspeed-dispatch.test.sh
 set -uo pipefail
 # These fixtures emulate Claude, independent of the host running the test suite.
 unset CODEX_THREAD_ID CODEX_SESSION_ID CLAUDECODE AGENT_MODEL_PROVIDER AGENT_SETUP CLAUDE_CONFIG_DIR AGENT_ALLOW_CROSS_PROVIDER

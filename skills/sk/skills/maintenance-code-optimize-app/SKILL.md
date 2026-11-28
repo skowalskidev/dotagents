@@ -29,8 +29,8 @@ The single biggest source of false findings — a `next dev` Lighthouse run is w
 and the exact commands, are in `references/running-lighthouse.md`.
 
 **3100 is a placeholder, not a reservation.** Another session may already hold it, and in a work
-monorepo it may be the landing app's own dev port. Take a lane first with `~/.claude/bin/port-slot.sh` and
-audit the port it gives you; protocol in `~/.claude/references/dev-server-hygiene.md`. Auditing
+monorepo it may be the landing app's own dev port. Take a lane first with `~/.agents/bin/port-slot.sh` and
+audit the port it gives you; protocol in `~/.agents/references/dev-server-hygiene.md`. Auditing
 someone else's server is a whole report about the wrong code.
 
 ## Rule 2 — Run Lighthouse yourself via the debug Chrome
@@ -77,7 +77,7 @@ for the pattern, not a hand-picked file list. Sentry's browser SDK needs `https:
 5. Parse the JSON; separate **real findings** from **dev-mode/Lantern artifacts**.
 6. Research any fix online before applying it (Simon's standing rule: verify it's the popular, best-practice
    approach). Prefer the framework's *officially documented* pattern.
-7. Delegate multi-file edits using the saved setup in `~/.claude/references/parallelization.md`.
+7. Delegate multi-file edits using the saved setup in `~/.agents/references/parallelization.md`.
    Keep that setup for planning, workers and verification; check every worker model before dispatch.
 8. `npm run build && npm run test:run && npm run lint`.
 9. **Re-run the audit to prove the fix**, and measure before/after in real bytes.

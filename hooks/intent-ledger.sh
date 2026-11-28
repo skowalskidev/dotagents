@@ -8,7 +8,7 @@
 # missing half, written where the branch it describes lives.
 #
 # WHY IT IS THE ONLY HOOK THAT WRITES INTO A PROJECT
-# Every other hook keeps state under ~/.claude. This one deliberately does not: the record has to sit
+# Every other hook keeps state under ~/.agents. This one deliberately does not: the record has to sit
 # beside the branch or the next session in this worktree cannot find it. That inversion is the whole
 # risk, so the refusal list IS the contract, not a nicety.
 #
@@ -25,7 +25,7 @@
 # keeps the ORIGINAL posture: counts and enums only, never prompt text.
 #
 # SHIP GATE (backs rules/process.md "Prove every point of the ask was built")
-# A `git push` of a non-default branch from a repo other than ~/.claude is recorded in session state
+# A `git push` of a non-default branch from a repo other than ~/.agents is recorded in session state
 # (PostToolUse). Stop blocks once per set of open pushes until `gate` records the harness result for
 # the pushed head. The written rule is primary; this is the mechanical backstop for a push that
 # skipped it.
@@ -100,9 +100,9 @@ set -uo pipefail
 
 MODE="${1:-submit}"
 REL=".context/intent-ledger.md"
-STATE="$HOME/.claude/.intent-ledger"
-CFG_ROOT="${CLAUDE_CONFIG_ROOT:-$HOME/.claude}"
-LOGDIR="$HOME/.claude/logs"
+STATE="$HOME/.agents/.intent-ledger"
+CFG_ROOT="${CLAUDE_CONFIG_ROOT:-$HOME/.agents}"
+LOGDIR="$HOME/.agents/logs"
 LOCK_TRIES=20   # x 50ms = a 1s ceiling, because this sits on the user-prompt path
 # Identical to dotfiles/secret-scan.sh's fallback gate. contracts/config_contracts.py pins the sync;
 # a divergent copy of a secret regex is exactly the drift one-owner-per-concern exists to stop.
@@ -266,12 +266,12 @@ header_if_new() {
 Every ask verbatim, the plan that was actually approved, each pivot, and the end-of-work
 reconciliation of asked against built.
 
-Written ONLY by ~/.claude/hooks/intent-ledger.sh. Never hand-edit it: a whole-file rewrite from
+Written ONLY by ~/.agents/hooks/intent-ledger.sh. Never hand-edit it: a whole-file rewrite from
 another chat in this workspace deletes asks appended since it was read. Append with
-`~/.claude/hooks/intent-ledger.sh note sources|plan|pivot|reconcile <scratch.md>`.
+`~/.agents/hooks/intent-ledger.sh note sources|plan|pivot|reconcile <scratch.md>`.
 
 Git-ignored, and it dies with this worktree. Promote what only it holds before teardown, per
-~/.claude/references/planning-and-tracking.md. Never promote the verbatim prompts.
+~/.agents/references/planning-and-tracking.md. Never promote the verbatim prompts.
 ' >> "$1" 2>/dev/null
 }
 
@@ -371,7 +371,7 @@ design_check() {
   if [ -z "$noted" ]; then
     ask_text | grep -qE "$DESIGN_ASK_RE" || return 0
     echo "gate: PASS refused: an ask in this session names a design build, but no design note records its \
-source. Record it with ~/.claude/hooks/intent-ledger.sh note design <scratch.md> holding one \
+source. Record it with ~/.agents/hooks/intent-ledger.sh note design <scratch.md> holding one \
 \"board: <absolute path>\" line per board (or \"design source: none, <why>\"), then measure every \
 board to a PASS report (references/workflow-loops.md § Build from a supplied design source)." >&2
     return 1
@@ -1016,7 +1016,7 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
 
   [ "$redacted" -eq 1 ] && emit_once redacted "INTENT LEDGER: a credential-shaped value was redacted \
 from a recorded prompt. Never re-paste it into a PR body, ticket, commit or log."
-  [ "$REDIRECTED" -eq 1 ] && emit_once redirect "INTENT LEDGER: this worktree is inside the ~/.claude \
+  [ "$REDIRECTED" -eq 1 ] && emit_once redirect "INTENT LEDGER: this worktree is inside the ~/.agents \
 config repo, which is pushed to GitHub, so the ledger was redirected OUT of the tracked tree to \
 $target. Nothing was written inside the repo."
 
@@ -1025,21 +1025,21 @@ $target. Nothing was written inside the repo."
   # one by hand.
   emit_once active "INTENT LEDGER ACTIVE for this worktree: $target
 Every prompt is appended verbatim by the hook. Four sections are YOURS, and you add them only with
-  ~/.claude/hooks/intent-ledger.sh note sources|plan|pivot|reconcile <scratch.md>
+  ~/.agents/hooks/intent-ledger.sh note sources|plan|pivot|reconcile <scratch.md>
 never with Edit or Write.
   sources   every ticket or source this work is judged against, by link; 'prompt-derived' when none.
   plan      the approach as approved, its delta from those sources, and what ratified it.
   pivot     each redirection, written when it lands, not reconstructed at the end.
   reconcile at hand-back on substantive work: one verdict per clause of each ask, tagged with its source.
-Mechanics: ~/.claude/references/planning-and-tracking.md. The Stop hook checks for reconciliation
+Mechanics: ~/.agents/references/planning-and-tracking.md. The Stop hook checks for reconciliation
 after the newest recorded input. After a push to a non-default branch, run /sk:ship-full-detailed-workflow
 on it and record the result with
-  ~/.claude/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
+  ~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
 (a standard or deep PASS holds \"All stages ran\"; a BLOCKED holds it or \"Not run: <stage>, <stage>\")
 or Stop blocks once for the missing gate. A PASS names its tier and needs a receipt on that head for
 every stage the tier requires; each Skill-tool run of a stage records one for the HEAD of the checkout
 the work runs in (a subagent's: the one its last Bash cd'd into).
-  ~/.claude/hooks/intent-ledger.sh stages <tier> HEAD   lists the stages still missing there."
+  ~/.agents/hooks/intent-ledger.sh stages <tier> HEAD   lists the stages still missing there."
   jq -cn --arg c "GAUNTLET UPDATE: read the new ask in $target and the existing living plan. Apply \
 references/workflow-loops.md section Continuous request reconciliation before continuing: capture \
 every added requirement, preserve unfinished items and the return point, then refresh the dashboard. \
@@ -1152,8 +1152,8 @@ note)
       '{ts:$ts,repo:$repo,asks:$asks,sources:$sources,pivots:$pivots,stop_forced:$forced}' 2>/dev/null)"
     # ONE home: route through the shared writer (metrics store, else local outbox), never both.
     RPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$RPY" ] || RPY="$(command -v python3 || true)"
-    if [ -n "$rline" ] && [ -n "$RPY" ] && [ -f "$HOME/.claude/bin/dotclaude-log.py" ]; then
-      printf '%s' "$rline" | "$RPY" "$HOME/.claude/bin/dotclaude-log.py" intent_reconcile >/dev/null 2>&1 || true
+    if [ -n "$rline" ] && [ -n "$RPY" ] && [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
+      printf '%s' "$rline" | "$RPY" "$HOME/.agents/bin/dotclaude-log.py" intent_reconcile >/dev/null 2>&1 || true
     elif [ -n "$rline" ]; then
       mkdir -p "$LOGDIR" 2>/dev/null && printf '%s\n' "$rline" >> "$LOGDIR/intent-reconcile.jsonl" 2>/dev/null || true
     fi
@@ -1377,7 +1377,7 @@ Quote his own words verbatim, or run the tier's stages." >&2; exit 2
     fix="Invoke each with the Skill tool (e.g. Skill sk:ship-review) while the session's working \
 directory (a subagent: the directory its last Bash cd'd into) is the checkout at ${sha:0:7}; each run \
 records a receipt for that head. Check with
-  ~/.claude/hooks/intent-ledger.sh stages $tier ${sha:0:7} $branch"
+  ~/.agents/hooks/intent-ledger.sh stages $tier ${sha:0:7} $branch"
     if [ -n "$miss" ] && [ "$status" = PASS ]; then
       echo "gate: a $tier PASS refused for $branch at ${sha:0:7}: these required stages have no receipt on this head.
 Not run: $miss
@@ -1505,7 +1505,7 @@ before then. This fires at most once per ledger snapshot." '{decision:"block",re
     if [ "$(printf '%s' "$lstate" | cut -f4)" = 1 ]; then
       jq -cn --arg r "Simon's go for the end-of-session config learning stands for this session: run \
 references/session-performance.md section End-of-session learning over his $n newer messages now, without \
-asking him again, record ~/.claude/hooks/intent-ledger.sh note learning <scratch.md> holding \
+asking him again, record ~/.agents/hooks/intent-ledger.sh note learning <scratch.md> holding \
 \"session learning: done\", then give the archive line. This fires at most once per ledger snapshot." \
         '{decision:"block",reason:$r}'
       exit 0
@@ -1514,7 +1514,7 @@ asking him again, record ~/.claude/hooks/intent-ledger.sh note learning <scratch
 messages in this session have no learning note. Replace the archive line with line 1 \
 \"Action needed: say go to run the end-of-session config learning over your $n messages in this session\" \
 (or \"skip\"). On go, run references/session-performance.md section End-of-session learning, record \
-~/.claude/hooks/intent-ledger.sh note learning <scratch.md> holding \"session learning: done\" (or \
+~/.agents/hooks/intent-ledger.sh note learning <scratch.md> holding \"session learning: done\" (or \
 \"session learning: skipped\" on skip), then give the archive line. This fires at most once per ledger snapshot." \
       '{decision:"block",reason:$r}'
     exit 0
@@ -1533,7 +1533,7 @@ messages in this session have no learning note. Replace the archive line with li
   jq -cn --arg r "This worktree has recorded input newer than its last reconciliation. Before \
 finishing: re-read $LEDGER and the living gauntlet plan, account for every request and remaining \
 item, continue ready authorized work, and append the current outcomes with
-  ~/.claude/hooks/intent-ledger.sh note reconcile <scratch.md>
+  ~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>
 Config learning waits for the session's end (rules/self-healing-config.md); fix now only a config defect blocking this task. \
 Record evidence for completed work and the next action for every real blocker or pause (not hypothetical checks; see rules/communication.md Close the session). An unapproved \
 proposal remains recorded, not permission to implement. Open the final message by answering each question \
@@ -1579,8 +1579,8 @@ Size the checks to the change; rules/process.md, Prove every point of the ask wa
 stage listed under that tier above with the Skill tool, from the checkout at that head (each run records \
 its receipt; a receipt on an older head does not count). When that branch's checkout is not this \
 session's cwd, record each stage you ran for it with \
-\`~/.claude/hooks/intent-ledger.sh receipt <stage> <checkout dir>\` (it records that dir's HEAD). Then record the gate:
-  ~/.claude/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
+\`~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout dir>\` (it records that dir's HEAD). Then record the gate:
+  ~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
 BLOCKED, N/A and a hotfix, light or standard PASS need a reason: the exact blocker, why the harness does not \
 apply to this push, or the tier's trigger and skipped stages. A standard or deep BLOCKED \
 reason holds \"All stages ran\" or \"Not run: <stage>, <stage>\" naming each stage not invoked as its own \

@@ -54,15 +54,15 @@ def enc(path) -> str:
 
 tmp = Path(tempfile.mkdtemp(prefix="reaper-test-")).resolve()
 home = tmp / "home"
-(home / ".claude").mkdir(parents=True)
+(home / ".agents").mkdir(parents=True)
 shim = tmp / "shim"
 shim.mkdir()
 docker_log = tmp / "docker.log"
 ENV = {**os.environ, "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
        "CLAUDE_PROJECTS_DIR": str(home / ".claude" / "projects"),
-       "CLAUDE_SESSION_LEARNING_DIR": str(home / ".claude" / "state" / "session-learning"),
-       "CLAUDE_SESSION_REAPER_STATE": str(home / ".claude" / "state" / "session-reaper"),
+       "CLAUDE_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),
+       "CLAUDE_SESSION_REAPER_STATE": str(home / ".agents" / "state" / "session-reaper"),
        "CLAUDE_SESSION_ENV_DIR": str(home / ".claude" / "session-env"),
        "CONDUCTOR_DB": str(tmp / "conductor.db"),
        "CONDUCTOR_WORKSPACE_ROOTS": str(tmp / "conductor" / "workspaces"),
@@ -178,7 +178,7 @@ sh(sys.executable, str(LEARN), "record", "33333333-2222-4333-8444-555555555555",
    "--source", "test", env=ENV)
 
 # config state: old markers for a learned and an unlearned session, a fresh one, a leaked fixture
-st = home / ".claude" / ".intent-ledger"
+st = home / ".agents" / ".intent-ledger"
 st.mkdir(parents=True)
 for name in ("33333333-2222-4333-8444-555555555555.active", "44444444-2222-4333-8444-555555555555.active",
              "33333333-2222-4333-8444-555555555555.unrecorded", "contract-a.monitoring-only-listed"):
@@ -194,7 +194,7 @@ try:
 
     run = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=ENV)
     check("sweep exits 0", run.returncode == 0, run.stderr[-400:])
-    log = (home / ".claude" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1]
+    log = (home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1]
     rep = json.loads(log)
     kept = rep["retained"]
 
@@ -221,7 +221,7 @@ try:
           and "unlearned" in kept.get(str(unlearned), ""))
     check("learned worktree is removed", gone(learned), kept.get(str(learned)))
     check("the ledger's learning coverage was copied out before removal", (
-        home / ".claude" / "state" / "session-learning" / "22222222-2222-4333-8444-555555555555.json").is_file())
+        home / ".agents" / "state" / "session-learning" / "22222222-2222-4333-8444-555555555555.json").is_file())
     check("main checkout is retained", repo.exists() and kept.get(str(repo)) == "main checkout")
     refs = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree-agent-*")
     check("merged worktree-agent ref deleted, unmerged kept", refs.split() == ["worktree-agent-def"], refs)
@@ -253,7 +253,7 @@ try:
     con.commit()
     con.close()
     r1 = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=env_up)
-    d1 = json.loads((home / ".claude" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1])["docker"]
+    d1 = json.loads((home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1])["docker"]
     calls = docker_log.read_text()
     check("anonymous-only volume prune and 7-day builder prune run when the daemon is up",
           "volume prune -f\n" in calls and "builder prune -f --filter until=168h" in calls, calls)
@@ -276,7 +276,7 @@ try:
     check("a fixed (non per-worktree) project id is retained", "supabase_db_fixed" in d1["retained"], d1)
     sh(sys.executable, str(LEARN), "record", "66666666-2222-4333-8444-555555555555", "--verdict", "done",
        "--source", "test", env=ENV)
-    (home / ".claude" / "state" / "session-reaper" / "docker.stamp").unlink()
+    (home / ".agents" / "state" / "session-reaper" / "docker.stamp").unlink()
     docker_log.write_text("")
     sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=env_up)
     check("once learned, the orphan stack volume is removed",
@@ -364,7 +364,7 @@ try:
     # ---- hook: non-repo cwd is a no-op; a repo cwd starts one detached sweep and debounces
     nr = sh(sys.executable, str(REAPER), "hook", env=ENV)
     check("hook with no payload exits 0", nr.returncode == 0)
-    stamp_dir = home / ".claude" / "state" / "session-reaper"
+    stamp_dir = home / ".agents" / "state" / "session-reaper"
     before = set(stamp_dir.glob("*.stamp"))
     t0 = time.time()
     h = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps({"cwd": str(repo), "session_id": SID}),

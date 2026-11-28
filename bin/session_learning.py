@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 
 HOME = Path(os.path.expanduser("~"))
-CONFIG = HOME / ".claude"
+CONFIG = HOME / ".agents"
 CODE = Path(__file__).resolve().parents[1]  # this checkout's hooks/, so a worktree tests its own copy
 STORE = Path(os.environ.get("CLAUDE_SESSION_LEARNING_DIR") or CONFIG / "state" / "session-learning")
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or CONFIG / "projects")

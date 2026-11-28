@@ -27,8 +27,8 @@ On go, invoke `/sk:claude-config-self-optimize-analysis-after-run`, which runs t
    it, add only what is missing at its one home, generalize per its Step 4, and keep private text out
    of the public repo (paraphrase the mechanism, never quote the prompt). Land through
    `/sk:claude-config-sync` under `rules/self-healing-config.md`.
-4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.claude/bin/kpi.py session
-   <sid> --record` and `python3 ~/.claude/bin/kpi.py trend`; every SLO the session or the trend misses
+4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
+   <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
    the same pass, never at a lower KPI's expense. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
@@ -40,14 +40,14 @@ On go, invoke `/sk:claude-config-self-optimize-analysis-after-run`, which runs t
 On skip, record `session learning: skipped` and give the archive line.
 
 **Learn before anything is cleaned.** `note learning` copies its coverage to
-`~/.claude/state/session-learning/<sid>.json` through `bin/session_learning.py record-ledger`, because the
+`~/.agents/state/session-learning/<sid>.json` through `bin/session_learning.py record-ledger`, because the
 ledger dies with its worktree. Every cleanup path (`bin/session-reaper.py`, the `/sk:meta-cleanup-worktrees`
 artifact sweep, the intent-ledger and session-root state pruning) removes a session's transcript, state,
 `.context` or `session-env` only once that record exists; a session whose transcript holds no typed
 message records `empty` on its own.
 DO keep `cleanupPeriodDays` at 90 in `settings.json`: Claude Code's own transcript sweep ignores the
 record, so the retention must outlast the learning backlog. TEST: the setting is 90 or more.
-DO drain ended sessions with no record in the same go: `python3 ~/.claude/bin/session_learning.py pending
+DO drain ended sessions with no record in the same go: `python3 ~/.agents/bin/session_learning.py pending
 --classify --limit 10` first records `empty` for every queued session with nothing Simon typed (no typed
 message, or a cwd under an `automatedSessionPaths` entry of `identity.local.json`: a pipeline folder
 that prompts Claude), then lists the rest oldest first. A delegated worker records itself `empty` at its
@@ -62,12 +62,12 @@ verdict; the archive line follows the learning note.
 ## Register and record
 
 DO use `bin/session-performance.py` for local report storage. The default batch is `sessions` under
-`~/.claude/logs/performance-reviews/`; a coordinator can supply a named incident batch. Keep the
+`~/.agents/logs/performance-reviews/`; a coordinator can supply a named incident batch. Keep the
 returned UUID and report path in the living plan so compaction and handoff reuse the same participant.
 
 ```sh
-python3 ~/.claude/bin/session-performance.py register --workspace "$PWD" --branch '<branch, detached commit, or no-git>' --task 'Current task summary'
-python3 ~/.claude/bin/session-performance.py snapshot --id <returned-uuid>
+python3 ~/.agents/bin/session-performance.py register --workspace "$PWD" --branch '<branch, detached commit, or no-git>' --task 'Current task summary'
+python3 ~/.agents/bin/session-performance.py snapshot --id <returned-uuid>
 ```
 
 DO take at most one entry and one exit snapshot for a batch that runs local builds, tests, browsers or
@@ -94,7 +94,7 @@ inferences; a busy process name or PPID alone does not prove ownership. Attribut
 through simulator UDIDs and their process ancestry before naming a session as the cause.
 
 ```sh
-python3 ~/.claude/bin/session-performance.py publish --id <returned-uuid> --file <sanitized-report.md>
+python3 ~/.agents/bin/session-performance.py publish --id <returned-uuid> --file <sanitized-report.md>
 ```
 
 DO apply the automatic repair policy before marking analysis complete: fix and sync in-scope findings,
@@ -114,8 +114,8 @@ DO run the all-sessions pass when Simon asks for it ("for all sessions", "every 
 sessions never aggregate the same reports, and writes a digest of every unreviewed report's findings:
 
 ```sh
-python3 ~/.claude/bin/session-performance.py aggregate          # prints digest + manifest paths
-python3 ~/.claude/bin/session-performance.py reviewed-manifest --manifest <manifest.json>
+python3 ~/.agents/bin/session-performance.py aggregate          # prints digest + manifest paths
+python3 ~/.agents/bin/session-performance.py reviewed-manifest --manifest <manifest.json>
 ```
 
 Read the digest, open a full report only where a finding needs its evidence, and group findings by

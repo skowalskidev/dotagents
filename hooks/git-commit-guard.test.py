@@ -100,7 +100,7 @@ BIN.mkdir()
 (BIN / "gh").write_text(FAKE_GH)
 (BIN / "gh").chmod(0o755)
 HOME = TMP / "home"
-(HOME / ".claude" / ".intent-ledger").mkdir(parents=True)
+(HOME / ".agents" / ".intent-ledger").mkdir(parents=True)
 
 
 def git(cwd, *args):
@@ -122,9 +122,9 @@ def repo(name: str, branch: str, origin: str = "") -> Path:
 FEATURE = repo("feature", "feat-b", "git@github.com:acme/web.git")
 MAIN = repo("main", "main", "git@github.com:acme/web.git")
 BOTREPO = repo("bot", "bot-fix", "git@github.com:acme/bot.git")
-# The config repo is ~/.claude, so the fake home's .claude is a repo on main; its landing record lists the
+# The config repo is ~/.agents, so the fake home's .claude is a repo on main; its landing record lists the
 # heads bin/config-land-check.py verified.
-CONFIG = HOME / ".claude"
+CONFIG = HOME / ".agents"
 subprocess.run(["git", "init", "-q", "-b", "main"], cwd=CONFIG, check=True)
 subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty",
                 "--allow-empty-message", "-F", "/dev/null"], cwd=CONFIG, check=True)
@@ -285,7 +285,7 @@ CASES = [
     ("FB a heredoc body naming a merge is data", dict(command=f"cat > note.md <<'EOF'\n{M} 401 --squash\nEOF"),
      False, ""),
     ("FB a ledger note naming a merge is data", dict(
-        command=f"bash ~/.claude/hooks/intent-ledger.sh note x \"{M} 12\" && printf 'ran {M} 401\\n' >> .context/x.md"),
+        command=f"bash ~/.agents/hooks/intent-ledger.sh note x \"{M} 12\" && printf 'ran {M} 401\\n' >> .context/x.md"),
      False, ""),
     ("FB grep and echo of a merge are data", dict(command=f"grep -n \"{M}\" a.py; echo \"{M} 12\" | tee -a log.md"),
      False, ""),

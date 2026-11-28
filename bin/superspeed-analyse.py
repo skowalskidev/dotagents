@@ -4,7 +4,7 @@
 The point is not a dashboard. Every metric below exists because it maps to a change you can make to
 the NEXT partition. A number with no action attached is noise, so each one prints its action.
 
-Usage: python3 ~/.claude/bin/superspeed-analyse.py <run-dir>
+Usage: python3 ~/.agents/bin/superspeed-analyse.py <run-dir>
 Writes <run-dir>/analysis.json and prints a report.
 """
 import json

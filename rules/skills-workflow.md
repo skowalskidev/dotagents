@@ -1,6 +1,6 @@
 # Skills & workflow rules
 
-Rules governing how skills are listed/recommended and when to use them, moved out of `~/.claude/CLAUDE.md`.
+Rules governing how skills are listed/recommended and when to use them, moved out of `~/.agents/CLAUDE.md`.
 
 ## Rule for Claude
 When listing or recommending skills, ALWAYS prefix with the repo name:
@@ -13,7 +13,7 @@ When asked about skills, always explain which repo it comes from and how to invo
 ## Installed Skills — organised by repo source
 
 ### How my own skills are organized (convention — follow when creating skills for me)
-My self-created skills live in **skills-dir plugin folders** inside `~/.claude/skills/` — a folder
+My self-created skills live in **skills-dir plugin folders** inside `~/.agents/skills/` — a folder
 with `.claude-plugin/plugin.json` + `skills/<skill-name>/SKILL.md`. Each plugin is a namespace, so
 every skill is invoked as `/<plugin>:<skill>` and **typing the prefix in the slash menu filters the
 (otherwise overcrowded) list down to just that group**:
@@ -30,7 +30,7 @@ Where a new skill lives (plugin folders, the untracked `work/` home, restart nee
 
 ### [sk] / [sk-work] — my own skills (not enumerated here)
 Not listed — a hardcoded list goes stale. Names + descriptions surface at runtime (see "Use one of my
-own skills when it fits"). Source: `~/.claude/skills/sk/`, `~/.claude/skills/sk-work/`.
+own skills when it fits"). Source: `~/.agents/skills/sk/`, `~/.agents/skills/sk-work/`.
 
 ### Third-party skill packs (surface at runtime — curated usage in Workflow Rules)
 Installed under `~/.claude/skills/`, discoverable in the runtime skill list (a hardcoded per-skill list only goes stale):
@@ -40,14 +40,14 @@ Installed under `~/.claude/skills/`, discoverable in the runtime skill list (a h
 
 ## Workflow Rules
 
-### The map lives in ONE place — `~/.claude/references/skill-stack.md`
+### The map lives in ONE place — `~/.agents/references/skill-stack.md`
 Which skill fits which task shape, and which third-party skill genuinely stacks on top of it, is in
 `references/skill-stack.md` — including the adoption bar each pack had to clear. Read it at task
 start; the task-intake advisory (`hooks/task-intake.sh`) points you there on every new task. Don't
 duplicate that mapping into individual skills — one home, so it can't drift.
 
 ### Use one of my own skills when it fits — check first, don't wait to be asked
-My personal skills live in `~/.claude/skills/sk/` (work-only ones in `~/.claude/skills/sk-work/`),
+My personal skills live in `~/.agents/skills/sk/` (work-only ones in `~/.agents/skills/sk-work/`),
 invoked as `/sk:<name>` / `/sk-work:<name>`. Their names and descriptions are surfaced to you at
 runtime, so I don't keep a hardcoded list or trigger table here (it only goes stale). Before and during
 a task, check whether one of these skills fits the scenario; if one clearly applies, load and use it

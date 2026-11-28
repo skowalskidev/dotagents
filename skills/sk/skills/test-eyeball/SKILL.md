@@ -24,7 +24,7 @@ overflow, wrapping, NaN, XSS, wrong gating). Verify behavior with `evaluate_scri
 DOM/computed styles/pill spans, not just eyeball), and check `list_console_messages({types:["error"]})`
 for feature-related errors (ignore pre-existing unrelated noise).
 
-Judge each surface against `~/.claude/references/user-journey-review.md` — the empty/loading/error
+Judge each surface against `~/.agents/references/user-journey-review.md` — the empty/loading/error
 states, a lock with no stated reason, a step with no way on. A surface that renders perfectly and
 dead-ends is a bug you're driving straight past.
 

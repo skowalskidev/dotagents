@@ -23,41 +23,41 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/work-resource-guard.sh"
+            "command": "$HOME/.agents/hooks/work-resource-guard.sh"
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/git-commit-guard.py",
+            "command": "$HOME/.agents/hooks/git-commit-guard.py",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/background-process-guard.py",
+            "command": "$HOME/.agents/hooks/background-process-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/secret-echo-guard.py",
+            "command": "$HOME/.agents/hooks/secret-echo-guard.py",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/process-kill-guard.py",
+            "command": "$HOME/.agents/hooks/process-kill-guard.py",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/capacity-timeout-guard.py",
+            "command": "$HOME/.agents/hooks/capacity-timeout-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/formatter-scope-guard.py",
+            "command": "$HOME/.agents/hooks/formatter-scope-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/check-cache-guard.py",
+            "command": "$HOME/.agents/hooks/check-cache-guard.py",
             "timeout": 10
           }
         ]
@@ -67,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/work-resource-guard.sh"
+            "command": "$HOME/.agents/hooks/work-resource-guard.sh"
           }
         ]
       },
@@ -76,7 +76,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/emulate-viewport-guard.py",
+            "command": "$HOME/.agents/hooks/emulate-viewport-guard.py",
             "timeout": 10
           }
         ]
@@ -86,7 +86,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/test-browser-label-guard.py",
+            "command": "$HOME/.agents/hooks/test-browser-label-guard.py",
             "timeout": 10
           }
         ]
@@ -96,7 +96,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/outbound-message-guard.py",
+            "command": "$HOME/.agents/hooks/outbound-message-guard.py",
             "timeout": 10
           }
         ]
@@ -106,7 +106,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/worktree-path-guard.py",
+            "command": "$HOME/.agents/hooks/worktree-path-guard.py",
             "timeout": 10
           }
         ]
@@ -117,7 +117,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/task-intake.sh submit",
+            "command": "$HOME/.agents/hooks/task-intake.sh submit",
             "timeout": 10
           }
         ]
@@ -126,7 +126,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/intent-ledger.sh submit",
+            "command": "$HOME/.agents/hooks/intent-ledger.sh submit",
             "timeout": 5
           }
         ]
@@ -135,7 +135,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/scheduled_tasks.py hook",
+            "command": "$HOME/.agents/bin/scheduled_tasks.py hook",
             "timeout": 5
           }
         ]
@@ -144,7 +144,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/decision_ledger.py hook",
+            "command": "$HOME/.agents/bin/decision_ledger.py hook",
             "timeout": 15
           }
         ]
@@ -156,22 +156,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/intent-ledger.sh push",
+            "command": "$HOME/.agents/hooks/intent-ledger.sh push",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/config-branch-gate.py",
+            "command": "$HOME/.agents/hooks/config-branch-gate.py",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/check-cache-guard.py",
+            "command": "$HOME/.agents/hooks/check-cache-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/decision_ledger.py hook",
+            "command": "$HOME/.agents/bin/decision_ledger.py hook",
             "timeout": 5
           }
         ]
@@ -181,7 +181,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/intent-ledger.sh skill",
+            "command": "$HOME/.agents/hooks/intent-ledger.sh skill",
             "timeout": 5
           }
         ]
@@ -191,7 +191,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/scheduled_tasks.py hook",
+            "command": "$HOME/.agents/bin/scheduled_tasks.py hook",
             "timeout": 5
           }
         ]
@@ -202,22 +202,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/intent-ledger.sh stop",
+            "command": "$HOME/.agents/hooks/intent-ledger.sh stop",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/bare-reference-guard.py",
+            "command": "$HOME/.agents/hooks/bare-reference-guard.py",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/config-branch-gate.py",
+            "command": "$HOME/.agents/hooks/config-branch-gate.py",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/decision_ledger.py hook",
+            "command": "$HOME/.agents/bin/decision_ledger.py hook",
             "timeout": 15
           }
         ]
@@ -228,7 +228,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/agent_runtime.py policy-hook",
+            "command": "$HOME/.agents/bin/agent_runtime.py policy-hook",
             "timeout": 10
           }
         ]
@@ -237,7 +237,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/config-status.sh",
+            "command": "$HOME/.agents/hooks/config-status.sh",
             "timeout": 10
           }
         ]
@@ -246,7 +246,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/session-connectors.sh",
+            "command": "$HOME/.agents/hooks/session-connectors.sh",
             "timeout": 10
           }
         ]
@@ -255,12 +255,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/orphan-worker-sweep.sh",
+            "command": "$HOME/.agents/hooks/orphan-worker-sweep.sh",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/orphan-worker-sweep.sh --refresh",
+            "command": "$HOME/.agents/hooks/orphan-worker-sweep.sh --refresh",
             "async": true
           }
         ]
@@ -269,7 +269,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/port-registry-sweep.sh",
+            "command": "$HOME/.agents/hooks/port-registry-sweep.sh",
             "timeout": 10
           }
         ]
@@ -278,7 +278,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/session-identity.sh",
+            "command": "$HOME/.agents/hooks/session-identity.sh",
             "timeout": 10
           }
         ]
@@ -287,7 +287,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/worktree-freshness.sh",
+            "command": "$HOME/.agents/hooks/worktree-freshness.sh",
             "timeout": 10
           }
         ]
@@ -296,7 +296,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/session-reaper.py hook",
+            "command": "$HOME/.agents/bin/session-reaper.py hook",
             "timeout": 10
           }
         ]
@@ -305,7 +305,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/scheduled_tasks.py hook",
+            "command": "$HOME/.agents/bin/scheduled_tasks.py hook",
             "timeout": 5
           }
         ]
@@ -316,7 +316,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/retro-trigger-log.sh",
+            "command": "$HOME/.agents/hooks/retro-trigger-log.sh",
             "timeout": 10
           }
         ]
@@ -325,7 +325,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/config-metrics-log.sh",
+            "command": "$HOME/.agents/hooks/config-metrics-log.sh",
             "timeout": 10
           }
         ]
@@ -334,7 +334,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/bin/session-reaper.py hook",
+            "command": "$HOME/.agents/bin/session-reaper.py hook",
             "timeout": 10
           }
         ]

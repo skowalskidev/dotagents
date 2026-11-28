@@ -13,7 +13,7 @@ no step writes, refunds, sends or posts.
 
 ## 1. Resolve the project and its connectors
 
-- DO run `python3 ~/.claude/bin/agent_runtime.py policy --cwd .` in the project's workspace; it names
+- DO run `python3 ~/.agents/bin/agent_runtime.py policy --cwd .` in the project's workspace; it names
   the matched registry project (`bin/connector_registry.py manifest`) and the `ignoreProjectInstructions` boundary. Apply
   `references/project-instructions.md` before reading any repo doc.
 - DO read that manifest and `references/connectors-setup.md` before the first probe; a connector that
@@ -24,7 +24,7 @@ no step writes, refunds, sends or posts.
 
 Run this when the manifest has no `monitor` block, or Simon asks to re-tune it.
 
-1. `python3 ~/.claude/bin/health-pulse.py --project <name> --draft` prints the generic block (Supabase
+1. `python3 ~/.agents/bin/health-pulse.py --project <name> --draft` prints the generic block (Supabase
    ref, keys, Stripe profile and account, RevenueCat project, Twilio) derived from the connectors.
 2. Find the repo's own signals in SOURCE (migrations, schema, functions, app code), not its guides:
    signup and activation tables, the paywall view, checkout and purchase timestamps, the platform
@@ -43,8 +43,8 @@ Run this when the manifest has no `monitor` block, or Simon asks to re-tune it.
 
 ## 3. Run the pulse
 
-- DO run `python3 ~/.claude/bin/health-pulse.py --project <name> --json`; it also saves the digest
-  and a snapshot to `~/.claude/monitor/<project>/<date>.md|json`. Exit 1 means a red row exists.
+- DO run `python3 ~/.agents/bin/health-pulse.py --project <name> --json`; it also saves the digest
+  and a snapshot to `~/.agents/monitor/<project>/<date>.md|json`. Exit 1 means a red row exists.
 - DO check every connector listed under "Connectors with no probe" by hand with its own read-only
   tool (e.g. new urgent bugs in the issue tracker, error reporting in a cloud console), one row each.
   TEST: every connector in the manifest has a row or a stated reason.

@@ -1,6 +1,6 @@
 # Native agent hosts
 
-Keep rules, references, skills and identity under `~/.claude`; the connector registry stays in its local roots (`references/connectors-setup.md`).
+Keep rules, references, skills and identity under `~/.agents`; the connector registry stays in its local roots (`references/connectors-setup.md`).
 Use `bin/agent_runtime.py` for native host policy and Codex adaptation; use `settings.json` for shared hook commands.
 Keep account credentials in each host's own store. Never copy OAuth tokens between hosts or profiles.
 Use the existing ChatGPT subscription in `~/.codex` for every Codex role, including reviews.
@@ -8,14 +8,14 @@ Use the existing ChatGPT subscription in `~/.codex` for every Codex role, includ
 ## Instructions and skills
 
 Apply `references/project-instructions.md` before any project-doc read. Start Claude through
-`~/.claude/bin/claude-launch.py` (or the sourced `claude` shell function) and Codex through
-`~/.claude/bin/codex-launch.py`. Both resolve the selected project's registry record before native
+`~/.agents/bin/claude-launch.py` (or the sourced `claude` shell function) and Codex through
+`~/.agents/bin/codex-launch.py`. Both resolve the selected project's registry record before native
 instruction loading. The Claude launcher sets the native project-instruction exclusion when the flag
 is true; Codex sets `project_doc_max_bytes=0`, while the linked global `~/.codex/AGENTS.md` stays active.
 SessionStart reports the value. Restart the process and chat after a flag change; existing context
 cannot be cleared in place.
 
-Run `python3 ~/.claude/bin/agent_runtime.py install` once. Add `--conductor` to configure its executable.
+Run `python3 ~/.agents/bin/agent_runtime.py install` once. Add `--conductor` to configure its executable.
 It links the same
 `dotfiles/codex-AGENTS.md` into `~/.codex/AGENTS.md`.
 Review an existing AGENTS.md before using `install --replace`; replacement archives it once.
@@ -51,9 +51,9 @@ OpenAI placeholder in `orchestrator_model`. TEST: the resolved spec names the ac
 Put `-p` or `--print` first for the local print extension; use `--profile` for native profile
 selection. Other invocations, including `exec`, `mcp` and Conductor's `app-server`, pass through.
 
-Launch with `~/.claude/bin/codex-launch.py`, or `codex` after sourcing the shell snippet.
+Launch with `~/.agents/bin/codex-launch.py`, or `codex` after sourcing the shell snippet.
 In Conductor, set `codex_executable_path` in `~/.conductor/settings.toml` to that absolute path.
-Set `claude_code_executable_path` to `~/.claude/bin/claude-launch.py` for Claude sessions.
+Set `claude_code_executable_path` to `~/.agents/bin/claude-launch.py` for Claude sessions.
 Keep model selection in native Codex configuration; the launcher enforces subscription billing.
 The adapter never replaces built-in model instructions or edits credential files.
 
@@ -66,7 +66,7 @@ Use `AGENT_CODEX_BIN` for an explicit executable override. Otherwise the launche
 newest installed stable Codex under `CONDUCTOR_AGENT_BINARIES_DIR`, or the macOS default
 `~/Library/Application Support/com.conductor.app/agent-binaries` when that variable is absent,
 before searching PATH. Non-executable files, prereleases and the launcher itself are skipped.
-TEST: `~/.claude/bin/codex-launch.py --version` reports the selected binary without changing authentication.
+TEST: `~/.agents/bin/codex-launch.py --version` reports the selected binary without changing authentication.
 DO leave `~/.codex/config.toml` to its writers (the ChatGPT desktop app writes it too). When it holds a
 table-valued feature (`context_management = { experimental_mode = true }`) that the selected Codex
 rejects with `invalid type: map, expected a boolean in features`, the launcher probes `features list`
@@ -88,7 +88,7 @@ TEST: change a fixture rule/hook/connector once; the next read/event/launch obse
 ## Image generation
 
 DO generate images through the Codex ChatGPT subscription's built-in image tool, never a paid API:
-`~/.claude/bin/codex-launch.py exec -i <reference.png> --sandbox workspace-write "<prompt naming the
+`~/.agents/bin/codex-launch.py exec -i <reference.png> --sandbox workspace-write "<prompt naming the
 absolute output path and size>"`, with `AGENT_ALLOW_CROSS_PROVIDER=1` when Simon named the host from
 a Claude chat, one process per image, from a Python driver that prints the scene head after patching
 (a silent no-op replace cost a regeneration). DON'T call a bare `codex` from a subprocess (its PATH
@@ -121,8 +121,8 @@ The shared resource hook permits that subscription in work projects and keeps th
 identity restrictions. It allows the `pal` MCP only inside its declared boundary
 (`references/connectors-setup.md`, Model-API keys) and denies shell calls to model-API hosts everywhere.
 
-Reuse the existing login: `~/.claude/bin/codex-launch.py login status` must report ChatGPT.
-If it is missing, run `~/.claude/bin/codex-launch.py login` and complete the ChatGPT browser flow.
+Reuse the existing login: `~/.agents/bin/codex-launch.py login status` must report ChatGPT.
+If it is missing, run `~/.agents/bin/codex-launch.py login` and complete the ChatGPT browser flow.
 Do not read, copy or delete old `~/.codex-work` credentials; that API home is no longer selected.
 Restart Conductor's Codex processes after this billing change; existing processes retain old auth.
 
@@ -131,7 +131,7 @@ Only supported stdio/HTTP MCP records become native Codex MCP settings; non-MCP 
 On-demand and opposite-boundary connector records remain disabled. Unsupported fields fail with a
 named validation error instead of silently dropping settings. Literal HTTP auth headers are rejected.
 
-Run `python3 ~/.claude/bin/agent_runtime.py doctor --cwd <workspace>` for metadata-only diagnostics.
+Run `python3 ~/.agents/bin/agent_runtime.py doctor --cwd <workspace>` for metadata-only diagnostics.
 Run the launcher with `mcp list` to check native status, then `mcp login <name>` when OAuth is missing.
 Authenticate to the project account in the browser; the route's Claude `/mcp` steps are not Codex UI.
 Never report a connector authenticated merely because it is declared or registered.

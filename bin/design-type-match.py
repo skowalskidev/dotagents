@@ -9,7 +9,7 @@ middle third of each is compared. The closest stroke is the weight; the ink widt
 and size.
 
 Usage:
-  python3 ~/.claude/bin/design-type-match.py BOARD.png --box X,Y,W,H --scale 1.5 \
+  python3 ~/.agents/bin/design-type-match.py BOARD.png --box X,Y,W,H --scale 1.5 \
       --text "8,114" --size 62 --font Medium.otf --font DemiBold.otf --font Bold.otf \
       [--measure-scale 3] [--json]
 

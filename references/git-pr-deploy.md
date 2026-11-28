@@ -38,7 +38,7 @@ from another worker committed with a one-line label fix, then amended out).
 
 ## The shape of the message
 
-`~/.claude/.githooks/commit-msg` enforces the subject line in the config repo and rejects anything
+`~/.agents/.githooks/commit-msg` enforces the subject line in the config repo and rejects anything
 that fails it. Everywhere else the same standard applies without a hook to catch you.
 
 **Subject:** `<type>(<scope>): <imperative description>`
@@ -238,7 +238,7 @@ default-branch merge).
 
 Applies once a push is authorized (Simon asked, or a `sk:ship-*` flow that pushes is running).
 
-**DO wait on PR CI after every push only through `~/.claude/bin/pr-ci-wait.py --repo <owner/name> --pr <n>
+**DO wait on PR CI after every push only through `~/.agents/bin/pr-ci-wait.py --repo <owner/name> --pr <n>
 --sha <pushed sha> --require <job>`**, in the background with its default 50-minute timeout. Expect
 exit 0 and one `PASSED <sha>: N checks (...)` line. Name for `--require` a required job with no
 `needs:` that starts at push time (e.g. `preflight`), so a fast side workflow cannot pass the wait early.
@@ -439,7 +439,7 @@ declares for its monitoring bot merges without his merge word once it meets the 
 - **The bot keeps opening draft PRs and never merges its own.** WHY: nothing inside the bot reviews
   its fixes, and the bar's second judge is what caught their defects (`references/testing-strategy.md`).
   Deferred, not built: bot self-merge after N clean cycles in which both judges found nothing.
-- **DO dry-run a monitoring-only merge that declines:** `python3 ~/.claude/hooks/git-commit-guard.py
+- **DO dry-run a monitoring-only merge that declines:** `python3 ~/.agents/hooks/git-commit-guard.py
   --explain --repo <owner/name> --pr <n> --transcript <session .jsonl>` runs the bar checks read-only and
   prints EVERY failing one (exit 0 = it would merge at the bar). Fix each before calling the merge ready.
 TEST: each monitoring-only merge traces to a gate PASS whose reason ends with the bar phrase, on that exact head, and

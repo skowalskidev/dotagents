@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 
 GUARD = Path(__file__).parent / "capacity-timeout-guard.py"
-LC = "python3 ~/.claude/bin/local-capacity.py"
-NS = "~/.claude/bin/native-slot.sh"
+LC = "python3 ~/.agents/bin/local-capacity.py"
+NS = "~/.agents/bin/native-slot.sh"
 HOUR = 3600000
 
 # (label, command, run_in_background, timeout, reason fragment)

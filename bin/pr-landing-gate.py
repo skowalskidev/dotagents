@@ -928,7 +928,7 @@ def check_images(body, body_html):
     as_text = len(re.findall(r"&lt;img\b", body_html or "", re.I))
     return [f"Images: the body posts {posted} images but body_html renders {rendered}"
             + (f"; {as_text} <img> tags show as text" if as_text else "")
-            + ". A raw double quote in an alt ends the attribute: escape it (python3 ~/.claude/bin/pr-evidence.py "
+            + ". A raw double quote in an alt ends the attribute: escape it (python3 ~/.agents/bin/pr-evidence.py "
             "size-images BODY.md) and save the body again"]
 
 

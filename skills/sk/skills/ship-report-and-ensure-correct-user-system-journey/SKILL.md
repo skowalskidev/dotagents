@@ -16,15 +16,15 @@ re-establish its own context and then be immediately judgeable.
 
 This skill owns orchestration only. It reads and never restates:
 
-- **`~/.claude/references/tldr-report-formats.md`** — Blocks 1, 2 and 3, the cross-check, and Block 4
+- **`~/.agents/references/tldr-report-formats.md`** — Blocks 1, 2 and 3, the cross-check, and Block 4
   when the change touches or opens a payment path.
-- **`~/.claude/references/planning-and-tracking.md`** — the verdict vocabulary (carried in,
+- **`~/.agents/references/planning-and-tracking.md`** — the verdict vocabulary (carried in,
   deliberately dropped, superseded) and the rule that the ORIGINALS get re-read, never a summary.
-- **`~/.claude/references/user-journey-review.md`** — how a journey is judged as the person meeting it
+- **`~/.agents/references/user-journey-review.md`** — how a journey is judged as the person meeting it
   for the first time.
-- **`~/.claude/references/testing-strategy.md`** — apply § Defects first and § Native simulator suites
+- **`~/.agents/references/testing-strategy.md`** — apply § Defects first and § Native simulator suites
   to every phase below; use its test methods and scenario matrix.
-- **`~/.claude/references/contracts-and-outcomes.md`** — a test named after each criterion, and assert
+- **`~/.agents/references/contracts-and-outcomes.md`** — a test named after each criterion, and assert
   the artifact rather than the interaction.
 
 ## Phase 1 · Gather from the code, never from the session
@@ -132,7 +132,7 @@ undo. `rules/process.md` wants a restore point before a change like this, and a 
 Not a self-assessment. The context that just wrote the report is the weakest available judge of it,
 because it repeats its own intention, which is the same failure Phase 1 exists to prevent.
 
-So fan out per `~/.claude/references/parallelization.md`: one verdict pass per criterion (or per small
+So fan out per `~/.agents/references/parallelization.md`: one verdict pass per criterion (or per small
 group of related ones), each given the criterion text and the repo but NOT the session narrative, each
 told to default to NOT MET and to change its mind only by pointing at the code that makes the criterion
 true. A criterion nobody can evidence is not met, whatever the session remembers. When `/sk:ship-review`
@@ -331,7 +331,7 @@ not done:
 - What is left, and why: a decision he owes, a blocker, or something out of scope.
 - **Reconcile the ledger and promote it out**, because the worktree is disposable and it dies there.
   Append one verdict per clause of each recorded ask, tagged with its source, via
-  `~/.claude/hooks/intent-ledger.sh note reconcile <scratch.md>`; each runtime clause's line carries
+  `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`; each runtime clause's line carries
   `runtime: observed`, `runtime: open` or `runtime: blocked`, which the Stop hook reads. Then put the reconciliation and the
   plan-vs-sources delta where each part belongs: each source's verdicts on its own ticket, anything
   cross-cutting on the primary (the ticket the branch is named for, else the PR title prefix, else

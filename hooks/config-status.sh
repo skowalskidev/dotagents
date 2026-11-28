@@ -4,7 +4,7 @@
 # event-driven, NO daemon. Fast — local git only. A rate-limited
 # BACKGROUND fetch (at most once / 4h, fully detached) keeps the remote-tracking ref fresh for
 # multi-machine use; it never blocks session start and is not an always-on process.
-REPO="$HOME/.claude"
+REPO="$HOME/.agents"
 
 [ -d "$REPO/.git" ] || exit 0
 
@@ -33,7 +33,7 @@ msg="CONFIG SELF-REPAIR: apply rules/self-healing-config.md at the session's end
 if [ "$out_of_sync" -eq 1 ]; then
   msg="${msg}
 
-NOTE: your ~/.claude config repo (your config source of truth, a public GitHub repo) is OUT OF SYNC with GitHub."
+NOTE: your ~/.agents config repo (your config source of truth, a public GitHub repo) is OUT OF SYNC with GitHub."
   [ -n "$status" ] && msg="${msg}
 Uncommitted changes:
 ${status}"
@@ -57,7 +57,7 @@ Inspect each branch's owner, evidence and current purpose in the end-of-session 
 
 ADOPTABLE (no live owner, idle past the adoption window; adopting is standing self-healing authority):
 ${adopt}
-In the end-of-session learning of the next config-touching session: \`python3 ~/.claude/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
+In the end-of-session learning of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
   fi
 fi
 

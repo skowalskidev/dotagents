@@ -4,7 +4,7 @@ set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$HERE/local-capacity.py"
-export LOCAL_CAPACITY_LEGACY_SLOT_DIR="${NATIVE_SLOT_DIR:-$HOME/.claude/native-slot}"
+export LOCAL_CAPACITY_LEGACY_SLOT_DIR="${NATIVE_SLOT_DIR:-$HOME/.agents/native-slot}"
 # bash 3.2 (macOS /bin/bash) treats an empty array expansion as unbound under set -u, so every
 # array that can be empty is expanded as ${ROOT[@]+"${ROOT[@]}"}.
 ROOT=()

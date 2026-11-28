@@ -14,7 +14,7 @@
 # See rules/connectors.md (behavior) + references/connectors-setup.md (system).
 set -u
 
-PROVISION="$HOME/.claude/bin/connectors-provision.sh"
+PROVISION="$HOME/.agents/bin/connectors-provision.sh"
 AUTHC="$HOME/.claude/mcp-needs-auth-cache.json"
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -69,7 +69,7 @@ if [ -n "$notset" ]; then
   msg="${msg}
 
 NOT SET UP for this project this session (no tools are loaded for these): ${notset}
-This matters ONLY if the task actually needs one of them. If it does, first run ~/.claude/bin/connector_registry.py resolve <capability> and try the other routes in its order; only when every route is blocked, tell the user up front to run /sk:setup-connectors (it provisions them + reports any manual steps), then restart. Do NOT claim you can't do something that a DIFFERENT, already-loaded connector CAN do, and do NOT fabricate access. If a connector you need already works, just use it."
+This matters ONLY if the task actually needs one of them. If it does, first run ~/.agents/bin/connector_registry.py resolve <capability> and try the other routes in its order; only when every route is blocked, tell the user up front to run /sk:setup-connectors (it provisions them + reports any manual steps), then restart. Do NOT claim you can't do something that a DIFFERENT, already-loaded connector CAN do, and do NOT fabricate access. If a connector you need already works, just use it."
 fi
 
 jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'

@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# cloud-setup.sh — wire this config into ~/.claude on a fresh CLOUD box (Claude Code on the web,
+# cloud-setup.sh — wire this config into ~/.agents on a fresh CLOUD box (Claude Code on the web,
 # a container, a Codespace) where you can't run the interactive Mac bootstrap.
 #
 # Paste the CONTENTS of this file into your Claude Code web environment's setup-script field (or run
 # it after cloning). It is the cloud counterpart to dotfiles/bootstrap.sh: instead of guiding you
-# through brew + shell edits, it non-destructively SYMLINKS this repo's parts into ~/.claude and the
+# through brew + shell edits, it non-destructively SYMLINKS this repo's parts into ~/.agents and the
 # shared skills into ~/.agents/skills so Claude Code and Codex load the same canonical files.
 #
-# Idempotent and non-clobbering: it never overwrites a real file the harness already put in ~/.claude.
+# Idempotent and non-clobbering: it never overwrites a real file the harness already put in ~/.agents.
 # Prepend your PROJECT's own setup (e.g. `npm install`) before this block; this script only wires the
 # config, nothing project-specific.
 set -euo pipefail
 
 REPO_URL="https://github.com/skowalskidev/dotclaude.git"
 DOT="$HOME/dotclaude"          # where the config is cloned (kept git-updatable)
-CC="$HOME/.claude"             # where Claude Code reads it
+CC="$HOME/.agents"             # where Claude Code reads it
 AGENT_SKILLS="$HOME/.agents/skills" # where Codex reads shared agent skills
 
 # 1. Clone the config (or fast-forward an existing clone).
@@ -34,7 +34,7 @@ link() { [ -e "$2" ] && [ ! -L "$2" ] && { echo "skip $2 (real file present)"; r
 link "$DOT/skills/sk" "$CC/skills/sk"
 link "$DOT/skills/sk" "$AGENT_SKILLS/sk"
 
-# 3. The knowledge base the skills READ (must sit at the ~/.claude ROOT, not inside the plugin).
+# 3. The knowledge base the skills READ (must sit at the ~/.agents ROOT, not inside the plugin).
 for item in CLAUDE.md rules references contracts connectors AGENTS.md dotfiles; do link "$DOT/$item" "$CC/$item"; done
 
 # 4. The guard / hook layer (SessionStart + PreToolUse). Proven to exit 0 on Linux, and the

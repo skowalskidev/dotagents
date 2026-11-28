@@ -10,8 +10,8 @@ guard is the correctness the quota fix hinges on:
   - the outbox is layered on for scoring only, never persisted into the tally,
   - score() from a cumulative tally yields the same fields it always did.
 
-Run:  /usr/bin/python3 ~/.claude/bin/config-metrics.py.test  ->  no, run this file directly:
-      /usr/bin/python3 ~/.claude/bin/config-metrics.test.py
+Run:  /usr/bin/python3 ~/.agents/bin/config-metrics.py.test  ->  no, run this file directly:
+      /usr/bin/python3 ~/.agents/bin/config-metrics.test.py
 """
 import importlib.util
 import os

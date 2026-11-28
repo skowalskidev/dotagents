@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { ProjectRow } from './types';
 
-export const REGISTRY = path.join(os.homedir(), '.claude', 'state', 'gauntlet-projects.json');
+export const REGISTRY = path.join(os.homedir(), '.agents', 'state', 'gauntlet-projects.json');
 
 /** Absolute plan path or throw. Only *-plan.md files inside a .context directory are accepted. */
 export function planPathOrThrow(input: string | null | undefined): string {

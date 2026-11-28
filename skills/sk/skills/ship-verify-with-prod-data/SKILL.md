@@ -12,7 +12,7 @@ DO run it whole from a harness on a Deep-tier change and Phase 1 alone on a Stan
 `references/testing-strategy.md` § Size the checks to the change; Simon's direct ask runs it whole.
 
 It composes, and does not restate:
-- **`~/.claude/rules/connectors.md`** — the read-only prod path, the auth-gate protocol, the
+- **`~/.agents/rules/connectors.md`** — the read-only prod path, the auth-gate protocol, the
   work/personal boundary. Prod is READ-ONLY; a prod WRITE needs Simon's per-write go-ahead.
 - **`/sk:ship-screenshot-changes`** — the capture + PR post (Phase 6 hands off to it).
 - **`/sk:ship-report-and-ensure-correct-user-system-journey`** — the acceptance-criteria verdicts this
@@ -20,7 +20,7 @@ It composes, and does not restate:
 
 ## Phase 1 · Decide whether it applies
 
-Read `~/.claude/references/testing-strategy.md` sections **Production compatibility gates**,
+Read `~/.agents/references/testing-strategy.md` sections **Production compatibility gates**,
 **Production source fidelity** and **Prepare derived state before capture**.
 Apply the compatibility procedure for every changed data figure or runtime eligibility decision.
 For runtime gates with no figures, use that procedure through hand-back; the figure/recompute phases

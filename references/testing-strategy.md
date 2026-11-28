@@ -83,7 +83,7 @@ live in `references/git-pr-deploy.md` § Monitoring-only changes. The bar, all o
    `bin/monitoring_only.py` verbatim, on one line:
 
 ```
-~/.claude/hooks/intent-ledger.sh gate <branch> <full PR head sha> PASS standard "All stages ran; monitoring-only bar: OpenAI SHIP, Claude SHIP, offline suites pass, replay matches main"
+~/.agents/hooks/intent-ledger.sh gate <branch> <full PR head sha> PASS standard "All stages ran; monitoring-only bar: OpenAI SHIP, Claude SHIP, offline suites pass, replay matches main"
 ```
 
 It skips the Deep legs (full matrix, prod data beyond the replay); the screenshot stage shoots a changed
@@ -613,7 +613,7 @@ disagreeing after a fix had changed only one of them).
 
 ## Production source fidelity
 
-Read `~/.claude/rules/connectors.md` and `~/.claude/references/connectors-setup.md`; resolve the
+Read `~/.agents/rules/connectors.md` and `~/.agents/references/connectors-setup.md`; resolve the
 project from git origin and the matching manifest before accessing production. Record the selected
 source account/environment and read-only credential identity without exposing credential values.
 Run production reads in a separate exporter process using the provisioned read-only credential.
@@ -666,8 +666,8 @@ no post-refresh claim relies on a synthetic recompute from an incomplete subset.
 
 ## Local preview using production records
 
-Use `~/.claude/references/dev-server-hygiene.md` and
-`~/.claude/references/browser-debugging.md`. Record the changed routes and requested accounts first;
+Use `~/.agents/references/dev-server-hygiene.md` and
+`~/.agents/references/browser-debugging.md`. Record the changed routes and requested accounts first;
 when none are named, choose accounts that cover the changed states and state the resulting coverage.
 Reuse existing account-wide verification evidence when its source snapshot and branch still match.
 
@@ -963,7 +963,7 @@ reaches (`git grep -n` its changed exports, components, routes, styles and keys)
 path outside the feature behaves as on the base. Proof is one of:
 - a test over that path that passes on the base (run it in a base worktree) and on the head;
 - for anything rendered, a base-vs-head screenshot pair of each existing screen the hunk reaches, same
-  data, viewport and state, compared with `python3 ~/.claude/bin/design-diff.py <base.png> <head.png>
+  data, viewport and state, compared with `python3 ~/.agents/bin/design-diff.py <base.png> <head.png>
   --out <panel.png>` and by the measured position of its primary controls.
 A changed existing behaviour that the ask wants is stated as INTENDED, naming the ask.
 **DON'T take green unit tests, typecheck or e2e as proof for a rendered path:** none of them measures
@@ -1095,7 +1095,7 @@ is the one diagnostic the batch runs by default. Write those constraints into ev
 DON'T learn a gate from a failed CI run. TEST: the plan's gate list names the base sha it was read at,
 and that sha is the latest base merged into the branch (e.g. an i18n coverage gate the base added
 after intake, missed across two base merges).
-**DO derive that list mechanically from the workflow files with `python3 ~/.claude/bin/ci-gate-list.py`
+**DO derive that list mechanically from the workflow files with `python3 ~/.agents/bin/ci-gate-list.py`
 in the repo root:** every `run:` step of every job triggered by `pull_request` or `merge_group`, with its
 working directory, one row each. Run a marked `CI-only?` step locally when its container runtime is
 available; otherwise name it skipped with that reason, as for a job whose `if:` excludes pull requests.

@@ -269,7 +269,7 @@ def report(root: Path, tasks: list[dict], at: dt.datetime, sid, restarted: bool)
         save(root, tasks)
     if not overdue and not unarmed:
         return ""
-    cli = f"python3 ~/.claude/bin/scheduled_tasks.py"
+    cli = f"python3 ~/.agents/bin/scheduled_tasks.py"
     lines = ["SCHEDULED TASKS (durable copy of CronCreate jobs, "
              f"{root / STORE}; session crons die with the session):"]
     for t, when in overdue:

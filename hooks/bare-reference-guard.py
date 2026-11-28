@@ -20,7 +20,7 @@ reference ends the turn instead of looping. A fresh stop (not a continuation) ca
 Skips a delegated worker (AGENT_DELEGATED_WORKER=1): its message is for an agent, not Simon.
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 
-CLI: python3 ~/.claude/hooks/bare-reference-guard.py --check <file|->  prints each bare reference
+CLI: python3 ~/.agents/hooks/bare-reference-guard.py --check <file|->  prints each bare reference
 and exits 1, or prints `ok` and exits 0.
 """
 
@@ -34,7 +34,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-STATE = Path.home() / ".claude" / ".intent-ledger"
+STATE = Path.home() / ".agents" / ".intent-ledger"
 RULE = "rules/communication.md § Five rules and references/tldr-report-formats.md § Links"
 MAX_LISTED = 12
 

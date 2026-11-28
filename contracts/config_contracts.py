@@ -104,7 +104,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
-            "Refuses a checkout outside the ~/.claude repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
+            "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Holds an fcntl.flock on claude-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
@@ -195,7 +195,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon can launch independent headless OpenAI workers without changing authentication or falling back to Claude.",
         "purpose": "Provide codex -p through native Codex exec and normalize its events.",
         "criteria": [
-            "Grant workspace-write workers their checkout, git-dir, git-common-dir and ~/.claude/state; enable native outbound network access. Keep read-only workers without these grants. Test both normal and linked Git metadata roots.",
+            "Grant workspace-write workers their checkout, git-dir, git-common-dir and ~/.agents/state; enable native outbound network access. Keep read-only workers without these grants. Test both normal and linked Git metadata roots.",
             "Default implementation to the native Codex config model; allow Astra only for read-only review, preserve native permissions and launcher routing, and pass prompts without shell interpolation.",
             "Fail on incomplete turns, malformed events or native errors; terminate the child process group on cancellation.",
             "Report absent cost and API timing as unknown, and preserve optional raw events.",
@@ -216,7 +216,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
             "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
-            "Preserve caller settings and personal ~/.claude files; reject invalid policy before launching Claude.",
+            "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
         ],
@@ -562,7 +562,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A visual check runs on the first try in any checkout, and a page too large to screenshot fails with its size and the fix, never an opaque browser error.",
         "purpose": "One home for the Node Playwright lookup and the largest page one Chromium screenshot holds, shared by visual-check, mockup-shots and design-board.",
         "criteria": [
-            "Search in order: MOCKUP_SHOTS_NODE_MODULES, NODE_PATH, node_modules in the current directory and its parents, beside every tracked package.json of the current git repo, npm root -g, the same package dirs in the repo's other worktrees (at most 60 dirs), ~/.claude/node_modules; accept playwright, playwright-core or @playwright/test; install nothing.",
+            "Search in order: MOCKUP_SHOTS_NODE_MODULES, NODE_PATH, node_modules in the current directory and its parents, beside every tracked package.json of the current git repo, npm root -g, the same package dirs in the repo's other worktrees (at most 60 dirs), ~/.agents/node_modules; accept playwright, playwright-core or @playwright/test; install nothing.",
             "On a miss, print a message starting 'SETUP: Node Playwright not found' that lists each searched group with its dirs and names the fix: first the documented global install `npm install -g playwright && npx playwright install chromium` (README.md § Agent setup step 4), then npm install in a checkout that lists playwright, or MOCKUP_SHOTS_NODE_MODULES.",
             "LAUNCH_JS tries each found copy until Chromium launches and exits 2 listing every copy's launch error.",
             "SCREENSHOT_MAX_PIXELS is an area measured in Chromium (527 Mpx passed, 536 Mpx failed; 66000 px tall passed), never a per-side cap; BUDGET_PIXELS (250 Mpx) is the builders' warning line. Verify the lookup in bin/visual-check.test.py.",
@@ -657,8 +657,8 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "rules/config-repo.md": {
-        "mission": "This config is recoverable and current on any machine, because ~/.claude and its public mirror never drift.",
-        "purpose": "Keeps ~/.claude in sync with its public GitHub mirror.",
+        "mission": "This config is recoverable and current on any machine, because ~/.agents and its public mirror never drift.",
+        "purpose": "Keeps ~/.agents in sync with its public GitHub mirror.",
         "criteria": [
             "A structural change updates README inventory in the same commit.",
             "Never commit a secret; sync goes through /sk:claude-config-sync which secret-scans.",
@@ -2375,7 +2375,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "skills/sk/skills/claude-config-update/SKILL.md": {
         "mission": "A correction Simon makes once is a rule Claude follows next time, in the right file, at the right altitude.",
-        "purpose": "The one sanctioned path to change ~/.claude: routes a correction or a new part to its right home.",
+        "purpose": "The one sanctioned path to change ~/.agents: routes a correction or a new part to its right home.",
         "criteria": [
             "Resolves standing or explicit authorization before applying; asks only for decisions outside that scope.",
             "Asks about a safeguard change only when it fails rules/self-healing-config.md § Safeguard changes.",
@@ -2402,19 +2402,19 @@ CONTRACTS: dict[str, dict] = {
     # See TRACKED_SKILL_PLUGINS in hooks/config-contract.test.py for why.
     # --- Hooks (wired in settings.json) --------------------------------------------
     "hooks/worktree-path-guard.py": {
-        "mission": "An edit from inside a worktree never silently lands in the main checkout by using the main repo's absolute path, and parallel sessions never edit the live ~/.claude checkout's shared working tree.",
-        "purpose": "PreToolUse: asks (not a hard deny) before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree; denies an Edit/Write into a tracked file of the live ~/.claude checkout and names the config-update worktree command.",
+        "mission": "An edit from inside a worktree never silently lands in the main checkout by using the main repo's absolute path, and parallel sessions never edit the live ~/.agents checkout's shared working tree.",
+        "purpose": "PreToolUse: asks (not a hard deny) before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree; denies an Edit/Write into a tracked file of the live ~/.agents checkout and names the config-update worktree command.",
         "criteria": [
             "Fires only when the session cwd is under `<main>/.claude/worktrees/<name>/` AND the "
             "resolved target is under the main root but OUTSIDE this worktree (the main tree or a "
             "sibling worktree); emits permissionDecision 'ask', never 'deny', since a main-checkout "
             "edit from a worktree is occasionally intentional.",
             "Never fires when not in a worktree, for a target under this worktree, for a relative "
-            "path (resolved against the worktree cwd), for a target outside the repo (~/.claude, "
+            "path (resolved against the worktree cwd), for a target outside the repo (~/.agents, "
             "/tmp), or for a non-edit tool.",
             "Fails open on a malformed payload or an unresolvable cwd/path. A guard that breaks the "
             "session gets switched off.",
-            "Denies, from any session, an Edit/Write whose resolved target is under the live ~/.claude "
+            "Denies, from any session, an Edit/Write whose resolved target is under the live ~/.agents "
             "checkout, outside its .claude/worktrees/, and not git-ignored there; the reason names the "
             "config-update worktree command. Ignored areas (projects/ memory, work/, .context) stay open. "
             "hooks/worktree-path-guard.test.py covers both checks and runs inside the contract suite.",
@@ -2462,7 +2462,7 @@ CONTRACTS: dict[str, dict] = {
             "A default-branch push (by name, HEAD, bare push, delete, --all, --mirror) needs "
             "CLAUDE_ALLOW_MAIN_COMMIT set to 1 in the session's starting environment and Simon's typed, "
             "un-negated \"push\" this turn (a turn holding a push word goes to the Haiku step, kind push-order, whose verdict decides; the keyword rule is "
-            "the fallback); an inline prefix is denied. In the ~/.claude config repo a push "
+            "the fallback); an inline prefix is denied. In the ~/.agents config repo a push "
             "to main passes only when bin/config-land-check.py verified every pushed head and it fast-forwards.",
             "A stall past the watchdog or a crash on a command naming merge or push declines; malformed "
             "input naming neither passes. hooks/git-commit-guard.test.py runs every false-block example "
@@ -2572,7 +2572,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A session or delegated worker stopping its own work never signals another live session's processes.",
         "purpose": "PreToolUse: denies a pattern kill (pkill, killall, pgrep fed to kill, kill -1) that selects by name or a shared command line.",
         "criteria": [
-            "Denies pkill with a path-free pattern or without -f, pkill -f naming a shared ~/.claude/bin "
+            "Denies pkill with a path-free pattern or without -f, pkill -f naming a shared ~/.agents/bin "
             "tool or a system install path, pkill by user/group/terminal alone, killall with a target, "
             "pgrep with an unscoped pattern piped or substituted into kill, and kill -1.",
             "Allows kill <pid>, kill -- -<pgid>, pkill by pid (-F, -P, -g, -s), and pkill -f scoped to the "
@@ -2736,7 +2736,7 @@ CONTRACTS: dict[str, dict] = {
             "The only hook that writes into a project, because the record has to sit beside the "
             "branch it describes. That inversion is the risk, so the refusals ARE the contract: "
             "not a git repo, $HOME, an unwritable dir, a git-TRACKED path, a path that is not "
-            "git-ignored. Inside ~/.claude it REDIRECTS to .intent-ledger/ rather than refusing, "
+            "git-ignored. Inside ~/.agents it REDIRECTS to .intent-ledger/ rather than refusing, "
             "because check-ignore returns 0 for every path in that allowlisted repo and so cannot "
             "be the control there.",
             "The only WRITER of the ledger, both directions. The model appends through `note`, "
@@ -2965,7 +2965,7 @@ CONTRACTS: dict[str, dict] = {
             "Session liveness is matched on the BASENAME of the process command, never on its "
             "arguments. `pgrep -x claude` misses Conductor-launched sessions because ps reports their "
             "full path, and arg matching would catch the Claude desktop app and any shell mentioning a "
-            "~/.claude path — the defect that retired hooks/security-guard.py.",
+            "~/.agents path — the defect that retired hooks/security-guard.py.",
             "`reap` adds only what reconcile cannot see and stays opt-in, so the report-only "
             "SessionStart hook keeps calling reconcile and mutates nothing it shouldn't. It never kills; "
             "a workspace-gone row whose server still listens is KEPT and exits 5 for the caller, because "
@@ -3102,7 +3102,7 @@ CONTRACTS: dict[str, dict] = {
             "not match this worktree is REJECTED. Conductor copies .env* into new workspaces, so an "
             "inherited map is a real event and trusting it boots a fresh workspace on another lane.",
             "Keeps no state outside the worktree and its own trimmed log. State inside the worktree is "
-            "what makes an orphaned record under ~/.claude structurally impossible.",
+            "what makes an orphaned record under ~/.agents structurally impossible.",
             "Its log RECORDS ONLY: it routes the run line through the shared metrics writer (or the "
             "self-trimming local log when no interpreter is present) and must never block, fail or "
             "alter a run.",

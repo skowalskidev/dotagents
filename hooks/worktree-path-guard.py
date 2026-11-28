@@ -2,7 +2,7 @@
 """
 Guard TWO wrong-checkout edits. ASK before an Edit/Write from inside a git WORKTREE that targets a
 file in the MAIN checkout (or a DIFFERENT worktree) of the same repo. DENY an Edit/Write into a
-tracked file of the live ~/.claude config checkout, from any session (second check, below).
+tracked file of the live ~/.agents config checkout, from any session (second check, below).
 
 WHY THIS EXISTS
 
@@ -25,17 +25,17 @@ NOT flagged, on purpose:
   - not in a worktree at all (cwd has no `/.claude/worktrees/<name>`): the main checkout IS the
     workspace, so every edit is correct;
   - a target under THIS worktree (the correct case);
-  - a target outside the repo entirely — ~/.claude config (the second check below covers it), /tmp
+  - a target outside the repo entirely — ~/.agents config (the second check below covers it), /tmp
     scratch, anything else;
   - reads, and any non-edit tool.
 
 SECOND CHECK: THE LIVE CONFIG CHECKOUT (deny, from any session)
 
-Several sessions repair ~/.claude at once. An Edit/Write straight into the live checkout's tracked
+Several sessions repair ~/.agents at once. An Edit/Write straight into the live checkout's tracked
 files puts their changes in one shared working tree, where they clash and one session's commit
 sweeps up another's WIP. Every tracked config change goes through its own `config-update/<slug>`
 worktree (skills/sk/skills/claude-config-update Step 5). So a target under the live checkout
-(realpath of ~/.claude, or $CLAUDE_LIVE_CONFIG_ROOT for tests) that is NOT under its
+(realpath of ~/.agents, or $CLAUDE_LIVE_CONFIG_ROOT for tests) that is NOT under its
 `.claude/worktrees/` and NOT git-ignored there is denied, with the worktree command to run instead.
 A deny, not an ask: the redirect is always available, so the agent re-routes with no prompt to Simon.
 Ignored paths stay open (auto-memory under projects/, the untracked work/ and sk-work skills,
@@ -79,7 +79,7 @@ def _under(path: str, root: str) -> bool:
 
 def live_config_denial(fp: str):
     """The deny reason when `fp` is a tracked file in the live config checkout; None otherwise."""
-    live = os.path.realpath(os.environ.get("CLAUDE_LIVE_CONFIG_ROOT") or os.path.expanduser("~/.claude"))
+    live = os.path.realpath(os.environ.get("CLAUDE_LIVE_CONFIG_ROOT") or os.path.expanduser("~/.agents"))
     real = os.path.realpath(fp)
     if not _under(real, live) or _under(real, os.path.join(live, ".claude", "worktrees")):
         return None
@@ -95,10 +95,10 @@ def live_config_denial(fp: str):
         f"This edit targets a tracked file in the LIVE config checkout:\n  {real}\n\n"
         "Parallel sessions share that working tree, so direct edits there clash. Make the change "
         "in this task's own config worktree instead (claude-config-update Step 5):\n"
-        "  git -C ~/.claude fetch origin\n"
-        "  git -C ~/.claude worktree add ~/.claude/.claude/worktrees/config-update-<slug> "
+        "  git -C ~/.agents fetch origin\n"
+        "  git -C ~/.agents worktree add ~/.agents/.claude/worktrees/config-update-<slug> "
         "-b config-update/<slug> origin/main\n"
-        f"then edit  ~/.claude/.claude/worktrees/config-update-<slug>/{rel}  and land it with "
+        f"then edit  ~/.agents/.claude/worktrees/config-update-<slug>/{rel}  and land it with "
         "/sk:claude-config-sync."
     )
 
@@ -139,7 +139,7 @@ def main() -> int:
     if _under(fp, worktree_root):
         return 0  # Correct: editing this worktree.
     if not _under(fp, main_root):
-        return 0  # Outside the repo (~/.claude, /tmp, …) — not this guard's business.
+        return 0  # Outside the repo (~/.agents, /tmp, …) — not this guard's business.
 
     # Under the main root but not this worktree → the wrong checkout (main tree or a sibling worktree).
     print(

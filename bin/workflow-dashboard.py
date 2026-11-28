@@ -19,9 +19,9 @@ from urllib.request import Request, url2pathname, urlopen
 BLOCK = re.compile(r'^```dashboard-state\n(.*?)\n```\s*$', re.M | re.S)
 TEMPLATE = Path(__file__).with_name('workflow-dashboard.html')
 STATES = {'todo', 'doing', 'blocked', 'review', 'done'}
-APP_DIR = Path.home() / '.claude' / 'apps' / 'gauntlet'
+APP_DIR = Path.home() / '.agents' / 'apps' / 'gauntlet'
 APP_PORT = 4747
-APP_RECEIPT = Path.home() / '.claude' / 'state' / 'gauntlet-server.json'
+APP_RECEIPT = Path.home() / '.agents' / 'state' / 'gauntlet-server.json'
 RECORD_HEADINGS = (
     ('goal & user journey', 'User journey'),
     ('system journey', 'System journey'),

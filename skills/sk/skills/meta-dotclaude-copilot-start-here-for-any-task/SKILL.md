@@ -26,12 +26,12 @@ applied through to a verified finish — resuming the main thread after any tang
 ## Step 0 — open the session record
 
 - Apply `rules/living-plan.md` before routing. Run
-  `python3 "$HOME/.claude/bin/workflow-dashboard.py" init --root .`; it reuses the workspace's one active
+  `python3 "$HOME/.agents/bin/workflow-dashboard.py" init --root .`; it reuses the workspace's one active
   plan or creates its intake skeleton and canonical dashboard. Before presenting the proposal, fill the
   skeleton's sections in place with this task and keep its trailing `## Dashboard state` block; change
   state only through `workflow-dashboard.py update`, then regenerate with `link`.
 - Show the `DASHBOARD_PATH` once at task opening. When Simon asks for the dashboard link at any later
-  stage, run `python3 "$HOME/.claude/bin/workflow-dashboard.py" link` and return the clickable absolute
+  stage, run `python3 "$HOME/.agents/bin/workflow-dashboard.py" link` and return the clickable absolute
   path before continuing.
 - Apply `references/workflow-loops.md` § Continuous request reconciliation throughout every session.
   Keep `engine=current` with `gauntlet=false` (independent judge off) unless another mode is requested.
@@ -49,7 +49,7 @@ applied through to a verified finish — resuming the main thread after any tang
   it.** TEST: the spine's Skill call precedes the task's first file edit or commit.
   TEST: a pasted production defect report routes to the skill-stack.md row's front door before the spine.
 - **VERIFY every skill you name is INSTALLED before you plan on it** — glob
-  `find -L ~/.claude/skills -name SKILL.md`, or check the runtime skill listing; never write a `/sk:`
+  `find -L ~/.claude/skills ~/.agents/skills -name SKILL.md`, or check the runtime skill listing; never write a `/sk:`
   name from memory. A missing or mistyped name derails the run (one non-existent `artifact-design`
   reference broke a whole parallel round). TEST: every skill in the plan resolves to an installed SKILL.md.
 - Decide HOW too (`references/parallelization.md`): serial, a small in-session fan-out, or

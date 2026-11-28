@@ -11,7 +11,7 @@
 # git/gh and gstack's Claude review are allowed everywhere.
 #
 # The work/personal VALUES this guard compares against live in an untracked overlay,
-# ~/.claude/identity.local.json (copy identity.example.json and fill in your accounts). Only the
+# ~/.agents/identity.local.json (copy identity.example.json and fill in your accounts). Only the
 # literals are read from the file; all logic and messages stay here. An empty/absent value makes the
 # one rule that needs it no-op (fail open) rather than match everything.
 
@@ -41,7 +41,7 @@ cmd="$(printf '%s\n' "$meta" | sed -n 2p)"
 
 # --- identity overlay: the work/personal values this guard compares against ---
 # CLAUDE_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).
-ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.claude/identity.local.json}"
+ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 WORK_ORG_MATCH=""; WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
 if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
   WORK_ORG_MATCH="$(jq -r '.workOrgMatch // ""' "$ID_FILE" 2>/dev/null)"
@@ -147,7 +147,7 @@ esac
 
 # --- Bash tool: enforce isolation in BOTH directions ---
 # Note: `git add` is intentionally NOT gated here — normal staging must always work. Secrets are kept
-# out of repos by the design (files live in ~/.claude / ~/.config), the .gitignore layers (global
+# out of repos by the design (files live in ~/.agents / ~/.config), the .gitignore layers (global
 # `~/.gitignore_global` ignores `.env.op`, `*serviceAccountKey*.json`, `.firebase/` so `git add .` never
 # stages them), and gitleaks/pre-commit content scanning — not by blocking git commands.
 if [ "$tool" = "Bash" ]; then
@@ -174,7 +174,7 @@ if [ "$tool" = "Bash" ]; then
   fi
   if is_cmd codex; then
     case "$cmd" in
-      *codex-work*) deny "Subscription-only Codex: the old API home is retired. Use ~/.claude/bin/codex-launch.py with the existing ChatGPT login." ;;
+      *codex-work*) deny "Subscription-only Codex: the old API home is retired. Use ~/.agents/bin/codex-launch.py with the existing ChatGPT login." ;;
     esac
   fi
 

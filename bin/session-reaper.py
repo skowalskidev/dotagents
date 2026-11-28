@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_learning as learning  # noqa: E402
 
 HOME = Path(os.path.expanduser("~"))
-STATE = Path(os.environ.get("CLAUDE_SESSION_REAPER_STATE") or HOME / ".claude" / "state" / "session-reaper")
+STATE = Path(os.environ.get("CLAUDE_SESSION_REAPER_STATE") or HOME / ".agents" / "state" / "session-reaper")
 SESSION_ENV = Path(os.environ.get("CLAUDE_SESSION_ENV_DIR") or HOME / ".claude" / "session-env")
 CONDUCTOR_DB = Path(os.environ.get("CONDUCTOR_DB") or
                     HOME / "Library" / "Application Support" / "com.conductor.app" / "conductor.db")
@@ -534,7 +534,7 @@ def lock(root: str):
 # ---------------------------------------------------------------- simulators a session created
 SIM_DEVICES = Path(os.environ.get("CLAUDE_SIM_DEVICES_DIR") or
                    HOME / "Library" / "Developer" / "CoreSimulator" / "Devices")
-CAPACITY_STATE = Path(os.environ.get("CLAUDE_LOCAL_CAPACITY_STATE") or HOME / ".claude" / "state" / "local-capacity")
+CAPACITY_STATE = Path(os.environ.get("CLAUDE_LOCAL_CAPACITY_STATE") or HOME / ".agents" / "state" / "local-capacity")
 SHUTDOWN = 1
 HUMAN_NAMED = re.compile(r"\bfor\b", re.I)  # "<purpose> for <person>" (references/ios-simulator.md) is kept
 

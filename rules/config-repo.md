@@ -1,8 +1,8 @@
-# Config repo — keep ~/.claude in sync
+# Config repo — keep ~/.agents in sync
 
-## My ~/.claude config is a git repo — keep it in sync (source of truth)
+## My ~/.agents config is a git repo — keep it in sync (source of truth)
 
-This config lives in `~/.claude`, a git repo mirrored to your **public** GitHub repo.
+This config lives in `~/.agents`, a git repo mirrored to your **public** GitHub repo.
 Keep this single source of truth synced; verify both working-tree state and branch completion.
 
 - **DO finish tracked config changes through `/sk:claude-config-sync`** under the standing authority
@@ -20,9 +20,9 @@ Keep this single source of truth synced; verify both working-tree state and bran
 - **The remote is PUBLIC. NEVER commit a secret (keys, tokens, `.env`, credentials) or a real account,
   org, project or email**; those stay in the untracked overlay. The allowlist `.gitignore` + `gitleaks`
   gate cover secrets only, so read the diff yourself; if unsure, ask.
-- Keep config **only** in `~/.claude` so the repo captures everything; anything that belongs in my
-  Claude config goes under `~/.claude` so `git status` catches it.
-- **Route EVERY `~/.claude` change through `/sk:claude-config-update` — mandatory, whenever Simon asks
+- Keep config **only** in `~/.agents` so the repo captures everything; anything that belongs in my
+  Claude config goes under `~/.agents` so `git status` catches it.
+- **Route EVERY `~/.agents` change through `/sk:claude-config-update` — mandatory, whenever Simon asks
   for a config change, "create a new skill" included, unprompted.** It fits the structure (thin
   `CLAUDE.md` index, one concern per `rules/*.md`, deep how-to in `references/*.md`, enforcement in
   `hooks/`, engine in `bin/`, flows in `skills/`), checks authorization, drafts in its own

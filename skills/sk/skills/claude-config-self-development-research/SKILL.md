@@ -1,14 +1,14 @@
 ---
 name: claude-config-self-development-research
-description: Research whether Simon's Claude config, his sk/sk-work skills, the third-party packs and the tools they depend on have fallen behind current community-validated practice — then propose the worthwhile changes for approval. Audits ~/.claude against primary sources and high-adoption repos, checks installed packs and CLI deps for drift and deprecation, and separately surfaces proven workflow practices he is not using yet. Use for "what am I missing", "is my Claude setup current", "research better ways to do this", "audit my config against best practice", or on a quarterly refresh. Proposes new practices for approval; routes proven existing-config defects through the automatic repair policy.
+description: Research whether Simon's Claude config, his sk/sk-work skills, the third-party packs and the tools they depend on have fallen behind current community-validated practice — then propose the worthwhile changes for approval. Audits ~/.agents against primary sources and high-adoption repos, checks installed packs and CLI deps for drift and deprecation, and separately surfaces proven workflow practices he is not using yet. Use for "what am I missing", "is my Claude setup current", "research better ways to do this", "audit my config against best practice", or on a quarterly refresh. Proposes new practices for approval; routes proven existing-config defects through the automatic repair policy.
 disable-model-invocation: true
 allowed-tools:
   - WebSearch
   - WebFetch
-  - Bash(git -C ~/.claude *)
+  - Bash(git -C ~/.agents *)
   - Bash(ls *)
   - Bash(grep *)
-  - Bash(find ~/.claude *)
+  - Bash(find ~/.agents *)
   - Bash(brew outdated *)
   - Bash(claude --version)
 argument-hint: "[optional focus, e.g. 'security', 'skills', 'just the tools']"
@@ -70,7 +70,7 @@ Audit all five. Say explicitly which ones you covered and which you skipped.
 | **Third-party packs** | `skills/gstack`, `impeccable`, `agency-agents` and any other clone. Local HEAD date vs upstream `pushed_at`. Still maintained? Still above the adoption bar? Any duplicate or backup clone that should not be there |
 | **Tools + deps** | `dotfiles/Brewfile` and what is installed: `gitleaks`, `jq`, `op`, `node`, `claude` itself. Current stable? Deprecated? A mainstream replacement? |
 | **Practice** | What the community has converged on that his setup does not do at all. This feeds section B, not section A |
-| **The metrics store** | The `dotclaude` Firestore project (or the local `~/.claude/metrics/outbox.jsonl` when offline). Run `~/.config/claude-metrics-venv/bin/python ~/.claude/bin/config-metrics.py` for the per-part scoreboard, and read the `retro_triggers`, `intent_reconcile`, `isolate_runs`, `runs` and `pipeline_health` collections directly. This is where the SessionEnd retro counts and the reconcile counts now land (they used to be `logs/*.jsonl`; migrated to one home). Read ACROSS sessions: one shortfall is noise, the same one repeatedly is a config defect. `stop_forced` on `intent_reconcile` is the sharpest field — if the Stop hook keeps forcing reconciliation, the written instruction is what to fix, not the enforcement. `/sk:claude-config-metrics-self-analysis` reads this store and proposes per-part trigger fixes |
+| **The metrics store** | The `dotclaude` Firestore project (or the local `~/.agents/metrics/outbox.jsonl` when offline). Run `~/.config/claude-metrics-venv/bin/python ~/.agents/bin/config-metrics.py` for the per-part scoreboard, and read the `retro_triggers`, `intent_reconcile`, `isolate_runs`, `runs` and `pipeline_health` collections directly. This is where the SessionEnd retro counts and the reconcile counts now land (they used to be `logs/*.jsonl`; migrated to one home). Read ACROSS sessions: one shortfall is noise, the same one repeatedly is a config defect. `stop_forced` on `intent_reconcile` is the sharpest field — if the Stop hook keeps forcing reconciliation, the written instruction is what to fix, not the enforcement. `/sk:claude-config-metrics-self-analysis` reads this store and proposes per-part trigger fixes |
 | **Superspeed run logs** | Any `.superspeed/*/analysis.json` in recent projects. Read the `findings` across several runs, not one. A finding that recurs is a config defect, not a run defect: the partition guidance in `references/parallelization.md` or `/sk:work-superspeed` itself is wrong. `instrumentation_gaps` recurring means `bin/superspeed-dispatch.sh` should emit a field it does not. Per-run analysis is `/sk:claude-config-self-optimize-analysis-after-run`'s job, not this skill's; take only the cross-run pattern |
 
 **Read the retro log first, before the internet.** It is the only surface carrying evidence from

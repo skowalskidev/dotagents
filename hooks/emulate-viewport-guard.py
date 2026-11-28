@@ -66,9 +66,9 @@ def main() -> int:
                 f"Blocked: viewport {viewport!r} has a {side} of {vertical}px, above the {limit}px "
                 f"cap, so the page bottom falls below the test window and the tester cannot reach it.\n"
                 f"Fix: emulate viewport {SAFE_DEFAULT!r} (fits the default {DEFAULT_WINDOW} window). "
-                f"Or relaunch the window taller with `~/.claude/bin/test-browser.sh launch --size WxH` "
+                f"Or relaunch the window taller with `~/.agents/bin/test-browser.sh launch --size WxH` "
                 f"and raise the cap with {ENV_OVERRIDE}=<H minus {CHROME_PX}> in the session environment.\n"
-                f"Rule: ~/.claude/references/browser-debugging.md § Fit the window."
+                f"Rule: ~/.agents/references/browser-debugging.md § Fit the window."
             ),
         }
     }))

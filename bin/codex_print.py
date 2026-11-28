@@ -151,7 +151,7 @@ def execute(prompt, cwd, sandbox, events_file=None, model=None, setup="full-open
             # The child is a Codex judge: the launching Claude chat's marker would read as a second
             # native provider and fail its own setup closed (references/research.md § Independent judges).
             environment.pop('CLAUDECODE', None)
-        probe_context = (bridge(Path.home() / '.claude/state/local-capacity')
+        probe_context = (bridge(Path.home() / '.agents/state/local-capacity')
                          if sandbox == 'workspace-write' else nullcontext(None))
         log_context = events_file.open('w') if events_file else nullcontext()
         with probe_context as probe_path, log_context as event_log:

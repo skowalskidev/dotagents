@@ -24,12 +24,12 @@ correlation, and the fix.
 - **This skill** — Simon types the inputs the change adds and judges; Claude drives everything else
   and watches the server. Human judgement is the point.
 
-Read, don't restate: `~/.claude/references/user-journey-review.md` (what to look for at each step
+Read, don't restate: `~/.agents/references/user-journey-review.md` (what to look for at each step
 while he drives: dead ends, the three states, the wait, when a lock needs a reason),
-`~/.claude/references/testing-strategy.md` (gates, seeding, reason-coded logging, failure classes
-automation can't catch), `~/.claude/references/dev-server-hygiene.md` (port preflight, identity
-handshake, teardown), `~/.claude/references/browser-debugging.md`, and for any iPhone/native step
-`~/.claude/references/ios-simulator.md` (read it BEFORE booting a simulator).
+`~/.agents/references/testing-strategy.md` (gates, seeding, reason-coded logging, failure classes
+automation can't catch), `~/.agents/references/dev-server-hygiene.md` (port preflight, identity
+handshake, teardown), `~/.agents/references/browser-debugging.md`, and for any iPhone/native step
+`~/.agents/references/ios-simulator.md` (read it BEFORE booting a simulator).
 
 ---
 

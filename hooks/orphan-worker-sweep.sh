@@ -2,7 +2,7 @@
 # orphan-worker-sweep.sh
 # SessionStart hook: reports eligible framework families and retained agent candidates machine-wide.
 # DETECTION AND REPORTING ONLY — this hook must NEVER kill anything.
-# Killing is a separate, explicit command you run yourself: ~/.claude/bin/kill-orphan-workers.sh.
+# Killing is a separate, explicit command you run yourself: ~/.agents/bin/kill-orphan-workers.sh.
 # An unattended SessionStart hook that signals processes is exactly what rules/security.md forbids
 # (a machine change with no provenance gate), so the two are kept hard-separated.
 #
@@ -22,7 +22,7 @@
 # (exit 0, no output) when there's nothing to report; a hookSpecificOutput/additionalContext JSON
 # blob (or plain text if jq is unavailable) when there is. Wrapped so a slow or erroring detector
 # can never block session start.
-KILLER="$HOME/.claude/bin/kill-orphan-workers.sh"
+KILLER="$HOME/.agents/bin/kill-orphan-workers.sh"
 
 run_sweep() {
   set -u
@@ -50,7 +50,7 @@ $rows
 EOF
   if [ "$eligible" -gt 0 ]; then
     lines="${lines}
-Inspect eligible framework families with ~/.claude/bin/kill-orphan-workers.sh --dry-run before cleanup.
+Inspect eligible framework families with ~/.agents/bin/kill-orphan-workers.sh --dry-run before cleanup.
 "
   fi
   lines="${lines}
@@ -72,7 +72,7 @@ signal a retained agent from this report alone. This hook only reports and never
 # lost its report 95 times in 107 (2026-11-27 audit). Settings run it twice: `--refresh` as an async
 # hook (never blocks the start) writes the report to CACHE; the synchronous run prints the cached report
 # from the previous start when it is under CACHE_MAX_S old, instantly.
-CACHE="${CLAUDE_ORPHAN_SWEEP_CACHE:-$HOME/.claude/state/orphan-sweep.json}"
+CACHE="${CLAUDE_ORPHAN_SWEEP_CACHE:-$HOME/.agents/state/orphan-sweep.json}"
 CACHE_MAX_S=21600
 if [ "${1:-}" = "--refresh" ]; then
   mkdir -p "$(dirname "$CACHE")" 2>/dev/null

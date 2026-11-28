@@ -30,7 +30,7 @@ delegated worker's brief never do: the Haiku step sees only that typed text. The
 
 A default-branch push needs CLAUDE_ALLOW_MAIN_COMMIT set to 1 in the session's starting environment
 AND Simon's typed "push" this turn (a message with a push word goes to the Haiku step, kind push-order,
-which decides whether it orders the push; the keyword rule is the fallback). In the ~/.claude config repo a push to main passes instead when
+which decides whether it orders the push; the keyword rule is the fallback). In the ~/.agents config repo a push to main passes instead when
 bin/config-land-check.py verified every pushed head and it fast-forwards the remote.
 
 It fails open on malformed input that names no merge or push; a crash or stall on a command that
@@ -378,7 +378,7 @@ def current_branch(cwd: str) -> str:
 
 def is_config_repo(cwd: str) -> bool:
     """Recognize the canonical config and its worktrees by shared Git storage, not directory name."""
-    canonical = os.path.expanduser("~/.claude")
+    canonical = os.path.expanduser("~/.agents")
     common = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     config_common = _git(canonical, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return bool(common and config_common and
@@ -1872,7 +1872,7 @@ def deny(reason: str) -> int:
 
 
 CONFIG_PUSH_DENY = ("Blocked: push to the config repo's main: {}. A validated config repair lands with no question to "
-                    "the user: run `/usr/bin/python3 ~/.claude/bin/config-land-check.py --root {} --diff`, read the "
+                    "the user: run `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root {} --diff`, read the "
                     "whole diff, then rerun with `--reviewed <diff-sha256>`.")
 
 

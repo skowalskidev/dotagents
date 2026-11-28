@@ -688,7 +688,7 @@ def admission_guard(what):
 
 
 def legacy_slot_dir():
-    return Path(os.environ.get("LOCAL_CAPACITY_LEGACY_SLOT_DIR", str(Path.home() / ".claude/native-slot"))).expanduser()
+    return Path(os.environ.get("LOCAL_CAPACITY_LEGACY_SLOT_DIR", str(Path.home() / ".agents/native-slot"))).expanduser()
 
 
 def legacy_claims():
@@ -833,7 +833,7 @@ def orphan_release_hint(root, slot, lease):
         return ""
     sim = ("shut down %s if it is booted, then " % lease["simulator"]) if lease["simulator"] else ""
     reader = "import json,sys;print(json.load(open(sys.argv[1]))['token'])"
-    return ("owner gone; after inspecting it, %srelease it: python3 ~/.claude/bin/local-capacity.py release "
+    return ("owner gone; after inspecting it, %srelease it: python3 ~/.agents/bin/local-capacity.py release "
             "--orphan-inspected --token \"$(python3 -c %s %s)\"" % (sim, shlex.quote(reader),
                                                                     shlex.quote(str(Path(root) / slot))))
 
@@ -848,7 +848,7 @@ def simulator_lease_text(root, udid):
         holder_text(lease), (": " + hint) if hint else "")
 
 
-RECLAIM_COMMAND = "python3 ~/.claude/bin/local-capacity.py reclaim-sim --udid %s"
+RECLAIM_COMMAND = "python3 ~/.agents/bin/local-capacity.py reclaim-sim --udid %s"
 
 
 def owner_session_live(owner, workspace=None):

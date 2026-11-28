@@ -307,7 +307,7 @@ def test_intent_ledger() -> None:
     (repo / ".git" / "info" / "exclude").write_text(".context/\n")
     env = judged_env({"HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT), "CLAUDE_INTENT_LEDGER": "on",
                       "CLAUDE_PROJECT_DIR": str(repo), "CLAUDE_CODE_SESSION_ID": "judge-test",
-                      "CLAUDE_HAIKU_JUDGE_HOME": str(home / ".claude")})
+                      "CLAUDE_HAIKU_JUDGE_HOME": str(home / ".agents")})
     hook = HOOKS / "intent-ledger.sh"
     transcript = base / "t.jsonl"
     transcript.write_text("")

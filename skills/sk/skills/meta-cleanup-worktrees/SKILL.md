@@ -272,7 +272,7 @@ local-only commits, tracked/untracked/ignored data safety and idleness immediate
 its inventory; an earlier yes never covers a different path or newly created work.
 
 - For each verified dashboard viewer listed at the gate, run
-  `python3 "$HOME/.claude/bin/workflow-dashboard.py" stop <plan> --expect-pid <pid>`. The helper re-runs
+  `python3 "$HOME/.agents/bin/workflow-dashboard.py" stop <plan> --expect-pid <pid>`. The helper re-runs
   the receipt/worktree/output/command checks, sends `TERM` only to that confirmed PID, waits up to 5
   seconds and verifies it exited. If ownership changed or it survives, BLOCK that worktree instead of
   widening the kill. Re-run the idle check after the viewer exits.
@@ -376,12 +376,12 @@ reclamation candidates or their blocking reasons.
 ## Session artifact sweep (learn first)
 
 DO run it with every whole-machine or disk cleanup and for "clean up session files / artifacts /
-leftovers". Start with `python3 ~/.claude/bin/session-reaper.py sweep --repo <main checkout> --dry-run`:
+leftovers". Start with `python3 ~/.agents/bin/session-reaper.py sweep --repo <main checkout> --dry-run`:
 it applies the automatic classes' gates (ordinary worktrees anywhere `git worktree list` reports them,
 hidden, nested, `/tmp` and `.worktrees/` ones included; merged `worktree-agent-*` refs; empty
 `session-env` dirs; per-session config state; simulators a session created; Docker) and prints each
 verdict. Run the same command without `--dry-run` for the authorized scope, then handle the manual
-classes below. Every removal of a session's leftovers needs `python3 ~/.claude/bin/session_learning.py
+classes below. Every removal of a session's leftovers needs `python3 ~/.agents/bin/session_learning.py
 covered <sid>` first; an unlearned session is retained and counted, and `session_learning.py pending`
 lists them for the end-of-session learning (`references/session-performance.md` § End-of-session learning).
 Report removed, retained-unlearned and retained-other counts per class.

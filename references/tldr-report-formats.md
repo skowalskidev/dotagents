@@ -182,7 +182,7 @@ the after-costs query?").
 DO measure a draft for someone else when you write it, before you show it to Simon for approval,
 and again before sending it by any route the hook cannot see (a `codex-app` run, `gh pr comment`,
 `gh api .../replies`); an approved draft that fails the measure otherwise goes out with words he never saw.
-Use the same measure the hook uses: `python3 ~/.claude/bin/outbound_message.py check <draft-file|->`.
+Use the same measure the hook uses: `python3 ~/.agents/bin/outbound_message.py check <draft-file|->`.
 Expect `ok` and exit 0; exit 1 prints each problem and the bullet shape. Cut the draft; DON'T split it
 into several messages. `hooks/outbound-message-guard.py` denies a Slack or Gmail send, reply, forward or
 draft that fails it.
@@ -229,7 +229,7 @@ that goes to Slack, a chat or an email, and of any figures table shown to Simon.
 
 DO render a table sent to Slack, a chat or an email as a friendly table IMAGE, never a markdown table
 (Slack does not render one). Build it as HTML, screenshot it to PNG with headless Chrome for Testing
-(binary: `~/.claude/bin/test-browser.sh path`), and use the dataviz skill's palette and status rules.
+(binary: `~/.agents/bin/test-browser.sh path`), and use the dataviz skill's palette and status rules.
 The image holds two tables:
 1. WHAT CHANGED: before and after per row, the changed cells highlighted, plus a text label ("Cut",
    "Up", "Same") beside the highlight. Never color alone.
@@ -547,7 +547,7 @@ status message that named six PRs and tickets as bare ids).
 Backstop: `hooks/bare-reference-guard.py` blocks Stop once when the final message holds a bare `#NN`,
 `owner/repo#N` or ticket key outside a link, code span or URL, and names the origin's link form
 (the fix for hand-backs ending on "Merge list: #1297, #1497" until Simon asked for the links).
-`python3 ~/.claude/hooks/bare-reference-guard.py --check <draft-file>` measures a draft; expect `ok`.
+`python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>` measures a draft; expect `ok`.
 
 ## PR status block
 

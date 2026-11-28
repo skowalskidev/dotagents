@@ -12,8 +12,8 @@ by a pid or a path only the caller owns.
 WHAT IT DENIES (any flags; also inside sh/bash -c, eval, sudo, $(...), and after &&, ;, |):
   - pkill with a path-free pattern (`pkill node`, `pkill -f vitest`, `pkill -f "local-capacity.py run"`);
   - pkill without -f (it matches the process NAME, which every session shares);
-  - pkill -f naming a shared ~/.claude/bin tool or a system install path, even with a `/`
-    (`pkill -f ~/.claude/bin/local-capacity.py` is the same incident with a path);
+  - pkill -f naming a shared ~/.agents/bin tool or a system install path, even with a `/`
+    (`pkill -f ~/.agents/bin/local-capacity.py` is the same incident with a path);
   - pkill with only user/group/tty selectors (`pkill -u me` signals everything you own);
   - killall with any target (it matches by name); `killall -l` passes;
   - pgrep with an unscoped pattern feeding kill (`pgrep -f x | xargs kill`, `kill $(pgrep -f x)`);
@@ -22,7 +22,7 @@ WHAT IT DENIES (any flags; also inside sh/bash -c, eval, sudo, $(...), and after
 WHAT IT ALLOWS:
   - `kill <pid>` and `kill -- -<pgid>`: the owned-pid route this guard points to;
   - pkill -f scoped to the caller's own path: a non-shared shell variable (`pkill -f "$TMP"`) or a
-    literal path with at least two directory segments outside system and ~/.claude/bin roots;
+    literal path with at least two directory segments outside system and ~/.agents/bin roots;
   - pkill selected by pid: -F pidfile, -P ppid, -g pgrp, -s sid;
   - text that merely NAMES a command (a quoted string, heredoc body or grep pattern).
 
@@ -72,7 +72,7 @@ def _load_parser():
 
 
 def _shared_tool_re():
-    """Names of the shared ~/.claude/bin tools, derived from the directory (never a copied list)."""
+    """Names of the shared ~/.agents/bin tools, derived from the directory (never a copied list)."""
     names = set()
     try:
         for p in (HERE.parent / "bin").iterdir():

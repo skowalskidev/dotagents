@@ -7,7 +7,7 @@ argument-hint: [optional PR number or "draft body" context]
 # Simon's PR standard — TLDR, then Deploy TLDR
 
 Whenever you create a PR, or finalize/flip one to ready-for-review, the body must START
-with `## TLDR` (shape and TEST: `~/.claude/references/tldr-report-formats.md` § Before/after TLDR),
+with `## TLDR` (shape and TEST: `~/.agents/references/tldr-report-formats.md` § Before/after TLDR),
 then the deployment TLDR, before any template sections.
 
 ## The Deploy TLDR block
@@ -15,7 +15,7 @@ then the deployment TLDR, before any template sections.
 - Heading: `## 🚀 Deploy TLDR`, as the first content after `## TLDR`.
 - Human-readable numbered steps in the imperative mood.
 - **DO open it with the app build line, above step 1, in a repo that ships a native app:** rule and
-  shape in `~/.claude/references/git-pr-deploy.md` § Deploy safety check 4. The chat hand-back
+  shape in `~/.agents/references/git-pr-deploy.md` § Deploy safety check 4. The chat hand-back
   repeats it.
 - **Only what to DO.** Never what not to do — no warnings or prohibitions in this block. If a
   hazard genuinely must be recorded, it goes in Dev Notes, not the TLDR.
@@ -24,11 +24,11 @@ then the deployment TLDR, before any template sections.
   a `Smoke:` line (the post-step check and its expected result, read-only, run on production after deploy per `references/git-pr-deploy.md` § Prod check after every production deploy), and a `Rollback:` line (the command
   or setting that restores the prior state). Rollback is an action to run, not a caveat. A step with
   no safe rollback says so on its `Rollback:` line. The content comes from
-  `~/.claude/references/git-pr-deploy.md` § Deploy safety. TEST: every merge, deploy, migration
+  `~/.agents/references/git-pr-deploy.md` § Deploy safety. TEST: every merge, deploy, migration
   and traffic-moving step carries all four parts.
 - **DO write every step the PR's purpose needs live (a migration, a function deploy, a feature-switch
   turn-on, a config edit) as a normal numbered step that runs on Simon's merge word**
-  (`~/.claude/references/git-pr-deploy.md` § A merge word runs the Deploy TLDR). A step that must
+  (`~/.agents/references/git-pr-deploy.md` § A merge word runs the Deploy TLDR). A step that must
   wait states its trigger condition (e.g. "once the new app build runs on 50% of active installs").
   Leave a switch off only when Simon said to keep it off, and quote him on that step.
   DON'T write "only on Simon's word", "not part of this merge" or "separate approval" on a step: the
@@ -62,7 +62,7 @@ then the deployment TLDR, before any template sections.
 ## User journey TLDR, then System journey
 
 Straight after the Deploy TLDR, every PR carries a **User journey** section and then a **System
-journey** section. Both shapes are owned by `~/.claude/references/tldr-report-formats.md` (Blocks 1
+journey** section. Both shapes are owned by `~/.agents/references/tldr-report-formats.md` (Blocks 1
 and 2) — read them there rather than reinventing the format, and run its cross-check so the PR states
 any mismatch between the two rather than leaving a reviewer to notice it.
 
@@ -89,7 +89,7 @@ affected on deploy:
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO give every body section a visible `##` or `###` heading, named as in `SECTIONS` in
-  `~/.claude/bin/pr-landing-gate.py` (the one home of the names), plus any other the repo's template
+  `~/.agents/bin/pr-landing-gate.py` (the one home of the names), plus any other the repo's template
   adds. Run that checker on the fetched PR after every body write. DON'T wrap any section, table, image or
   video in a collapsed `<details>`, and convert one you find while editing the body; a reviewer reads
   a closed block as missing (the fix for screenshots that sat in a closed block and read as missing).

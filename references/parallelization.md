@@ -46,12 +46,12 @@ orchestrator's model is the justified exception. Record the actual model, not a 
 Use `codex -p` as the local equivalent of `claude -p`, with `-p` or `--print` first. Native profile
 selection uses `codex --profile <name>`; other native commands are unchanged. Load the launcher
 function with `source ~/.zsh-work-codex.zsh`, or use its executable form without shell initialization:
-Headless Claude dispatch without that shell function calls `~/.claude/bin/claude-launch.py` directly.
+Headless Claude dispatch without that shell function calls `~/.agents/bin/claude-launch.py` directly.
 
 ```bash
-~/.claude/bin/codex-launch.py -p "Implement the assigned slice"
-printf '%s' 'Review the assigned diff' | ~/.claude/bin/codex-launch.py -p --sandbox read-only
-~/.claude/bin/codex-launch.py -p "Implement the assigned slice" --cd /absolute/repo --output-format json
+~/.agents/bin/codex-launch.py -p "Implement the assigned slice"
+printf '%s' 'Review the assigned diff' | ~/.agents/bin/codex-launch.py -p --sandbox read-only
+~/.agents/bin/codex-launch.py -p "Implement the assigned slice" --cd /absolute/repo --output-format json
 ```
 
 Put the inline prompt IMMEDIATELY after `-p`, or pipe it on stdin; other flags go before `-p` or after
@@ -139,8 +139,8 @@ launched sessions have no documented cap.
 on a single slice while three workers idled. Sizing slices evenly is worth more than any change of
 mechanism.
 
-**The runnable form is `/sk:work-superspeed`** (engine: `~/.claude/bin/superspeed-dispatch.sh`, waste
-analysis: `~/.claude/bin/superspeed-analyse.py`). Run `/sk:claude-config-self-optimize-analysis-after-run` on the run
+**The runnable form is `/sk:work-superspeed`** (engine: `~/.agents/bin/superspeed-dispatch.sh`, waste
+analysis: `~/.agents/bin/superspeed-analyse.py`). Run `/sk:claude-config-self-optimize-analysis-after-run` on the run
 directory afterwards.
 
 **`/sk:work-hyperspeed` is a two-level layer ON TOP of this** — an OUTER human relay (you paste each
@@ -236,7 +236,7 @@ from the timestamps — which phase (install / build / the work) ate the wall-cl
 that RECUR. Then improve in two tiers:
 - **Within the run (AUTOMATIC, no config edit):** fold each round's friction fixes and permitted setup
   into the NEXT round's worker blocks — bake the correct instruction in, or when permitted point workers at
-  project docs (and `~/.claude`) to read BEFORE they start — so round N+1 is
+  project docs (and `~/.agents`) to read BEFORE they start — so round N+1 is
   not tripped by what tripped round N.
 - **Across runs, route each fix to the home that owns the fact:**
   a friction or bottleneck that RECURS is durable enough to fix at source, and it goes to the ONE home
@@ -308,7 +308,7 @@ lists everything that slowed it or it had to fix (a node_modules symlink, a miss
 rebuild that should have been a cache hit), each with the fix and the instruction that would have avoided
 it — this is what the self-improve loop harvests. TEST: after a round, every part left a non-empty `.log`
 beside its `.json`; a missing one means the block template omitted the instruction. Every `/sk:` name a
-block loads must be VERIFIED installed first (`find -L ~/.claude/skills -name SKILL.md`) — one wrong name
+block loads must be VERIFIED installed first (`find -L ~/.claude/skills ~/.agents/skills -name SKILL.md`) — one wrong name
 derails every session at once.
 ```bash
 git fetch origin
@@ -367,7 +367,7 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
 - Route a request that lands mid-task per `rules/process.md` § "A message that arrives mid-run is a QUEUED task, not an interrupt".
 - Orchestrate agents so they don't clash on shared state — e.g. not all mutating the same account/CLI/shared file at once.
 - **Gate every fan-out on the machine's free capacity.** Before dispatching parallel agents or a
-  workflow, run `python3 ~/.claude/bin/local-capacity.py cpu`. On `DEFER` (exit 75), run the slices
+  workflow, run `python3 ~/.agents/bin/local-capacity.py cpu`. On `DEFER` (exit 75), run the slices
   serially or wait for the next task boundary. On `GO`, start at most as many workers that build, test,
   boot or run a stack as `status` shows free heavy slots; read-only and model-only workers count only
   against the 10 below. Thresholds live in `references/dev-server-hygiene.md` § Machine-wide capacity.
@@ -420,7 +420,7 @@ the same gate, and a busy gate defers only the heavy step.
   working directory and shell; carry the project-selected runtime into that command. TEST: no worker install
   starts before cache warming ends, and each child resolves the required runtime before its batch begins.
 - **Admit native work through the shared capacity lease named in each worker prompt.** Use
-  `python3 ~/.claude/bin/local-capacity.py run --owner <session-id> -- <command>` or the
+  `python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <command>` or the
   `bin/native-slot.sh` compatibility frontend, the worker's own id as owner (§ Give every agent a
   precise, self-contained spec). Exit 75 defers
   only the heavy step; keep edits and permitted diagnostics moving. Do not nest leases or wait
@@ -527,9 +527,9 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   ```text
   Stage receipts (required): `cd <checkout dir> && ...` in the Bash call before each stage skill.
   Right after each stage's Skill call, run
-  `~/.claude/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
+  `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
   A new commit resets every receipt: on the final pushed head, run
-  `~/.claude/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
+  `~/.agents/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
   lists, and return its output (`All stages ran` or `Not run: ...`) with that sha.
   ```
   <!-- /ship-worker-receipt-block -->
@@ -727,7 +727,7 @@ carried no bar, so later rounds escalated into cases with no realistic trigger).
 
 ## An agent you called "read-only" is not read-only unless you took its tools away
 Calling a fan-out an "audit" does not restrict it. Agents inherit write tools, and one of them will
-use them. On 2026-08-03 an audit agent — spawned purely to REPORT on `~/.claude` — committed a
+use them. On 2026-08-03 an audit agent — spawned purely to REPORT on `~/.agents` — committed a
 pending change to the config repo AND pushed it to GitHub, mid-audit, unasked. (The work happened to
 be correct, which is the part that makes this easy to miss: nothing looked wrong afterwards.)
 

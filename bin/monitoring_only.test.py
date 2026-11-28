@@ -315,7 +315,7 @@ class Pending(unittest.TestCase):
                        capture_output=True, cwd=nowhere,
                        env={**self.env, "CLAUDE_CONFIG_ROOT": str(HERE.parent),
                             "CLAUDE_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(nowhere)})
-        self.assertTrue((self.home / ".claude" / ".intent-ledger" / "lost1.unrecorded").exists())
+        self.assertTrue((self.home / ".agents" / ".intent-ledger" / "lost1.unrecorded").exists())
 
     def test_a_prompt_holding_a_nul_leaves_the_unrecorded_marker(self):
         bot = self.checkout("nulbot", "git@github.com:acme/bot.git")
@@ -324,7 +324,7 @@ class Pending(unittest.TestCase):
                        capture_output=True, cwd=bot,
                        env={**self.env, "CLAUDE_CONFIG_ROOT": str(HERE.parent),
                             "CLAUDE_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
-        self.assertTrue((self.home / ".claude" / ".intent-ledger" / "nul1.unrecorded").exists())
+        self.assertTrue((self.home / ".agents" / ".intent-ledger" / "nul1.unrecorded").exists())
 
     def test_task_intake_carries_the_line(self):
         bot = self.checkout("bot", "git@github.com:acme/bot.git")

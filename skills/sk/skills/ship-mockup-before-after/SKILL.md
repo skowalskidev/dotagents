@@ -168,7 +168,7 @@ shell below is the decision form for one surface. TEST: a variants ask produces 
 
 ## One shared presentation frame
 
-DO build mockups with `python3 ~/.claude/bin/mockup-build.py <spec.json> <out.html>` and extract with
+DO build mockups with `python3 ~/.agents/bin/mockup-build.py <spec.json> <out.html>` and extract with
 `--extract <mockup.html> <spec.json>`. The mockup adapter composes `bin/presentation-shell.html` through
 `bin/presentation_build.py`; design boards and decision artifacts use the same frame. Do not hand-roll
 chrome or copy the template into a project. `references/workflow-loops.md` owns the builder catalog.
@@ -195,7 +195,7 @@ mounts a fresh document and sends `mockup:goto-state` once. Keep overlays inside
 DO keep the built file at or under 12 MB and at zero external requests. Store repeated data URIs in
 `#spec.assets` and refer to them with `@@ASSET:id@@` (id: letters, digits, `_`; viewer and
 `bin/mockup-shots.py` share one resolver, and a missing id fails the shots run). CLI extraction retains the complete spec. At final batch
-verification run `python3 ~/.claude/bin/mockup-shell.test.py` and `python3 ~/.claude/bin/design-board.test.py`.
+verification run `python3 ~/.agents/bin/mockup-shell.test.py` and `python3 ~/.agents/bin/design-board.test.py`.
 TEST: roundtrip rebuilds byte-identically; both axes fit on resize, narrow controls never overflow,
 sidebar/theme/highlight changes keep the capture mounted, and no superseded third pane enters Compare.
 
@@ -406,13 +406,13 @@ render surface, so the check happens there — do NOT run `open <file>` per rebu
 browser tab; regenerate the gauntlet and play one sound instead, per `references/workflow-loops.md` §
 preview/mockup.)
 
-**DO verify a built mockup with `python3 ~/.claude/bin/mockup-shots.py <mockup.html> <outdir>` and read every
+**DO verify a built mockup with `python3 ~/.agents/bin/mockup-shots.py <mockup.html> <outdir>` and read every
 PNG it writes** (the fix for a clipped dropdown and a toast covering a confirm button that only a
 JS-running render showed). The built-in browser pane cannot open `file://`, and a scratch-dir file renders as
 a static snapshot there. TEST: every variant/persona/state PNG was viewed before handing back, and the
 command exited 0.
 
-**DO finish with `python3 ~/.claude/bin/visual-check.py <mockup.html> --out <dir>` on the built file itself,
+**DO finish with `python3 ~/.agents/bin/visual-check.py <mockup.html> --out <dir>` on the built file itself,
 with one `--state` per switch (variant, persona, view), one `--region` or `--visible` per key element and one `--expect` per key string, looping fix then
 re-run until it exits 0; hand over the pass table** (`references/screenshot-review.md` § Hand-off check).
 TEST: the mockup opened by Simon is the file the table covers.

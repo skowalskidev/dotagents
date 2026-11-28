@@ -30,7 +30,7 @@ are the yardstick you are about to measure the code against. Check the yardstick
 does every path it names exist, does every count it states still hold, does every rule it states
 match what the code does? A cleanup driven by a stale rule file enforces last quarter's conventions.
 
-Same for `~/.claude` when the task touches it. `hooks/config-contract.test.py` is the check.
+Same for `~/.agents` when the task touches it. `hooks/config-contract.test.py` is the check.
 
 ### 1. Check CI HISTORY and the live deploy, not just your own machine
 
@@ -469,5 +469,5 @@ someone has to argue with rather than a line in a list.
 ## Stacks with
 
 `/simplify` (built-in) for reuse and simplification fixes on the changed code, and `[gstack] /health`
-for the quality dashboard. See `~/.claude/references/skill-stack.md`. Run those AFTER this skill's
+for the quality dashboard. See `~/.agents/references/skill-stack.md`. Run those AFTER this skill's
 deletions land, so they are not analyzing code that is about to go.

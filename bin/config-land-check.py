@@ -18,7 +18,7 @@ after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kern
 when its holder exits, killed included.
 
 Checks, all on the exact HEAD that will be pushed:
-  - the checkout belongs to the ~/.claude repository (shared Git storage), never another repo;
+  - the checkout belongs to the ~/.agents repository (shared Git storage), never another repo;
   - no tracked change is uncommitted, so the suite runs against HEAD itself;
   - HEAD fast-forwards the freshly fetched remote main (merged inside the lock; a conflict stops);
   - the reviewed hash matches the diff after that merge, so a later edit, or a main change that
@@ -333,9 +333,9 @@ def main():
     args = ap.parse_args()
 
     root = os.path.abspath(os.path.expanduser(args.root))
-    config = os.path.expanduser("~/.claude")
+    config = os.path.expanduser("~/.agents")
     if not os.path.isdir(root) or common_dir(root) != common_dir(config):
-        fail(f"{root} is not a checkout of the ~/.claude config repository")
+        fail(f"{root} is not a checkout of the ~/.agents config repository")
     base = f"refs/remotes/{args.remote}/main"
 
     if args.diff:

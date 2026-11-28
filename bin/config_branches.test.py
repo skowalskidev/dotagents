@@ -81,7 +81,7 @@ def test_claim_from_worktree_add_and_stop_gate():
     with tempfile.TemporaryDirectory() as tmp:
         config, state = make_repo(tmp), Path(tmp) / "state"
         draft(config, "alpha")
-        cmd = "git -C ~/.claude worktree add ~/x/wt -b config-update/alpha origin/main"
+        cmd = "git -C ~/.agents worktree add ~/x/wt -b config-update/alpha origin/main"
         hook(config, "PostToolUse", "s1", state, tool_name="Bash", tool_input={"command": cmd})
         check(cb.load(config, "config-update/alpha").get("session") == "s1", "claim: worktree add did not claim the branch")
         check(hook(config, "Stop", "s1", state, last_assistant_message="Built the importer.") == "",

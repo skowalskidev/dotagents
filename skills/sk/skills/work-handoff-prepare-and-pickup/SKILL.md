@@ -6,7 +6,7 @@ argument-hint: "[prepare | <pasted dashboard link | dashboard.html | plan.md>] [
 
 # Gauntlet handoff — prepare and pick up
 
-DO read `~/.claude/references/workflow-loops.md` § "Handoff and resume" and run its steps; that is the
+DO read `~/.agents/references/workflow-loops.md` § "Handoff and resume" and run its steps; that is the
 SSOT for the mechanic, this skill just drives the two sides. The living plan IS the handoff artifact;
 the dashboard is a self-contained render of it. Same machine only by design.
 

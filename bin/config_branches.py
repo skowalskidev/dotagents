@@ -129,7 +129,7 @@ def session_from_env():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--root", default=str(Path.home() / ".claude"))
+    ap.add_argument("--root", default=str(Path.home() / ".agents"))
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("claim", "adopt"):
         p = sub.add_parser(name)

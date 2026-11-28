@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only git facts a skill asks its worker to run from the PR checkout, one plain command per fact.
 
-    cd <PR checkout> && python3 ~/.claude/bin/skill-context.py origin
-    cd <PR checkout> && python3 ~/.claude/bin/skill-context.py diff-scope
+    cd <PR checkout> && python3 ~/.agents/bin/skill-context.py origin
+    cd <PR checkout> && python3 ~/.agents/bin/skill-context.py diff-scope
 
 sk skills carry no dynamic-context (`!`) line: Claude Code refused any of them in a worktree-isolated
 agent ("names git in a form too complex", reproduced 26 Nov 2026 with a plain python3 line), and a `!`

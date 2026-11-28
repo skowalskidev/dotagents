@@ -49,7 +49,7 @@ check 'reclaim-sim refuses while the claim owner has a live session' 1 "$?"
 check 'refused reclaim keeps the claim' yes "$("$NS" list | grep -q "simulator claim: $SIM owner=alpha" && echo yes || echo no)"
 check 'status prints no reclaim command for a live owner' no "$("$NS" list | grep -q 'reclaim-sim' && echo yes || echo no)"
 printf '{"sessions":[]}\n' > "$LOCAL_CAPACITY_HOST_JSON"
-check 'status prints the reclaim command for an ended owner' yes "$("$NS" list | grep -q "reclaim it: python3 ~/.claude/bin/local-capacity.py reclaim-sim --udid $SIM" && echo yes || echo no)"
+check 'status prints the reclaim command for an ended owner' yes "$("$NS" list | grep -q "reclaim it: python3 ~/.agents/bin/local-capacity.py reclaim-sim --udid $SIM" && echo yes || echo no)"
 "$NS" reclaim-sim "$SIM" >/dev/null 2>&1
 check 'reclaim-sim drops the claim of an ended owner' 0 "$?"
 check 'reclaimed claim is gone' no "$("$NS" list | grep -q "simulator claim: $SIM" && echo yes || echo no)"

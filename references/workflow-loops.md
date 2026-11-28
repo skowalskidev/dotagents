@@ -325,10 +325,10 @@ path when connecting an ongoing surface. TEST: extracting an old version still r
 
 DO build every preview/mockup asset through a standard shell, never a hand-rolled self-contained
 HTML: the decision form, one surface before/after, through
-`python3 ~/.claude/bin/mockup-build.py <spec.json> <out.html>` (inlines the `#spec` into
-`~/.claude/bin/mockup-shell.html` adapter); the exploration form, many variants side by side, through
-`python3 ~/.claude/bin/design-board.py build <spec.json> <out.html>` (§ Shareable design board); explicit
-compact proposal/design cards through `python3 ~/.claude/bin/decision-artifact.py build <spec.json> <out.html>`.
+`python3 ~/.agents/bin/mockup-build.py <spec.json> <out.html>` (inlines the `#spec` into
+`~/.agents/bin/mockup-shell.html` adapter); the exploration form, many variants side by side, through
+`python3 ~/.agents/bin/design-board.py build <spec.json> <out.html>` (§ Shareable design board); explicit
+compact proposal/design cards through `python3 ~/.agents/bin/decision-artifact.py build <spec.json> <out.html>`.
 All three adapters mechanically compose `bin/presentation-shell.html` through `bin/presentation_build.py`.
 That frame owns structural markup, shell-only typography, System/Light/Dark theme, sidebar behavior,
 offline policy and viewing controls. The builders retain full-spec CLI extraction. Keep mockups and
@@ -350,7 +350,7 @@ rebuilt through the shell.)
 
 DO signal a rebuilt preview/mockup through the ONE dashboard, never by opening it. After building or
 updating any preview/mockup asset, regenerate the gauntlet
-(`python3 "$HOME/.claude/bin/workflow-dashboard.py" link`) and play one short sound
+(`python3 "$HOME/.agents/bin/workflow-dashboard.py" link`) and play one short sound
 (`afplay /System/Library/Sounds/Glass.aiff`) — the user keeps the gauntlet open and wants one place
 refreshed plus an audio cue, not a stack of tabs. NEVER run `open <file>` on a preview, and NEVER put
 `open` in a subagent brief; a fan-out brief says build/update the file and return, and the orchestrator
@@ -413,7 +413,7 @@ matches, and only the measurement report below can say a screen matches.
 DO finish these five steps at intake, before any layout is written or briefed:
 1. **Read the source end to end:** every board, state variant, size, colour, radius, gap and string.
    Write its absolute path into the plan and into every builder brief, and record it with
-   `~/.claude/hooks/intent-ledger.sh note design <scratch.md>`: one `board: <absolute path>` line per
+   `~/.agents/hooks/intent-ledger.sh note design <scratch.md>`: one `board: <absolute path>` line per
    board.
 2. **Render every board in every state to its own image** at the board's viewport and device scale
    (an image 2x the frame's CSS width is a 2x frame), one target per board and state, at a versioned
@@ -451,7 +451,7 @@ TEST: every element the board adds has a row, every row cell holds a number or a
 builder and judge brief names the spec's path.
 
 DO take a `from image` text row's weight, and its family when the source names none, from stroke
-thickness: `python3 ~/.claude/bin/design-type-match.py <board.png> --box X,Y,W,H --scale <board
+thickness: `python3 ~/.agents/bin/design-type-match.py <board.png> --box X,Y,W,H --scale <board
 scale> --text "<string>" --size <pt> --font <file> [--font <file> ...]`, one `--font` per weight
 (and family) the product ships as a font file. Record the board stroke, each file's stroke and the
 closest file in the row. DO use the theme's text token unchanged when the measured size and weight
@@ -594,7 +594,7 @@ data:
   device scale, with recorded exception areas masked, and save the difference image. Same engine: over
   0.5% differing pixels fails. Any engine: every differing area in the difference image maps to a spec
   id, fixed or excepted. Produce the any-engine difference image and region list with
-  `python3 ~/.claude/bin/design-diff.py <board.png> <built.png> --out <panel.png> --dpr <scale>
+  `python3 ~/.agents/bin/design-diff.py <board.png> <built.png> --out <panel.png> --dpr <scale>
   [--mask X,Y,W,H ...]`, one `--mask` per recorded exception area in CSS px (e.g. text blocks when
   the product's font family is an agreed exception).
 
@@ -724,7 +724,7 @@ check) and a surface-contrast check when the body reads flat. DEFAULT: 0 overflo
 rhythm between blocks. TEST: the measure call runs in the capture script, and its result is in the
 hand-back evidence, not a visual guess.
 
-DO run `python3 ~/.claude/bin/design-board.py check <board.html> <dir>` on the built board before
+DO run `python3 ~/.agents/bin/design-board.py check <board.html> <dir>` on the built board before
 opening it for Simon, and loop fix then re-check until it exits 0 (`references/screenshot-review.md`
 § Hand-off check owns the rule). TEST: the hand-back carries its pass table, with a flattened-state row that
 shows ink in every phone frame.
@@ -799,15 +799,15 @@ DO write an asset `path` relative to the PLAN file's directory, so a plan in `.c
 DO run the helper with Python 3.9 or newer. Use the installed path below (quoted for shell safety):
 
 ```sh
-python3 "$HOME/.claude/bin/workflow-dashboard.py" serve .context/task-plan.md
-python3 "$HOME/.claude/bin/workflow-dashboard.py" state .context/task-plan.md
-python3 "$HOME/.claude/bin/workflow-dashboard.py" update .context/task-plan.md --input .context/next-state.json --expect-revision 1
-python3 "$HOME/.claude/bin/workflow-dashboard.py" export .context/task-plan.md
-python3 "$HOME/.claude/bin/workflow-dashboard.py" init --root .
-python3 "$HOME/.claude/bin/workflow-dashboard.py" link
-python3 "$HOME/.claude/bin/workflow-dashboard.py" stop .context/task-plan.md --expect-pid 12345
-python3 "$HOME/.claude/bin/workflow-dashboard.py" handoff .context/task-plan.md --by agent-A --note "quota wall"
-python3 "$HOME/.claude/bin/workflow-dashboard.py" resolve --target "<dashboard url | dashboard.html | plan.md>"
+python3 "$HOME/.agents/bin/workflow-dashboard.py" serve .context/task-plan.md
+python3 "$HOME/.agents/bin/workflow-dashboard.py" state .context/task-plan.md
+python3 "$HOME/.agents/bin/workflow-dashboard.py" update .context/task-plan.md --input .context/next-state.json --expect-revision 1
+python3 "$HOME/.agents/bin/workflow-dashboard.py" export .context/task-plan.md
+python3 "$HOME/.agents/bin/workflow-dashboard.py" init --root .
+python3 "$HOME/.agents/bin/workflow-dashboard.py" link
+python3 "$HOME/.agents/bin/workflow-dashboard.py" stop .context/task-plan.md --expect-pid 12345
+python3 "$HOME/.agents/bin/workflow-dashboard.py" handoff .context/task-plan.md --by agent-A --note "quota wall"
+python3 "$HOME/.agents/bin/workflow-dashboard.py" resolve --target "<dashboard url | dashboard.html | plan.md>"
 ```
 
 DO run `init` on the first task-bearing prompt. It locks initialization, reuses one active plan or

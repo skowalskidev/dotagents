@@ -166,7 +166,7 @@ TEST: `git rev-list --count @{u}..HEAD` is 0 at every check-in on such a branch.
 **Write a navigable commit, one per stage: ONE logical unit per commit** — a finished
 task/fix/phase/milestone/copilot-slice, committed before the next; if the body needs "and also", split
 it, and several done → one commit each. Subject/body format + the never-`-m`-always-`-F` rule:
-`~/.claude/references/git-pr-deploy.md`. TEST: at most one finished logical unit sits uncommitted in a
+`~/.agents/references/git-pr-deploy.md`. TEST: at most one finished logical unit sits uncommitted in a
 green tree.
 
 ### Phased execution — only when I ask for it
@@ -218,7 +218,7 @@ Leave nothing persistent on my machine that I didn't ask for. When a task is don
   `references/dev-server-hygiene.md` § Private process inspection. TEST: zero exposed values;
   signal only proven owned processes or candidates passing the existing orphan gate.
 - **Claim a port lane and heavy lease before binding, building or booting.** Use `bin/port-slot.sh`
-  and `python3 ~/.claude/bin/local-capacity.py run --owner <session-id> -- <cmd>`.
+  and `python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <cmd>`.
   Every heavy step holds a lease. Act on a `watchdog:` line naming this session at once.
   Never kill a live owner's build or simulator; only a printed `reclaim-sim` frees an ended owner's.
   Spare capacity, yielding, exit 75 and `prioritize`: `references/dev-server-hygiene.md` § Machine-wide capacity.

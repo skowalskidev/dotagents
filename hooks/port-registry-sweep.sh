@@ -21,8 +21,8 @@
 # hooks/orphan-worker-sweep.sh: silent (exit 0, no output) when there is nothing to report; a
 # hookSpecificOutput/additionalContext blob when there is. Wrapped so a slow or erroring registry can
 # never block session start.
-REG_SH="${CLAUDE_CONFIG_ROOT:-$HOME/.claude}/bin/port-registry.sh"
-NATIVE_SH="${CLAUDE_CONFIG_ROOT:-$HOME/.claude}/bin/native-slot.sh"
+REG_SH="${CLAUDE_CONFIG_ROOT:-$HOME/.agents}/bin/port-registry.sh"
+NATIVE_SH="${CLAUDE_CONFIG_ROOT:-$HOME/.agents}/bin/native-slot.sh"
 
 port_report() {
   [ -x "$REG_SH" ] || return 0
@@ -38,11 +38,11 @@ port_report() {
   printf '%s\n' "NOTE: local dev ports are claimed by Claude session(s) on this machine. This session is '${me}'.
 ${out}
 
-Before binding ANY port: ~/.claude/bin/port-registry.sh claim <port> --for \"<what>\" (exit 3 = held by
+Before binding ANY port: ~/.agents/bin/port-registry.sh claim <port> --for \"<what>\" (exit 3 = held by
 another live session). If it is held by someone else, tell the user who holds it and what for, run
 \`port-registry.sh wait <port>\`, and wait — do not pick a different port silently and do not kill
 their server. Release with \`port-registry.sh release\` the moment you kill your own process; that is
-what tells the waiting session it can go. Protocol: ~/.claude/references/dev-server-hygiene.md"
+what tells the waiting session it can go. Protocol: ~/.agents/references/dev-server-hygiene.md"
 }
 
 # A native project two levels down still counts: the app often sits in ios/ or android/.
@@ -69,13 +69,13 @@ native_report() {
 ${out}
 
 Before ANY native build, native test run or simulator boot:
-~/.claude/bin/native-slot.sh run --for \"<what>\" [--udid <id>] -- <command>
+~/.agents/bin/native-slot.sh run --for \"<what>\" [--udid <id>] -- <command>
 Exit 75 means the heavy step was deferred and the command did not start. Register each simulator
 you create or boot with \`native-slot.sh claim-sim <udid>\`; keep the same lease through shutdown.
 Never kill another session's build or shut down its simulator while its owner has a live session.
 A \`watchdog:\` or \`idle stack\` line names its owner and the exact stop command; act on your own only,
 except a printed \`reclaim-sim\` command, which marks an ended owner.
-Protocol: ~/.claude/references/dev-server-hygiene.md § Machine-wide capacity"
+Protocol: ~/.agents/references/dev-server-hygiene.md § Machine-wide capacity"
 }
 
 run_sweep() {

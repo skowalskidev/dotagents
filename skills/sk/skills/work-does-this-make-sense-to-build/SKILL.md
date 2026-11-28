@@ -75,7 +75,7 @@ refutation test in advance is what stops the research turning into a hunt for su
 
 ## Step 5 · Go and get the evidence
 
-Read `~/.claude/references/research.md` for the source order and how to discount a staked source. On
+Read `~/.agents/references/research.md` for the source order and how to discount a staked source. On
 top of that, in this order, because the cheap sources kill the most tickets:
 
 1. **The codebase.** Does it already exist? Is the case already guarded upstream so it cannot occur?

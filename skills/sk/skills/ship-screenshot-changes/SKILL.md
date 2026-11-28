@@ -13,7 +13,7 @@ actually see them, before and after the change, and hand back one review plus PR
 same on every PR. No bug-hunting or fix-loop: that is `/sk:test-eyeball`, which reuses THIS skill for the
 capture.
 
-DO read `~/.claude/references/screenshot-review.md` first and execute its procedure for the requested
+DO read `~/.agents/references/screenshot-review.md` first and execute its procedure for the requested
 scope: the complete matrix (empty and full states, conditional scenarios, responsive sizes, complete
 journeys), capture, walkthroughs, the offline report and § PR evidence template.
 TEST: N points have N heading/table blocks in the report with a cell for every column (a gap shows its
@@ -32,7 +32,7 @@ TEST: no AFTER capture's source revision precedes the batch's last fix commit.
 
 ## Step 0 — Log in to the running app (project-specific)
 
-**Read `~/.claude/references/browser-debugging.md` AND the project's `CLAUDE.local.md` FIRST — before
+**Read `~/.agents/references/browser-debugging.md` AND the project's `CLAUDE.local.md` FIRST — before
 improvising any auth.** They are the definitive login+screenshot how-to; the reference holds the pattern
 that actually works and the project file holds the test account + token recipe. Reaching for a hand-rolled
 session instead is the trap: a session written straight into browser storage usually does NOT restore
@@ -46,8 +46,8 @@ Debug browser = chrome-devtools MCP attached to the test browser, launched per
 `browser-debugging.md` § The test browser (Chrome for Testing, never Simon's own Chrome).
 
 **Take a lane before booting anything, and before claiming 9222.** Several sessions run at once and all
-want the same ports, so `~/.claude/bin/port-slot.sh` gives this worktree its own set and
-`~/.claude/references/dev-server-hygiene.md` has the protocol (preflight, identity handshake, teardown).
+want the same ports, so `~/.agents/bin/port-slot.sh` gives this worktree its own set and
+`~/.agents/references/dev-server-hygiene.md` has the protocol (preflight, identity handshake, teardown).
 Without it the app you screenshot may be another branch's. **On teardown, scope every process-kill to
 THIS worktree's/session's path** — a broad pattern (the app or repo name) can match and kill another
 running session's server.
@@ -56,7 +56,7 @@ running session's server.
 
 `git diff` the branch vs its base. List the exact visible surfaces and journeys the change touches
 (routes, components, states, inputs). Decide what counts as a surface, and when a no-surface line
-with its `Checked outputs:` clause replaces capturing, only by `~/.claude/references/screenshot-review.md`
+with its `Checked outputs:` clause replaces capturing, only by `~/.agents/references/screenshot-review.md`
 § Visible surfaces; capture each counted output on base and head with production-shaped data (the fix
 for a translation-backend PR first evidenced with a CI table until Simon asked for the translated
 screen). Write the reference's changed-state list first, at every tier: each acceptance criterion
@@ -83,12 +83,12 @@ tens of KB). No edge inputs, no bug-hunt here — `/sk:test-eyeball` adds those.
 
 **Circle the change so the reviewer sees what moved, through the template, never in the DOM.** Capture
 the frame clean, record the changed element's `getBoundingClientRect()` × `devicePixelRatio` as
-`x0,y0,x1,y1`, and pass it to `~/.claude/bin/pr-evidence.py shots` as `--before-callout` /
+`x0,y0,x1,y1`, and pass it to `~/.agents/bin/pr-evidence.py shots` as `--before-callout` /
 `--after-callout`. The engine stacks the captions in bands above the frame and draws outline-only
 callouts, per the reference's § PR evidence template.
 
 **Capture BEFORE and AFTER of every changed surface and journey, video included, not just the end state — the reviewer wants the delta.**
-The default and the `new, no before` case are in `~/.claude/references/screenshot-review.md`. Mechanics for how to get the BEFORE:
+The default and the `new, no before` case are in `~/.agents/references/screenshot-review.md`. Mechanics for how to get the BEFORE:
 - A visual/style change (colour, spacing, border): AFTER is the live element; for BEFORE, force the
   element back to its previous value with an inline override and screenshot, then restore. Guardrails
   that hold in any framework that re-renders: set the property and screenshot in immediate succession
@@ -127,7 +127,7 @@ it.
 When the change is a FLOW the user walks (connect → pick → confirm → done), isolated surface shots don't
 show the flow — capture it as an ORDERED SEQUENCE. Derive the steps from the user journey, never invent
 them: `/sk:ship-report-and-ensure-correct-user-system-journey` writes the user journey for the diff, and
-`~/.claude/references/user-journey-review.md` is how it's walked as a first-time user. Drive the flow
+`~/.agents/references/user-journey-review.md` is how it's walked as a first-time user. Drive the flow
 through those numbered steps in order and `take_screenshot({filePath})` at EACH — the entry state, each
 meaningful interaction (the click that advances it), and the end state — named `step-<n>-<label>.png` so
 the files sort into the flow. Callout the element that changed at each step, as in surface mode. TEST:
@@ -138,11 +138,11 @@ for the flow, surface mode for the rest.
 ### Film one clip per affected scenario
 
 DO record one clip per affected user-journey scenario on the base and one on the change, the same steps
-and seeded state on both, shaped and verified per `~/.claude/references/screenshot-review.md` § Record
+and seeded state on both, shaped and verified per `~/.agents/references/screenshot-review.md` § Record
 useful walkthroughs (first frame is the real UI, trigger, outcome, nothing after; no text slide, the
 TLDR is PR text above the video). Name them
 `scenario-<label>-BEFORE.mp4` / `-AFTER.mp4`, then compose them side by side with
-`~/.claude/bin/pr-evidence.py video` into `scenario-<label>.mp4`; that composed clip is the one posted,
+`~/.agents/bin/pr-evidence.py video` into `scenario-<label>.mp4`; that composed clip is the one posted,
 under its own `### <scenario>` block and a row in the scenario table. Carry each required caveat beside
 its clip in the local hand-back and PR; keep the attachment URL in its own paragraph.
 TEST: each affected scenario has a composed clip passing that section's frame-sample checks with its
@@ -150,17 +150,17 @@ required caveat, or the hand-back states the skip.
 
 ### Record the verification runs
 
-DO run `~/.claude/references/screenshot-review.md` § Verification run videos by default at the tiers it
+DO run `~/.agents/references/screenshot-review.md` § Verification run videos by default at the tiers it
 names, after the short clips: plan each main happy path 0 to 100, seed success data with zero paid
 calls, record each run raw, review, fix and re-record until clean, pass the independent review, then
 post only the final clean runs under `## Verification runs`. They are a separate deliverable from the
 short clips above; neither replaces the other.
 TEST: a PR whose `## Screenshots` posts a video also carries `## Verification runs`, and
-`~/.claude/bin/pr-landing-gate.py` passes that section.
+`~/.agents/bin/pr-landing-gate.py` passes that section.
 
 ## Step 4 — Hand them back
 
-Render the offline review with `~/.claude/bin/screenshot-report.py` per the reference's § Build the
+Render the offline review with `~/.agents/bin/screenshot-report.py` per the reference's § Build the
 review, and hand back its link with the actionable TLDR table (Point · Verdict/gap · Next action), the
 composed before/after image of each changed surface and each journey's composed clip, then `open` the
 evidence directory in Finder (macOS: `open "<abs path>"`) so Simon can flip through them.
@@ -247,7 +247,7 @@ Apply `rules/connectors.md` before an auth question or an unsupported-capability
    raw HTML `<img src="/local/path.png">`; it can leave that broken and append a duplicate upload.
    After upload, fetch the saved body and map each returned native URL to its point/platform, then
    replace EVERY image's Markdown with `<img src="<returned-url>" width="<300|600|800>" alt="...">`
-   by running `python3 ~/.claude/bin/pr-evidence.py size-images body.md --width <300|600>` (alts naming
+   by running `python3 ~/.agents/bin/pr-evidence.py size-images body.md --width <300|600>` (alts naming
    Desktop get 800), per `references/screenshot-review.md` § PR evidence template; it HTML-escapes the
    alt, never hand-write the tag. This step is not optional, a bare Markdown phone image fills
    the reviewer's screen. Remove only uploader-appended duplicates proven by the saved before/after bodies;

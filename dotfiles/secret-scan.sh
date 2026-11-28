@@ -27,7 +27,7 @@ if command -v gitleaks >/dev/null 2>&1; then
 else
   # Fallback: credential-format grep (patterns require real key structure so they don't self-match).
   if changes | grep -qiE '(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|sk-ant-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})'; then
-    echo "secret-scan: BLOCKED — a credential-format value is staged. Remove it or fix .gitignore. (Install gitleaks via 'brew bundle --file ~/.claude/dotfiles/Brewfile' for stronger scanning.)" >&2
+    echo "secret-scan: BLOCKED — a credential-format value is staged. Remove it or fix .gitignore. (Install gitleaks via 'brew bundle --file ~/.agents/dotfiles/Brewfile' for stronger scanning.)" >&2
     exit 1
   fi
 fi

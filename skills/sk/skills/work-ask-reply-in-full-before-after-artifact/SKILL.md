@@ -19,7 +19,7 @@ without asking him to enable it. Leave feedback absent for a pure design viewer.
 
 ## Build the artifact
 
-DO author a spec and run `python3 ~/.claude/bin/decision-artifact.py build <spec.json> <out.html>`.
+DO author a spec and run `python3 ~/.agents/bin/decision-artifact.py build <spec.json> <out.html>`.
 Use `example` for the schema and `extract <artifact.html> <spec.json>` for lossless CLI editing.
 The builder composes `bin/presentation-shell.html`, shared with mockups and design boards. Do not
 hand-roll chrome. Keep images inline as data URIs and behavior offline.

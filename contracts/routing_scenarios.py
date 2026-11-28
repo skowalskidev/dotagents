@@ -418,13 +418,13 @@ HOOK_ROUTING: list[dict] = [
                 "formatter-scope-guard.py", "check-cache-guard.py"],
        "tool_input": tool_input, "decides": {"capacity-timeout-guard.py": decision}}
       for tool_input, decision in (
-          ({"command": "python3 ~/.claude/bin/local-capacity.py run --owner s -- make test",
+          ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
             "run_in_background": True}, "deny"),
-          ({"command": "~/.claude/bin/native-slot.sh run --for ui --wait-min 60 --max-min 60 -- x",
+          ({"command": "~/.agents/bin/native-slot.sh run --for ui --wait-min 60 --max-min 60 -- x",
             "run_in_background": True, "timeout": 7200000}, "deny"),
-          ({"command": "python3 ~/.claude/bin/local-capacity.py run --owner s -- make test",
+          ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
             "run_in_background": True, "timeout": 4020000}, "allow"),
-          ({"command": "python3 ~/.claude/bin/local-capacity.py run --owner s -- make test"}, "allow"),
+          ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test"}, "allow"),
       )),
     # The formatter-scope guard: a formatter or auto-fixer aimed at a directory, `.`, a glob or no
     # path is denied; explicit files, the git-diff substitution and check-only modes pass

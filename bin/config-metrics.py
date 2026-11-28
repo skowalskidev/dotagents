@@ -18,9 +18,9 @@ calls (like superspeed-analyse.py backs its skill). It:
 
 Subcommands / flags:
   (default)      print the scoreboard + write aggregates/latest
-  --html [PATH]  also write a self-contained HTML dashboard (default: ~/.claude/metrics/dashboard.html)
+  --html [PATH]  also write a self-contained HTML dashboard (default: ~/.agents/metrics/dashboard.html)
   --backfill     seed usage from historical ~/.claude/projects/*/*.jsonl transcripts
-  --import-logs  one-time import of legacy ~/.claude/logs/*.jsonl into their Firestore collections
+  --import-logs  one-time import of legacy ~/.agents/logs/*.jsonl into their Firestore collections
 
 Runs under the metrics venv (needs firebase-admin to read/write Firestore). With no project
 configured it degrades to the local outbox and prints a "configure a project" notice — never errors.
@@ -35,9 +35,9 @@ import re
 import sys
 
 _HOME = os.path.expanduser("~")
-_CLAUDE = os.path.join(_HOME, ".claude")
+_CLAUDE = os.path.join(_HOME, ".agents")
 _HERE = os.path.dirname(os.path.abspath(__file__))
-# Resolve the config root: in a worktree, prefer the worktree's contracts; else ~/.claude.
+# Resolve the config root: in a worktree, prefer the worktree's contracts; else ~/.agents.
 _ROOT = os.path.dirname(_HERE)
 OUTBOX = os.path.join(_CLAUDE, "metrics", "outbox.jsonl")
 DASHBOARD = os.path.join(_CLAUDE, "metrics", "dashboard.html")
@@ -465,7 +465,7 @@ def _sibling(mod_file: str, name: str):
 
 
 def import_logs() -> int:
-    """One-time: push legacy ~/.claude/logs/*.jsonl into their Firestore collections, then soft-
+    """One-time: push legacy ~/.agents/logs/*.jsonl into their Firestore collections, then soft-
     archive the local files to logs/migrated/. Nothing is deleted (soft-archive policy)."""
     writer = _sibling("dotclaude-log.py", "dotclaude_log").write_events
     logs_dir = os.path.join(_CLAUDE, "logs")

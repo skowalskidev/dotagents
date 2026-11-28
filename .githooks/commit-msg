@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reject a commit message that is not a conventional commit.
-# Enable on a machine with:  git -C ~/.claude config core.hooksPath .githooks
+# Enable on a machine with:  git -C ~/.agents config core.hooksPath .githooks
 #
 # Why this is a hook and not just a rule: rules/process.md has mandated conventional commits in the
 # imperative for a long time and the repo still sat around 38% compliance. An advisory rule that is

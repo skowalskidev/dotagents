@@ -15,7 +15,7 @@ lacks, 2 on a usage or setup error.
 
 Python 3.9+, standard library only. Playwright for Python is not assumed: the browser work
 runs in Node Playwright, found by bin/node_playwright.py (explicit env, the current repo and its
-other worktrees, the global npm root, ~/.claude), with the spec extracted here. When none is found
+other worktrees, the global npm root, ~/.agents), with the spec extracted here. When none is found
 it exits 2 and lists every place it looked.
 """
 import json

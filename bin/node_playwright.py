@@ -9,7 +9,7 @@ Lookup order (first match wins; Chromium launch failures fall through to the nex
   4. node_modules beside every tracked package.json of the current git repo
   5. the global npm root (npm root -g)
   6. the same package dirs in the repo's other git worktrees (a sibling checkout that ran npm install)
-  7. ~/.claude/node_modules
+  7. ~/.agents/node_modules
 Each dir is searched for playwright, playwright-core and @playwright/test. Nothing is installed; the
 documented install is the global one (README.md § Agent setup step 4), found in group 5.
 
@@ -72,7 +72,7 @@ def search_groups(cwd=None, env=None) -> list:
     if top:
         groups.append(("other worktrees of this repo",
                        [pathlib.Path(w, d, "node_modules") for w in worktrees for d in package_dirs][:MAX_DIRS]))
-    groups.append(("~/.claude", [pathlib.Path(env.get("HOME", str(pathlib.Path.home())), ".claude", "node_modules")]))
+    groups.append(("~/.agents", [pathlib.Path(env.get("HOME", str(pathlib.Path.home())), ".claude", "node_modules")]))
     return groups
 
 

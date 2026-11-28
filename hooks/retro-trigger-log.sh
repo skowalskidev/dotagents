@@ -24,7 +24,7 @@
 
 set -uo pipefail
 
-LOG_DIR="$HOME/.claude/logs"
+LOG_DIR="$HOME/.agents/logs"
 LOG="$LOG_DIR/retro-triggers.jsonl"
 
 payload="$(cat 2>/dev/null || true)"
@@ -71,8 +71,8 @@ line="$(jq -n -c \
 # ONE home: route through the shared writer, which lands it in the dotclaude `retro_triggers`
 # collection, or the local outbox when no project is configured (zero-setup still works, never both).
 PY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$PY" ] || PY="$(command -v python3 || true)"
-if [ -n "$PY" ] && [ -f "$HOME/.claude/bin/dotclaude-log.py" ]; then
-  printf '%s' "$line" | "$PY" "$HOME/.claude/bin/dotclaude-log.py" retro_triggers >/dev/null 2>&1 || true
+if [ -n "$PY" ] && [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
+  printf '%s' "$line" | "$PY" "$HOME/.agents/bin/dotclaude-log.py" retro_triggers >/dev/null 2>&1 || true
 else
   # No interpreter/writer available: fall back to the legacy local line so nothing is lost.
   mkdir -p "$LOG_DIR" 2>/dev/null && printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true

@@ -26,7 +26,7 @@
 #      CLAUDE_PROJECT_DIR       the session's start directory (set by Claude Code on hook processes)
 set -u
 
-DIR="${CLAUDE_SESSION_ROOT_DIR:-$HOME/.claude/.session-root}"
+DIR="${CLAUDE_SESSION_ROOT_DIR:-$HOME/.agents/.session-root}"
 
 physical() { (cd -P "$1" 2>/dev/null && pwd -P); }
 git_top() { # $1 = directory; prints its physical git top level, or nothing

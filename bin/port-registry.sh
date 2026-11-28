@@ -8,7 +8,7 @@
 # EADDRINUSE that reads like a bug in the code rather than a neighbour holding the port. Nothing on
 # the machine records WHO holds a port or what for, so the only recovery is guessing.
 #
-# So this is the shared record: ~/.claude/port-registry.md, top level because ports are a machine-wide
+# So this is the shared record: ~/.agents/port-registry.md, top level because ports are a machine-wide
 # resource, and deliberately UNTRACKED by the config repo's allowlist .gitignore — the config knows
 # the path and the protocol, the contents are local runtime state.
 #
@@ -62,7 +62,7 @@
 #      PORT_REGISTRY_WAIT_TTL_H hours a waiting row survives (default 24)
 set -u
 
-REGISTRY="${PORT_REGISTRY_FILE:-$HOME/.claude/port-registry.md}"
+REGISTRY="${PORT_REGISTRY_FILE:-$HOME/.agents/port-registry.md}"
 LOCK="${REGISTRY%.md}.lock"
 GRACE_MIN="${PORT_REGISTRY_GRACE_MIN:-10}"
 WAIT_TTL_H="${PORT_REGISTRY_WAIT_TTL_H:-24}"
@@ -304,14 +304,14 @@ scratch() {
 HEADER='# Port registry — who holds which local port
 
 Machine-wide record of the local ports Claude sessions have claimed. Managed by
-`~/.claude/bin/port-registry.sh` (claim · release · check · list · wait · reconcile).
+`~/.agents/bin/port-registry.sh` (claim · release · check · list · wait · reconcile).
 
 Do not hand-edit this while a session is running. Rows are reconciled against real listeners on
 every read, so a row whose port has nothing listening is dropped once it is past the grace window —
 a session that died without releasing cannot block anyone tomorrow.
 
 Untracked on purpose: the config knows this path and the protocol, the contents are local state.
-The protocol lives in `~/.claude/references/dev-server-hygiene.md`.
+The protocol lives in `~/.agents/references/dev-server-hygiene.md`.
 '
 
 # read_held / read_wait — emit TSV rows from the markdown tables.

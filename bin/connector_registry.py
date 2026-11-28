@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """connector_registry.py: the ONE loader for Simon's connector registry, plus the route resolver.
 
-The registry is local data, never in ~/.claude. One root per boundary, declared in the identity
+The registry is local data, never in ~/.agents. One root per boundary, declared in the identity
 overlay (`connectorRoots` in identity.local.json), e.g. a work root under the work-projects folder
 and a personal root under the personal-projects folder, plus an optional `common` root for
 boundary-neutral, account-free tooling (a local container runtime's MCP gateway) that every session
@@ -67,7 +67,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-CLAUDE_HOME = Path(os.environ.get('CLAUDE_HOME', str(Path.home() / '.claude')))
+CLAUDE_HOME = Path(os.environ.get('CLAUDE_HOME', str(Path.home() / '.agents')))
 BOUNDARIES = ('work', 'personal')
 COMMON = 'common'  # the boundary-neutral root: account-free routes every session layers in
 ROOT_KINDS = BOUNDARIES + (COMMON,)

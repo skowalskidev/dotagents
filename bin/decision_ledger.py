@@ -28,7 +28,7 @@ messages. A determined agent can read the key, so this blocks a mistake or a cop
 
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
 Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id>  [--root DIR].
-Env: DECISION_LEDGER_HOME (key dir, default ~/.claude/state), DECISION_LEDGER_NOW (ISO clock, tests).
+Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def root_of(cwd: str | None) -> Path:
 
 # ------------------------------------------------------------------ signed append-only store
 def _key() -> bytes:
-    home = Path(os.environ.get("DECISION_LEDGER_HOME") or Path.home() / ".claude" / "state")
+    home = Path(os.environ.get("DECISION_LEDGER_HOME") or Path.home() / ".agents" / "state")
     path = home / "decision-ledger.key"
     try:
         return path.read_bytes()

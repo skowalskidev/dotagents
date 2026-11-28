@@ -472,7 +472,7 @@ def policy_context(cwd):
     return ('Project instruction policy: ignoreProjectInstructions=true from ' + str(path) +
             ' (project ' + manifest.get('project', '?') + ')' +
             '. Read ' + str(ROOT / 'references/project-instructions.md') +
-            ' before using repository documentation; preserve personal ~/.claude instructions.')
+            ' before using repository documentation; preserve personal ~/.agents instructions.')
 
 
 def adapted_payloads(payload):
@@ -507,7 +507,7 @@ def hook(event, payload):
     if (active.resolve() != expected.resolve() or
             os.environ.get('AGENT_CODEX_BOUNDARY', boundary) != boundary or
             (launch_manifest is not None and launch_manifest != str(manifest_path or ''))):
-        message = 'Codex project/profile mismatch. Restart through ~/.claude/bin/codex-launch.py in this workspace.'
+        message = 'Codex project/profile mismatch. Restart through ~/.agents/bin/codex-launch.py in this workspace.'
         if event == 'PreToolUse':
             return {'hookSpecificOutput': {'hookEventName': event, 'permissionDecision': 'deny',
                                            'permissionDecisionReason': message}}, 0

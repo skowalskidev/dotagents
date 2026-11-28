@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
-STATE_DIR = Path(os.path.expanduser("~")) / ".claude" / ".intent-ledger"
+STATE_DIR = Path(os.path.expanduser("~")) / ".agents" / ".intent-ledger"
 WORKFLOWS = ".github/"
 GLOB_CHARS = set("*?[")
 # Only these GitHub change types count. A renamed or copied file has an old path the PR file list does

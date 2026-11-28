@@ -41,7 +41,7 @@ class LauncherTests(unittest.TestCase):
         self.assertIn(str(root / 'CLAUDE.local.md'), patterns)
         self.assertIn(str(root / '**/.claude/rules/**'), patterns)
         self.assertIn(str(root / '**/AGENTS.md'), patterns)
-        self.assertNotIn(str(self.home / '.claude/CLAUDE.md'), patterns)
+        self.assertNotIn(str(self.home / '.agents/CLAUDE.md'), patterns)
 
     def test_settings_merge_preserves_caller_options_and_exclusions(self):
         settings_file = self.base / 'settings.json'

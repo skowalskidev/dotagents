@@ -43,8 +43,8 @@
 #      PORT_SLOT_COUNT    how many lanes (default 10)
 set -u
 
-REGISTRY_SH="${PORT_REGISTRY_SH:-$HOME/.claude/bin/port-registry.sh}"
-LOG_FILE="${PORT_SLOT_LOG:-$HOME/.claude/logs/isolate-runs.jsonl}"
+REGISTRY_SH="${PORT_REGISTRY_SH:-$HOME/.agents/bin/port-registry.sh}"
+LOG_FILE="${PORT_SLOT_LOG:-$HOME/.agents/logs/isolate-runs.jsonl}"
 LOG_KEEP=200
 SCHEMA=1
 STEP="${PORT_SLOT_STEP:-10}"
@@ -75,7 +75,7 @@ ME="$($REGISTRY_SH whoami 2>/dev/null | awk '/^session:/ { print $2; exit }')"
 [ -n "$ME" ] || ME="${WS##*/}"
 
 # Work vs personal boundary from the identity overlay's workOrgMatch (see identity.example.json).
-_ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.claude/identity.local.json}"
+_ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 _WORK_ORG_MATCH=""
 [ -f "$_ID_FILE" ] && command -v jq >/dev/null 2>&1 && _WORK_ORG_MATCH="$(jq -r '.workOrgMatch // ""' "$_ID_FILE" 2>/dev/null)"
 BOUNDARY="personal"
@@ -298,7 +298,7 @@ sweep() {
 # bin/superspeed-dispatch.sh's instrumentation. Built with jq so a branch or path containing a quote
 # cannot corrupt the file, matching hooks/retro-trigger-log.sh. No jq means no log, never an error.
 #
-# Self-trimming, because nothing else in ~/.claude/logs/ is: security-guard.log sat at 640K long after
+# Self-trimming, because nothing else in ~/.agents/logs/ is: security-guard.log sat at 640K long after
 # the guard that wrote it was retired.
 log_run() {
   command -v jq >/dev/null 2>&1 || return 0
@@ -335,8 +335,8 @@ log_run() {
 
   # ONE home: route through the shared writer (metrics store, else local outbox), never both.
   IPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$IPY" ] || IPY="$(command -v python3 || true)"
-  if [ -n "$IPY" ] && [ -f "$HOME/.claude/bin/dotclaude-log.py" ]; then
-    printf '%s' "$iline" | "$IPY" "$HOME/.claude/bin/dotclaude-log.py" isolate_runs >/dev/null 2>&1 || return 0
+  if [ -n "$IPY" ] && [ -f "$HOME/.agents/bin/dotclaude-log.py" ]; then
+    printf '%s' "$iline" | "$IPY" "$HOME/.agents/bin/dotclaude-log.py" isolate_runs >/dev/null 2>&1 || return 0
     return 0
   fi
 
@@ -351,7 +351,7 @@ log_run() {
 # --- state file -------------------------------------------------------------------------------------
 # Lives INSIDE the worktree on purpose, ignored through ~/.gitignore_global rather than any committed
 # .gitignore. Deleting the worktree therefore deletes its state, which is what makes an orphaned entry
-# under ~/.claude structurally impossible.
+# under ~/.agents structurally impossible.
 write_state() {
   slot="$1"; lane_f="$2"
   /usr/bin/python3 - "$STATE_FILE" "$WS" "$BRANCH" "$WS_NAME" "$slot" "$lane_f" "$STEP" <<'PY' 2>/dev/null || return 0

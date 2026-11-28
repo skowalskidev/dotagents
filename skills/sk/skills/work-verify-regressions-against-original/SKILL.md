@@ -11,14 +11,14 @@ and charge exactly as it did on the base? Then proves the new design works end t
 judge design fidelity; Simon checks that.
 
 It composes, and does not restate:
-- `~/.claude/references/testing-strategy.md` §§ Regression check, Live variants, Human-driven
+- `~/.agents/references/testing-strategy.md` §§ Regression check, Live variants, Human-driven
   sessions, Pre-merge end-to-end on a local stack, Seeding and reset, Native simulator suites.
-- `~/.claude/references/screenshot-review.md` §§ Capture and review, Verification run videos, PR
+- `~/.agents/references/screenshot-review.md` §§ Capture and review, Verification run videos, PR
   evidence template (`bin/pr-evidence.py`).
-- `~/.claude/references/browser-debugging.md` §§ The test browser, Navigate by the page text first.
-- `~/.claude/references/ios-simulator.md` §§ Local backend safety, Drive and capture.
-- `~/.claude/references/parallelization.md` § Strong models orchestrate and design; smaller models implement.
-- `~/.claude/references/dev-server-hygiene.md` for the lane and capacity lease.
+- `~/.agents/references/browser-debugging.md` §§ The test browser, Navigate by the page text first.
+- `~/.agents/references/ios-simulator.md` §§ Local backend safety, Drive and capture.
+- `~/.agents/references/parallelization.md` § Strong models orchestrate and design; smaller models implement.
+- `~/.agents/references/dev-server-hygiene.md` for the lane and capacity lease.
 
 ## Stage 1 · Name the flows and the base
 
@@ -75,7 +75,7 @@ they diverge is named; zero runs touched production or made a paid call.
 DO compare each step pair on three axes, and classify every difference:
 1. **Logic:** the screen reached, the request sequence, every request's method, path, status and
    body keys, and the stored rows the step writes.
-2. **Visuals:** `python3 ~/.claude/bin/design-diff.py <base.png> <head.png> --out <panel.png>` plus
+2. **Visuals:** `python3 ~/.agents/bin/design-diff.py <base.png> <head.png> --out <panel.png>` plus
    the measured position of each primary control (`testing-strategy.md` § Regression check); text
    and element differences from the page-text diff.
 3. **Payment logic:** the price, currency, trial length, plan id, offer and provider product sent to

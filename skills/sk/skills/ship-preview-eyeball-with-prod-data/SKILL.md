@@ -6,7 +6,7 @@ argument-hint: "[optional: account, route, or change to preview]"
 
 # Preview the changed app with production data
 
-Read `~/.claude/references/testing-strategy.md`, sections **Production source fidelity**,
+Read `~/.agents/references/testing-strategy.md`, sections **Production source fidelity**,
 **Prepare derived state before capture**, and **Local preview using production records**.
 Run those sections against the current branch and the requested accounts and routes.
 

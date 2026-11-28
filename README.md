@@ -1,6 +1,6 @@
-# Simon's Claude config (`~/.claude`)
+# Simon's Claude config (`~/.agents`)
 
-Version-controlled subset of `~/.claude`: my global instructions, hooks, guards, and my own
+Version-controlled subset of `~/.agents`: my global instructions, hooks, guards, and my own
 skills. The **files here are the source of truth** and `git log` is the change history — there's no
 hand-maintained list to go stale.
 
@@ -8,7 +8,7 @@ Made by Simon. Fork it and make it yours.
 
 ## Make it yours (quickstart)
 
-1. Clone it to `~/.claude`: `git clone https://github.com/skowalskidev/dotclaude.git ~/.claude` (or clone elsewhere and point Claude Code at it).
+1. Clone it to `~/.agents`: `git clone https://github.com/skowalskidev/dotclaude.git ~/.agents` (or clone elsewhere and point Claude Code at it).
 2. Install the tools: `brew bundle --file dotfiles/Brewfile` (gitleaks, jq, ffmpeg, pillow), then Playwright: `npm install -g playwright && npx playwright install chromium`.
 3. Run `bash dotfiles/bootstrap.sh`. It wires the safe parts (Claude + Codex skill links, dotfile symlinks, hook bits, the secret-scan gate), scaffolds `identity.local.json` from the template, then prints a checklist of anything left to do and **fails loud until it is all done**. Re-run it until it says `Ready`.
 4. Edit `identity.local.json` with your own accounts: the git-origin substring that marks a WORK repo, your work and personal emails, and your work and personal cloud projects. Optional `workClaudeLogins` lists extra Claude logins accepted in a work repo (alongside `workEmail`). Untracked, so it is never pushed; it drives the work/personal guard and the boundary context injected each session.
@@ -21,7 +21,7 @@ Your accounts live only in the untracked overlay (`identity.local.json`) and the
 The quickstart above is for a Mac you control. On **Claude Code on the web** (or any fresh cloud
 container) you can't run `brew` or the interactive bootstrap — instead, paste the contents of
 [`dotfiles/cloud-setup.sh`](dotfiles/cloud-setup.sh) into your environment's **setup-script** field.
-It clones this repo and non-destructively symlinks it into `~/.claude` and `~/.agents/skills`, so the
+It clones this repo and non-destructively symlinks it into `~/.agents` and `~/.agents/skills`, so the
 `/sk:*` skills load in Claude Code and Codex while their `rules/` + `references/` knowledge base and
 hook layer load in Claude Code. Prepend your
 project's own setup (e.g. `npm install`) above it, and fill in `identity.local.json` afterwards if you
@@ -50,13 +50,13 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `rules/` | **Always-on** behavioral rules (auto-loaded every session, one concern per file): `security`, `communication`, `copy-quality`, `process`, `engineering-standards`, `ui-conventions` (always-on; `paths:` scoping is ignored at user level), `skills-workflow`, `config-repo`, `connectors`, `self-healing-config`, `living-plan` |
 | `references/` | **On-demand** deep how-to catalogs (zero context cost until read; shared by `CLAUDE.md` + the `sk` skills): `research` (read at the start of every workflow run, not on demand), `contracts-and-outcomes`, `planning-and-tracking`, `parallelization`, `testing-strategy`, `dev-server-hygiene`, `ios-simulator`, `code-best-practices`, `git-pr-deploy`, `api-empirical-iteration`, `browser-debugging`, `connectors-setup`, `production-monitoring`, `project-instructions`, `skill-stack`, `user-journey-review`, `tldr-report-formats` |
 | `settings.json` | Hook wiring + `permissions.deny` (Edit tamper-denies on the key dirs, which cover Write too; DENY-only, no `ask` tier, so nothing prompts) |
-| `hooks/intent-ledger.sh` | UserPromptSubmit + PostToolUse (Bash, Skill) + Stop — appends every ask verbatim to the worktree's `.context/intent-ledger.md`, and requests a fresh reconciliation after every new ask, plan or pivot, with a bounded stop guard (a short run of pure status questions skips it on the Haiku step's verdict). The learning note's go or skip is read by the Haiku step, the keyword rule its fallback. Full prompts retain trailing requirements; each message reminds the agent to update the gauntlet plan. The only hook that writes into a project, so its refusals are the contract; redirects out of the tracked tree inside `~/.claude`. Also the ship gate: `push` records a pushed non-default branch head, `gate` records its landing-gate result (PASS for a branch with an open PR only when `bin/pr-landing-gate.py` passes and `bin/pr-ci-wait.py --once` finds every check on the gate's sha green; a standard or deep BLOCKED only with `All stages ran` or `Not run: <stages>` in its reason, a standard or deep PASS only with `All stages ran` and no `Not run:` list; every PASS names its tier and needs a stage receipt on the gated sha for each stage that tier requires), `skill` records a receipt per ship stage skill invoked on the HEAD of the checkout the work runs in (a subagent's: the one its last Bash `cd`/`git -C` named, recorded by `push`), `stages <tier> [sha]` lists the tier's stages or the ones still missing, `gates` prints the recorded gate lines for the merge guard, and Stop blocks once per open push set, naming each tier's missing stages. Kill switch: `CLAUDE_INTENT_LEDGER=off`; silent for a delegated worker (`AGENT_DELEGATED_WORKER=1`) |
+| `hooks/intent-ledger.sh` | UserPromptSubmit + PostToolUse (Bash, Skill) + Stop — appends every ask verbatim to the worktree's `.context/intent-ledger.md`, and requests a fresh reconciliation after every new ask, plan or pivot, with a bounded stop guard (a short run of pure status questions skips it on the Haiku step's verdict). The learning note's go or skip is read by the Haiku step, the keyword rule its fallback. Full prompts retain trailing requirements; each message reminds the agent to update the gauntlet plan. The only hook that writes into a project, so its refusals are the contract; redirects out of the tracked tree inside `~/.agents`. Also the ship gate: `push` records a pushed non-default branch head, `gate` records its landing-gate result (PASS for a branch with an open PR only when `bin/pr-landing-gate.py` passes and `bin/pr-ci-wait.py --once` finds every check on the gate's sha green; a standard or deep BLOCKED only with `All stages ran` or `Not run: <stages>` in its reason, a standard or deep PASS only with `All stages ran` and no `Not run:` list; every PASS names its tier and needs a stage receipt on the gated sha for each stage that tier requires), `skill` records a receipt per ship stage skill invoked on the HEAD of the checkout the work runs in (a subagent's: the one its last Bash `cd`/`git -C` named, recorded by `push`), `stages <tier> [sha]` lists the tier's stages or the ones still missing, `gates` prints the recorded gate lines for the merge guard, and Stop blocks once per open push set, naming each tier's missing stages. Kill switch: `CLAUDE_INTENT_LEDGER=off`; silent for a delegated worker (`AGENT_DELEGATED_WORKER=1`) |
 | `hooks/task-intake.sh` | UserPromptSubmit advisory: initializes or reuses the workspace's one plan-backed dashboard and points to skill routing. Existing authorization is sufficient; no tool block, marker or generic confirmation. Names open monitoring-only PRs once per session (`bin/monitoring_only.py pending`). `CLAUDE_INTAKE_GATE=off` is the kill switch; a delegated worker (`AGENT_DELEGATED_WORKER=1`, set by the `-p` launchers) gets only a boundary notice, never a plan |
 | `hooks/config-contract.test.py` | The config's own acceptance criteria: plain-English outcomes, each backed by a check, with a coverage ratchet |
 | `contracts/config_contracts.py` | What every config part is FOR and what must stay true about it. Enforced both ways by the contract test: a part with no entry fails, an entry naming a missing file fails |
 | `contracts/routing_scenarios.py` | Which part should fire for a given request, in Simon's own words, plus deterministic hook-matcher cases. Catches the silent failure where a skill never triggers because its description speaks the wrong language. Zero model calls |
 | `contracts/skill_naming.py` | The `<group>-<what-it-does>` prefixes skills are named by, so typing a group narrows the slash menu instead of scrolling all 16. The suite fails on a skill matching no group; the principle behind it is in `references/code-best-practices.md` |
-| `hooks/retro-trigger-log.sh` | SessionEnd hook — appends one JSON line of guard-denial counts to `~/.claude/logs/`. Detects and reports only; `/sk:claude-config-self-development-research` reads it for class-level findings |
+| `hooks/retro-trigger-log.sh` | SessionEnd hook — appends one JSON line of guard-denial counts to `~/.agents/logs/`. Detects and reports only; `/sk:claude-config-self-development-research` reads it for class-level findings |
 | `bin/install-third-party-skills.sh` | Clones the third-party skill packs `references/skill-stack.md` stacks on |
 | `hooks/work-resource-guard.sh` | PreToolUse work/personal isolation guard — Bash + data-driven `mcp__.*` connector boundary (from the connector registry through `bin/connector_registry.py`, shared-account routes included) + Firebase prod write-guard + a route's `quietWindow` (denies its MCP tools during the declared minutes of the hour). Also denies a CLI left unpinned when its own default profile belongs to the other boundary. A command that only mentions the other boundary's literal (a grep pattern, a doc line) is cleared by the Haiku step; no verdict keeps the deny |
 | `hooks/work-resource-guard.test.py` | Its both-directions suite, driven through the hook's real stdin contract. The 9 must-NOT-fire cases pin that a name in prose is never a block |
@@ -100,7 +100,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `skills/sk/skills/work-verify-regressions-against-original/` | `/sk:work-verify-regressions-against-original` — records main's vanilla web and iPhone flows and the branch's on one local stack, classifies every logic, visual and payment difference, then walks the new flow end to end; a stage of both harnesses |
 | `skills/sk/skills/work-ralph-loop/` | `/sk:work-ralph-loop` — direct or composed fresh-worker completion |
 | `references/workflow-loops.md` + `bin/workflow-dashboard.*` | Default session gauntlet with continuous request reconciliation; Ralph and independent judgement are optional. `init` creates/reuses one task record, `add-section` appends one fully-shaped section, `link` prints the live URL when the gauntlet app is running (else the canonical offline HTML), and receipt-verified `stop` closes only its live viewer; Session record pools plan sources, decisions, history, artifacts and remaining work without a second store |
-| `apps/gauntlet/` | Reusable Next.js live gauntlet viewer (Node 24 via nvm; `cd apps/gauntlet && npm install`), served on fixed port 4747. `bin/workflow-dashboard.py serve` starts or attaches to it, registers the plan over `/api/projects`, and prints the live `http://127.0.0.1:4747/p?plan=<abs>` URL; `export` still writes the offline single-file dashboard for sharing. Untracked runtime state: `~/.claude/state/gauntlet-projects.json` (registry) and `~/.claude/state/gauntlet-server.json` (server receipt) |
+| `apps/gauntlet/` | Reusable Next.js live gauntlet viewer (Node 24 via nvm; `cd apps/gauntlet && npm install`), served on fixed port 4747. `bin/workflow-dashboard.py serve` starts or attaches to it, registers the plan over `/api/projects`, and prints the live `http://127.0.0.1:4747/p?plan=<abs>` URL; `export` still writes the offline single-file dashboard for sharing. Untracked runtime state: `~/.agents/state/gauntlet-projects.json` (registry) and `~/.agents/state/gauntlet-server.json` (server receipt) |
 | `bin/presentation-shell.html` + `bin/presentation_build.py` | One offline frame composed by mockup, board and decision builders: compact controls sidebar, shell-only typography and System/Light/Dark theme, accessible reopen and viewing controls only. Captured content stays isolated; complete source data roundtrips through the builders’ CLI. |
 | `bin/mockup-shell.html` + `bin/mockup-build.py` (+ `bin/mockup-shell.test.py`, `bin/mockup-synthetic-spec.json`) | Mockup adapter: Before/After, current-only two-pane comparison, exact device dimensions, state navigation, optional reversible highlights and separate History. Roundtrips preserve complete source data. |
 | `bin/decision-artifact.py` + `bin/decision-artifact.html` | Compact proposal cards using the shared frame: one tradeoff, collapsed details and real previews. Proposals requesting feedback use one corner Generate & copy action; pure viewers stay read-only and CLI extraction retains metadata. |
@@ -110,26 +110,26 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `dotfiles/gitignore_global` | The live `~/.gitignore_global` (symlinked here), git's `core.excludesFile` — personal/secret patterns plus `.context/`, so the agent scratch dir is ignored in every repo without touching any committed `.gitignore` |
 | `hooks/config-branch-gate.py` (+ `bin/config_branches.py`, `bin/config_branches.test.py`) | Stop and PostToolUse Bash hook: claims a `config-update/*` branch for the session that drafts it and blocks hand-back while it is unlanded with no recorded blocker; a branch idle over 4 h is adoptable by the next session. Python standard library |
 | `hooks/config-status.sh` | SessionStart hook — loads the automatic audit/repair policy, reports out-of-sync config and pending branches for ownership-aware resumption |
-| `hooks/worktree-path-guard.py` | PreToolUse (Edit/Write) — asks before a worktree session edits the main checkout or a sibling worktree by its absolute path, and denies an edit to a tracked file of the live `~/.claude` checkout, naming the `config-update/<slug>` worktree command, so parallel config sessions never share a working tree. Ignored areas (memory, `work/`, `.context`) stay open. Checks: `python3 hooks/worktree-path-guard.test.py` |
+| `hooks/worktree-path-guard.py` | PreToolUse (Edit/Write) — asks before a worktree session edits the main checkout or a sibling worktree by its absolute path, and denies an edit to a tracked file of the live `~/.agents` checkout, naming the `config-update/<slug>` worktree command, so parallel config sessions never share a working tree. Ignored areas (memory, `work/`, `.context`) stay open. Checks: `python3 hooks/worktree-path-guard.test.py` |
 | `hooks/worktree-freshness.sh` | SessionStart hook — warns once when this worktree's branch is 10+ commits behind main, so stale-base work is caught before it starts rather than at merge. Detects and reports only |
 | `hooks/orphan-worker-sweep.sh` | SessionStart hook — reports (never kills) orphaned framework dev-tool AND agent-spawned worker processes machine-wide (`chrome-devtools-mcp`, `wrangler`/`workerd`, headless `codex exec`), all with a PID 1 parent. Detection delegates to `bin/kill-orphan-workers.sh --list` |
 | `bin/kill-orphan-workers.sh` | Clears the orphans `hooks/orphan-worker-sweep.sh` reports — a BURNING framework worker (next/jest/vite, 20%+ CPU + 5min old, cwd in a git checkout) OR an idle-or-burning agent-spawned orphan (`chrome-devtools-mcp`, `wrangler dev`/`workerd`, headless `codex exec`), all gated on PID 1 so a live session's server is never touched. Kills the whole process family (not just the parent, which only reparents its children), re-scans for survivors, escalates to `-9`, verifies. `--dry-run` / `--list` / no-arg |
 | `hooks/port-registry-sweep.sh` | SessionStart hook — reconciles the shared port registry and reports (never kills) local dev port holders and the shared heavy-work lease. Silent when nothing is held or booted and the workspace has no native project |
-| `bin/port-registry.sh` | Machine-wide port coordination between sessions that can't see each other: `claim` / `release` / `check` / `list [--tsv]` / `wait` / `reconcile` / `reap`. Exit 3 = held by another live session, 4 = a listener nobody claimed, 5 = a lane whose workspace is gone but whose server still listens. A lane survives with no listener while a live Claude session works in that workspace; a lane whose workspace is confirmed deleted and has no listener is dropped at once. Offline check: `bash bin/port-registry.test.sh`. Writes `~/.claude/port-registry.md` (untracked). Protocol in `references/dev-server-hygiene.md` |
+| `bin/port-registry.sh` | Machine-wide port coordination between sessions that can't see each other: `claim` / `release` / `check` / `list [--tsv]` / `wait` / `reconcile` / `reap`. Exit 3 = held by another live session, 4 = a listener nobody claimed, 5 = a lane whose workspace is gone but whose server still listens. A lane survives with no listener while a live Claude session works in that workspace; a lane whose workspace is confirmed deleted and has no listener is dropped at once. Offline check: `bash bin/port-registry.test.sh`. Writes `~/.agents/port-registry.md` (untracked). Protocol in `references/dev-server-hygiene.md` |
 | `bin/test-browser.sh` | Resolves the newest Playwright-cached Chrome for Testing at run time and launches it with remote debugging (`--port`, `--profile`, `--size`, `--pos`), reusing one already on the port and refusing a port held by another browser; `stop` shuts down the one on a port (and profile) and waits for the port to free. The test browser every browser operation uses (`references/browser-debugging.md` § The test browser); the chrome-devtools MCP attaches to its port |
-| `bin/test-browser-tabs.py` | `label` prints the tab-label keeper script (`evaluate_script` after `new_page`, `initScript` on every `navigate_page`); `list` / `sweep` class the test browser's pages and close the stale ones (blank, unlabelled, ended or idle owner, own earlier task). Heartbeats in `~/.claude/test-browser-walks/` (untracked) (`references/browser-debugging.md` § Tab labels and stale tabs) |
+| `bin/test-browser-tabs.py` | `label` prints the tab-label keeper script (`evaluate_script` after `new_page`, `initScript` on every `navigate_page`); `list` / `sweep` class the test browser's pages and close the stale ones (blank, unlabelled, ended or idle owner, own earlier task). Heartbeats in `~/.agents/test-browser-walks/` (untracked) (`references/browser-debugging.md` § Tab labels and stale tabs) |
 | `bin/port-slot.sh` | Gives a worktree its own LANE of dev ports (slot 0-9, `base + N*10`) so several sessions run stacks at once. Claims lazily, sweeps eagerly, kills only a server whose worktree was deleted, records each run to `logs/isolate-runs.jsonl` (self-trimming). Base ports discovered, never hardcoded. Driven by `/sk:work-isolate-environment` |
-| `bin/local-capacity.py` + `bin/native-slot.sh` | Three cooperative heavy-work leases (`HEAVY_SLOTS`), one per owner, across local projects; one simulator machine-wide (`MAX_BOOTED_SIMULATORS`); at most two Docker dev stacks (`stack-acquire`, derived from the Docker VM size) with event-driven idle-stack teardown. Ordinary admission defers only on low CPU idle or high confirmed load; memory pressure is never a factor (`cpu` prints the reading). Session priority permits one supervised command, a simulator run included, for its own `--max-min` under CPU contention, within the slot cap; expiry or replacement ends that allowance. `status` and `watchdog` flag hot processes, unleased simulators and extra test browsers; `reclaim-sim` shuts down and unclaims an unleased simulator only when its claim owner has no live session, and the refusals and watchdog lines print it only then. The Python engine admits foreground work, bounds native stages, tracks simulator claims and attempts bounded shutdown of only the owned device before release. Uncertain owners remain for inspection. A `capacity warning:` line (never a refusal) flags an `--owner` that names another checkout's priority grant or simulator claim. The shell file preserves `run` / `list` / `claim-sim` / `release-sim` / `reclaim-sim` / `jobs` for existing callers, using the same engine and exit 75 when admission defers. Runtime state stays under `~/.claude/state/local-capacity/`. Offline checks: `python3 bin/local-capacity.test.py` and `bash bin/native-slot.test.sh` |
+| `bin/local-capacity.py` + `bin/native-slot.sh` | Three cooperative heavy-work leases (`HEAVY_SLOTS`), one per owner, across local projects; one simulator machine-wide (`MAX_BOOTED_SIMULATORS`); at most two Docker dev stacks (`stack-acquire`, derived from the Docker VM size) with event-driven idle-stack teardown. Ordinary admission defers only on low CPU idle or high confirmed load; memory pressure is never a factor (`cpu` prints the reading). Session priority permits one supervised command, a simulator run included, for its own `--max-min` under CPU contention, within the slot cap; expiry or replacement ends that allowance. `status` and `watchdog` flag hot processes, unleased simulators and extra test browsers; `reclaim-sim` shuts down and unclaims an unleased simulator only when its claim owner has no live session, and the refusals and watchdog lines print it only then. The Python engine admits foreground work, bounds native stages, tracks simulator claims and attempts bounded shutdown of only the owned device before release. Uncertain owners remain for inspection. A `capacity warning:` line (never a refusal) flags an `--owner` that names another checkout's priority grant or simulator claim. The shell file preserves `run` / `list` / `claim-sim` / `release-sim` / `reclaim-sim` / `jobs` for existing callers, using the same engine and exit 75 when admission defers. Runtime state stays under `~/.agents/state/local-capacity/`. Offline checks: `python3 bin/local-capacity.test.py` and `bash bin/native-slot.test.sh` |
 | `bin/skill-context.py` | Read-only git facts a skill asks its worker to run from the PR checkout: `origin`, `diff-scope`. sk skills carry no dynamic-context (`!`) line, because Claude Code refuses any in a worktree-isolated agent and runs them in the session cwd; the contract suite holds that |
-| `bin/session-root.sh` | One session, one root: keys each session's record by session id, anchored to the git root it started in (`CLAUDE_PROJECT_DIR`), so `hooks/task-intake.sh`, `hooks/intent-ledger.sh` (and the merge guard's ledger lookup through it) and `bin/workflow-dashboard.py` init/link keep ONE plan and ONE ledger wherever the shell moves. State in `~/.claude/.session-root/`. Checks: `bash bin/session-root.test.sh` |
+| `bin/session-root.sh` | One session, one root: keys each session's record by session id, anchored to the git root it started in (`CLAUDE_PROJECT_DIR`), so `hooks/task-intake.sh`, `hooks/intent-ledger.sh` (and the merge guard's ledger lookup through it) and `bin/workflow-dashboard.py` init/link keep ONE plan and ONE ledger wherever the shell moves. State in `~/.agents/.session-root/`. Checks: `bash bin/session-root.test.sh` |
 | `bin/decision_ledger.py` (+ `bin/decision_ledger.test.py`) | UserPromptSubmit + Stop + PostToolUse Bash hook (`hook`): a signed decision log in `<project>/.context/decisions.jsonl`. One Haiku step (`bin/haiku_judge.py`, kinds `decision-extract`, `decision-bind`) records the merge, hold and cancel orders Simon types, binds one that describes work ("the one you're working on now") to the PR it becomes, surfaces it for execution and marks it executed; `hooks/git-commit-guard.py` allows a merge bound to #N. No daemon. CLI: `list`, `cancel <id>` |
 | `bin/scheduled_tasks.py` | PostToolUse (CronCreate, CronDelete) + SessionStart + UserPromptSubmit hook (`hook`) — durable copy of every scheduled task in `<project>/.context/scheduled-tasks.json`, so a timed resume survives a session restart; a missed one is surfaced once as OVERDUE (run first), an unarmed one as PENDING (re-arm). No daemon. CLI: `list`, `due`, `done <id>`, `cancel <id>`. Checks: `python3 bin/scheduled_tasks.test.py` |
-| `bin/session-reaper.py` | SessionStart + SessionEnd hook (`hook`) — starts one detached, one-shot run, no daemon. Removes only gated leftovers of ended sessions, learn-first: merged, clean, idle ordinary worktrees and their merged refs (never Conductor-managed, never `--force`, never a remote), merged `worktree-agent-*` refs, empty `session-env` dirs, per-session config state, simulators a session created (not `agent`, not `<purpose> for <name>`), and idle rebuildable Docker data (its `docker_sweep` is the one Docker cleanup policy). `sweep --repo <root> --dry-run` prints every verdict; log in `~/.claude/state/session-reaper/`. Checks: `python3 bin/session-reaper.test.py` |
-| `bin/session_learning.py` | One record per session that the end-of-session learning covers it (`~/.claude/state/session-learning/<sid>.json`), copied from the ledger's learning note by `hooks/intent-ledger.sh`. Every cleanup path gates on `covered`; `pending` lists ended sessions still unlearned; `prune-state` owns `.intent-ledger` / `.session-root` / `.session-intake` pruning (age AND learned) |
+| `bin/session-reaper.py` | SessionStart + SessionEnd hook (`hook`) — starts one detached, one-shot run, no daemon. Removes only gated leftovers of ended sessions, learn-first: merged, clean, idle ordinary worktrees and their merged refs (never Conductor-managed, never `--force`, never a remote), merged `worktree-agent-*` refs, empty `session-env` dirs, per-session config state, simulators a session created (not `agent`, not `<purpose> for <name>`), and idle rebuildable Docker data (its `docker_sweep` is the one Docker cleanup policy). `sweep --repo <root> --dry-run` prints every verdict; log in `~/.agents/state/session-reaper/`. Checks: `python3 bin/session-reaper.test.py` |
+| `bin/session_learning.py` | One record per session that the end-of-session learning covers it (`~/.agents/state/session-learning/<sid>.json`), copied from the ledger's learning note by `hooks/intent-ledger.sh`. Every cleanup path gates on `covered`; `pending` lists ended sessions still unlearned; `prune-state` owns `.intent-ledger` / `.session-root` / `.session-intake` pruning (age AND learned) |
 | `.githooks/pre-commit` + `dotfiles/secret-scan.sh` | Secret gate (gitleaks + grep fallback) — blocks any commit staging a secret |
 | `.githooks/commit-msg` | Conventional-commit gate — rejects a non-conforming subject line. The written standard lives in `references/git-pr-deploy.md`; this makes it bite in this repo |
 | `dotfiles/sync-config.sh` | On-demand commit + push of config changes (used by `/sk:claude-config-sync`) |
-| `dotfiles/cloud-setup.sh` | Cloud counterpart to `bootstrap.sh` — clones this repo and non-destructively symlinks it into `~/.claude` on a fresh cloud box (Claude Code on the web, a container). Paste its contents into the environment's setup-script field; comment out the hook-layer lines for a skills-only install |
+| `dotfiles/cloud-setup.sh` | Cloud counterpart to `bootstrap.sh` — clones this repo and non-destructively symlinks it into `~/.agents` on a fresh cloud box (Claude Code on the web, a container). Paste its contents into the environment's setup-script field; comment out the hook-layer lines for a skills-only install |
 | `dotfiles/Brewfile` | Reproducible CLI deps (gitleaks, jq, ffmpeg, pillow) — `brew bundle` |
 | `skills/sk/skills/claude-config-sync/` | The `/sk:claude-config-sync` skill — safe commit + push of this repo |
 | `skills/sk/skills/setup-connectors/` | The `/sk:setup-connectors` skill — guided connector setup + doctor + migration audit (no arg does all three) |
@@ -145,11 +145,11 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/pr-ci-wait.py` (+ `bin/pr-ci-wait.test.py`) | The one PR CI wait after a push: `--repo owner/name --pr N [--sha S] [--require JOB] [--once]` (`S` full or 7+ hex abbreviated) exits 3 on a conflicting PR, 4 when no run starts for the head sha in 10 minutes, 1 on a failed check, 5 when the head moved, 6 on its own timeout, and 0 only when every check for the head is terminal and green; `--once` reads one time (6 = still pending), the CI leg of `intent-ledger.sh gate PASS`; retries transient gh 5xx errors. `references/git-pr-deploy.md` § After a push points here. Python standard library; needs `gh` |
 | `bin/pr-landing-gate.py` (+ `bin/pr-landing-gate.test.py`) | Landing-gate checker for a fetched PR: `--repo owner/name --pr N` reads the body, `body_html` and review threads through `gh`, prints one FAIL line per missing row (TLDR + Do line, Deploy TLDR, journeys, test matrix counts, prod data, deploy safety, screenshots, collapsed `<details>`, images that did not render in `body_html`, unresolved threads). Owns the PR body's section headings and the Light-tier body (fewer rows; native rows only when the diff reaches an installed build, minus the overlay's `installedBuilds.pathsIgnore`). `--feedback-count` lets `hooks/intent-ledger.sh` drop a Light PR's feedback stage when it has none. `hooks/intent-ledger.sh gate PASS` runs it for a branch with an open PR. Python standard library; needs `gh` |
 | `bin/visual-check.py` (+ `bin/visual-check.test.py`) | Hand-off check for any visual artifact: opens the exact file or URL headless (Node Playwright), screenshots every `--state` x `--viewport`, fails on a blank page or region, a region cut by an ancestor, missing text, page error or failed request, prints the pass table; `--wait-for CSS` waits for data rendered after load, `--route GLOB=FILE` serves a local page an API fixture. Method in `references/screenshot-review.md` § Hand-off check. A page too large for one screenshot fails with its size and `--split-hint`. Python standard library; Node Playwright found by `bin/node_playwright.py` |
-| `bin/node_playwright.py` | Shared Node Playwright lookup (env, the current repo and its other worktrees, the global npm root, `~/.claude`; a miss lists every place searched and the global install command) and the measured one-screenshot area limit, used by `visual-check`, `mockup-shots` and `design-board`. Installs nothing; the global install is § Agent setup step 4 |
+| `bin/node_playwright.py` | Shared Node Playwright lookup (env, the current repo and its other worktrees, the global npm root, `~/.agents`; a miss lists every place searched and the global install command) and the measured one-screenshot area limit, used by `visual-check`, `mockup-shots` and `design-board`. Installs nothing; the global install is § Agent setup step 4 |
 | `bin/design-board.py` + `bin/design-board.html` (+ `bin/design-board.test.py`) | The board adapter composes the shared presentation frame: phone frames in titled sections on a pan/zoom canvas, picks badged, hidden frames kept in the spec, `window.__measure()` and `window.__flatten()` hooks for the capture loop, every image and the font stored once in the `#spec` island and filled into the frames at runtime; `build`, `extract`, `example`, `check` (runs `bin/visual-check.py`); `build` and `check` warn when the flattened board is too large for one screenshot. `references/workflow-loops.md` § Shareable design board owns the method |
 | `bin/mockup-shots.py` | Screenshots a built mockup headlessly (Node Playwright, spec extracted in Python): `shell.png` plus one PNG per variant x persona x state with JavaScript running; exits 1 on any page error. `/sk:ship-mockup-before-after` names it in its real-app check |
 | `bin/superspeed-analyse.py` | Turns one superspeed run directory into waste metrics and actions: idle capacity, slice imbalance, cache read/write ratio, inference concurrency, ownership leaks, duplicated reads, reconcile rework, dead slices, fan-out-worth-it, plus the log's own `INSTRUMENTATION GAPS`. Writes `analysis.json` |
-| `references/session-performance.md` + `bin/session-performance.py` | End-of-session learning and analysis protocol (run once on Simon's go; the ledger Stop hook holds the archive line until a `session learning` note) and local report helper; UUID registrations, bounded snapshots, atomic reports/addenda and hash-based review receipts, and `aggregate` + `reviewed-manifest` run the all-sessions pass. Runtime reports stay untracked under `~/.claude/logs/performance-reviews/`; no watcher or cloud dependency. Offline tests: `python3 bin/session-performance.test.py` |
+| `references/session-performance.md` + `bin/session-performance.py` | End-of-session learning and analysis protocol (run once on Simon's go; the ledger Stop hook holds the archive line until a `session learning` note) and local report helper; UUID registrations, bounded snapshots, atomic reports/addenda and hash-based review receipts, and `aggregate` + `reviewed-manifest` run the all-sessions pass. Runtime reports stay untracked under `~/.agents/logs/performance-reviews/`; no watcher or cloud dependency. Offline tests: `python3 bin/session-performance.test.py` |
 | `bin/dotclaude-redact.py` | The one need-to-know minimization layer for config metrics — scrubs secrets + PII and drops file/code/command content before any event is stored or committed. Fail-closed; pure functions |
 | `bin/dotclaude-log.py` | The one shared writer for config metrics — minimizes, boundary-scopes, appends to a local outbox first, then batch-flushes to the `dotclaude` Firestore project. Never blocks or fails a session; no-ops to the outbox when no project is configured |
 | `bin/config-metrics-record.py` | SessionEnd recorder — parses the ended session's transcript into minimized per-part events (prompt/tool_call/hook_deny/error) and writes them via the shared writer. Work-boundary sessions contribute the signal but no request text |
@@ -179,25 +179,25 @@ between the agents. Standalone ChatGPT conversations do not load files from your
 1. Install Codex on PATH and Python 3.11+ (`python3 --version`). Use the existing ChatGPT login in
    `~/.codex`. Fill in `identity.local.json` (including `connectorRoots`) and your local connector registry roots.
    Set `ignoreProjectInstructions: true` only in a selected registry project file (`<root>/projects/<project>.json`) to suppress repo-provided instruction Markdown in new sessions; leave it absent or `false` for normal project docs.
-2. Run `bash ~/.claude/dotfiles/bootstrap.sh`. It links skills and the native AGENTS.md into
+2. Run `bash ~/.agents/dotfiles/bootstrap.sh`. It links skills and the native AGENTS.md into
    `~/.codex`. If an AGENTS.md already exists, review it first, then run
-   `python3 ~/.claude/bin/agent_runtime.py install --replace`. This archives the old file once and
+   `python3 ~/.agents/bin/agent_runtime.py install --replace`. This archives the old file once and
    creates the link. It never copies or changes authentication files.
 3. Source the shell snippet described below. Its `codex` function uses
-   `~/.claude/bin/codex-launch.py`; its `claude` function uses `~/.claude/bin/claude-launch.py`.
+   `~/.agents/bin/codex-launch.py`; its `claude` function uses `~/.agents/bin/claude-launch.py`.
    Direct launcher invocation works without shell initialization. Start a fresh chat after changing
    `ignoreProjectInstructions`; a running chat retains text it already loaded.
-4. For Conductor, run `python3 ~/.claude/bin/agent_runtime.py install --conductor`. This sets
+4. For Conductor, run `python3 ~/.agents/bin/agent_runtime.py install --conductor`. This sets
    `codex_executable_path`, `claude_code_executable_path` and `[git] archive_on_merge = true` (a workspace
    archives itself when its PR merges) in `~/.conductor/settings.toml`, preserving model/provider preferences and
    keeping a backup of the prior settings. The equivalent UI is Settings → Storage → Codex executable
-   path: enter the absolute path to `~/.claude/bin/codex-launch.py` (expand `~` to your home directory).
-   The Claude path is the absolute path to `~/.claude/bin/claude-launch.py` (expand `~` to your home directory).
+   path: enter the absolute path to `~/.agents/bin/codex-launch.py` (expand `~` to your home directory).
+   The Claude path is the absolute path to `~/.agents/bin/claude-launch.py` (expand `~` to your home directory).
 5. Fully restart Conductor after initial wiring. In each Codex profile, open `/hooks` in the Codex
    terminal UI to review and trust the native dispatcher definitions. Do not bypass hook trust.
    The linked AGENTS.md provides the shared instruction entrypoint even before hooks are trusted.
-6. From your project, run `~/.claude/bin/codex-launch.py mcp list`. If an OAuth connector says
-   `Not logged in`, run `~/.claude/bin/codex-launch.py mcp login <server-name>` and select the correct
+6. From your project, run `~/.agents/bin/codex-launch.py mcp list`. If an OAuth connector says
+   `Not logged in`, run `~/.agents/bin/codex-launch.py mcp login <server-name>` and select the correct
    account in the browser. Claude's OAuth session does not authenticate Codex.
 
 Every Codex role uses the ChatGPT subscription in `~/.codex`, including work projects and reviews.
@@ -227,12 +227,12 @@ role on Claude; a GPT design slice uses `fable` through the dispatcher.
 
 `bin/codex_print.py` provides the print-mode adapter; `bin/agent_setup.py` validates saved setup/model
 choices. Workspace-write workers grant their checkout, both Git metadata directories and
-`~/.claude/state`, with native outbound network access. `bin/capacity_probes.py` serves live,
+`~/.agents/state`, with native outbound network access. `bin/capacity_probes.py` serves live,
 allowlisted CPU and process reads over a private socket for that worker's lifetime;
 failed probes still defer admission. It accepts no command execution or signals. No extra dependency
 or credential is required. Existing ChatGPT authentication is reused; missing subscription access stops the run instead
 of falling back to API billing. Model entitlement is checked by the real runtime, never inferred from fixtures.
-Run `python3 ~/.claude/bin/agent_setup.test.py` for offline wrapper/dispatch/telemetry regression tests.
+Run `python3 ~/.agents/bin/agent_setup.test.py` for offline wrapper/dispatch/telemetry regression tests.
 
 ### What updates automatically
 
@@ -257,9 +257,9 @@ sandbox settings are not copied into another host.
 ### Verify or diagnose
 
 ```bash
-python3 ~/.claude/bin/agent_runtime.py doctor --cwd /absolute/project/path
-python3 ~/.claude/bin/agent_runtime.test.py
-/usr/bin/python3 ~/.claude/hooks/config-contract.test.py
+python3 ~/.agents/bin/agent_runtime.py doctor --cwd /absolute/project/path
+python3 ~/.agents/bin/agent_runtime.test.py
+/usr/bin/python3 ~/.agents/hooks/config-contract.test.py
 ```
 
 The doctor prints the matched registry project and expected credential home without exposing secret values.
@@ -284,34 +284,34 @@ Native adapter details and verified upstream references live in `references/agen
   For the gauntlet app, run `cd apps/gauntlet && npm install` once.
 - **uv** (Astral's Python runner) for the two Python Playwright tests: `uv --version`; if missing, `brew install uv`.
 - **Username:** `settings.json` hook commands use absolute `$HOME/...` paths. If your `settings.json`
-  still carries a hardcoded home dir, repoint the paths at your own `$HOME`: `sed -i '' "s#/Users/<olduser>#$HOME#g" ~/.claude/settings.json`.
+  still carries a hardcoded home dir, repoint the paths at your own `$HOME`: `sed -i '' "s#/Users/<olduser>#$HOME#g" ~/.agents/settings.json`.
 
 ### Steps
-1. **Clone the repo into `~/.claude`.**
-   - If `~/.claude` does **not** exist yet (Claude Code never run): `git clone https://github.com/skowalskidev/dotclaude.git ~/.claude`
-   - If `~/.claude` **already exists** (Claude Code created defaults): this overwrites config files — **back up first and confirm with the user before running:**
+1. **Clone the repo into `~/.agents`.**
+   - If `~/.agents` does **not** exist yet (Claude Code never run): `git clone https://github.com/skowalskidev/dotclaude.git ~/.agents`
+   - If `~/.agents` **already exists** (Claude Code created defaults): this overwrites config files — **back up first and confirm with the user before running:**
      ```bash
-     cp -R ~/.claude ~/.claude.bak-$(date +%Y%m%d)   # backup
-     cd ~/.claude && git init && git remote add origin https://github.com/skowalskidev/dotclaude.git
+     cp -R ~/.agents ~/.claude.bak-$(date +%Y%m%d)   # backup
+     cd ~/.agents && git init && git remote add origin https://github.com/skowalskidev/dotclaude.git
      git fetch origin && git checkout -f main         # ASK THE USER — overwrites tracked config files
      ```
-   - Then run `bash ~/.claude/dotfiles/bootstrap.sh`: it does steps 2–4 and 6 below (the safe, idempotent parts) and prints a fail-loud checklist of the rest. The steps below are what it automates, plus the human-judgment parts (secrets, shell edits) it leaves to you.
+   - Then run `bash ~/.agents/dotfiles/bootstrap.sh`: it does steps 2–4 and 6 below (the safe, idempotent parts) and prints a fail-loud checklist of the rest. The steps below are what it automates, plus the human-judgment parts (secrets, shell edits) it leaves to you.
 2. **Expose your `sk` plugins to Codex, then wire the shell snippet.** Keep the plugin directories under
-   `~/.claude/skills` as the single source of truth; Codex receives symlinks, never copies. The `sk-*`
+   `~/.agents/skills` as the single source of truth; Codex receives symlinks, never copies. The `sk-*`
    glob also exposes any machine-local work plugin after you restore it:
    ```bash
    mkdir -p ~/.agents/skills
-   for plugin in ~/.claude/skills/sk ~/.claude/skills/sk-*; do
+   for plugin in ~/.agents/skills/sk ~/.claude/skills/sk-*; do
      [ -e "$plugin" ] || continue
      ln -sfn "$plugin" ~/.agents/skills/"${plugin##*/}"
    done
-   ln -sf ~/.claude/dotfiles/zsh-work-codex.zsh ~/.zsh-work-codex.zsh
-   ln -sf ~/.claude/dotfiles/gitignore_global ~/.gitignore_global
+   ln -sf ~/.agents/dotfiles/zsh-work-codex.zsh ~/.zsh-work-codex.zsh
+   ln -sf ~/.agents/dotfiles/gitignore_global ~/.gitignore_global
    git config --global core.excludesFile ~/.gitignore_global
    ```
    Codex loads these plugins from `~/.agents/skills`; Claude Code continues to load them from
-   `~/.claude/skills`. Restart open Codex or Conductor sessions after first wiring so their skill
-   catalogs refresh. Updating a skill under `~/.claude/skills` updates both agents immediately through
+   `~/.agents/skills`. Restart open Codex or Conductor sessions after first wiring so their skill
+   catalogs refresh. Updating a skill under `~/.agents/skills` updates both agents immediately through
    the symlink.
    Ensure this exact line is present in **both** `~/.zprofile` and `~/.zshrc` (append if missing — ask the user before editing their shell files):
    ```bash
@@ -321,15 +321,15 @@ Native adapter details and verified upstream references live in `references/agen
    PATH or nvm setup. Preserve existing shell content; create `.zshenv` if absent. An explicit
    request to fix shell runtime selection authorizes this wiring.
    ```zsh
-   [ -f "$HOME/.claude/bin/node-runtime.zsh" ] && source "$HOME/.claude/bin/node-runtime.zsh"
+   [ -f "$HOME/.agents/bin/node-runtime.zsh" ] && source "$HOME/.agents/bin/node-runtime.zsh"
    ```
    Verify `node --version` and `command -v node npm npx` in fresh `zsh -lc` and `zsh -c`
    shells from home, a repository and its subdirectory. Expect v24 and one nvm bin directory.
-3. **Make the hooks executable** (git preserves the bit, but ensure it): `chmod +x ~/.claude/hooks/*.py ~/.claude/hooks/*.sh ~/.claude/.githooks/*` — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement.
+3. **Make the hooks executable** (git preserves the bit, but ensure it): `chmod +x ~/.agents/hooks/*.py ~/.agents/hooks/*.sh ~/.agents/.githooks/*` — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement.
 4. **Install tooling + enable the secret-scan gate** (see [§ Staying in sync](#staying-in-sync-no-daemon)):
    ```bash
-   brew bundle --file ~/.claude/dotfiles/Brewfile     # gitleaks, jq, ffmpeg, pillow
-   git -C ~/.claude config core.hooksPath .githooks    # secret gate + conventional-commit gate
+   brew bundle --file ~/.agents/dotfiles/Brewfile     # gitleaks, jq, ffmpeg, pillow
+   git -C ~/.agents config core.hooksPath .githooks    # secret gate + conventional-commit gate
    npm install -g playwright                           # Node Playwright, found by bin/node_playwright.py in `npm root -g`
    npx playwright install chromium                     # its matching Chromium
    uv run --with playwright playwright install chromium  # Chromium for the Python Playwright tests
@@ -346,7 +346,7 @@ Native adapter details and verified upstream references live in `references/agen
 5. **Install the third-party skill packs** (intentionally NOT tracked here — they're other people's
    repos, ~1.6 GB, and reinstallable):
    ```bash
-   ~/.claude/bin/install-third-party-skills.sh
+   ~/.agents/bin/install-third-party-skills.sh
    ```
    It clones `gstack`, `impeccable` and `agency-agents` and prints the two `/plugin marketplace add`
    commands for Anthropic's own skills and the official plugin marketplace, which Claude Code
@@ -368,10 +368,10 @@ Native adapter details and verified upstream references live in `references/agen
 8. **Secrets — see the next section. Stop and ask the user; do not fabricate.**
 9. **Verify (idempotent checks — all should pass):**
    ```bash
-   /usr/bin/python3 ~/.claude/hooks/config-contract.test.py  # every criterion passes
+   /usr/bin/python3 ~/.agents/hooks/config-contract.test.py  # every criterion passes
    find -L ~/.agents/skills/sk -name SKILL.md                 # lists the canonical skills through the link
-   readlink ~/.zsh-work-codex.zsh                            # -> $HOME/.claude/dotfiles/zsh-work-codex.zsh
-   git -C ~/.claude status --short                           # clean working tree
+   readlink ~/.zsh-work-codex.zsh                            # -> $HOME/.agents/dotfiles/zsh-work-codex.zsh
+   git -C ~/.agents status --short                           # clean working tree
    ```
    `config-contract.test.py` is the one that matters: it re-checks the other two, the hook wiring,
    the JSON validity, the secret gate and the doc claims. Neither suite states a pass COUNT here —
@@ -382,7 +382,7 @@ no dependency or credential. Start a new session if its name is absent from the 
 
 ### Secrets to recreate (ask the user — never fabricate)
 These live **outside** this repo and are **not** committed. Prompt the user for each; never invent one.
-- `~/.codex/` contains the Codex ChatGPT login. Check `~/.claude/bin/codex-launch.py login status`; if missing, run `~/.claude/bin/codex-launch.py login` and complete ChatGPT sign-in. Never recreate API-key auth for workers or reviews.
+- `~/.codex/` contains the Codex ChatGPT login. Check `~/.agents/bin/codex-launch.py login status`; if missing, run `~/.agents/bin/codex-launch.py login` and complete ChatGPT sign-in. Never recreate API-key auth for workers or reviews.
 - `~/.claude.json` — Claude Code's main config (MCP servers, OAuth). Reconfigure MCP servers with `claude mcp`.
 - The connector registry roots (`connectorRoots` in `identity.local.json`): local data, never in this repo. Restore them from your own backup or rebuild them with `/sk:setup-connectors`; the `connectors/*.example` templates show the shape.
 - `pal` holds one work Gemini key in `~/dev/tools/pal-mcp-server/.env`. Declare the `pal` route in the work registry root (`references/connectors-setup.md`, Model-API keys); until then the guard denies every `mcp__pal__*` call.
@@ -405,9 +405,9 @@ These live **outside** this repo and are **not** committed. Prompt the user for 
 The GitHub repo is the single source of truth. Syncing is **event-driven / on-demand — there is no
 background sync daemon** (deliberately, to avoid idle CPU; there is no scheduled job):
 
-- **One source of truth locally:** `~/.claude` *is* the git working tree, so every config file lives in
+- **One source of truth locally:** `~/.agents` *is* the git working tree, so every config file lives in
   exactly one place. The one file that used to live outside (`~/.zsh-work-codex.zsh`) is a **symlink**
-  into `dotfiles/`. `git -C ~/.claude status` checks working-tree sync; branch completion follows
+  into `dotfiles/`. `git -C ~/.agents status` checks working-tree sync; branch completion follows
   `rules/config-repo.md`.
 - **Automatic audit and repair:** the `hooks/config-status.sh` SessionStart hook loads the standing
   self-healing policy, even with a clean tree. Every task queues a bounded audit; the active session
@@ -417,7 +417,7 @@ background sync daemon** (deliberately, to avoid idle CPU; there is no scheduled
   also kicks off a detached `git fetch` at most once every 4 hours, purely to keep `@{upstream}`
   fresh across machines. That fetch never blocks session start and is not a background process.
 - **The sync itself:** the **`/sk:claude-config-sync`** skill (reviews the diff, secret-scans, writes a
-  conventional commit, pushes) — or the one-shot script `bash ~/.claude/dotfiles/sync-config.sh`.
+  conventional commit, pushes) — or the one-shot script `bash ~/.agents/dotfiles/sync-config.sh`.
 - **Completed branches:** keep **Settings → General → Pull Requests → Automatically delete head
   branches** enabled in this config's GitHub repository (`delete_branch_on_merge=true`). Each config
   task also removes its finished local branches and verifies the remaining refs. Active or blocked
@@ -447,19 +447,19 @@ background sync daemon** (deliberately, to avoid idle CPU; there is no scheduled
   reconstruct from memory, so copy it somewhere before touching it. It is also outside the repo's
   secret scanning, which is only acceptable because it is never pushed.
   Consequence for this README: the repo is Simon's config source of truth for everything **portable**,
-  not literally everything under `~/.claude`.
-- **`~/.claude/state/gauntlet-projects.json`, `~/.claude/state/gauntlet-server.json`** — the gauntlet
+  not literally everything under `~/.agents`.
+- **`~/.agents/state/gauntlet-projects.json`, `~/.agents/state/gauntlet-server.json`** — the gauntlet
   app's plan registry and server receipt (pid, port, startedAt). Machine-local runtime state, excluded
-  by the allowlist like the rest of `~/.claude/state/`.
-- **`~/.claude/port-registry.md`** — which local dev port each session holds. Machine-local runtime
+  by the allowlist like the rest of `~/.agents/state/`.
+- **`~/.agents/port-registry.md`** — which local dev port each session holds. Machine-local runtime
   state by definition (ports are a property of this machine, not of the config), so the repo carries
   the path and the protocol while the contents stay out. Already excluded by the allowlist, since a
   new top-level file is ignored unless it is opted in.
-- **`~/.claude/state/local-capacity/`** — the three heavy-work leases (`lease.json`, `priority-lease.json`, `lease-3.json`), simulator claims and dev-stack leases (`stacks.json`). Machine-local runtime state, excluded by the allowlist; an interrupted or orphaned owner remains visible until its resources are inspected and explicitly released, unless the lease is provably dead (owner gone, command group empty, no simulator), which admission, `status` and `watchdog` release automatically. Optional untracked `bridge.json` lists absolute legacy BSD lock paths for a mixed deployment.
-- **`~/.claude/.session-root/`** — one line per session id: the root its plan and ledger live in. Machine-local, pruned after 14 days once the session is learned from (`bin/session_learning.py prune-state`).
-- **`~/.claude/state/session-learning/`** — one JSON record per session the end-of-session learning covers; every cleanup path reads it. Machine-local, never committed.
-- **`~/.claude/state/session-reaper/`** — the reaper's debounce stamps, locks, simulator snapshots and `log.jsonl` (last 1000 runs). Machine-local.
-- **`~/.claude/logs/isolate-runs.jsonl`** — one line per `bin/port-slot.sh` run, so the next run in a
+- **`~/.agents/state/local-capacity/`** — the three heavy-work leases (`lease.json`, `priority-lease.json`, `lease-3.json`), simulator claims and dev-stack leases (`stacks.json`). Machine-local runtime state, excluded by the allowlist; an interrupted or orphaned owner remains visible until its resources are inspected and explicitly released, unless the lease is provably dead (owner gone, command group empty, no simulator), which admission, `status` and `watchdog` release automatically. Optional untracked `bridge.json` lists absolute legacy BSD lock paths for a mixed deployment.
+- **`~/.agents/.session-root/`** — one line per session id: the root its plan and ledger live in. Machine-local, pruned after 14 days once the session is learned from (`bin/session_learning.py prune-state`).
+- **`~/.agents/state/session-learning/`** — one JSON record per session the end-of-session learning covers; every cleanup path reads it. Machine-local, never committed.
+- **`~/.agents/state/session-reaper/`** — the reaper's debounce stamps, locks, simulator snapshots and `log.jsonl` (last 1000 runs). Machine-local.
+- **`~/.agents/logs/isolate-runs.jsonl`** — one line per `bin/port-slot.sh` run, so the next run in a
   worktree is better aimed than the last. Machine-local, self-trimming to 200 lines, and excluded by the
   allowlist. Reading it is step 6 of `/sk:work-isolate-environment`.
 - **`<worktree>/.claude-slot.json`** — the lane and discovered port map for ONE worktree, deliberately
@@ -494,7 +494,7 @@ matter of narrower patterns. Never build another read-blocker.
 ## Path scoping — why no rule here uses `paths:` frontmatter
 
 `paths:` globs work in a project's `.claude/rules/`, but are **silently ignored at user level** in
-`~/.claude/rules/` — reported twice (anthropics/claude-code #21858 Jan 2026, #57722 May 2026),
+`~/.agents/rules/` — reported twice (anthropics/claude-code #21858 Jan 2026, #57722 May 2026),
 neither closed with a stated fix.
 
 `rules/ui-conventions.md` carried them until 2026-08-04, which meant it never loaded at all. The
@@ -509,7 +509,7 @@ the top telling Claude when to skip it.
 
 ## Changing the config
 When your Claude config changes (this `CLAUDE.md`, a hook, an `sk` skill, `settings.json`),
-commit it here: `git -C ~/.claude add -A && git -C ~/.claude commit -m "..."`. Never commit a secret — the
+commit it here: `git -C ~/.agents add -A && git -C ~/.agents commit -m "..."`. Never commit a secret — the
 allowlist `.gitignore` + belt guard it; scan staged content before pushing.
 
 ### Screenshot reviews and PR evidence

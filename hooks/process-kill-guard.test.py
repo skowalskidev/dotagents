@@ -23,10 +23,10 @@ GUARD = Path(__file__).parent / "process-kill-guard.py"
 MUST_FIRE = [
     # the incident and its spellings
     ("the incident", 'pkill -f "local-capacity.py run"'),
-    ("incident with a shared bin path", "pkill -f ~/.claude/bin/local-capacity.py"),
+    ("incident with a shared bin path", "pkill -f ~/.agents/bin/local-capacity.py"),
     ("incident with an absolute shared bin path", "pkill -f /Users/me/.claude/bin/local-capacity.py"),
     ("shared bin tool by stem", "pkill -f bin/port-slot"),
-    ("shared hooks dir", 'pkill -f "$HOME/.claude/hooks"'),
+    ("shared hooks dir", 'pkill -f "$HOME/.agents/hooks"'),
     # bare names and path-free patterns
     ("pkill node", "pkill node"),
     ("pkill -f vitest", "pkill -f vitest"),
@@ -122,7 +122,7 @@ MUST_NOT_FIRE = [
     ("man page", "man pkill"),
     ("which", "which pkill"),
     ("python on the guard file", "python3 hooks/process-kill-guard.test.py"),
-    ("a skill name containing kill", "bash ~/.claude/bin/kill-orphan-workers.sh --dry-run"),
+    ("a skill name containing kill", "bash ~/.agents/bin/kill-orphan-workers.sh --dry-run"),
     # robustness: fail open
     ("empty command", ""),
     ("malformed unterminated quote", "echo 'oops pkill"),

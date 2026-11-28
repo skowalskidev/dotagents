@@ -3,7 +3,7 @@
 
 WHY THIS EXISTS
 
-Every rule in ~/.claude is advisory. A model reads it and mostly complies. Nothing stops a later
+Every rule in ~/.agents is advisory. A model reads it and mostly complies. Nothing stops a later
 session from editing a rule into something weaker, deleting a hook, renaming a skill, or letting
 README.md drift away from what is actually on disk — and none of that fails loudly. The config that
 governs every project is the one part of the setup with no test.
@@ -326,7 +326,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("retro-log-detects-without-acting",
      "The SessionEnd retro logger writes one JSON line and does nothing else: silent when nothing "
      "triggered, silent when the transcript is missing, no stdout ever, and nothing written outside "
-     "~/.claude/logs/. It runs unattended with no provenance gate, so the moment it ACTS it becomes "
+     "~/.agents/logs/. It runs unattended with no provenance gate, so the moment it ACTS it becomes "
      "the thing rules/security.md forbids. Same detect-and-report contract as orphan-worker-sweep.sh."),
     ("contracts-every-config-part-declares-its-purpose",
      "Every part of this config declares, in contracts/config_contracts.py, what it is for and what "
@@ -382,7 +382,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("skill-context-lines-load-in-isolated-worktrees",
      "No sk skill carries a dynamic-context (`!`) line, so every sk skill loads inside a "
      "worktree-isolated agent. Claude Code refused ship-review there with \"names git in a form too "
-     "complex\" even for a plain `python3 ~/.claude/bin/skill-context.py` line (reproduced 26 Nov "
+     "complex\" even for a plain `python3 ~/.agents/bin/skill-context.py` line (reproduced 26 Nov "
      "2026), and a `!` line runs in the session cwd, not the PR checkout. A skill names the "
      "bin/skill-context.py command for the worker to run from the checkout instead."),
     ("metrics-inventory-matches-contract-coverage",
@@ -1073,7 +1073,7 @@ def ship_worker_block_gaps(text: str) -> list[str]:
     if not m:
         return ["the marked block"]
     block = m.group(1)
-    need = {"the receipt command": "~/.claude/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>",
+    need = {"the receipt command": "~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>",
             "the stages call": "intent-ledger.sh stages <tier> <final head sha>",
             "the final pushed head": "final pushed head"}
     return [name for name, line in need.items() if line not in re.sub(r"\s+", " ", block)]
@@ -1296,7 +1296,7 @@ def check_hooks_all_wired_and_executable() -> None:
     cmds = hook_commands()
     for c in cmds:
         # Resolve the wired path against the checkout under test, so a worktree's new hook counts.
-        path = Path(c.split()[0].replace("$HOME/.claude", str(ROOT)).replace("$HOME", str(Path.home())))
+        path = Path(c.split()[0].replace("$HOME/.agents", str(ROOT)).replace("$HOME", str(Path.home())))
         check(path.exists(), f"settings.json wires a hook that does not exist: {path}")
         if path.exists():
             check(os.access(path, os.X_OK),
@@ -1404,7 +1404,7 @@ def check_repro_readme_counts_are_live() -> None:
 def check_secrets_gitignore_is_an_allowlist() -> None:
     gi = read(".gitignore")
     check(re.search(r"^\s*/?\*\s*$", gi, re.M) is not None or re.search(r"^\s*\*\s*$", gi, re.M) is not None,
-          ".gitignore is not an allowlist (no bare `*` line). ~/.claude is where Claude Code writes "
+          ".gitignore is not an allowlist (no bare `*` line). ~/.agents is where Claude Code writes "
           "runtime state, so a denylist means the next directory it invents gets committed.")
 
 
@@ -1543,7 +1543,7 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
     hooks_cfg = settings().get("hooks", {})
     session_commands = [h.get("command") for group in hooks_cfg.get("SessionStart", [])
                         for h in group.get("hooks", [])]
-    check('$HOME/.claude/bin/agent_runtime.py policy-hook' in session_commands,
+    check('$HOME/.agents/bin/agent_runtime.py policy-hook' in session_commands,
           "SessionStart must call the project-instruction policy hook before a project doc can supply guidance.")
 
     for case in hook_routing:
@@ -1619,7 +1619,7 @@ def check_retro_log_detects_without_acting() -> None:
                 check(False, f"Log line is not valid JSON ({e}): {lines[0]!r}")
         stray = [str(f.relative_to(h1)) for f in h1.rglob("*")
                  if f.is_file() and ".claude/logs/" not in str(f)]
-        check(not stray, f"Logger wrote outside ~/.claude/logs/: {stray}")
+        check(not stray, f"Logger wrote outside ~/.agents/logs/: {stray}")
 
         # Clean session: no file at all.
         clean = base / "clean.jsonl"
@@ -1734,7 +1734,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
                "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
                "CLAUDE_CODE_SESSION_ID": sid}
         hook = ROOT / "hooks" / "intent-ledger.sh"
-        pushes = home / ".claude" / ".intent-ledger" / (sid + ".pushes")
+        pushes = home / ".agents" / ".intent-ledger" / (sid + ".pushes")
 
         def git(where, *args):
             out = subprocess.run(["git", "-C", str(where), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
@@ -2478,7 +2478,7 @@ def check_commits_conventional_subject_enforced() -> None:
           "commit-msg is not executable, so it silently no-ops while reading as enforcement.")
     check(run(["git", "-C", str(ROOT), "config", "core.hooksPath"]).stdout.strip() == ".githooks",
           "core.hooksPath is not .githooks, so neither the commit-msg nor the secret hook runs. "
-          "Fix: git -C ~/.claude config core.hooksPath .githooks")
+          "Fix: git -C ~/.agents config core.hooksPath .githooks")
 
     # Must ACCEPT: the shapes you write, plus the messages git generates itself.
     accept = [
@@ -2643,7 +2643,7 @@ def check_automatic_config_repair_lifecycle() -> None:
     hook = ROOT / 'hooks/config-status.sh'
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
-        repo = home / '.claude'
+        repo = home / '.agents'
         repo.mkdir()
         env = {**os.environ, 'HOME': str(home)}
         def git(*args):

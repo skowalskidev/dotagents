@@ -50,7 +50,7 @@ PROMPT_VERSION = "3"
 TIMEOUT_S = float(os.environ.get("CLAUDE_HAIKU_JUDGE_TIMEOUT", "8"))
 CACHE_TTL_S = 30 * 86400
 MODEL = os.environ.get("CLAUDE_HAIKU_JUDGE_MODEL", "haiku")
-_HOME = Path(os.environ.get("CLAUDE_HAIKU_JUDGE_HOME", str(Path.home() / ".claude")))
+_HOME = Path(os.environ.get("CLAUDE_HAIKU_JUDGE_HOME", str(Path.home() / ".agents")))
 CACHE_DIR = _HOME / "state" / "haiku-judge"
 LOG_PATH = _HOME / "logs" / "haiku-judge.jsonl"
 
@@ -142,7 +142,7 @@ KINDS = {
     "pattern-kill": (
         "DATA.command is a shell command an AI agent is about to run on a machine where several agent "
         "sessions run the same tools at once (node, vitest, next dev, playwright, simulators, docker, "
-        "~/.claude/bin helpers). DATA.rule says why a keyword guard flagged it. ok=true only when the kill's "
+        "~/.agents/bin helpers). DATA.rule says why a keyword guard flagged it. ok=true only when the kill's "
         "selection can match nothing but this agent's own processes: the pattern holds something unique to "
         "it (its own temp file or worktree path, a UUID, a unique session or run id). ok=false for a tool "
         "or program name, a shared script, a common port or flag, or when unsure."

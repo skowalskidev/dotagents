@@ -30,11 +30,11 @@ contain unmerged branch work.
 
 Never ask Simon to paste a Lighthouse JSON report. Drive it with the `chrome-devtools` MCP.
 
-**Setup.** Launch the test browser per `~/.claude/references/browser-debugging.md` § The test browser, with a
+**Setup.** Launch the test browser per `~/.agents/references/browser-debugging.md` § The test browser, with a
 scratch profile and a free port:
 ```bash
 SCRATCH=<your scratchpad dir>
-~/.claude/bin/test-browser.sh launch --port 9222 --profile "$SCRATCH/chrome-debug-profile"
+~/.agents/bin/test-browser.sh launch --port 9222 --profile "$SCRATCH/chrome-debug-profile"
 curl -s http://127.0.0.1:9222/json/version
 ```
 Exit 5 means another browser holds the port: pick a free `--port`. Do NOT kill Simon's Chrome.
@@ -63,7 +63,7 @@ When the `chrome-devtools` MCP isn't connected, or the target is the live produc
 Lighthouse CLI yourself against a headless debug Chrome:
 ```bash
 # 1. headless Chrome for Testing (separate profile — never touch Simon's main Chrome)
-nohup "$(~/.claude/bin/test-browser.sh path)" \
+nohup "$(~/.agents/bin/test-browser.sh path)" \
   --remote-debugging-port=9222 --user-data-dir="$SCRATCH/lh-chrome" \
   --no-first-run --no-default-browser-check --headless=new about:blank &>/dev/null &
 # 2. install lighthouse into scratch and run it under NODE 24 (see below)

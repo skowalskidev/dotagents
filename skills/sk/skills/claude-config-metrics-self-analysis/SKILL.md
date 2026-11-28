@@ -21,7 +21,7 @@ insight, now driven by data instead of a sample of one.
 
 1. **Generate the scoreboard.** Run the aggregator under the metrics venv:
    ```bash
-   ~/.config/claude-metrics-venv/bin/python ~/.claude/bin/config-metrics.py --html
+   ~/.config/claude-metrics-venv/bin/python ~/.agents/bin/config-metrics.py --html
    ```
    It loads the canonical parts list from `contracts/config_contracts.py` (so a newly-added part is
    always included), reads usage from the store, scores two-axis, writes `aggregates/latest`, and

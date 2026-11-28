@@ -9,13 +9,13 @@
 #
 # CLAUDE_IDENTITY_FILE overrides the path (tests).
 
-ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.claude/identity.local.json}"
+ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 command -v jq >/dev/null 2>&1 || exit 0
 
 emit() { jq -cn --arg c "$1" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'; }
 
 if [ ! -f "$ID_FILE" ]; then
-  emit "No ~/.claude/identity.local.json yet. Copy identity.example.json to it and fill in your work/personal accounts, so the work/personal boundary guard and this context work."
+  emit "No ~/.agents/identity.local.json yet. Copy identity.example.json to it and fill in your work/personal accounts, so the work/personal boundary guard and this context work."
   exit 0
 fi
 

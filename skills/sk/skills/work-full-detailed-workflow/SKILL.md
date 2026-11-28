@@ -1,6 +1,6 @@
 ---
 name: work-full-detailed-workflow
-description: Simon's one work harness for any task done with any skill — "do this", "build this feature", "gauntlet this" — merging the full detailed workflow and the gauntlet loop, then shipping. Plan-first with tickets, research, verify foundation assumptions empirically before building, tests-first as a tree, parallel sub-agents with tracked progress, observability, UX standards, scope discipline, PR/deploy hygiene; one living plan and live progress dashboard so you don't forget any requests and keep going after tangents, including requirements added mid-conversation; optional Ralph engine or independent judge; resume a handed-off run from a pasted dashboard link with its recorded options. Its final stage runs /sk:ship-full-detailed-workflow on every PR the work opened or pushed to, without being asked. Apply to any substantive or multi-step task (feature, integration, refactor, adopting someone else's work, "implement these designs", "build this design pixel-perfect"). Use for "gauntlet loop" or any work request. Thin index — it points to the shared reference catalogs in ~/.claude/references/ that hold the detail.
+description: Simon's one work harness for any task done with any skill — "do this", "build this feature", "gauntlet this" — merging the full detailed workflow and the gauntlet loop, then shipping. Plan-first with tickets, research, verify foundation assumptions empirically before building, tests-first as a tree, parallel sub-agents with tracked progress, observability, UX standards, scope discipline, PR/deploy hygiene; one living plan and live progress dashboard so you don't forget any requests and keep going after tangents, including requirements added mid-conversation; optional Ralph engine or independent judge; resume a handed-off run from a pasted dashboard link with its recorded options. Its final stage runs /sk:ship-full-detailed-workflow on every PR the work opened or pushed to, without being asked. Apply to any substantive or multi-step task (feature, integration, refactor, adopting someone else's work, "implement these designs", "build this design pixel-perfect"). Use for "gauntlet loop" or any work request. Thin index — it points to the shared reference catalogs in ~/.agents/references/ that hold the detail.
 argument-hint: "[goal | --resume plan-path | --resume <dashboard link>] [--engine current|ralph] [--judge on|off] [--max-iterations N] [--references images|names|none] [--inspiration platform names]"
 ---
 
@@ -24,47 +24,47 @@ TEST: every task-bearing plan shows each stage with evidence or an N/A reason.
 The catalogs below are the SINGLE SOURCE OF TRUTH, the same ones CLAUDE.md and the other skills point
 to. Read each when its stage is in play:
 
-- **Research** → `~/.claude/references/research.md` — open the run with it: what already solves this,
+- **Research** → `~/.agents/references/research.md` — open the run with it: what already solves this,
   what changed since training, what the people who did it hit. Never from memory.
-- **Contracts** → `~/.claude/references/contracts-and-outcomes.md` — find out whether the project
+- **Contracts** → `~/.agents/references/contracts-and-outcomes.md` — find out whether the project
   declares what each unit produces, and keep those criteria true. A green suite does not prove it.
-- **Plan & track** → `~/.claude/references/planning-and-tracking.md` — plan first (user-journey TLDR +
+- **Plan & track** → `~/.agents/references/planning-and-tracking.md` — plan first (user-journey TLDR +
   tracker + questions consolidated, re-checked against the original tickets so nothing drops), verify
   foundation pillars before building (real code + online + an empirical spike), a DYNAMIC checklist
   that absorbs emergent work and tracks every ask to completion — committed stage by stage as a
   resumable checkpoint so a quota/usage cut-off costs one stage, not the run — and the worktree's
   `.context/intent-ledger.md` — the hook records every ask verbatim; you record the sources, the plan
   he ratified, each pivot, and the closing reconciliation of asked against built.
-- **Session record, engines & judge** → `~/.claude/references/workflow-loops.md` — the one living plan
+- **Session record, engines & judge** → `~/.agents/references/workflow-loops.md` — the one living plan
   and dashboard, continuous request reconciliation, run options, Ralph execution, the shared judge
   stage, handoff and resume, and the supplied-design-source intake.
-- **Parallelize & delegate** → `~/.claude/references/parallelization.md` — fan out across tasks AND
+- **Parallelize & delegate** → `~/.agents/references/parallelization.md` — fan out across tasks AND
   stages using the saved setup for every worker and reviewer. Verify on disk and review the delegated diff.
-- **Test** → `~/.claude/references/testing-strategy.md` — plan coverage as a tree
+- **Test** → `~/.agents/references/testing-strategy.md` — plan coverage as a tree
   (unit → integration → e2e), gated "needs-resources" suites; the exhaustive full-diff automated
   matrix (Stage-1 deterministic + Stage-2 judge on the saved setup, saved + posted to the PR) is
   `/sk:test-automated-full-matrix`, run at stage 9 after implementation and review fixes converge.
-- **Dev server & lanes** → `~/.claude/references/dev-server-hygiene.md` — take a LANE before binding a
+- **Dev server & lanes** → `~/.agents/references/dev-server-hygiene.md` — take a LANE before binding a
   port (`bin/port-slot.sh`, or `/sk:work-isolate-environment` to wire a project up), identity-handshake
   the server before trusting a log line, process-group teardown. Several sessions run at once, so
   "something answered on :3000" is not "my server is up".
-- **Code quality** → `~/.claude/references/code-best-practices.md` — DRY/SRP, reuse before building,
+- **Code quality** → `~/.agents/references/code-best-practices.md` — DRY/SRP, reuse before building,
   observability/failure handling, UX standards (skeletons, optimistic, no dead ends), scope discipline.
-- **Git / PR / deploy** → `~/.claude/references/git-pr-deploy.md` — rebase the default branch first, fix
+- **Git / PR / deploy** → `~/.agents/references/git-pr-deploy.md` — rebase the default branch first, fix
   all PR comments, build+verify, draft PR + teardown, deploy-step tracking.
-- **Real-API iteration** → `~/.claude/references/api-empirical-iteration.md` — drive the project's own
+- **Real-API iteration** → `~/.agents/references/api-empirical-iteration.md` — drive the project's own
   harness with real calls, project-scoped keys, ask-first for billable calls, freeze wins as gated tests.
-- **Report at the end** → `~/.claude/references/tldr-report-formats.md` — the user journey, the system
+- **Report at the end** → `~/.agents/references/tldr-report-formats.md` — the user journey, the system
   journey and what changed on this branch, cross-checked for mismatches. `/sk:ship-report-and-ensure-correct-user-system-journey` assembles it, then checks it against the plan's criteria and closes the gaps.
 
-Always-on rules in your `~/.claude/rules/*.md` (auto-loaded) also apply and are NOT repeated here: copy
+Always-on rules in your `~/.agents/rules/*.md` (auto-loaded) also apply and are NOT repeated here: copy
 quality / anti-AI-copy, response & TLDR format, the security guard, versions, data-archive, UI conventions,
 the living plan as the rail (`rules/living-plan.md`) — read `.context/<slug>-plan.md` first, keep it
 current, reconcile against it.
 
 ## Session record, engines and judge
 
-- DO read `~/.claude/references/workflow-loops.md` at intake on every run and apply its whole shared
+- DO read `~/.agents/references/workflow-loops.md` at intake on every run and apply its whole shared
   lifecycle: supervisor order, run options, reference setup, engines, judge, handoff and resume.
 - DO detect a handoff FIRST: when `--resume` gets a dashboard link/HTML/plan (or a bare pasted link),
   run `workflow-dashboard.py resolve --target`, resume the recorded engine from its `PLAN_PATH`, and

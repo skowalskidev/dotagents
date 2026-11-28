@@ -26,7 +26,7 @@ quietly widening the flat list this was built to fix.
 
 # prefix -> what belongs in it. The trailing hyphen is part of the prefix.
 PREFIXES: dict[str, str] = {
-    "claude-config-": "Changes ~/.claude itself: its rules, skills, contracts or sync.",
+    "claude-config-": "Changes ~/.agents itself: its rules, skills, contracts or sync.",
     "work-": "Starting or running a piece of work: scoping, planning, executing, parallelising.",
     "plan-": "Researching and deciding BEFORE building: gathering evidence, comparing options, ranking an approach.",
     "ship-": "Getting a change out and reporting on it: PR, review, the end report.",

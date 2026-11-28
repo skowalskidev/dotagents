@@ -13,7 +13,7 @@ UNATTENDED. It runs autonomously: no AskUserQuestion, no pacing, no human step, 
 on a diff overnight. It is DISTINCT from `/sk:test-copilot` (the human-driven journey); co-pilot runs
 THIS for its machine pass, then adds the human judgment on top.
 
-**Read `~/.claude/references/testing-strategy.md` § The full automated test matrix, § Defects first,
+**Read `~/.agents/references/testing-strategy.md` § The full automated test matrix, § Defects first,
 § Local time-driven simulations, § Edge-case hunt before every walkthrough, § Pre-merge end-to-end on a local stack, § Old app builds against the
 new backend and § Native simulator suites.** Apply their batch timing, evidence
 reuse, simulation assessment, local-stack walk and default native simulator runs to this flow.
@@ -29,7 +29,7 @@ PR records `Skipped (tier <tier>)` with its trigger instead of a matrix.
    criteria (`/sk:plan-stable-persistent-dynamic-complete-full-plan`) and the Linear tickets — one
    matrix row per feature, including simulation applicability/evidence under the shared method. A
    feature with no row or no simulation assessment is a hole.
-2. **Fan preparation and judgments out per feature** (`~/.claude/references/parallelization.md`):
+2. **Fan preparation and judgments out per feature** (`~/.agents/references/parallelization.md`):
    `/sk:work-hyperspeed` at 3-5+ disjoint slices, else an in-session Workflow under the concurrency cap.
    Each slice prepares Stage-1 tests, writes missing regressions, and completes Stage-2 judgment against
    code, test design and available evidence. Land review fixes before execution; do not run a suite per row.

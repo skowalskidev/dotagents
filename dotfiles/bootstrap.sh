@@ -42,15 +42,15 @@ link_safe() {
 echo "Setting up your Claude config in $ROOT"
 echo
 
-# 1) Placement. The hooks in settings.json use \$HOME/.claude/... paths, so Claude Code must load this
-#    repo AS ~/.claude — clone it there, or point ~/.claude at it with a symlink.
+# 1) Placement. The hooks in settings.json use \$HOME/.agents/... paths, so Claude Code must load this
+#    repo AS ~/.agents — clone it there, or point ~/.agents at it with a symlink.
 echo "1. Location"
-if [ "$ROOT" = "$HOME/.claude" ]; then
-  ok "repo is at ~/.claude"
-elif [ -L "$HOME/.claude" ] && [ "$(cd "$HOME/.claude" 2>/dev/null && pwd -P)" = "$ROOT" ]; then
-  ok "~/.claude points at this repo"
+if [ "$ROOT" = "$HOME/.agents" ]; then
+  ok "repo is at ~/.agents"
+elif [ -L "$HOME/.agents" ] && [ "$(cd "$HOME/.agents" 2>/dev/null && pwd -P)" = "$ROOT" ]; then
+  ok "~/.agents points at this repo"
 else
-  todo "this repo is not at ~/.claude — clone/move it there, or: ln -s \"$ROOT\" ~/.claude  (README section Agent setup, step 1)"
+  todo "this repo is not at ~/.agents — clone/move it there, or: ln -s \"$ROOT\" ~/.agents  (README section Agent setup, step 1)"
 fi
 echo
 
@@ -106,7 +106,7 @@ fi
 echo
 
 # Node selection must run both before non-login commands and after login PATH setup.
-node_source='[ -f "$HOME/.claude/bin/node-runtime.zsh" ] && source "$HOME/.claude/bin/node-runtime.zsh"'
+node_source='[ -f "$HOME/.agents/bin/node-runtime.zsh" ] && source "$HOME/.agents/bin/node-runtime.zsh"'
 for shell_file in "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zshrc"; do
   if grep -qsF "$node_source" "$shell_file" 2>/dev/null; then
     ok "Node runtime sourced by ${shell_file##*/}"

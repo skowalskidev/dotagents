@@ -104,7 +104,7 @@ shared playbook. Complete all five checks before boot:
    without opening it. Check Device Hub and legacy Simulator by capability, not a version-number
    branch or `open -a Simulator`. For a headless test, record GUI as unnecessary. If a requested GUI
    is missing, stop before boot and report the missing component; do not search the whole disk.
-   Run the snippet below and `python3 ~/.claude/bin/local-capacity.py status` before ANY native launch,
+   Run the snippet below and `python3 ~/.agents/bin/local-capacity.py status` before ANY native launch,
    a repo launch script included, and read the script first. When it assumes one GUI layout (it opens
    `Simulator` by name), fix the script to use the discovery, not the invocation. TEST: no native launch
    precedes a recorded discovery result and load status (the fix for a repo script that failed with
@@ -386,7 +386,7 @@ waited.)
 DO hold a human-facing preview as ONE leased command that waits on a stop file, launched detached
 per `dev-server-hygiene.md` § Waiting on a background job, never as a `run_in_background` task (its
 2-hour cap kills the runner, which shuts the device down mid-walk):
-`python3 ~/.claude/bin/local-capacity.py run --owner <session-id> --simulator <UDID> --wait-min <n>
+`python3 ~/.agents/bin/local-capacity.py run --owner <session-id> --simulator <UDID> --wait-min <n>
 --max-min <N> -- bash <hold.sh>`, where `hold.sh` removes the stop file, boots the device, launches the
 app with the backend override, opens the GUI, then loops `sleep 15` until the stop file exists. Enter
 it with the device in Shutdown: admission refuses a target device already booted. Teardown is

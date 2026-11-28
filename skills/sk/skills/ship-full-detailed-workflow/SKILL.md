@@ -12,7 +12,7 @@ Run this on a FINISHED PR or branch to prove it covers every ticket and the whol
 The counterpart to `/sk:work-full-detailed-workflow`: that one builds; this one ships what is built. Each
 stage's owning skill is the single source of truth — invoke it at its stage, do not restate it here.
 
-The always-on `~/.claude/rules/*.md` apply throughout: `process.md` (run-to-completion,
+The always-on `~/.agents/rules/*.md` apply throughout: `process.md` (run-to-completion,
 commit-when-done, track-every-task, ask before booting a browser), `living-plan.md`,
 `engineering-standards.md`, `security.md`.
 
@@ -131,7 +131,7 @@ word and the whole queue is built.
    Before any ready-flip, enqueue or merge this run performs, run the merge-prep local gate list:
    `references/testing-strategy.md` § Defects first.
    Record the landing-gate result on the pushed head with
-   `~/.claude/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]`;
+   `~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]`;
    a Hotfix, Light or Standard PASS carries its trigger and skipped stages. The Stop hook blocks a pushed branch
    head with no record, and a newer push re-opens it.
    **DO invoke every stage the tier requires as its own skill on the recorded head before recording,
@@ -141,12 +141,12 @@ word and the whole queue is built.
    records a receipt for the HEAD of the checkout the work runs in, so run it from the PR's
    checkout at that head. **A delegated subagent in its own worktree (e.g. `/tmp/<name>`, removed when its job ends per `references/dev-server-hygiene.md` § Track what you started) receipts every stage it runs on that
    checkout; its brief carries the ship-worker receipt block from `references/parallelization.md` § Give every agent
-   a precise, self-contained spec, verbatim**, and the gate then matches the receipt to the PR head. **When the session's own working directory is not the PR's checkout, a Skill-tool run records its receipt against the session cwd's HEAD and the gate reports every stage `Not run`: DO run `~/.claude/hooks/intent-ledger.sh receipt <stage> <checkout dir>` right after each such stage.** **DO record a receipt only right
+   a precise, self-contained spec, verbatim**, and the gate then matches the receipt to the PR head. **When the session's own working directory is not the PR's checkout, a Skill-tool run records its receipt against the session cwd's HEAD and the gate reports every stage `Not run`: DO run `~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout dir>` right after each such stage.** **DO record a receipt only right
    after invoking that stage with the Skill tool on that head; DO list a stage done by hand as `Not run:
    <stage>`, never receipted.** TEST: each receipt follows its own Skill call. Every PASS names its tier, and the gate refuses it with
    `Not run: <stage>, ...` until each stage that tier requires has a receipt on the recorded sha;
    "All stages ran" in any record needs the same receipts. Run
-   `~/.claude/hooks/intent-ledger.sh stages <tier> HEAD` before recording and invoke every stage it
+   `~/.agents/hooks/intent-ledger.sh stages <tier> HEAD` before recording and invoke every stage it
    lists, unprompted; the hook's stage list is the one home of which stages each tier requires. **DO name, in every gate reason
    and every hand-back, each stage not invoked as its own skill on that head, as `Not run: <stage>,
    <stage>`, or state `All stages ran`;** the gate refuses a Standard or Deep PASS or BLOCKED holding
@@ -231,7 +231,7 @@ verified the user + system journey, then handed back with it never posted to the
 Post to the body with a targeted fetch-edit-verify replace, never a reconstructed body; a fetch returning
 empty or suspiciously short → STOP. When behaviour or base moved after the body was written, re-derive
 every section and capture under `/sk:ship-pr` § Rewrite the body when the PR changes, then rerun this gate.
-**DO run `~/.claude/bin/pr-landing-gate.py --repo <owner/name> --pr <n>` on every PR in the run and
+**DO run `~/.agents/bin/pr-landing-gate.py --repo <owner/name> --pr <n>` on every PR in the run and
 post each FAIL row before recording the gate.** It owns the section headings and checks the rows above
 mechanically; PASS is recorded only through it, because `hooks/intent-ledger.sh gate <branch> <sha>
 PASS` reruns it and refuses the record on any FAIL. **DON'T record PASS from a one-row summary of a

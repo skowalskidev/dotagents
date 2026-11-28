@@ -2,7 +2,7 @@
 # connectors-provision.sh — per-project connector provisioning and native-host discovery.
 #
 # Reads this project's effective connector set from the ONE loader, bin/connector_registry.py (the
-# registry lives outside ~/.claude, one root per boundary; see references/connectors-setup.md), and
+# registry lives outside ~/.agents, one root per boundary; see references/connectors-setup.md), and
 # registers its MCP servers at LOCAL scope (claude mcp add-json -s local). Runnable by hand, by
 # hooks/session-connectors.sh, or by a Conductor scripts.setup. Never hard-codes a project. Fast (no
 # `claude mcp list` / no network for the registration check). Designed to be safe in a hook: never
@@ -27,7 +27,7 @@
 # setup is via the auth-gate/doctor). claude-connector is a claude.ai account-level connector loaded
 # from claude.ai connector settings; codex-app is an app in the Codex ChatGPT login, reached through
 # codex exec. The engine registers neither; the boundary guard matches on the route `name`.
-# A new kind = add a case below. See ~/.claude/references/connectors-setup.md for the schema.
+# A new kind = add a case below. See ~/.agents/references/connectors-setup.md for the schema.
 set -u
 
 # Codex consumes the manifest at launch; there is no second MCP configuration to update.
@@ -37,7 +37,7 @@ if [ "${1:-}" = "--host" ]; then
   case "$host" in
     codex)
       [ "${1:-}" = "--check" ] && shift
-      exec python3 "$HOME/.claude/bin/agent_runtime.py" doctor --cwd "${1:-$PWD}"
+      exec python3 "$HOME/.agents/bin/agent_runtime.py" doctor --cwd "${1:-$PWD}"
       ;;
     claude) ;;
     *) echo "connectors: unsupported host" >&2; exit 2 ;;
