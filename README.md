@@ -189,12 +189,12 @@ between the agents. Standalone ChatGPT conversations do not load files from your
    `~/.agents/bin/codex-launch.py`; its `claude` function uses `~/.agents/bin/claude-launch.py`.
    Direct launcher invocation works without shell initialization. Start a fresh chat after changing
    `ignoreProjectInstructions`; a running chat retains text it already loaded.
-4. For Conductor, run `python3 ~/.agents/bin/agent_runtime.py install --conductor`. This sets
-   `codex_executable_path`, `claude_code_executable_path` and `[git] archive_on_merge = true` (a workspace
-   archives itself when its PR merges) in `~/.conductor/settings.toml`, preserving model/provider preferences and
-   keeping a backup of the prior settings. The equivalent UI is Settings → Storage → Codex executable
-   path: enter the absolute path to `~/.agents/bin/codex-launch.py` (expand `~` to your home directory).
-   The Claude path is the absolute path to `~/.agents/bin/claude-launch.py` (expand `~` to your home directory).
+4. For Conductor, run `python3 ~/.agents/bin/agent_runtime.py install --conductor`. It reads Conductor's
+   stored settings (read-only) and prints each one this config needs with ok or the exact fix:
+   Settings → Advanced → Claude Code executable path and Codex executable path (the absolute paths of
+   `~/.agents/bin/claude-launch.py` and `codex-launch.py`), and Settings → Git → Archive on merge (a
+   workspace archives itself when its PR merges). Change them in the app, then restart each affected
+   chat: Conductor imported `~/.conductor/settings.toml` once and no longer reads it.
 5. Fully restart Conductor after initial wiring. In each Codex profile, open `/hooks` in the Codex
    terminal UI to review and trust the native dispatcher definitions. Do not bypass hook trust.
    The linked AGENTS.md provides the shared instruction entrypoint even before hooks are trusted.

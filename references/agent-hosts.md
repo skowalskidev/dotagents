@@ -15,7 +15,8 @@ is true; Codex sets `project_doc_max_bytes=0`, while the linked global `~/.codex
 SessionStart reports the value. Restart the process and chat after a flag change; existing context
 cannot be cleared in place.
 
-Run `python3 ~/.agents/bin/agent_runtime.py install` once. Add `--conductor` to configure its executable.
+Run `python3 ~/.agents/bin/agent_runtime.py install` once. Add `--conductor` to check Conductor's settings
+(read-only); it prints any app setting to change, since Conductor no longer reads `~/.conductor/settings.toml`.
 It links the same
 `dotfiles/global-AGENTS.md` into `~/.codex/AGENTS.md`.
 Review an existing AGENTS.md before using `install --replace`; replacement archives it once.
@@ -74,8 +75,8 @@ Put `-p` or `--print` first for the local print extension; use `--profile` for n
 selection. Other invocations, including `exec`, `mcp` and Conductor's `app-server`, pass through.
 
 Launch with `~/.agents/bin/codex-launch.py`, or `codex` after sourcing the shell snippet.
-In Conductor, set `codex_executable_path` in `~/.conductor/settings.toml` to that absolute path.
-Set `claude_code_executable_path` to `~/.agents/bin/claude-launch.py` for Claude sessions.
+In Conductor, set Settings → Advanced → Codex executable path to that absolute path, and Claude Code
+executable path to `~/.agents/bin/claude-launch.py`; `agent_runtime.py install --conductor` checks both.
 Keep model selection in native Codex configuration; the launcher enforces subscription billing.
 The adapter never replaces built-in model instructions or edits credential files.
 

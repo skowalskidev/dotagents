@@ -530,68 +530,38 @@ class RuntimeTests(unittest.TestCase):
         for file, original in originals.items():
             self.assertEqual((file.read_bytes(), file.stat().st_mtime_ns), original)
 
-    def test_conductor_root_key_preserves_preferences_and_original_backup(self):
-        path = self.home / '.conductor/settings.toml'
-        path.parent.mkdir()
-        original = ('"$schema" = "https://example.invalid/schema"\n'
-                    'codex_provider = "default"\n\n[models]\ndefault = "codex:fixture"\n'
-                    '[models.codex]\ndefault_thinking_level = "high"\n')
-        path.write_text(original)
-        runtime.configure_conductor()
-        parsed = tomllib.loads(path.read_text())
-        self.assertEqual(parsed['codex_executable_path'], str(self.root / 'bin/codex-launch.py'))
-        self.assertEqual(parsed['claude_code_executable_path'], str(self.root / 'bin/claude-launch.py'))
-        self.assertEqual(parsed['models']['default'], 'codex:fixture')
-        self.assertEqual(parsed['models']['codex']['default_thinking_level'], 'high')
-        self.assertEqual(parsed['codex_provider'], 'default')
-        backup = path.with_name('settings.toml.before-shared-config')
-        self.assertEqual(backup.read_text(), original)
-        modified = path.stat().st_mtime_ns
-        runtime.configure_conductor()
-        self.assertEqual(path.stat().st_mtime_ns, modified)
-        self.assertEqual(backup.read_text(), original)
+    def conductor_db(self, rows):
+        import sqlite3
+        db = self.home / runtime.CONDUCTOR_DB
+        db.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db) as connection:
+            connection.execute('create table settings (key text primary key, value text not null)')
+            connection.executemany('insert into settings values (?, ?)', rows.items())
 
-    def test_conductor_updates_existing_root_key_once(self):
-        path = self.home / '.conductor/settings.toml'
-        path.parent.mkdir()
-        path.write_text('codex_executable_path = "/old/path"\n[models]\ndefault = "fixture"\n')
-        runtime.configure_conductor()
-        self.assertEqual(path.read_text().count('codex_executable_path'), 1)
-        self.assertEqual(tomllib.loads(path.read_text())['codex_executable_path'],
-                         str(self.root / 'bin/codex-launch.py'))
-        self.assertEqual(path.read_text().count('claude_code_executable_path'), 1)
+    def test_conductor_step_reports_stale_paths_and_writes_nothing(self):
+        self.conductor_db({'claude_executable_path': '/old/claude-launch.py',
+                           'codex_executable_path': str(self.root / 'bin/codex-launch.py'),
+                           'archive_on_merge': 'true'})
+        lines = runtime.conductor_steps()
+        self.assertIn('change these in the app', lines[0])
+        self.assertIn('  TODO  Settings → Advanced → Claude Code executable path: set it to '
+                      + str(self.root / 'bin/claude-launch.py') + ' (now /old/claude-launch.py)', lines)
+        self.assertIn('  ok    Settings → Advanced → Codex executable path: ok', lines)
+        self.assertIn('  ok    Settings → Git → Archive on merge (on): ok', lines)
+        self.assertFalse((self.home / '.conductor').exists(), 'the step must never write settings.toml')
 
-    def test_conductor_replaces_indented_root_key_without_invalid_duplicate(self):
-        path = self.home / '.conductor/settings.toml'
-        path.parent.mkdir()
-        path.write_text('  codex_executable_path = "/old/path"\n[models]\ndefault = "fixture"\n')
-        runtime.configure_conductor()
-        parsed = tomllib.loads(path.read_text())
-        self.assertEqual(parsed['codex_executable_path'], str(self.root / 'bin/codex-launch.py'))
+    def test_conductor_step_confirms_a_matching_store(self):
+        self.conductor_db({'claude_executable_path': str(self.root / 'bin/claude-launch.py'),
+                           'codex_executable_path': str(self.root / 'bin/codex-launch.py'),
+                           'archive_on_merge': 'true'})
+        lines = runtime.conductor_steps()
+        self.assertEqual(lines[0], 'Conductor is configured for this config.')
+        self.assertTrue(all(line.startswith('  ok') for line in lines[1:]))
 
-    def test_conductor_archive_on_merge_joins_existing_git_table_once(self):
-        path = self.home / '.conductor/settings.toml'
-        path.parent.mkdir()
-        path.write_text('[git]\nbranch_prefix_type = "github_username"\narchive_on_merge = false\n'
-                        '[models]\ndefault = "fixture"\n')
-        runtime.configure_conductor()
-        parsed = tomllib.loads(path.read_text())
-        self.assertIs(parsed['git']['archive_on_merge'], True)
-        self.assertEqual(parsed['git']['branch_prefix_type'], 'github_username')
-        self.assertNotIn('delete_branch_on_archive', parsed['git'])
-        self.assertEqual(parsed['models']['default'], 'fixture')
-        self.assertEqual(path.read_text().count('archive_on_merge'), 1)
-        modified = path.stat().st_mtime_ns
-        runtime.configure_conductor()
-        self.assertEqual(path.stat().st_mtime_ns, modified)
-
-    def test_conductor_creates_new_settings_without_spurious_backup(self):
-        runtime.configure_conductor()
-        path = self.home / '.conductor/settings.toml'
-        self.assertEqual(tomllib.loads(path.read_text())['codex_executable_path'],
-                         str(self.root / 'bin/codex-launch.py'))
-        self.assertIs(tomllib.loads(path.read_text())['git']['archive_on_merge'], True)
-        self.assertFalse(path.with_name('settings.toml.before-shared-config').exists())
+    def test_conductor_step_without_conductor_lists_every_setting(self):
+        lines = runtime.conductor_steps()
+        self.assertEqual(sum(line.startswith('  TODO') for line in lines), 3)
+        self.assertIn(str(self.root / 'bin/claude-launch.py'), '\n'.join(lines))
 
     def test_session_start_matcher_checks_source(self):
         marker = self.base / 'resume-hook-ran'

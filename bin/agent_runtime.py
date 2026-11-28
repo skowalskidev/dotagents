@@ -574,50 +574,47 @@ def install(home, replace=False):
     link.symlink_to(target)
 
 
-def archive_on_merge(tables):
-    """Set git.archive_on_merge so a workspace archives itself when its PR merges.
-    Leaves delete_branch_on_archive alone: a manual archive must never delete an unmerged branch."""
-    entry = 'archive_on_merge = true\n'
-    header = re.search(r'^[ \t]*\[git\][ \t]*(?:#.*)?(?:\n|$)', tables, re.M)
-    if not header:
-        return tables + ('' if not tables or tables.endswith('\n') else '\n') + '\n[git]\n' + entry
-    after = re.search(r'^[ \t]*\[', tables[header.end():], re.M)
-    end = header.end() + after.start() if after else len(tables)
-    body = tables[header.end():end]
-    pattern = r'^[ \t]*(?:archive_on_merge|"archive_on_merge")[ \t]*=.*(?:\n|$)'
-    body = re.sub(pattern, lambda _: entry, body, flags=re.M) if re.search(pattern, body, re.M) \
-        else entry + body
-    return tables[:header.end()] + body + tables[end:]
+# Conductor keeps user settings in its own store and edits them only in the app: it imported
+# ~/.conductor/settings.toml once and no longer reads it (conductor.build docs, Settings files). So this
+# step reads the store, never writes it, and names the exact Settings fields to change.
+CONDUCTOR_DB = Path('Library/Application Support/com.conductor.app/conductor.db')
+CONDUCTOR_WANTS = (
+    ('claude_executable_path', 'Settings → Advanced → Claude Code executable path', 'claude-launch.py'),
+    ('codex_executable_path', 'Settings → Advanced → Codex executable path', 'codex-launch.py'),
+    ('archive_on_merge', 'Settings → Git → Archive on merge (on)', None),
+)
 
 
-def configure_conductor():
-    """Set both supported executable keys and archive-on-merge; leave model/provider preferences intact."""
-    path = Path.home() / '.conductor/settings.toml'
-    text = path.read_text() if path.exists() else ''
-    # User-level keys must precede the first table; never append them inside [models].
-    first_table = re.search(r'^\s*\[', text, re.M)
-    split = first_table.start() if first_table else len(text)
-    top, rest = text[:split], text[split:]
-    for key, script in (('codex_executable_path', 'codex-launch.py'),
-                        ('claude_code_executable_path', 'claude-launch.py')):
-        entry = key + ' = ' + toml(str(ROOT / 'bin' / script)) + '\n'
-        pattern = r'^[ \t]*(?:' + key + r'|"' + key + r'")[ \t]*=.*(?:\n|$)'
-        if re.search(pattern, top, re.M):
-            top = re.sub(pattern, lambda _: entry, top, flags=re.M)
-        else:
-            top = entry + top
-    updated = top + archive_on_merge(rest)
-    if updated == text:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    backup = path.with_name('settings.toml.before-shared-config')
-    if path.exists() and not backup.exists():
-        backup.write_text(text)
-        backup.chmod(0o600)
-    temporary = path.with_name('.settings.agent-runtime.tmp')
-    temporary.write_text(updated)
-    temporary.chmod(0o600)
-    temporary.replace(path)
+def conductor_settings():
+    """Conductor's stored values for the keys this config needs, read-only; {} when unreadable."""
+    import sqlite3
+    db = Path.home() / CONDUCTOR_DB
+    if not db.is_file():
+        return {}
+    try:
+        with sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True) as connection:
+            rows = connection.execute('select key, value from settings where key in (?, ?, ?)',
+                                      tuple(key for key, _, _ in CONDUCTOR_WANTS)).fetchall()
+        return dict(rows)
+    except sqlite3.Error:
+        return {}
+
+
+def conductor_steps(stored=None):
+    """Lines naming each Conductor setting this config needs, its current value and whether it matches."""
+    stored = conductor_settings() if stored is None else stored
+    lines, todo = [], 0
+    for key, where, script in CONDUCTOR_WANTS:
+        want = str(ROOT / 'bin' / script) if script else 'true'
+        have = stored.get(key)
+        ok = have == want
+        todo += not ok
+        state = 'ok' if ok else ('set it to ' + want + (' (now ' + have + ')' if have else ''))
+        lines.append(('  ok    ' if ok else '  TODO  ') + where + ': ' + state)
+    head = ('Conductor is configured for this config.' if not todo else
+            'Conductor: change these in the app, then restart each affected chat '
+            '(Conductor ignores ~/.conductor/settings.toml after its one-time import):')
+    return [head] + lines
 
 
 def main():
@@ -636,7 +633,7 @@ def main():
         if args.action == 'install':
             install(subscription_home(), args.replace)
             if args.conductor:
-                configure_conductor()
+                print('\n'.join(conductor_steps()))
         elif args.action == 'context':
             print(context(args.cwd))
         elif args.action == 'policy':
