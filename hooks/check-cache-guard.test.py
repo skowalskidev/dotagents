@@ -22,7 +22,7 @@ def hook(event, cmd, cwd, state, session, call, **extra):
     payload = {"hook_event_name": event, "tool_name": "Bash", "session_id": session, "cwd": str(cwd),
                "tool_use_id": call, "tool_input": {"command": cmd, **extra.pop("tin", {})}, **extra}
     r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
-                       env={**os.environ, "CLAUDE_CHECK_CACHE_DIR": str(state)})
+                       env={**os.environ, "AGENT_CHECK_CACHE_DIR": str(state)})
     return "deny" if '"deny"' in r.stdout else "allow"
 
 
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(run(t, repo, state) == "allow", "a new untracked file makes it a new run")
     (repo / "new.py").write_text("y = 2\n")  # same size, new content
     check(run(t, repo, state) == "allow", "a same-size edit to an untracked file makes it a new run")
-    check(run(f"CLAUDE_RERUN_OK=1 {t}", repo, state) == "allow", "the flake override reruns")
+    check(run(f"AGENT_RERUN_OK=1 {t}", repo, state) == "allow", "the flake override reruns")
 
     u = "npx vitest run src/b.test.ts"
     check(run(u, repo, state, interrupted=True) == "allow", "a check that gets interrupted ...")

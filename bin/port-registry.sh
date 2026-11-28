@@ -57,7 +57,7 @@
 # resolve alone — workspace deleted, server still up — exits 5 with the pid, because killing is the
 # caller's decision, not this file's.
 #
-# Env: CLAUDE_PORT_SESSION      override the session label (default: worktree dir name)
+# Env: AGENT_PORT_SESSION      override the session label (default: worktree dir name)
 #      PORT_REGISTRY_GRACE_MIN  minutes a listener-less row survives (default 10)
 #      PORT_REGISTRY_WAIT_TTL_H hours a waiting row survives (default 24)
 set -u
@@ -79,8 +79,8 @@ workspace_root() {
 }
 
 session_label() {
-  if [ -n "${CLAUDE_PORT_SESSION:-}" ]; then
-    printf '%s' "$CLAUDE_PORT_SESSION"
+  if [ -n "${AGENT_PORT_SESSION:-}" ]; then
+    printf '%s' "$AGENT_PORT_SESSION"
     return
   fi
   root="$(workspace_root)"
@@ -538,8 +538,8 @@ cmd_claim() {
   # Outside a git worktree the label falls back to the folder's own name, so a claim made after the
   # shell drifted to a parent folder lands under a session nobody else will release from (the fix for
   # a claim filed under the Conductor repo folder that a later release from the worktree never matched).
-  if [ -z "${CLAUDE_PORT_SESSION:-}" ] && ! git rev-parse --show-toplevel >/dev/null 2>&1; then
-    echo "port-registry: $(pwd) is not inside a git worktree; cd into the workspace that will bind the port, or set CLAUDE_PORT_SESSION" >&2
+  if [ -z "${AGENT_PORT_SESSION:-}" ] && ! git rev-parse --show-toplevel >/dev/null 2>&1; then
+    echo "port-registry: $(pwd) is not inside a git worktree; cd into the workspace that will bind the port, or set AGENT_PORT_SESSION" >&2
     return 2
   fi
 

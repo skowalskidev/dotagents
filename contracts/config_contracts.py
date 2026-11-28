@@ -2460,7 +2460,7 @@ CONTRACTS: dict[str, dict] = {
             "and quote lines are stripped; peer envelopes, turns opening with another session's attribution, "
             "isMeta and task-notification turns, tool answers and Claude's text never count.",
             "A default-branch push (by name, HEAD, bare push, delete, --all, --mirror) needs "
-            "CLAUDE_ALLOW_MAIN_COMMIT set to 1 in the session's starting environment and Simon's typed, "
+            "AGENT_ALLOW_MAIN_COMMIT set to 1 in the session's starting environment and Simon's typed, "
             "un-negated \"push\" this turn (a turn holding a push word goes to the Haiku step, kind push-order, whose verdict decides; the keyword rule is "
             "the fallback); an inline prefix is denied. In the ~/.agents config repo a push "
             "to main passes only when bin/config-land-check.py verified every pushed head and it fast-forwards.",
@@ -2475,8 +2475,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Blocks the install/enable verbs only (crontab install, launchctl load, systemctl "
             "enable, LaunchAgents/Daemons writes, launchctl load and bootstrap); list and remove pass.",
-            "Overridable only by CLAUDE_ALLOW_DAEMON=1 in the session's starting environment, which "
-            "Simon sets; a CLAUDE_ALLOW_DAEMON=1 prefix or env assignment inside the command is denied.",
+            "Overridable only by AGENT_ALLOW_DAEMON=1 in the session's starting environment, which "
+            "Simon sets; a AGENT_ALLOW_DAEMON=1 prefix or env assignment inside the command is denied.",
             "Fails open on a malformed payload.",
         ],
     },
@@ -2487,7 +2487,7 @@ CONTRACTS: dict[str, dict] = {
             "Denies a viewport whose height (width when `landscape`) exceeds MAX_VIEWPORT_H, the one "
             "source of the cap (default window height minus browser chrome); the reason names the "
             "fitting viewport, the taller-relaunch route and references/browser-debugging.md § Fit the window.",
-            "CLAUDE_TEST_VIEWPORT_MAX_H raises the cap for a taller launched window.",
+            "AGENT_TEST_VIEWPORT_MAX_H raises the cap for a taller launched window.",
             "Allows an absent viewport (clearing the override); fails open on a malformed payload.",
             "HOOK_ROUTING cases in contracts/routing_scenarios.py pin deny and allow decisions.",
         ],
@@ -2583,8 +2583,8 @@ CONTRACTS: dict[str, dict] = {
             "command never fires.",
             "The deny reason names kill-by-own-pid, the tool's own release, references/dev-server-hygiene.md "
             "§ Private process inspection and the override.",
-            "Overridable only by CLAUDE_ALLOW_PATTERN_KILL=1 in the session's starting environment, which "
-            "Simon sets for a case he named; a CLAUDE_ALLOW_PATTERN_KILL=1 prefix, env or export assignment "
+            "Overridable only by AGENT_ALLOW_PATTERN_KILL=1 in the session's starting environment, which "
+            "Simon sets for a case he named; a AGENT_ALLOW_PATTERN_KILL=1 prefix, env or export assignment "
             "inside the command is denied. Fails open on a malformed payload.",
             "Only a path-free pkill -f pattern goes to the Haiku step (kind pattern-kill), whose ok clears a pattern unique to "
             "this agent (a UUID, its own temp path); every other hit is definite, and no verdict keeps the deny (fail closed).",
@@ -2663,7 +2663,7 @@ CONTRACTS: dict[str, dict] = {
             "Keys a check by command segment, cd target, repo HEAD and the hash of the working-tree diff plus untracked file contents; any edit makes a new key.",
             "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
             "Uses bin/kpi.py's check_segments, is_poll and STATEFUL, so reading or naming a test file is no check and the guard and the KPI metric agree.",
-            "CLAUDE_RERUN_OK=1 reruns a flaky check; a single read of an output file and a sleep with no task output pass.",
+            "AGENT_RERUN_OK=1 reruns a flaky check; a single read of an output file and a sleep with no task output pass.",
             "Fails open outside a repo or on any error; state is per session under state/check-cache, pruned after 2 days.",
         ],
     },
@@ -2844,7 +2844,7 @@ CONTRACTS: dict[str, dict] = {
             "Initialize one ordinary plan and canonical dashboard idempotently; resolve the session root through bin/session-root.sh even after a nested-worktree cwd change.",
             "Use existing explicit or standing authorization; ask only unresolved consequential choices, missing access, production writes or paid calls.",
             "Never deny Agent, Task or Workflow and require no AskUserQuestion callback, approval stamp, sentinel or arbitrary prompt-length authority.",
-            "Ignore short acknowledgements and automated background notifications; strip <cross-session-message>, <task-notification> and <system-reminder> blocks (the set hooks/intent-ledger.sh strips) and open no plan when nothing remains, while a real ask behind a banner still initializes. Preserve CLAUDE_INTAKE_GATE=off as the manual kill switch; give a delegated worker (AGENT_DELEGATED_WORKER=1) only a boundary notice, never a plan or routing instruction.",
+            "Ignore short acknowledgements and automated background notifications; strip <cross-session-message>, <task-notification> and <system-reminder> blocks (the set hooks/intent-ledger.sh strips) and open no plan when nothing remains, while a real ask behind a banner still initializes. Preserve AGENT_INTAKE_GATE=off as the manual kill switch; give a delegated worker (AGENT_DELEGATED_WORKER=1) only a boundary notice, never a plan or routing instruction.",
             "Run tests only with isolated session-root/workspace paths; stale former gate markers cannot affect authorization or rearm work.",
             "Append bin/monitoring_only.py pending's line naming open monitoring-only PRs: one gh call per session, only where the overlay declares the paths, silent when none or on any error.",
         ],
@@ -2904,7 +2904,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
-            "Read only the roots named by connectorRoots (or CLAUDE_CONNECTOR_ROOTS); a route's boundary always equals its root's.",
+            "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS); a route's boundary always equals its root's.",
             "An optional common root layers account-free routes into sessions of both boundaries: a common route holding secret, requires, serves, cli or a per-project scope, or a project file in the common root, makes the root unreadable; a common name a work or personal root also declares drops only that common route (a roots warning, a validate failure) so the name keeps the boundary policy; guard-facts reports a common name under both boundaries.",
             "A provider's repoFiles (repo-relative globs that never leave the repo) are reported by resolve as committed, local or main checkout files of the current repo, text and --json.",
             "Resolve returns only the session boundary's routes: unblocked first, open circuits last, routes serving the project before others, proven before untested, then declared order.",
@@ -2915,7 +2915,7 @@ CONTRACTS: dict[str, dict] = {
             "A route's optional quietWindow (minutes of the hour, UTC, both ends inclusive, wrapping allowed, never the whole "
             "hour; optional projects and tools filters) makes run exit 75 inside it before any key is read, naming the resume "
             "minute, or with --wait sleep until every window (its own and a vault pointer's reader's) has ended and then run; "
-            "guard-facts --tool and quiet-check report it for an MCP tool; CLAUDE_QUIET_NOW stands in for now. No window, no change.",
+            "guard-facts --tool and quiet-check report it for an MCP tool; AGENT_QUIET_NOW stands in for now. No window, no change.",
             "validate DIR exits 1 unless this engine reads every file of a candidate root, so a record shape is staged and checked by the live engine before it reaches a live root.",
             "Migration keeps every legacy project and connector field reachable; check-migration fails on any missing value.",
             "Python 3.9 standard library only, so the /usr/bin/python3 guard can import nothing else.",
@@ -2940,7 +2940,7 @@ CONTRACTS: dict[str, dict] = {
             "'no listener' alone would delete a valid claim mid-boot.",
             "Never kills a process and never releases another session's claim. Conflicts are "
             "reported to Simon, who decides.",
-            "claim refuses (exit 2, naming the cwd) outside any git worktree unless CLAUDE_PORT_SESSION "
+            "claim refuses (exit 2, naming the cwd) outside any git worktree unless AGENT_PORT_SESSION "
             "is set, so a claim never lands under a folder-name label its session cannot release.",
             "sessions prints the working directory of every live Claude/Codex session and writes nothing; match only executable basenames claude and codex, never process arguments or environment values.",
             "owns-workspace tests live cwds from stdin using the same predicate as reconciliation; protect physically nested linked worktrees only with a matching Git common directory, never siblings or unrelated nested repositories.",
@@ -3022,7 +3022,7 @@ CONTRACTS: dict[str, dict] = {
             "An empty session id, or a directory outside git, is answered without writing a record.",
             "Strips a session id to letters, digits, dot, underscore and hyphen before using it as a "
             "file name.",
-            "Honors CLAUDE_SESSION_ROOT_DIR so tests never write the live records; leaves pruning to "
+            "Honors AGENT_SESSION_ROOT_DIR so tests never write the live records; leaves pruning to "
             "bin/session_learning.py prune-state (14 days AND learned).",
         ],
     },

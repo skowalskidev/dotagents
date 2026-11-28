@@ -17,7 +17,7 @@ Contract it must never break:
     work-boundary event drops its free-text intent (work content never reaches a personal project).
 
 Public-template-safe: nothing here names a specific project, account, or org. The project id comes
-from the key itself (or CLAUDE_METRICS_PROJECT); paths come from env with conventional defaults. A
+from the key itself (or AGENT_METRICS_PROJECT); paths come from env with conventional defaults. A
 fork with no key configured simply no-ops to the outbox.
 
 Usage (CLI):  echo '<event-json-or-list>' | dotclaude-log.py <collection>
@@ -46,14 +46,14 @@ def _load_redact():
 minimize_event = _load_redact()
 
 _HOME = os.path.expanduser("~")
-KEY_PATH = os.environ.get("CLAUDE_METRICS_SA_KEY") or os.path.join(
+KEY_PATH = os.environ.get("AGENT_METRICS_SA_KEY") or os.path.join(
     _HOME, ".config", "firebase-keys", "dotclaude.json"
 )
-OUTBOX = os.environ.get("CLAUDE_METRICS_OUTBOX") or os.path.join(_HOME, ".agents", "metrics", "outbox.jsonl")
-RETENTION_DAYS = int(os.environ.get("CLAUDE_METRICS_RETENTION_DAYS", "365"))
-FLUSH_BUDGET_S = float(os.environ.get("CLAUDE_METRICS_FLUSH_BUDGET_S", "5"))
+OUTBOX = os.environ.get("AGENT_METRICS_OUTBOX") or os.path.join(_HOME, ".agents", "metrics", "outbox.jsonl")
+RETENTION_DAYS = int(os.environ.get("AGENT_METRICS_RETENTION_DAYS", "365"))
+FLUSH_BUDGET_S = float(os.environ.get("AGENT_METRICS_FLUSH_BUDGET_S", "5"))
 # Optional explicit expected project; when unset we trust the key's own project_id.
-_EXPECTED_PROJECT = os.environ.get("CLAUDE_METRICS_PROJECT")
+_EXPECTED_PROJECT = os.environ.get("AGENT_METRICS_PROJECT")
 
 
 def _now() -> _dt.datetime:

@@ -28,7 +28,7 @@ A merge passes on one of two paths, in this order:
 Only user turns of the transcript count; a peer envelope, a harness block, a tool answer and a
 delegated worker's brief never do: the Haiku step sees only that typed text. There is no override flag.
 
-A default-branch push needs CLAUDE_ALLOW_MAIN_COMMIT set to 1 in the session's starting environment
+A default-branch push needs AGENT_ALLOW_MAIN_COMMIT set to 1 in the session's starting environment
 AND Simon's typed "push" this turn (a message with a push word goes to the Haiku step, kind push-order,
 which decides whether it orders the push; the keyword rule is the fallback). In the ~/.agents config repo a push to main passes instead when
 bin/config-land-check.py verified every pushed head and it fast-forwards the remote.
@@ -995,7 +995,7 @@ def push_denial(repo: str, args: list, payload: dict, allow_main: bool) -> str:
         return ""
     if not allow_main:
         return (f"Blocked: push to the default branch ({target}). Branch first (git switch -c <branch>) and "
-                "push there. A push to the default branch needs CLAUDE_ALLOW_MAIN_COMMIT in the environment "
+                "push there. A push to the default branch needs AGENT_ALLOW_MAIN_COMMIT in the environment "
                 "the session started with plus the user's own \"push\"; a prefix typed into the command does "
                 "not count.")
     msgs, handbacks = typed_messages(str(payload.get("transcript_path") or ""))
@@ -1899,7 +1899,7 @@ def main() -> int:
         return 0
     for c in cmds:
         scan.judge(c.words, c)
-    allow_main = os.environ.get("CLAUDE_ALLOW_MAIN_COMMIT") == "1"
+    allow_main = os.environ.get("AGENT_ALLOW_MAIN_COMMIT") == "1"
     for action in scan.actions:
         if action[0] == "deny":
             return deny(f"Blocked: {action[1]}.")

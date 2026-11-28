@@ -7,9 +7,9 @@
 # terse, high-signal block every session, so what the model SEES is unchanged. SSOT: the values live
 # once in identity.local.json; the guard reads them for enforcement, this reads them for context.
 #
-# CLAUDE_IDENTITY_FILE overrides the path (tests).
+# AGENT_IDENTITY_FILE overrides the path (tests).
 
-ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
+ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 command -v jq >/dev/null 2>&1 || exit 0
 
 emit() { jq -cn --arg c "$1" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'; }

@@ -404,8 +404,8 @@ HOOK_ROUTING: list[dict] = [
           ("killall node", "deny"),
           ("bash -c 'pkill -f vitest'", "deny"),
           ("cd /tmp && sudo pkill -f vitest", "deny"),
-          ("CLAUDE_ALLOW_PATTERN_KILL=1 pkill node", "deny"),
-          ("env CLAUDE_ALLOW_PATTERN_KILL=1 pkill -f vitest", "deny"),
+          ("AGENT_ALLOW_PATTERN_KILL=1 pkill node", "deny"),
+          ("env AGENT_ALLOW_PATTERN_KILL=1 pkill -f vitest", "deny"),
           ('pkill -f "$TMP" 2>/dev/null', "allow"),
           ("kill 12345", "allow"),
       )),
@@ -453,8 +453,8 @@ HOOK_ROUTING: list[dict] = [
                 "formatter-scope-guard.py", "check-cache-guard.py"],
        "tool_input": {"command": command}, "decides": {"background-process-guard.py": decision}}
       for command, decision in (
-          ("env CLAUDE_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist", "deny"),
-          ("echo CLAUDE_ALLOW_DAEMON=1 && launchctl bootstrap gui/501 x.plist", "deny"),
+          ("env AGENT_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist", "deny"),
+          ("echo AGENT_ALLOW_DAEMON=1 && launchctl bootstrap gui/501 x.plist", "deny"),
       )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
      "expect": ["work-resource-guard.sh"]},

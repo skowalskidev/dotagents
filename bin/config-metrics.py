@@ -149,7 +149,7 @@ def _grep_blob(dirs: list[str]) -> str:
 
 # ---------------------------------------------------------------------------- usage (from the store)
 def _firestore():
-    key = os.environ.get("CLAUDE_METRICS_SA_KEY") or os.path.join(
+    key = os.environ.get("AGENT_METRICS_SA_KEY") or os.path.join(
         _HOME, ".config", "firebase-keys", "dotclaude.json")
     if not os.path.exists(key):
         return None

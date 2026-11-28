@@ -38,7 +38,7 @@
 # Exit codes: 0 ok · 2 usage · 3 no lane available (every slot held by a live session)
 #             · 6 base ports could not be discovered (pass --base, or let the skill discover them)
 #
-# Env: CLAUDE_PORT_SLOT   force a slot (same as --slot)
+# Env: AGENT_PORT_SLOT   force a slot (same as --slot)
 #      PORT_SLOT_STEP     ports between lanes (default 10)
 #      PORT_SLOT_COUNT    how many lanes (default 10)
 set -u
@@ -75,7 +75,7 @@ ME="$($REGISTRY_SH whoami 2>/dev/null | awk '/^session:/ { print $2; exit }')"
 [ -n "$ME" ] || ME="${WS##*/}"
 
 # Work vs personal boundary from the identity overlay's workOrgMatch (see identity.example.json).
-_ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
+_ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 _WORK_ORG_MATCH=""
 [ -f "$_ID_FILE" ] && command -v jq >/dev/null 2>&1 && _WORK_ORG_MATCH="$(jq -r '.workOrgMatch // ""' "$_ID_FILE" 2>/dev/null)"
 BOUNDARY="personal"
@@ -451,7 +451,7 @@ NSERVICES="$(wc -l < "$BASES" | tr -d ' ')"
 say "base ports ($DISCOVERY): $(awk -F"$TAB" '{ printf "%s ", $1 }' "$BASES")"
 
 # Slot.
-WANTED="${WANT_SLOT:-${CLAUDE_PORT_SLOT:-$(hash_slot)}}"
+WANTED="${WANT_SLOT:-${AGENT_PORT_SLOT:-$(hash_slot)}}"
 case "$WANTED" in ''|*[!0-9]*) die "--slot wants a number 0..$((SLOT_COUNT - 1))" ;; esac
 
 GRANTED=-1
@@ -517,7 +517,7 @@ log_run "$WANTED" "$GRANTED" "$PROBES" "$(awk -F"$TAB" '{ printf "%s ", $2 }' "$
 # --- output -----------------------------------------------------------------------------------------
 case "$MODE" in
   env)
-    echo "CLAUDE_PORT_SLOT=$GRANTED"
+    echo "AGENT_PORT_SLOT=$GRANTED"
     # A service with no recorded env var still gets one, so a port is never silently lost between
     # here and the thing that needs it.
     awk -F"$TAB" '{ key = ($3 == "" ? "SLOT_" toupper($1) "_PORT" : $3); gsub(/[^A-Za-z0-9_]/, "_", key); printf "%s=%s\n", key, $2 }' "$LANE"

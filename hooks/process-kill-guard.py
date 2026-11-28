@@ -27,8 +27,8 @@ WHAT IT ALLOWS:
   - text that merely NAMES a command (a quoted string, heredoc body or grep pattern).
 
 Parsing is shared with hooks/secret-echo-guard.py (parse / effective / shell_body), one shell
-grammar for both guards. Override: CLAUDE_ALLOW_PATTERN_KILL=1 in the ENVIRONMENT the Claude session
-was started with, which only the user sets. A `CLAUDE_ALLOW_PATTERN_KILL=1 ...` prefix (or `env`,
+grammar for both guards. Override: AGENT_ALLOW_PATTERN_KILL=1 in the ENVIRONMENT the Claude session
+was started with, which only the user sets. A `AGENT_ALLOW_PATTERN_KILL=1 ...` prefix (or `env`,
 `export`) inside the command does NOT pass: the agent types the command, so an inline prefix would
 let it approve its own gated kill (rules/self-healing-config.md § Safeguard changes). Fails OPEN on
 anything malformed: a guard that breaks the session gets switched off.
@@ -47,7 +47,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OVERRIDE = "CLAUDE_ALLOW_PATTERN_KILL"
+OVERRIDE = "AGENT_ALLOW_PATTERN_KILL"
 
 # pkill/pgrep options that take a value (BSD and procps). Pid-scoped ones select by pid, not pattern.
 VALUE_OPTS = set("FGgJMNPstUu")

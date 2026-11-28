@@ -67,7 +67,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-CLAUDE_HOME = Path(os.environ.get('CLAUDE_HOME', str(Path.home() / '.agents')))
+AGENT_HOME = Path(os.environ.get('AGENT_HOME', str(Path.home() / '.agents')))
 BOUNDARIES = ('work', 'personal')
 COMMON = 'common'  # the boundary-neutral root: account-free routes every session layers in
 ROOT_KINDS = BOUNDARIES + (COMMON,)
@@ -80,8 +80,8 @@ COOLDOWN_HOURS = 24  # a failed route is skipped for this long unless every othe
 VAR_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')  # a secret.var entry is a variable NAME, never a value
 STORES = ('local', 'vault')  # where a route's key lives: a local key file, or a Supabase Vault pointer
 VIA = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.@-]+$')  # provider/route of the route that reads the vault
-VAULT_API = os.environ.get('CLAUDE_VAULT_API', 'https://api.supabase.com/v1/projects/')
-QUIET_NOW_ENV = 'CLAUDE_QUIET_NOW'  # an ISO time standing in for now: tests and dry checks of a window
+VAULT_API = os.environ.get('AGENT_VAULT_API', 'https://api.supabase.com/v1/projects/')
+QUIET_NOW_ENV = 'AGENT_QUIET_NOW'  # an ISO time standing in for now: tests and dry checks of a window
 QUIET_EXIT = 75  # EX_TEMPFAIL: retry later, the same code bin/local-capacity.py uses for "wait and resume"
 QUIET_KEYS = ('minutes', 'reason', 'projects', 'tools', '_comment')
 
@@ -93,7 +93,7 @@ class RegistryError(ValueError):
 # ---------------------------------------------------------------------------- loading
 
 def identity_file():
-    return Path(os.environ.get('CLAUDE_IDENTITY_FILE', str(CLAUDE_HOME / 'identity.local.json')))
+    return Path(os.environ.get('AGENT_IDENTITY_FILE', str(AGENT_HOME / 'identity.local.json')))
 
 
 def read_identity():
@@ -109,8 +109,8 @@ def expand(path):
 
 
 def configured_roots(identity=None):
-    """[(boundary, Path)] from CLAUDE_CONNECTOR_ROOTS ("work=/a,personal=/b") or the overlay."""
-    raw = os.environ.get('CLAUDE_CONNECTOR_ROOTS')
+    """[(boundary, Path)] from AGENT_CONNECTOR_ROOTS ("work=/a,personal=/b") or the overlay."""
+    raw = os.environ.get('AGENT_CONNECTOR_ROOTS')
     pairs = {}
     if raw is not None:
         for part in filter(None, raw.split(',')):
@@ -709,7 +709,7 @@ class QuietWindow(RegistryError):
 
 
 def quiet_now():
-    """Now, UTC, or the CLAUDE_QUIET_NOW stand-in (tests and dry checks)."""
+    """Now, UTC, or the AGENT_QUIET_NOW stand-in (tests and dry checks)."""
     raw = os.environ.get(QUIET_NOW_ENV, '').strip()
     if raw:
         stamp = parse_time(raw)

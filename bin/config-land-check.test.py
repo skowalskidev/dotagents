@@ -347,7 +347,7 @@ def test_a_timeout_under_load_retries_once():
         wt = repo.worktree("nu", "n.txt")
         calls = Path(tmp) / "calls"
         result = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls),
-                          STUB_SUITE_SLEEPS="30,0", CLAUDE_LAND_SUITE_TIMEOUT_S="1.5")
+                          STUB_SUITE_SLEEPS="30,0", AGENT_LAND_SUITE_TIMEOUT_S="1.5")
         check(result.returncode == 0 and "timed out under load after 1.5 s" in result.stderr
               and "retrying it once" in result.stderr and len(calls_of(calls)) == 2,
               f"timeout: a suite slow once did not land on its one retry: {result.stderr!r} {calls_of(calls)}")
@@ -355,7 +355,7 @@ def test_a_timeout_under_load_retries_once():
         calls2, before = Path(tmp) / "calls2", repo.origin_main()
         started = time.monotonic()
         twice = repo.run(wt2, "--reviewed", repo.digest(wt2), STUB_SUITE_CALLS=str(calls2),
-                         STUB_SUITE_SLEEPS="30,30", CLAUDE_LAND_SUITE_TIMEOUT_S="1")
+                         STUB_SUITE_SLEEPS="30,30", AGENT_LAND_SUITE_TIMEOUT_S="1")
         check(twice.returncode == 1 and "timed out under load twice" in twice.stderr and len(calls_of(calls2)) == 2
               and time.monotonic() - started < 20,
               f"timeout: two timeouts did not fail once, promptly, naming the load: {twice.stderr!r}")

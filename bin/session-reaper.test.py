@@ -61,14 +61,14 @@ docker_log = tmp / "docker.log"
 ENV = {**os.environ, "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
        "CLAUDE_PROJECTS_DIR": str(home / ".claude" / "projects"),
-       "CLAUDE_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),
-       "CLAUDE_SESSION_REAPER_STATE": str(home / ".agents" / "state" / "session-reaper"),
+       "AGENT_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),
+       "AGENT_SESSION_REAPER_STATE": str(home / ".agents" / "state" / "session-reaper"),
        "CLAUDE_SESSION_ENV_DIR": str(home / ".claude" / "session-env"),
        "CONDUCTOR_DB": str(tmp / "conductor.db"),
        "CONDUCTOR_WORKSPACE_ROOTS": str(tmp / "conductor" / "workspaces"),
        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(docker_log),
-       "CLAUDE_SIM_DEVICES_DIR": str(tmp / "Devices"), "CLAUDE_LOCAL_CAPACITY_STATE": str(tmp / "capacity")}
-for k in ("CLAUDE_SESSION_ROOT_DIR", "CLAUDE_SESSION_REAPER", "CLAUDE_SESSION_REAPER_DOCKER"):
+       "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity")}
+for k in ("AGENT_SESSION_ROOT_DIR", "AGENT_SESSION_REAPER", "AGENT_SESSION_REAPER_DOCKER"):
     ENV.pop(k, None)
 
 # A docker shim: `info` fails unless DOCKER_UP is set; volume ls lists two per-worktree stack volumes.
@@ -86,7 +86,7 @@ esac
 (shim / "docker").chmod(0o755)
 (shim / "xcrun").write_text("""#!/bin/sh
 echo "$*" >> "$DOCKER_LOG"
-[ "$1 $2" = "simctl delete" ] && rm -rf "$CLAUDE_SIM_DEVICES_DIR/$3"
+[ "$1 $2" = "simctl delete" ] && rm -rf "$AGENT_SIM_DEVICES_DIR/$3"
 exit 0
 """)
 (shim / "xcrun").chmod(0o755)
@@ -296,7 +296,7 @@ try:
 
     device("PRE-EXISTING", "Proj Local 3")
     SIMSID = "77777777-2222-4333-8444-555555555555"
-    run_env = {**ENV, "CLAUDE_SESSION_REAPER_DOCKER": "off"}
+    run_env = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off"}
     sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--sid", SIMSID, env=run_env)
     device("MADE-1", "Proj Local 7")
     device("MADE-HUMAN", "Demo build for Simon")
@@ -322,7 +322,7 @@ try:
 
     # ---- learning module
     sys.path.insert(0, str(HERE))
-    os.environ.update({k: ENV[k] for k in ("CLAUDE_SESSION_LEARNING_DIR", "CLAUDE_PROJECTS_DIR")})
+    os.environ.update({k: ENV[k] for k in ("AGENT_SESSION_LEARNING_DIR", "CLAUDE_PROJECTS_DIR")})
     import session_learning as sl
     text = (f"## 2026-11-20T10:00:00Z · ask · session {SID}\n\n````\n## 2026-11-20T10:01:00Z · learning\n"
             "session learning: done\n````\n")
@@ -342,7 +342,7 @@ try:
     human_dir.mkdir()
     ident = tmp / "identity.json"
     ident.write_text(json.dumps({"automatedSessionPaths": [str(runner_dir)]}))
-    os.environ["CLAUDE_IDENTITY_FILE"] = str(ident)
+    os.environ["AGENT_IDENTITY_FILE"] = str(ident)
     qdir = home / ".claude" / "projects" / "-queue-test"
     qdir.mkdir(parents=True)
     say = lambda cwd, text: json.dumps({"type": "user", "cwd": str(cwd), "message": {"content": text}})  # noqa: E731
@@ -353,13 +353,13 @@ try:
         (qdir / f"{qsid}.jsonl").write_text(line + "\n")
         os.utime(qdir / f"{qsid}.jsonl", (OLD, OLD))
     left = {sid for _, sid, _ in sl.pending(classify_first=True)}
-    verdict = lambda sid: json.loads((Path(ENV["CLAUDE_SESSION_LEARNING_DIR"]) / f"{sid}.json").read_text())  # noqa: E731
+    verdict = lambda sid: json.loads((Path(ENV["AGENT_SESSION_LEARNING_DIR"]) / f"{sid}.json").read_text())  # noqa: E731
     check("pending --classify keeps the session Simon typed in", "human-sess-1" in left, left)
     check("a runner-folder session and a message-less one leave the queue as empty",
           not {"runner-sess-1", "silent-sess-1"} & left
           and verdict("runner-sess-1")["verdict"] == verdict("silent-sess-1")["verdict"] == "empty"
           and "automated session path" in verdict("runner-sess-1")["source"])
-    os.environ.pop("CLAUDE_IDENTITY_FILE")
+    os.environ.pop("AGENT_IDENTITY_FILE")
 
     # ---- hook: non-repo cwd is a no-op; a repo cwd starts one detached sweep and debounces
     nr = sh(sys.executable, str(REAPER), "hook", env=ENV)
@@ -368,15 +368,15 @@ try:
     before = set(stamp_dir.glob("*.stamp"))
     t0 = time.time()
     h = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps({"cwd": str(repo), "session_id": SID}),
-                       capture_output=True, text=True, env={**ENV, "CLAUDE_SESSION_REAPER_DOCKER": "off"})
+                       capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off"})
     check("hook returns at once and prints nothing", h.returncode == 0 and not h.stdout and time.time() - t0 < 5)
     deadline = time.time() + 20
     while time.time() < deadline and len(set(stamp_dir.glob("*.stamp")) - before) < 1:
         time.sleep(0.2)
     check("hook's detached run stamps the repo for the 1 h debounce", len(set(stamp_dir.glob("*.stamp")) - before) == 1)
     off = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps({"cwd": str(repo)}),
-                         capture_output=True, text=True, env={**ENV, "CLAUDE_SESSION_REAPER": "off"})
-    check("CLAUDE_SESSION_REAPER=off disables the hook", off.returncode == 0)
+                         capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER": "off"})
+    check("AGENT_SESSION_REAPER=off disables the hook", off.returncode == 0)
 finally:
     sleeper.kill()
     time.sleep(1.5)  # let a detached sweep from the hook check finish before the temp tree goes

@@ -98,7 +98,7 @@ class Globs(unittest.TestCase):
         (reg / "projects" / "bot.json").write_text("{not json")
         ident = reg / "id.json"
         ident.write_text("{}")
-        env = {"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(ident)}
+        env = {"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(ident)}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -117,7 +117,7 @@ class Globs(unittest.TestCase):
         (reg / "slack.json").write_text("{not json")
         ident = reg / "id.json"
         ident.write_text("{}")
-        env = {"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(ident)}
+        env = {"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(ident)}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -136,7 +136,7 @@ class Globs(unittest.TestCase):
         (reg / "projects" / "other.json").write_text('{"match": ["acme/widgets"], oops')
         ident = reg / "id.json"
         ident.write_text("{}")
-        env = {"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(ident)}
+        env = {"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(ident)}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -155,7 +155,7 @@ class Globs(unittest.TestCase):
         (reg / "projects" / "web.json").write_text(json.dumps({"match": ["zed/web"]}))
         ident = reg / "id.json"
         ident.write_text("{}")
-        env = {"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(ident)}
+        env = {"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(ident)}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -169,10 +169,10 @@ class Globs(unittest.TestCase):
         reg = Path(tempfile.mkdtemp(prefix="mo-ident-"))
         ident = reg / "id.json"
         ident.write_text("{not json")
-        env = {"CLAUDE_IDENTITY_FILE": str(ident)}
-        old = {k: os.environ.get(k) for k in ("CLAUDE_IDENTITY_FILE", "CLAUDE_CONNECTOR_ROOTS")}
+        env = {"AGENT_IDENTITY_FILE": str(ident)}
+        old = {k: os.environ.get(k) for k in ("AGENT_IDENTITY_FILE", "AGENT_CONNECTOR_ROOTS")}
         os.environ.update(env)
-        os.environ.pop("CLAUDE_CONNECTOR_ROOTS", None)
+        os.environ.pop("AGENT_CONNECTOR_ROOTS", None)
         try:
             spec, error = mo.spec_for("acme/service")
             owners = mo.declared_owners()
@@ -191,7 +191,7 @@ class Globs(unittest.TestCase):
         os.chmod(reg / "projects", 0)
         ident = reg / "id.json"
         ident.write_text("{}")
-        env = {"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(ident)}
+        env = {"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(ident)}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -209,7 +209,7 @@ class Globs(unittest.TestCase):
         (reg / "projects" / "bot.json").write_text(json.dumps({"match": ["acme/bot"], "monitoringOnly": PATHS}))
         ident = reg / "id.json"
         ident.write_text("{}")
-        env = {"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(ident)}
+        env = {"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(ident)}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -261,9 +261,9 @@ class Pending(unittest.TestCase):
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}",
-                    "CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(self.tmp / "identity.json"),
+                    "AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(self.tmp / "identity.json"),
                     "FAKE_GH_LOG": str(self.log)}
-        for leaked in ("AGENT_DELEGATED_WORKER", "CLAUDE_INTAKE_GATE", "CLAUDE_CODE_SESSION_ID", "GH_REPO", "GH_HOST"):
+        for leaked in ("AGENT_DELEGATED_WORKER", "AGENT_INTAKE_GATE", "CLAUDE_CODE_SESSION_ID", "GH_REPO", "GH_HOST"):
             self.env.pop(leaked, None)
 
     def checkout(self, name, origin):
@@ -313,8 +313,8 @@ class Pending(unittest.TestCase):
         payload = json.dumps({"session_id": "lost1", "cwd": str(nowhere), "prompt": "hold the bot fixes"})
         subprocess.run(["bash", str(HERE.parent / "hooks" / "intent-ledger.sh"), "submit"], input=payload, text=True,
                        capture_output=True, cwd=nowhere,
-                       env={**self.env, "CLAUDE_CONFIG_ROOT": str(HERE.parent),
-                            "CLAUDE_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(nowhere)})
+                       env={**self.env, "AGENT_HOME": str(HERE.parent),
+                            "AGENT_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(nowhere)})
         self.assertTrue((self.home / ".agents" / ".intent-ledger" / "lost1.unrecorded").exists())
 
     def test_a_prompt_holding_a_nul_leaves_the_unrecorded_marker(self):
@@ -322,8 +322,8 @@ class Pending(unittest.TestCase):
         payload = json.dumps({"session_id": "nul1", "cwd": str(bot), "prompt": "Actually\u0000wait"})
         subprocess.run(["bash", str(HERE.parent / "hooks" / "intent-ledger.sh"), "submit"], input=payload, text=True,
                        capture_output=True, cwd=bot,
-                       env={**self.env, "CLAUDE_CONFIG_ROOT": str(HERE.parent),
-                            "CLAUDE_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
+                       env={**self.env, "AGENT_HOME": str(HERE.parent),
+                            "AGENT_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
         self.assertTrue((self.home / ".agents" / ".intent-ledger" / "nul1.unrecorded").exists())
 
     def test_task_intake_carries_the_line(self):
@@ -335,8 +335,8 @@ class Pending(unittest.TestCase):
         exclude.write_text(".context/\n")
         p = subprocess.run(["bash", str(cfg / "hooks" / "task-intake.sh"), "submit"], input=payload, text=True,
                            capture_output=True, cwd=bot,
-                           env={**self.env, "CLAUDE_CONFIG_ROOT": str(cfg),
-                                "CLAUDE_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
+                           env={**self.env, "AGENT_HOME": str(cfg),
+                                "AGENT_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
         context = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("MONITORING-ONLY PRS open in this repo: #11 (draft), #12.", context)
 

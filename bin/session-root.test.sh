@@ -6,7 +6,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SR="$HERE/session-root.sh"
 TMP="$(cd -P "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
-export CLAUDE_SESSION_ROOT_DIR="$TMP/state"
+export AGENT_SESSION_ROOT_DIR="$TMP/state"
 unset CLAUDE_PROJECT_DIR
 
 fails=0

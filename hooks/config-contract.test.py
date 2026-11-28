@@ -62,7 +62,7 @@ from pathlib import Path
 os.environ["CLAUDE_HAIKU_JUDGE"] = "off"
 
 # The checkout this file sits in. A worktree then tests its own files, never the live config.
-ROOT = Path(os.environ.get("CLAUDE_CONFIG_ROOT", Path(__file__).resolve().parents[1]))
+ROOT = Path(os.environ.get("AGENT_HOME", Path(__file__).resolve().parents[1]))
 _INTAKE_TEMP = tempfile.TemporaryDirectory(prefix="claude-intake-tests-")
 INTAKE_TEST_DIR = Path(_INTAKE_TEMP.name)
 INTAKE_WORK_DIR = INTAKE_TEST_DIR / "workspace"
@@ -156,11 +156,11 @@ CRITERIA: list[tuple[str, str]] = [
     ("usage-limits-pacing-reads-meter-and-never-spends",
      "Long runs read the plan usage meter at task boundaries and every 30-60 minutes, stop launching and pause agents at 90-95 percent until the shown reset, and never click a reset or buy credits."),
     ("daemon-guard-refuses-inline-self-approval",
-     "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed CLAUDE_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
+     "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed AGENT_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
     ("main-commit-guard-refuses-inline-self-approval",
-     "The commit guard passes a default-branch commit only on a CLAUDE_ALLOW_MAIN_COMMIT=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
+     "The commit guard passes a default-branch commit only on a AGENT_ALLOW_MAIN_COMMIT=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
     ("kill-guard-refuses-inline-self-approval",
-     "The process-kill guard passes a pattern kill only on a CLAUDE_ALLOW_PATTERN_KILL=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
+     "The process-kill guard passes a pattern kill only on a AGENT_ALLOW_PATTERN_KILL=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
     ("pr-ci-wait-refuses-quiet-states",
      "A PR CI wait after a push exits distinctly on a conflicting PR, a missing run and its own timeout, and passes only when every check for the head is terminal and green."),
     ("config-branch-ownership",
@@ -268,7 +268,7 @@ CRITERIA: list[tuple[str, str]] = [
      "parallelization.md's ship-worker receipt block names the receipt command, the stages call and the final "
      "pushed head, and the ship harness points at that block instead of restating it."),
     ("intake-reuses-mid-run-plan", "New requests preserve the active plan and do not depend on approval stamps."),
-    ("intake-has-an-off-switch", "CLAUDE_INTAKE_GATE=off skips duplicate plan initialization for delegated headless work."),
+    ("intake-has-an-off-switch", "AGENT_INTAKE_GATE=off skips duplicate plan initialization for delegated headless work."),
     ("delegated-worker-leaves-supervisor-record-alone",
      "A headless worker marked AGENT_DELEGATED_WORKER=1 gets no plan, dashboard or ledger instruction from "
      "intake or the intent ledger, creates no record, and is told to return its result instead."),
@@ -368,12 +368,12 @@ CRITERIA: list[tuple[str, str]] = [
     ("check-cache-guard-refuses-polls-and-identical-reruns",
      "hooks/check-cache-guard.py is wired on Bash PreToolUse and its suite passes both ways: a loop polling "
      "a background task's output and a check rerun on identical inputs are refused; an edit, a new file, "
-     "another session, a single read and CLAUDE_RERUN_OK=1 pass."),
+     "another session, a single read and AGENT_RERUN_OK=1 pass."),
     ("suite-runs-at-background-priority",
      "The suite re-execs itself once under the macOS utility QoS clamp (taskpolicy -c utility), so it and "
      "its child suites run at scheduler priority 20, below every task's build or test (31) without the "
      "starvation background QoS showed under sustained load, and take no heavy lease: "
-     "config checks never slow normal work. CLAUDE_CONFIG_SUITE_BG=0 opts one run out."),
+     "config checks never slow normal work. AGENT_CONFIG_SUITE_BG=0 opts one run out."),
     ("suite-reruns-only-named-or-last-failed-criteria",
      "--only <text> runs just the criteria whose id contains it, and --last-failed runs just the "
      "ones the previous run recorded as failed in the worktree's git dir (every criterion when none "
@@ -491,13 +491,13 @@ def hook_commands() -> list[str]:
 
 def intake(mode: str, payload: dict, env: dict | None = None) -> str:
     e = dict(os.environ)
-    e.pop("CLAUDE_INTAKE_GATE", None)
+    e.pop("AGENT_INTAKE_GATE", None)
     if env:
         e.update(env)
-    e["CLAUDE_INTAKE_STATE_DIR"] = str(INTAKE_TEST_DIR)
-    e["CLAUDE_SESSION_LEARNING_DIR"] = str(INTAKE_TEST_DIR / "session-learning")
-    e.setdefault("CLAUDE_SESSION_ROOT_DIR", str(INTAKE_TEST_DIR / "session-roots"))
-    e["CLAUDE_CONFIG_ROOT"] = str(ROOT)
+    e["AGENT_INTAKE_STATE_DIR"] = str(INTAKE_TEST_DIR)
+    e["AGENT_SESSION_LEARNING_DIR"] = str(INTAKE_TEST_DIR / "session-learning")
+    e.setdefault("AGENT_SESSION_ROOT_DIR", str(INTAKE_TEST_DIR / "session-roots"))
+    e["AGENT_HOME"] = str(ROOT)
     payload = dict(payload)
     payload.setdefault("cwd", str(INTAKE_WORK_DIR))
     p = run([str(ROOT / "hooks" / "task-intake.sh"), mode], input=json.dumps(payload), env=e)
@@ -663,8 +663,8 @@ def check_session_learning_gates_archive_line() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT),
-               "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
+               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
                "CLAUDE_CODE_SESSION_ID": "learn-contract"}
         env.pop("AGENT_DELEGATED_WORKER", None)
         hook = ROOT / "hooks" / "intent-ledger.sh"
@@ -775,8 +775,8 @@ def check_runtime_asks_met_only_in_production() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT),
-               "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo)}
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
+               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo)}
         env.pop("AGENT_DELEGATED_WORKER", None)
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
@@ -822,8 +822,8 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT),
-               "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo)}
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
+               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo)}
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
         def invoke(mode, prompt=None, active=False, background=()):
@@ -1141,9 +1141,9 @@ def check_session_keeps_one_root_in_nested_worktrees() -> None:
                        check=True, capture_output=True)
         roots = str(base / "roots")
 
-        env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT),
-               "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-               "CLAUDE_SESSION_ROOT_DIR": roots, "CLAUDE_CODE_SESSION_ID": "root-contract"}
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
+               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
+               "AGENT_SESSION_ROOT_DIR": roots, "CLAUDE_CODE_SESSION_ID": "root-contract"}
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
         def submit(cwd: Path, prompt: str) -> None:
@@ -1186,7 +1186,7 @@ def check_session_keeps_one_root_in_nested_worktrees() -> None:
         inner = work / ".context" / "inner"
         subprocess.run(["git", "-C", str(work), "worktree", "add", "-q", str(inner), "-b", "inner"],
                        check=True, capture_output=True)
-        e = {"CLAUDE_SESSION_ROOT_DIR": roots}
+        e = {"AGENT_SESSION_ROOT_DIR": roots}
         sid = {"session_id": "contract-root"}
         intake("submit", {**sid, "cwd": str(work), "prompt": "investigate the flaky login test"}, e)
         intake("answered", {**sid, "cwd": str(work), "tool_name": "AskUserQuestion"}, e)
@@ -1225,7 +1225,7 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         (project / "ios" / "App.xcodeproj").mkdir(parents=True)
         web = Path(tmp) / "web"
         web.mkdir()
-        e = {**os.environ, "CLAUDE_CONFIG_ROOT": str(config), "CLAUDE_PROJECT_DIR": str(web),
+        e = {**os.environ, "AGENT_HOME": str(config), "CLAUDE_PROJECT_DIR": str(web),
              "FAKE_NATIVE_STATE": "free"}
         idle = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                               text=True, capture_output=True, cwd=web, env=e)
@@ -1254,7 +1254,7 @@ def check_intake_has_an_off_switch() -> None:
     root = INTAKE_TEST_DIR / "headless-workspace"
     root.mkdir(exist_ok=True)
     out = intake("submit", {"session_id": "contract-off", "cwd": str(root), "prompt": "refactor everything now"},
-                 env={"CLAUDE_INTAKE_GATE": "off"})
+                 env={"AGENT_INTAKE_GATE": "off"})
     check(out.strip() == "" and not (root / ".context").exists(), "Headless opt-out still initializes a duplicate plan.")
 
 
@@ -1279,7 +1279,7 @@ def check_delegated_worker_leaves_supervisor_record_alone() -> None:
         home.mkdir()
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
-        env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT), "CLAUDE_INTENT_LEDGER": "on",
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
                "CLAUDE_PROJECT_DIR": str(repo), **worker}
         outputs = []
         for mode, payload in (("submit", {"prompt": "Write copy.json with three variants"}), ("stop", {})):
@@ -1570,8 +1570,8 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
             payload = json.dumps({"hook_event_name": case["event"], "tool_name": case["tool"],
                                   "tool_input": case.get("tool_input", {})})
             env = {k: v for k, v in os.environ.items()
-                   if k not in ("CLAUDE_TEST_VIEWPORT_MAX_H", "CLAUDE_ALLOW_PATTERN_KILL",
-                                "CLAUDE_ALLOW_DAEMON", "CLAUDE_ALLOW_MAIN_COMMIT")}
+                   if k not in ("AGENT_TEST_VIEWPORT_MAX_H", "AGENT_ALLOW_PATTERN_KILL",
+                                "AGENT_ALLOW_DAEMON", "AGENT_ALLOW_MAIN_COMMIT")}
             result = subprocess.run([str(ROOT / "hooks" / hook_name)], input=payload, text=True,
                                     capture_output=True, timeout=20, env=env)
             try:
@@ -1730,8 +1730,8 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
             subprocess.run(["git", "init", "-q", "-b", "feature/x", str(d)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
         sid = "ship-gate-contract"
-        env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT),
-               "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
+               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
                "CLAUDE_CODE_SESSION_ID": sid}
         hook = ROOT / "hooks" / "intent-ledger.sh"
         pushes = home / ".agents" / ".intent-ledger" / (sid + ".pushes")
@@ -1799,7 +1799,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         push("git push origin feature/x", extra={"AGENT_DELEGATED_WORKER": "1"})
         git(cfg, "checkout", "-q", "-b", "config-update/x")
         commit(cfg, "c.txt")
-        push("git push origin config-update/x", cwd=cfg, extra={"CLAUDE_CONFIG_ROOT": str(cfg)})
+        push("git push origin config-update/x", cwd=cfg, extra={"AGENT_HOME": str(cfg)})
         check(record_count() == 0, "A main push, config-repo push, delete, tag push or worker recorded a push.")
         check(stop() == "", "A non-recording push blocked Stop.")
 
@@ -2231,7 +2231,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
     # The stage list lives once, in the hook; the harness names every stage it requires.
     harness = (ROOT / "skills/sk/skills/ship-full-detailed-workflow/SKILL.md").read_text()
     listed = subprocess.run(["bash", str(ROOT / "hooks" / "intent-ledger.sh"), "stages", "deep"], text=True,
-                            capture_output=True, env={**os.environ, "CLAUDE_INTENT_LEDGER": "on",
+                            capture_output=True, env={**os.environ, "AGENT_INTENT_LEDGER": "on",
                                                       "AGENT_DELEGATED_WORKER": ""}).stdout.split()
     check(len(listed) == 9, "intent-ledger.sh stages deep did not print the nine deep stages: %r" % listed)
     for stage in listed:
@@ -2941,7 +2941,7 @@ def check_pr_ci_wait_refuses_quiet_states() -> None:
 
 def check_daemon_guard_refuses_inline_self_approval() -> None:
     guard = ROOT / "hooks" / "background-process-guard.py"
-    base = {k: v for k, v in os.environ.items() if k != "CLAUDE_ALLOW_DAEMON"}
+    base = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_DAEMON"}
 
     def decision(command: str, env: dict) -> str:
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -2953,20 +2953,20 @@ def check_daemon_guard_refuses_inline_self_approval() -> None:
             return "allow"
 
     install = "launchctl bootstrap gui/501 y.plist"
-    for command in (install, "CLAUDE_ALLOW_DAEMON=1 " + install, "env CLAUDE_ALLOW_DAEMON=1 " + install,
-                    "  CLAUDE_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist",
-                    "export CLAUDE_ALLOW_DAEMON=1 && crontab job.cron"):
+    for command in (install, "AGENT_ALLOW_DAEMON=1 " + install, "env AGENT_ALLOW_DAEMON=1 " + install,
+                    "  AGENT_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist",
+                    "export AGENT_ALLOW_DAEMON=1 && crontab job.cron"):
         check(decision(command, base) == "deny",
               f"background-process-guard.py let an agent self-approve a persistent install: {command!r}")
-    check(decision(install, {**base, "CLAUDE_ALLOW_DAEMON": "1"}) == "allow",
-          "background-process-guard.py denied an install in a session Simon started with CLAUDE_ALLOW_DAEMON=1.")
+    check(decision(install, {**base, "AGENT_ALLOW_DAEMON": "1"}) == "allow",
+          "background-process-guard.py denied an install in a session Simon started with AGENT_ALLOW_DAEMON=1.")
     check("INLINE_OVERRIDE" not in guard.read_text(),
           "background-process-guard.py carries an inline-override matcher again.")
     for relative in ("README.md", "AGENTS.md", "rules/process.md"):
         text = read(relative)
-        check(re.search(r"CLAUDE_ALLOW_DAEMON=1 +(?:/usr/bin/)?python3?\b", text) is None
+        check(re.search(r"AGENT_ALLOW_DAEMON=1 +(?:/usr/bin/)?python3?\b", text) is None
               and "inline assignment" not in text,
-              f"{relative} advertises an inline CLAUDE_ALLOW_DAEMON=1 prefix as the install path.")
+              f"{relative} advertises an inline AGENT_ALLOW_DAEMON=1 prefix as the install path.")
     rule = read("rules/self-healing-config.md")
     for required in ("## Safeguard changes", "EITHER direction", "2026-11-22", "before and after",
                      "`Safeguard changes:`", "only Simon gives grantable by an agent", "fails § Safeguard changes"):
@@ -3008,10 +3008,10 @@ def _check_no_inline_doc(var: str, guard: Path) -> None:
 
 def check_main_commit_guard_refuses_inline_self_approval() -> None:
     guard = ROOT / "hooks" / "git-commit-guard.py"
-    var = "CLAUDE_ALLOW_MAIN_COMMIT"
+    var = "AGENT_ALLOW_MAIN_COMMIT"
     base = {k: v for k, v in os.environ.items()
-            if k not in (var, "CLAUDE_ALLOW_COMMIT_M", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
-                         "AGENT_DELEGATED_WORKER", "CLAUDE_INTENT_LEDGER", "CLAUDE_INTAKE_GATE")}
+            if k not in (var, "AGENT_ALLOW_COMMIT_M", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
+                         "AGENT_DELEGATED_WORKER", "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE")}
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "r"
         repo.mkdir()
@@ -3034,7 +3034,7 @@ def check_main_commit_guard_refuses_inline_self_approval() -> None:
 
 def check_kill_guard_refuses_inline_self_approval() -> None:
     guard = ROOT / "hooks" / "process-kill-guard.py"
-    var = "CLAUDE_ALLOW_PATTERN_KILL"
+    var = "AGENT_ALLOW_PATTERN_KILL"
     base = {k: v for k, v in os.environ.items() if k != var}
     kill = "pkill -f vitest"
     for command in (kill, f"{var}=1 {kill}", f"env {var}=1 {kill}", f"  {var}=1 killall node",
@@ -3493,10 +3493,10 @@ def check_check_cache_guard_refuses_polls_and_identical_reruns() -> None:
 
 
 def check_suite_runs_at_background_priority() -> None:
-    if os.environ.get("CLAUDE_CONFIG_SUITE_BG") == "0" or not os.access("/usr/sbin/taskpolicy", os.X_OK):
+    if os.environ.get("AGENT_CONFIG_SUITE_BG") == "0" or not os.access("/usr/sbin/taskpolicy", os.X_OK):
         return  # an explicit foreground run, or a host without macOS QoS
     pri = subprocess.run(["ps", "-o", "pri=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
-    check(os.environ.get("CLAUDE_CONFIG_SUITE_BG") == "1" and pri.isdigit() and 4 < int(pri) <= 20,
+    check(os.environ.get("AGENT_CONFIG_SUITE_BG") == "1" and pri.isdigit() and 4 < int(pri) <= 20,
           f"The suite runs at scheduler priority {pri or '?'}, not the utility QoS clamp (taskpolicy -c utility): "
           "a config check would compete with a task's build.")
     child = subprocess.run(["/bin/sh", "-c", "ps -o pri= -p $$"], capture_output=True, text=True).stdout.strip()
@@ -3507,7 +3507,7 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
     cheap = "structure-rules-stay-within-budget"
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "lastfailed.json"
-        env = {**os.environ, "CLAUDE_CONTRACT_CACHE": str(cache), "CLAUDE_CONFIG_ROOT": str(ROOT)}
+        env = {**os.environ, "AGENT_CONTRACT_CACHE": str(cache), "AGENT_HOME": str(ROOT)}
         me = [sys.executable, str(Path(__file__).resolve())]
         only = run([*me, "--only", cheap], env=env)
         passed = [ln for ln in only.stdout.splitlines() if ln.startswith("PASS  ")]
@@ -3543,8 +3543,8 @@ def _git_in_root(*args: str) -> tuple[bool, str]:
 
 def last_failed_path() -> Path:
     """Per checkout and outside the tree: the worktree's own git dir, else the temp dir."""
-    if os.environ.get("CLAUDE_CONTRACT_CACHE"):
-        return Path(os.environ["CLAUDE_CONTRACT_CACHE"])
+    if os.environ.get("AGENT_CONTRACT_CACHE"):
+        return Path(os.environ["AGENT_CONTRACT_CACHE"])
     ok, git_dir = _git_in_root("rev-parse", "--absolute-git-dir")
     if ok and git_dir:
         return Path(git_dir) / LAST_FAILED_NAME
@@ -3690,11 +3690,11 @@ def run_in_background_priority() -> None:
     """Re-exec once under the macOS utility QoS clamp (`taskpolicy -c utility`, scheduler priority 20,
     below a task's 31), so a config check never slows a task's build or test. Children inherit it.
     Background QoS (`taskpolicy -b`, priority 4) starved: a landing got 2.5 CPU seconds in 34 minutes
-    under a sustained load near 300 and timed out. CLAUDE_CONFIG_SUITE_BG=0 runs in the foreground."""
+    under a sustained load near 300 and timed out. AGENT_CONFIG_SUITE_BG=0 runs in the foreground."""
     policy = "/usr/sbin/taskpolicy"
-    if os.environ.get("CLAUDE_CONFIG_SUITE_BG") or not os.access(policy, os.X_OK):
+    if os.environ.get("AGENT_CONFIG_SUITE_BG") or not os.access(policy, os.X_OK):
         return
-    os.environ["CLAUDE_CONFIG_SUITE_BG"] = "1"
+    os.environ["AGENT_CONFIG_SUITE_BG"] = "1"
     os.execv(policy, [policy, "-c", "utility", sys.executable, *sys.argv])
 
 

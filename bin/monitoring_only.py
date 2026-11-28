@@ -198,7 +198,7 @@ def _strict_roots(reg):
     """(identity, roots) read strictly: an identity file that exists but cannot be read or parsed is an
     error, never an empty overlay (the registry's own reader treats it as {} for its other callers)."""
     identity = None
-    if os.environ.get("CLAUDE_CONNECTOR_ROOTS") is None:
+    if os.environ.get("AGENT_CONNECTOR_ROOTS") is None:
         path = reg.identity_file()
         if path.exists():
             identity = json.loads(path.read_text())  # OSError or ValueError: the caller's read error

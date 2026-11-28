@@ -8,7 +8,7 @@ The guard is a bash PreToolUse hook, so this drives it the way the harness does 
 payload on stdin — rather than importing anything. It is SELF-CONTAINED and generic: it spins up two
 throwaway git repos (one whose origin contains the work-org match, one that does not) and a throwaway
 identity overlay with test values, then drives the guard with CLAUDE_PROJECT_DIR (selects the boundary
-from the repo's git origin) and CLAUDE_IDENTITY_FILE (the overlay the guard reads its values from). No
+from the repo's git origin) and AGENT_IDENTITY_FILE (the overlay the guard reads its values from). No
 real accounts, projects, or checkouts are needed, so this runs anywhere.
 
 The MUST-NOT-FIRE block is the important half. A flag or account name merely APPEARING in a commit
@@ -164,15 +164,15 @@ def fires(project_dir: Path, identity_file: Path, command: str, tool="Bash", pat
     env = {
         **os.environ,
         "CLAUDE_PROJECT_DIR": str(project_dir),
-        "CLAUDE_IDENTITY_FILE": str(identity_file),
+        "AGENT_IDENTITY_FILE": str(identity_file),
         "HOME": str(identity_file.parent),
         "CODEX_HOME": str(identity_file.parent / ".codex"),
     }
     if path is not None:
         env["PATH"] = path
-    env.pop("CLAUDE_QUIET_NOW", None)
+    env.pop("AGENT_QUIET_NOW", None)
     if now is not None:
-        env["CLAUDE_QUIET_NOW"] = now
+        env["AGENT_QUIET_NOW"] = now
     out = subprocess.run(
         ["/bin/bash", str(GUARD)], input=payload, capture_output=True, text=True, env=env
     ).stdout.strip()
@@ -309,8 +309,8 @@ def main() -> int:
                 failures.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + name)
         payload = json.dumps({"tool_name": "mcp__dbq__execute_sql", "tool_input": {}})
         reason = subprocess.run(["/bin/bash", str(GUARD)], input=payload, capture_output=True, text=True, env={
-            **os.environ, "CLAUDE_PROJECT_DIR": str(work), "CLAUDE_IDENTITY_FILE": str(quiet),
-            "HOME": str(quiet.parent), "CLAUDE_QUIET_NOW": inside}).stdout
+            **os.environ, "CLAUDE_PROJECT_DIR": str(work), "AGENT_IDENTITY_FILE": str(quiet),
+            "HOME": str(quiet.parent), "AGENT_QUIET_NOW": inside}).stdout
         if "Wait until :36 UTC" not in reason or "the hourly monitor sweeps then" not in reason:
             failures.append("the quiet-window deny does not name the resume minute and the reason: " + reason[:300])
         if not fires(shared_work, identity_file, "", "mcp__linear-api__create_issue"):

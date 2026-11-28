@@ -13,7 +13,7 @@ one, or debugging the provisioner/guard.
 - **Local registry, one root per boundary, outside every repo:** `connectorRoots.work` and
   `connectorRoots.personal` in `identity.local.json` (e.g. a `connectors/` folder in the work-projects
   folder beside the org key directory, and one in the personal-projects folder).
-  `CLAUDE_CONNECTOR_ROOTS="work=/a,personal=/b"` overrides both for tests. An optional
+  `AGENT_CONNECTOR_ROOTS="work=/a,personal=/b"` overrides both for tests. An optional
   `connectorRoots.common` root holds account-free routes both boundaries layer in (§ Lookup layers).
   `~/.agents/connectors/` holds only the public `*.example` templates.
 - **Secrets never live in the registry.** Records carry only paths and names. Real secrets live in AWS
@@ -190,7 +190,7 @@ Fields:
   `hooks/work-resource-guard.sh` denies the route's MCP tools (reads included) through `guard-facts`.
   `projects` limits it to sessions in those projects (a shared token route); `tools` to those MCP
   tools. `resolve` prints the window on the route's line. No window, no change. Dry check:
-  `CLAUDE_QUIET_NOW=2026-11-20T21:25:00Z connector_registry.py quiet-check mcp__<name>__<tool>` exits 75.
+  `AGENT_QUIET_NOW=2026-11-20T21:25:00Z connector_registry.py quiet-check mcp__<name>__<tool>` exits 75.
   DON'T route around a window (a raw `curl` with the key file, another route to the same project):
   wait for the minute it names.
 - `ephemeral` — torn down after use (materialized key removed).

@@ -61,7 +61,7 @@ skill commits + pushes those changes safely.
 
 **A branch from a worktree:** inspect the full `origin/main..<branch>` diff, its evidence and owner.
 For a validated repair within standing scope, commit with `-F` if needed, then land it automatically,
-with no question to Simon and no `CLAUDE_ALLOW_MAIN_COMMIT` prefix:
+with no question to Simon and no `AGENT_ALLOW_MAIN_COMMIT` prefix:
 1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
    the whole diff it prints (the change since the branch left `origin/main`).
 2. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <path> --reviewed <diff-sha256>`, run in

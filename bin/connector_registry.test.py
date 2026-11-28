@@ -38,8 +38,8 @@ class RegistryTests(unittest.TestCase):
         self.identity = {'workOrgMatch': 'WorkOrg/', 'workEmail': 'a@work.test',
                          'connectorRoots': {k: str(v) for k, v in self.roots.items()}}
         patch.dict(os.environ, {}, clear=False).start()
-        os.environ.pop('CLAUDE_CONNECTOR_ROOTS', None)
-        os.environ['CLAUDE_IDENTITY_FILE'] = str(self.base / 'no-identity.json')  # never the live registry
+        os.environ.pop('AGENT_CONNECTOR_ROOTS', None)
+        os.environ['AGENT_IDENTITY_FILE'] = str(self.base / 'no-identity.json')  # never the live registry
         self.addCleanup(patch.stopall)
         self.root('work', match=['WorkOrg/'], projects={'alpha': ['WorkOrg/alpha'], 'beta': ['WorkOrg/beta']})
         self.root('personal', match=['PersonalOrg/'], projects={})
@@ -134,7 +134,7 @@ class RegistryTests(unittest.TestCase):
         identity = self.base / 'identity.json'
         identity.write_text(json.dumps(self.identity))
         outputs = {}
-        with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity)}), \
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
                 patch.object(reg, 'origin', return_value=WORK_REMOTE), \
                 patch.object(reg, 'current_claude_account', return_value=''):
             for flag in ([], ['--json']):
@@ -212,7 +212,7 @@ class RegistryTests(unittest.TestCase):
         self.vault_setup()
         identity = self.base / 'identity.json'
         identity.write_text(json.dumps(self.identity))
-        with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity)}), \
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
                 patch.object(reg, 'origin', return_value=WORK_REMOTE), \
                 patch.object(reg, 'current_claude_account', return_value=''), \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
@@ -228,7 +228,7 @@ class RegistryTests(unittest.TestCase):
         identity.write_text(json.dumps(self.identity))
         child = [os.sys.executable, '-c', 'import os, sys; sys.exit(0 if os.environ.get("BILLING_KEY") == '
                  + repr(expected) + ' else 3)']
-        with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity)}), \
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
                 patch.object(reg, 'origin', return_value=WORK_REMOTE):
             return reg.run_with_key('billing', route, child, self.cwd, opener=opener)
 
@@ -465,7 +465,7 @@ class RegistryTests(unittest.TestCase):
             identity.write_text(json.dumps(self.identity))
             child = [os.sys.executable, '-c', 'import os, sys; sys.exit(0 if os.environ.get("BILLING_KEY") == '
                      + repr(expected) + ' else 3)']
-            with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity)}), \
+            with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
                     patch.object(reg, 'origin', return_value=WORK_REMOTE):
                 return reg.run_with_key('billing', route, child, self.cwd, wait=wait, sleep=sleep)
 
@@ -535,7 +535,7 @@ class RegistryTests(unittest.TestCase):
         self.quiet_setup({'minutes': [20, 35]})
         identity = self.base / 'identity.json'
         identity.write_text(json.dumps(self.identity))
-        with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity),
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity),
                                      reg.QUIET_NOW_ENV: self.at(22).isoformat()}), \
                 patch.object(reg, 'origin', return_value=WORK_REMOTE), \
                 patch('sys.stderr', new_callable=io.StringIO) as err:
@@ -614,7 +614,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.resolve('docker')[0], [])
         identity = self.base / 'identity.json'
         identity.write_text(json.dumps(self.identity))
-        with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity)}):  # validate reads the live roots
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}):  # validate reads the live roots
             self.assertTrue(any('also declared' in e for e in reg.validate_root(self.base / 'common')))
 
     def test_repo_files_report_committed_local_and_main_checkout_setup(self):
@@ -645,7 +645,7 @@ class RegistryTests(unittest.TestCase):
         self.common_root([{'id': 'gateway', 'name': 'MCP_DOCKER', 'kind': 'mcp-stdio'}], repo_files=['compose.yaml'])
         identity = self.base / 'identity.json'
         identity.write_text(json.dumps(self.identity))
-        with patch.dict(os.environ, {'CLAUDE_IDENTITY_FILE': str(identity)}), \
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(reg.main(['resolve', 'docker', '--cwd', str(self.cwd)]), 0)
         self.assertIn('common layer (account-free, both boundaries)', out.getvalue())
@@ -714,7 +714,7 @@ class RegistryTests(unittest.TestCase):
             reg.build_registry(legacy)
 
     def test_roots_come_from_the_environment_override_first(self):
-        with patch.dict(os.environ, {'CLAUDE_CONNECTOR_ROOTS': 'work=' + str(self.roots['work'])}):
+        with patch.dict(os.environ, {'AGENT_CONNECTOR_ROOTS': 'work=' + str(self.roots['work'])}):
             self.assertEqual(reg.configured_roots(self.identity), [('work', self.roots['work'])])
         self.assertEqual(len(reg.configured_roots(self.identity)), 2)
 

@@ -301,7 +301,7 @@ standalone hold ("wait", "pause for now"), "hold #N", or a hold word just before
 harness blocks, tool answers and Claude's text never count, and a delegated worker never merges. A deny is one line ending "Say 'merge #N' to merge it": relay
 that ask only when the cause is about his words; any other cause (a variable selector, a missing
 `--match-head-commit` in a repo with a bot class, GH_REPO in the command) is yours to fix. A
-default-branch push needs `CLAUDE_ALLOW_MAIN_COMMIT=1` in the session's starting environment (an inline
+default-branch push needs `AGENT_ALLOW_MAIN_COMMIT=1` in the session's starting environment (an inline
 prefix is denied) AND his typed "push" this turn. API merge, enqueue and auto-merge calls are denied.
 **DO run one `gh pr merge <bare number>` per PR; DON'T loop over a variable or substitute the number:**
 the guard reads the PR from the command, so `gh pr merge $n` denies whatever the user said.

@@ -75,11 +75,11 @@ MUST_FIRE = [
     ("kill -- -1", "kill -- -1"),
     ("kill -s KILL -1", "kill -s KILL -1"),
     # an agent-typed override is not the user's: only the session's starting environment passes
-    ("inline override prefix", "CLAUDE_ALLOW_PATTERN_KILL=1 pkill -f vitest"),
-    ("env override prefix", "env CLAUDE_ALLOW_PATTERN_KILL=1 pkill node"),
-    ("leading-space override prefix", "  CLAUDE_ALLOW_PATTERN_KILL=1 killall node"),
-    ("exported override", "export CLAUDE_ALLOW_PATTERN_KILL=1 && pkill -f vitest"),
-    ("override prefix under sudo", "sudo CLAUDE_ALLOW_PATTERN_KILL=1 pkill node"),
+    ("inline override prefix", "AGENT_ALLOW_PATTERN_KILL=1 pkill -f vitest"),
+    ("env override prefix", "env AGENT_ALLOW_PATTERN_KILL=1 pkill node"),
+    ("leading-space override prefix", "  AGENT_ALLOW_PATTERN_KILL=1 killall node"),
+    ("exported override", "export AGENT_ALLOW_PATTERN_KILL=1 && pkill -f vitest"),
+    ("override prefix under sudo", "sudo AGENT_ALLOW_PATTERN_KILL=1 pkill node"),
 ]
 
 MUST_NOT_FIRE = [
@@ -141,13 +141,13 @@ def run(command: str, env=None) -> str:
 
 
 def main() -> int:
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_ALLOW_PATTERN_KILL"}
+    env = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_PATTERN_KILL"}
     failures, passes = [], 0
     for label, cmd in MUST_FIRE:
         reason = run(cmd, env)
         ok = (reason and not reason.startswith("CRASH") and "kill <pid>" in reason
               and "dev-server-hygiene.md § Private process inspection" in reason
-              and "CLAUDE_ALLOW_PATTERN_KILL=1" in reason)
+              and "AGENT_ALLOW_PATTERN_KILL=1" in reason)
         if ok:
             passes += 1
         else:
@@ -159,10 +159,10 @@ def main() -> int:
         else:
             failures.append(f"MUST NOT FIRE: {label}: {cmd!r} -> {reason[:120]!r}")
     # The environment override passes a command that would otherwise fire.
-    if not run("pkill node", {**env, "CLAUDE_ALLOW_PATTERN_KILL": "1"}):
+    if not run("pkill node", {**env, "AGENT_ALLOW_PATTERN_KILL": "1"}):
         passes += 1
     else:
-        failures.append("ENV OVERRIDE: CLAUDE_ALLOW_PATTERN_KILL=1 did not allow pkill node")
+        failures.append("ENV OVERRIDE: AGENT_ALLOW_PATTERN_KILL=1 did not allow pkill node")
     # Non-Bash tools and a garbage payload are never touched.
     for raw in ('{"tool_name": "Read", "tool_input": {"command": "pkill node"}}', "not json"):
         p = subprocess.run([sys.executable, str(GUARD)], input=raw, text=True, capture_output=True, env=env)

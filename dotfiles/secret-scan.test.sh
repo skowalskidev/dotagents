@@ -33,22 +33,22 @@ run_with_staged(){
 
 echo "secret-scan.sh identity guard"
 
-run_with_staged "we use AcmeCorp for billing" CLAUDE_IDENTITY_FILE="$OVER" \
+run_with_staged "we use AcmeCorp for billing" AGENT_IDENTITY_FILE="$OVER" \
   && fail "did not block exact identifier" || pass "blocks an exact identifier (AcmeCorp)"
 
-run_with_staged "acmecorp rocks" CLAUDE_IDENTITY_FILE="$OVER" \
+run_with_staged "acmecorp rocks" AGENT_IDENTITY_FILE="$OVER" \
   && fail "did not block case variant" || pass "blocks a case variant (acmecorp)"
 
-run_with_staged "the sideproject repo" CLAUDE_IDENTITY_FILE="$OVER" \
+run_with_staged "the sideproject repo" AGENT_IDENTITY_FILE="$OVER" \
   && fail "did not block hyphen variant" || pass "blocks a hyphen variant (side-project -> sideproject)"
 
-run_with_staged "nothing sensitive here at all" CLAUDE_IDENTITY_FILE="$OVER" \
+run_with_staged "nothing sensitive here at all" AGENT_IDENTITY_FILE="$OVER" \
   && pass "passes clean content" || fail "blocked clean content"
 
-run_with_staged "we use AcmeCorp" CLAUDE_IDENTITY_FILE="$TMP/nope.json" \
+run_with_staged "we use AcmeCorp" AGENT_IDENTITY_FILE="$TMP/nope.json" \
   && pass "no-ops when the overlay is absent" || fail "blocked with no overlay present"
 
-run_with_staged "AcmeCorp again" CLAUDE_IDENTITY_FILE="$OVER" SKIP_IDENTITY_GUARD=1 \
+run_with_staged "AcmeCorp again" AGENT_IDENTITY_FILE="$OVER" SKIP_IDENTITY_GUARD=1 \
   && pass "SKIP_IDENTITY_GUARD=1 allows a reviewed exception" || fail "override did not allow"
 
 [ "$FAIL" = 0 ] && echo PASS || echo FAIL

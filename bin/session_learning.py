@@ -40,7 +40,7 @@ from pathlib import Path
 HOME = Path(os.path.expanduser("~"))
 CONFIG = HOME / ".agents"
 CODE = Path(__file__).resolve().parents[1]  # this checkout's hooks/, so a worktree tests its own copy
-STORE = Path(os.environ.get("CLAUDE_SESSION_LEARNING_DIR") or CONFIG / "state" / "session-learning")
+STORE = Path(os.environ.get("AGENT_SESSION_LEARNING_DIR") or CONFIG / "state" / "session-learning")
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or CONFIG / "projects")
 SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,80}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -169,7 +169,7 @@ def _root_ledger_asks(sid: str):
 def automated_paths() -> list:
     """Resolved `automatedSessionPaths` from the identity overlay: folders whose sessions a program
     prompts (a lead or batch runner), never Simon. Private data, so the public repo names none."""
-    overlay = Path(os.environ.get("CLAUDE_IDENTITY_FILE") or CONFIG / "identity.local.json")
+    overlay = Path(os.environ.get("AGENT_IDENTITY_FILE") or CONFIG / "identity.local.json")
     try:
         values = json.loads(overlay.read_text()).get("automatedSessionPaths") or []
     except (OSError, ValueError, AttributeError):
@@ -253,8 +253,8 @@ def pending(idle_hours: float = 24, limit: int = 0, now: float = None, classify_
 
 
 def _state_dir(name: str) -> Path:
-    if name == ".session-root" and os.environ.get("CLAUDE_SESSION_ROOT_DIR"):  # bin/session-root.sh's override
-        return Path(os.environ["CLAUDE_SESSION_ROOT_DIR"])
+    if name == ".session-root" and os.environ.get("AGENT_SESSION_ROOT_DIR"):  # bin/session-root.sh's override
+        return Path(os.environ["AGENT_SESSION_ROOT_DIR"])
     return CONFIG / name
 
 

@@ -70,7 +70,7 @@ def hook(config, event, session, state, **extra):
     if event == "Stop":
         extra.setdefault("last_assistant_message", ARCHIVE)
     payload = dict(hook_event_name=event, session_id=session, **extra)
-    env = dict(os.environ, CLAUDE_CONFIG_ROOT=str(config), CLAUDE_CONFIG_STATE=str(state))
+    env = dict(os.environ, AGENT_HOME=str(config), AGENT_CONFIG_STATE=str(state))
     env.pop("AGENT_DELEGATED_WORKER", None)
     r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True,
                        capture_output=True, env=env)
@@ -119,7 +119,7 @@ def test_delegated_worker_is_never_blocked():
         draft(config, "gamma")
         cb.claim(config, "config-update/gamma", "s1")
         payload = json.dumps({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": ARCHIVE})
-        env = dict(os.environ, CLAUDE_CONFIG_ROOT=str(config), CLAUDE_CONFIG_STATE=str(state), AGENT_DELEGATED_WORKER="1")
+        env = dict(os.environ, AGENT_HOME=str(config), AGENT_CONFIG_STATE=str(state), AGENT_DELEGATED_WORKER="1")
         r = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True, capture_output=True, env=env)
         check(r.stdout.strip() == "", f"worker: a delegated worker was blocked: {r.stdout!r}")
 

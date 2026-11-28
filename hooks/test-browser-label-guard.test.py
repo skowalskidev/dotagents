@@ -14,7 +14,7 @@ HOOK = Path(__file__).resolve().parent / "test-browser-label-guard.py"
 ENGINE = Path(__file__).resolve().parent.parent / "bin" / "test-browser-tabs.py"
 FAILURES: list[str] = []
 WALKS = tempfile.mkdtemp()
-ENV = dict(os.environ, CLAUDE_TEST_BROWSER_WALKS_DIR=WALKS)
+ENV = dict(os.environ, AGENT_TEST_BROWSER_WALKS_DIR=WALKS)
 
 
 def keeper(owner: str) -> str:

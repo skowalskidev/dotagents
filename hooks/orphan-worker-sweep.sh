@@ -72,7 +72,7 @@ signal a retained agent from this report alone. This hook only reports and never
 # lost its report 95 times in 107 (2026-11-27 audit). Settings run it twice: `--refresh` as an async
 # hook (never blocks the start) writes the report to CACHE; the synchronous run prints the cached report
 # from the previous start when it is under CACHE_MAX_S old, instantly.
-CACHE="${CLAUDE_ORPHAN_SWEEP_CACHE:-$HOME/.agents/state/orphan-sweep.json}"
+CACHE="${AGENT_ORPHAN_SWEEP_CACHE:-$HOME/.agents/state/orphan-sweep.json}"
 CACHE_MAX_S=21600
 if [ "${1:-}" = "--refresh" ]; then
   mkdir -p "$(dirname "$CACHE")" 2>/dev/null

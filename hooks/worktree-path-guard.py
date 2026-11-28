@@ -35,7 +35,7 @@ Several sessions repair ~/.agents at once. An Edit/Write straight into the live 
 files puts their changes in one shared working tree, where they clash and one session's commit
 sweeps up another's WIP. Every tracked config change goes through its own `config-update/<slug>`
 worktree (skills/sk/skills/claude-config-update Step 5). So a target under the live checkout
-(realpath of ~/.agents, or $CLAUDE_LIVE_CONFIG_ROOT for tests) that is NOT under its
+(realpath of ~/.agents, or $AGENT_LIVE_HOME for tests) that is NOT under its
 `.claude/worktrees/` and NOT git-ignored there is denied, with the worktree command to run instead.
 A deny, not an ask: the redirect is always available, so the agent re-routes with no prompt to Simon.
 Ignored paths stay open (auto-memory under projects/, the untracked work/ and sk-work skills,
@@ -79,7 +79,7 @@ def _under(path: str, root: str) -> bool:
 
 def live_config_denial(fp: str):
     """The deny reason when `fp` is a tracked file in the live config checkout; None otherwise."""
-    live = os.path.realpath(os.environ.get("CLAUDE_LIVE_CONFIG_ROOT") or os.path.expanduser("~/.agents"))
+    live = os.path.realpath(os.environ.get("AGENT_LIVE_HOME") or os.path.expanduser("~/.agents"))
     real = os.path.realpath(fp)
     if not _under(real, live) or _under(real, os.path.join(live, ".claude", "worktrees")):
         return None

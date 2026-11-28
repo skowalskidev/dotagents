@@ -909,7 +909,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (bindir / "gh").write_text(STUB)
     (bindir / "gh").chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_STUB": str(stub), "HOME": str(home),
-           "CLAUDE_CONFIG_ROOT": str(ROOT), "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
+           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
            "CLAUDE_CODE_SESSION_ID": "landing-gate-test"}
     env.pop("AGENT_DELEGATED_WORKER", None)
 
@@ -1092,7 +1092,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (reg / "projects" / "site.json").write_text(json.dumps({
         "match": ["example-org/example-repo"], "installedBuilds": {"pathsIgnore": list(IGNORE)}}))
     (base / "identity.json").write_text("{}")
-    env.update({"CLAUDE_CONNECTOR_ROOTS": f"personal={reg}", "CLAUDE_IDENTITY_FILE": str(base / "identity.json")})
+    env.update({"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(base / "identity.json")})
     serve(stub, LIGHT_MIN, html=HTML_MIN, files=(SITE,), roots=tuple(ROOTS))
     r = cli()
     check(r.returncode == 0, f"CLI failed a Light marketing-page PR whose path the overlay ignores: {r.stdout}{r.stderr}")
@@ -1109,7 +1109,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (reg / "projects" / "site.json").write_text("{broken")
     r = cli()
     check(r.returncode == 1 and "not read" in r.stderr, f"An unreadable overlay loosened the gate: {r.returncode} {r.stderr}")
-    for k in ("CLAUDE_CONNECTOR_ROOTS", "CLAUDE_IDENTITY_FILE"):
+    for k in ("AGENT_CONNECTOR_ROOTS", "AGENT_IDENTITY_FILE"):
         env.pop(k)
 
     # --feedback-count: reviews, review comments and comments by a person.
@@ -1149,7 +1149,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (bindir / "gh").write_text(STUB)
     (bindir / "gh").chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_STUB": str(stub), "HOME": str(home),
-           "CLAUDE_CONFIG_ROOT": str(ROOT), "CLAUDE_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
+           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
            "CLAUDE_CODE_SESSION_ID": "design-gate-test"}
     env.pop("AGENT_DELEGATED_WORKER", None)
 

@@ -165,7 +165,7 @@ second, agent-run only as the gated exception). For the platform's `enabledOnDem
    `<secret.path>` (`chmod 600`). Nothing is pulled from a store; the key does not exist until now.
 2. Register it: `claude mcp add-json <name> "<mcp-block>" -s local` (from the route record).
 3. Tell Simon: name the EXACT change and ask him to confirm ("yes, write <X> to prod"). Only after his
-   explicit yes, run the guard's confirmation for that write (the write-guard requires `CLAUDE_PROD_WRITE_OK=1`
+   explicit yes, run the guard's confirmation for that write (the write-guard requires `AGENT_PROD_WRITE_OK=1`
    for the gated tool — set it only for the confirmed write).
 4. **Tear down** immediately after: `claude mcp remove <name> -s local`, `rm -f "<secret.path>"`, and
    **delete the key at the provider too** (`gcloud iam service-accounts keys delete …`) — a deleted file

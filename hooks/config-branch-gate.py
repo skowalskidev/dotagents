@@ -23,7 +23,7 @@ WORKTREE_ADD = re.compile(r"git\b[^\n;&|]*\bworktree\s+add\b[^\n;&|]*?\s-b\s+(co
 
 
 def state_file(session):
-    root = Path(os.environ.get("CLAUDE_CONFIG_STATE", str(Path.home() / ".agents" / "state"))) / "config-branch-gate"
+    root = Path(os.environ.get("AGENT_CONFIG_STATE", str(Path.home() / ".agents" / "state"))) / "config-branch-gate"
     root.mkdir(parents=True, exist_ok=True)
     return root / re.sub(r"[^A-Za-z0-9._-]", "", session)
 
@@ -31,7 +31,7 @@ def state_file(session):
 def main():
     payload = json.loads(sys.stdin.read() or "{}")
     session = re.sub(r"[^A-Za-z0-9._-]", "", str(payload.get("session_id", ""))) or "unknown"
-    root = os.environ.get("CLAUDE_CONFIG_ROOT", str(Path.home() / ".agents"))
+    root = os.environ.get("AGENT_HOME", str(Path.home() / ".agents"))
     if payload.get("hook_event_name") == "PostToolUse" or payload.get("tool_name"):
         found = WORKTREE_ADD.search(str((payload.get("tool_input") or {}).get("command", "")))
         if found and session != "unknown":

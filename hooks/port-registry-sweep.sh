@@ -21,8 +21,8 @@
 # hooks/orphan-worker-sweep.sh: silent (exit 0, no output) when there is nothing to report; a
 # hookSpecificOutput/additionalContext blob when there is. Wrapped so a slow or erroring registry can
 # never block session start.
-REG_SH="${CLAUDE_CONFIG_ROOT:-$HOME/.agents}/bin/port-registry.sh"
-NATIVE_SH="${CLAUDE_CONFIG_ROOT:-$HOME/.agents}/bin/native-slot.sh"
+REG_SH="${AGENT_HOME:-$HOME/.agents}/bin/port-registry.sh"
+NATIVE_SH="${AGENT_HOME:-$HOME/.agents}/bin/native-slot.sh"
 
 port_report() {
   [ -x "$REG_SH" ] || return 0

@@ -31,7 +31,7 @@ in EITHER direction, tighten, loosen or revert, via `/sk:claude-config-update` a
 2. is listed under `Safeguard changes:` in the session's hand-back;
 3. leaves no runtime approval only Simon gives grantable by an agent (inline prefix, own marker).
 DON'T land one failing 3; ask Simon. TEST: commit states evidence, before, after; hand-back lists it;
-no agent-typed string passes a human-only gate (the fix for an agent-typed `CLAUDE_ALLOW_DAEMON=1`).
+no agent-typed string passes a human-only gate (the fix for an agent-typed `AGENT_ALLOW_DAEMON=1`).
 
 ## Automatic triggers
 

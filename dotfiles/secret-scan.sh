@@ -39,8 +39,8 @@ fi
 # protect yet, so it no-ops. Override for a deliberate, reviewed case: SKIP_IDENTITY_GUARD=1.
 # The overlay is untracked, so a worktree has no copy: fall back to the main checkout's, which owns
 # the shared Git directory. Without this the guard silently no-ops in every config worktree.
-IDENTITY="${CLAUDE_IDENTITY_FILE:-$(git rev-parse --show-toplevel 2>/dev/null)/identity.local.json}"
-if [ -z "${CLAUDE_IDENTITY_FILE:-}" ] && [ ! -f "$IDENTITY" ]; then
+IDENTITY="${AGENT_IDENTITY_FILE:-$(git rev-parse --show-toplevel 2>/dev/null)/identity.local.json}"
+if [ -z "${AGENT_IDENTITY_FILE:-}" ] && [ ! -f "$IDENTITY" ]; then
   IDENTITY="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")/identity.local.json"
 fi
 if [ -f "$IDENTITY" ] && command -v jq >/dev/null 2>&1; then

@@ -40,8 +40,8 @@ tool="$(printf '%s\n' "$meta" | sed -n 1p)"
 cmd="$(printf '%s\n' "$meta" | sed -n 2p)"
 
 # --- identity overlay: the work/personal values this guard compares against ---
-# CLAUDE_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).
-ID_FILE="${CLAUDE_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
+# AGENT_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).
+ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
 WORK_ORG_MATCH=""; WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
 if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
   WORK_ORG_MATCH="$(jq -r '.workOrgMatch // ""' "$ID_FILE" 2>/dev/null)"
@@ -86,7 +86,7 @@ FACTS=""; FACTS_FOR=""; FACTS_TOOL=""
 guard_facts() { # $1=server -> JSON {boundaries, readOnly, gated, quiet} for this repo (cached per call)
   [ "$FACTS_FOR" = "$1" ] && { printf '%s' "$FACTS"; return 0; }
   FACTS_FOR="$1"
-  FACTS="$(CLAUDE_IDENTITY_FILE="$ID_FILE" "$PY" "$REGISTRY" guard-facts "$1" ${FACTS_TOOL:+--tool "$FACTS_TOOL"} --cwd "$dir" 2>/dev/null || true)"
+  FACTS="$(AGENT_IDENTITY_FILE="$ID_FILE" "$PY" "$REGISTRY" guard-facts "$1" ${FACTS_TOOL:+--tool "$FACTS_TOOL"} --cwd "$dir" 2>/dev/null || true)"
   printf '%s' "$FACTS"
 }
 # A connector NAME can appear under more than one boundary (e.g. `firebase` is work for one project AND
@@ -105,7 +105,7 @@ connector_quiet() { # $1=server -> the deny message while this tool's route is i
   guard_facts "$1" | jq -r '.quiet // empty' 2>/dev/null
 }
 connector_cli_profile() { # $1=CLI name -> the profile THIS project pins for it (empty if none declared)
-  CLAUDE_IDENTITY_FILE="$ID_FILE" "$PY" "$REGISTRY" cli-profile "$1" --cwd "$dir" 2>/dev/null || true
+  AGENT_IDENTITY_FILE="$ID_FILE" "$PY" "$REGISTRY" cli-profile "$1" --cwd "$dir" 2>/dev/null || true
 }
 
 # MCP servers that spend a model-API key. Each must be declared in EXACTLY ONE boundary in the
@@ -136,7 +136,7 @@ case "$tool" in
         if [ "$(connector_field "$_server" readOnly)" = "true" ]; then
           deny "PROD is READ-ONLY: '$_server' must not run a write tool ($_mtool). To write, tell the user UP FRONT: run '/sk:setup-connectors enable-prod-write', then confirm the exact change. No prod data changes until then."
         fi
-        if [ "$(connector_field "$_server" gated)" = "true" ] && [ "${CLAUDE_PROD_WRITE_OK:-0}" != "1" ]; then
+        if [ "$(connector_field "$_server" gated)" = "true" ] && [ "${AGENT_PROD_WRITE_OK:-0}" != "1" ]; then
           deny "GATED write on '$_server' ($_mtool): needs the user's explicit per-write confirmation. Ask FIRST, name the exact change, proceed only on an explicit yes."
         fi
         ;;
@@ -196,7 +196,7 @@ if [ "$tool" = "Bash" ]; then
     if is_cmd stripe && printf '%s' "$cmd" | grep -qE -- '(--live|--project-name=work-prod)'; then
       case "$cmd" in
         *" post "*|*" delete "*|*" post"|*" delete"|*" trigger "*)
-          [ "${CLAUDE_PROD_WRITE_OK:-0}" = "1" ] || deny "Blocked: Stripe LIVE/production write. Ask the user FIRST and get explicit confirmation for this exact change; live reads are fine, live writes are gated." ;;
+          [ "${AGENT_PROD_WRITE_OK:-0}" = "1" ] || deny "Blocked: Stripe LIVE/production write. Ask the user FIRST and get explicit confirmation for this exact change; live reads are fine, live writes are gated." ;;
       esac
     fi
 

@@ -24,25 +24,25 @@ SIM=AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE
 SIM2=11111111-2222-3333-4444-555555555555
 
 check 'empty status uses the shared gate' 'heavy slot 1 of 3: free' "$("$NS" list | head -1)"
-CLAUDE_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'unit tests' -- sh -c 'exit 7' >/dev/null
+AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'unit tests' -- sh -c 'exit 7' >/dev/null
 check 'run passes child status' 7 "$?"
 check 'run releases completed command' 'heavy slot 1 of 3: free' "$("$NS" list | head -1)"
 
-CLAUDE_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" --for 'iOS tests' >/dev/null
+AGENT_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" --for 'iOS tests' >/dev/null
 check 'claim visible through shared status' yes "$("$NS" list | grep -q "simulator claim: $SIM owner=alpha" && echo yes || echo no)"
-CLAUDE_NATIVE_SESSION=beta "$NS" claim-sim "$SIM" >/dev/null 2>&1
+AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM" >/dev/null 2>&1
 check 'another owner cannot claim simulator' 75 "$?"
-CLAUDE_NATIVE_SESSION=beta "$NS" release-sim "$SIM" >/dev/null 2>&1
+AGENT_NATIVE_SESSION=beta "$NS" release-sim "$SIM" >/dev/null 2>&1
 check 'another owner cannot release simulator' 1 "$?"
-CLAUDE_NATIVE_SESSION=beta "$NS" claim-sim "$SIM2" >/dev/null 2>&1
+AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM2" >/dev/null 2>&1
 check 'a second simulator is refused machine-wide while one is claimed' 75 "$?"
-CLAUDE_NATIVE_SESSION=beta "$NS" run --wait-min 0 --for 'second sim' --udid "$SIM2" -- true >/dev/null 2>&1
+AGENT_NATIVE_SESSION=beta "$NS" run --wait-min 0 --for 'second sim' --udid "$SIM2" -- true >/dev/null 2>&1
 check 'a second simulator run is refused before its command starts' 75 "$?"
 check 'status names the simulator cap' yes "$("$NS" list | grep -q "simulators in use: 1 of 1" && echo yes || echo no)"
-CLAUDE_NATIVE_SESSION=alpha "$NS" release-sim "$SIM" >/dev/null
+AGENT_NATIVE_SESSION=alpha "$NS" release-sim "$SIM" >/dev/null
 check 'owner releases shut-down simulator' 0 "$?"
 
-CLAUDE_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" >/dev/null
+AGENT_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" >/dev/null
 printf '{"sessions":["/w/alpha/apps/ios"]}\n' > "$LOCAL_CAPACITY_HOST_JSON"
 "$NS" reclaim-sim "$SIM" >/dev/null 2>&1
 check 'reclaim-sim refuses while the claim owner has a live session' 1 "$?"
@@ -55,17 +55,17 @@ check 'reclaim-sim drops the claim of an ended owner' 0 "$?"
 check 'reclaimed claim is gone' no "$("$NS" list | grep -q "simulator claim: $SIM" && echo yes || echo no)"
 printf '{}\n' > "$LOCAL_CAPACITY_HOST_JSON"
 
-OUT="$(CLAUDE_NATIVE_SESSION=alpha "$NS" run --wait-min 90 --for 'long wait' -- true 2>&1)"
+OUT="$(AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 90 --for 'long wait' -- true 2>&1)"
 check 'a wait above the cap fails before admission' 1 "$?"
 check 'the wait error names the cap in minutes' yes "$(printf '%s' "$OUT" | grep -q -- '--wait-min must be 0..60 minutes (got 90)' && echo yes || echo no)"
 
 mkdir -p "$NATIVE_SLOT_DIR/slot.d"
-CLAUDE_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'blocked build' -- true >/dev/null 2>&1
+AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'blocked build' -- true >/dev/null 2>&1
 check 'legacy slot blocks admission without reaping' 75 "$?"
 check 'legacy slot still exists' yes "$([ -d "$NATIVE_SLOT_DIR/slot.d" ] && echo yes || echo no)"
 rmdir "$NATIVE_SLOT_DIR/slot.d"
 printf '%s\tlegacy-owner\t/missing-workspace\t1\told tests\n' "$SIM" > "$NATIVE_SLOT_DIR/sims.tsv"
-CLAUDE_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" >/dev/null 2>&1
+AGENT_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" >/dev/null 2>&1
 check 'unverified legacy simulator claim remains reserved' 75 "$?"
 check 'legacy ledger is preserved' 1 "$(wc -l < "$NATIVE_SLOT_DIR/sims.tsv" | tr -d ' ')"
 
@@ -78,13 +78,13 @@ PY
 lockf -k "$LEGACY_LOCK" sleep 6 &  # longer than the engine's 3-second legacy-lock grace
 LOCKER=$!
 sleep 0.2
-OUT="$(CLAUDE_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'bridge blocked' -- true 2>&1)"
+OUT="$(AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'bridge blocked' -- true 2>&1)"
 check 'old lockf holder blocks new gate' 75 "$?"
 check 'the refusal names the live lock holder' yes "$(printf '%s' "$OUT" | grep -q 'held for over 3s by pid' && echo yes || echo no)"
 wait "$LOCKER"
-CLAUDE_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'bridge released' -- true >/dev/null
+AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'bridge released' -- true >/dev/null
 check 'new gate runs after old lockf exits' 0 "$?"
-CLAUDE_NATIVE_SESSION=alpha "$NS" run --for 'bounded waiting' --wait-min 1 -- true >/dev/null 2>&1
+AGENT_NATIVE_SESSION=alpha "$NS" run --for 'bounded waiting' --wait-min 1 -- true >/dev/null 2>&1
 check 'bounded admission waiting delegates to the engine' 0 "$?"
 
 mkdir -p "$TMP/fakebin"

@@ -48,13 +48,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_learning as learning  # noqa: E402
 
 HOME = Path(os.path.expanduser("~"))
-STATE = Path(os.environ.get("CLAUDE_SESSION_REAPER_STATE") or HOME / ".agents" / "state" / "session-reaper")
+STATE = Path(os.environ.get("AGENT_SESSION_REAPER_STATE") or HOME / ".agents" / "state" / "session-reaper")
 SESSION_ENV = Path(os.environ.get("CLAUDE_SESSION_ENV_DIR") or HOME / ".claude" / "session-env")
 CONDUCTOR_DB = Path(os.environ.get("CONDUCTOR_DB") or
                     HOME / "Library" / "Application Support" / "com.conductor.app" / "conductor.db")
 CONDUCTOR_ROOTS = [Path(p) for p in os.environ.get("CONDUCTOR_WORKSPACE_ROOTS", "").split(os.pathsep) if p] or \
     [HOME / "conductor" / "workspaces"]
-IDLE_HOURS = float(os.environ.get("CLAUDE_SESSION_REAPER_IDLE_HOURS", "24"))
+IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "24"))
 DEBOUNCE_S = 3600
 MAX_REMOVALS = 30
 BUDGET_S = 900
@@ -514,7 +514,7 @@ def sweep(root: str, exclude: list, dry: bool) -> dict:
     report["session_env"] = sweep_session_env(now, dry)
     report["state_classified"] = learning.classify_state(now)
     report["state"] = {} if dry else learning.prune_state(now)
-    report["docker"] = docker_sweep(root, dry, now) if os.environ.get("CLAUDE_SESSION_REAPER_DOCKER") != "off" else {}
+    report["docker"] = docker_sweep(root, dry, now) if os.environ.get("AGENT_SESSION_REAPER_DOCKER") != "off" else {}
     report["unlearned_sessions"] = len(learning.pending())
     return report
 
@@ -532,9 +532,9 @@ def lock(root: str):
 
 
 # ---------------------------------------------------------------- simulators a session created
-SIM_DEVICES = Path(os.environ.get("CLAUDE_SIM_DEVICES_DIR") or
+SIM_DEVICES = Path(os.environ.get("AGENT_SIM_DEVICES_DIR") or
                    HOME / "Library" / "Developer" / "CoreSimulator" / "Devices")
-CAPACITY_STATE = Path(os.environ.get("CLAUDE_LOCAL_CAPACITY_STATE") or HOME / ".agents" / "state" / "local-capacity")
+CAPACITY_STATE = Path(os.environ.get("AGENT_LOCAL_CAPACITY_STATE") or HOME / ".agents" / "state" / "local-capacity")
 SHUTDOWN = 1
 HUMAN_NAMED = re.compile(r"\bfor\b", re.I)  # "<purpose> for <person>" (references/ios-simulator.md) is kept
 
@@ -631,7 +631,7 @@ def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
 
 def hook() -> int:
     """SessionStart/SessionEnd: start one detached `run` for this session, return at once."""
-    if os.environ.get("CLAUDE_SESSION_REAPER") == "off":
+    if os.environ.get("AGENT_SESSION_REAPER") == "off":
         return 0
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -682,9 +682,9 @@ def main(argv=None) -> int:
     s.add_argument("--exclude", action="append", default=[])
     s.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
-    if os.environ.get("CLAUDE_SESSION_REAPER_TRACE"):  # debugging aid: dump the stack if a sweep stalls
+    if os.environ.get("AGENT_SESSION_REAPER_TRACE"):  # debugging aid: dump the stack if a sweep stalls
         import faulthandler
-        faulthandler.dump_traceback_later(int(os.environ["CLAUDE_SESSION_REAPER_TRACE"]), exit=True)
+        faulthandler.dump_traceback_later(int(os.environ["AGENT_SESSION_REAPER_TRACE"]), exit=True)
     if a.cmd == "hook":
         return hook()
     try:

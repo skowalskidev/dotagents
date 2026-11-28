@@ -10,7 +10,7 @@ KPIS.md speed SLIs, from the 2026-11-27 transcript audit (26 sessions, 894 reque
     only when the call finished uninterrupted in the foreground. A second run of a COMPLETED key in the
     same session is denied, so an interrupted, timed-out or refused run never blocks its rerun.
     Stateful checks (browser, simulator, e2e) are never cached, as Turborepo's `cache: false`.
-    CLAUDE_RERUN_OK=1 in front of a command reruns a flaky check.
+    AGENT_RERUN_OK=1 in front of a command reruns a flaky check.
 
 What counts as a check, a poll and a stateful check is bin/kpi.py's (check_segments, is_poll,
 STATEFUL), so the guard and the KPI metric cannot disagree. State: state/check-cache/<session>.json,
@@ -26,10 +26,10 @@ import sys
 import time
 from pathlib import Path
 
-STATE = Path(os.environ.get("CLAUDE_CHECK_CACHE_DIR") or Path.home() / ".agents" / "state" / "check-cache")
+STATE = Path(os.environ.get("AGENT_CHECK_CACHE_DIR") or Path.home() / ".agents" / "state" / "check-cache")
 KEEP_S = 2 * 86400
 MAX_HASHED = 1 << 20  # untracked files above 1 MB are keyed by size and mtime
-OVERRIDE = re.compile(r"(^|[\s;&|(])CLAUDE_RERUN_OK=1\b")
+OVERRIDE = re.compile(r"(^|[\s;&|(])AGENT_RERUN_OK=1\b")
 _spec = importlib.util.spec_from_file_location("_kpi", Path(__file__).resolve().parents[1] / "bin" / "kpi.py")
 kpi = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(kpi)
@@ -136,7 +136,7 @@ def main():
         ago = int((now - max(data["done"][k] for k in keys)) / 60)
         return deny(f"This exact check finished {ago} min ago on identical inputs (same HEAD, same working "
                     "tree, same untracked contents): its result still stands, so reuse it (KPIS.md: repeated "
-                    "identical checks = 0). Change a file first, or prefix CLAUDE_RERUN_OK=1 to rerun a flaky check.")
+                    "identical checks = 0). Change a file first, or prefix AGENT_RERUN_OK=1 to rerun a flaky check.")
     if call:
         data["pending"][call] = {"at": now, "keys": keys}
     save(path, data, now)

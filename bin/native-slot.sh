@@ -13,7 +13,7 @@ ROOT=()
 die() { printf 'native-slot: %s\n' "$*" >&2; exit 2; }
 workspace() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 session() {
-  if [ -n "${CLAUDE_NATIVE_SESSION:-}" ]; then printf '%s' "$CLAUDE_NATIVE_SESSION"; return; fi
+  if [ -n "${AGENT_NATIVE_SESSION:-}" ]; then printf '%s' "$AGENT_NATIVE_SESSION"; return; fi
   basename "$(workspace)"
 }
 engine() { python3 "$ENGINE" ${ROOT[@]+"${ROOT[@]}"} "$@"; }

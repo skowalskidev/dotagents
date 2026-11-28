@@ -62,7 +62,7 @@ WHY: four test-browser windows open at once, three from earlier walks and the cu
 TEST: at every step message, `sweep` ran in the same turn, every page in `list_pages` carries a `▶ … · @owner` label, none is `stale`, and the step names its tab by that label; after each `navigate_page` or reload the label is still on the title.
 
 **Fit the window: an emulated phone viewport must fit the test window's visible content area.** Launch with `--size 1280x900` (or taller), and emulate a viewport no taller than the window height minus 150 px for the browser chrome. Default: `402x750` inside `1280x900`. DON'T emulate 402x874 or 390x844 in a 1280x900 window: the page bottom falls below the visible area and the tester cannot reach it (hit three times in one project's walks).
-`hooks/emulate-viewport-guard.py` denies a taller `emulate` viewport; its `MAX_VIEWPORT_H` owns the cap. For a taller window, relaunch with `--size` and set `CLAUDE_TEST_VIEWPORT_MAX_H` (window height minus the hook's `CHROME_PX`).
+`hooks/emulate-viewport-guard.py` denies a taller `emulate` viewport; its `MAX_VIEWPORT_H` owns the cap. For a taller window, relaunch with `--size` and set `AGENT_TEST_VIEWPORT_MAX_H` (window height minus the hook's `CHROME_PX`).
 TEST: a screenshot of the window shows the whole emulated viewport, bottom edge included, with no cut-off; `window.innerHeight` from `evaluate_script` is at most the content height.
 **DO set emulation, viewport, storage and network conditions only on a tab you opened for your own walk.** Open a new tab (`new_page`) for an automated pass or recording.
 **DON'T call `emulate`, `resize_page`, a storage reset or a throttle on a tab a human is driving**, yours or another session's: his screen changes under him mid-step.

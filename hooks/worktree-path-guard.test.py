@@ -12,7 +12,7 @@ FAILS = []
 
 
 def decide(tool, file_path, cwd, live):
-    env = dict(os.environ, CLAUDE_LIVE_CONFIG_ROOT=str(live))
+    env = dict(os.environ, AGENT_LIVE_HOME=str(live))
     p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(
         {"tool_name": tool, "tool_input": {"file_path": str(file_path)}, "cwd": str(cwd)}),
         capture_output=True, text=True, env=env)

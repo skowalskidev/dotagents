@@ -196,7 +196,7 @@ def test_work_resource() -> None:
     repo.mkdir(exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "remote", "add", "origin", "git@github.com:TestWorkOrg/app.git"], cwd=repo, check=True)
-    env = judged_env({"CLAUDE_PROJECT_DIR": str(repo), "CLAUDE_IDENTITY_FILE": str(ident), "HOME": str(home)})
+    env = judged_env({"CLAUDE_PROJECT_DIR": str(repo), "AGENT_IDENTITY_FILE": str(ident), "HOME": str(home)})
     keyfile = "personal-keys" + ".env"
     stub({"resource-mention:rg -n ": {"ok": True, "reason": "a search pattern, nothing read"},
           "resource-mention": {"ok": False, "reason": "the file is sourced"}})
@@ -305,7 +305,7 @@ def test_intent_ledger() -> None:
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
     (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-    env = judged_env({"HOME": str(home), "CLAUDE_CONFIG_ROOT": str(ROOT), "CLAUDE_INTENT_LEDGER": "on",
+    env = judged_env({"HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
                       "CLAUDE_PROJECT_DIR": str(repo), "CLAUDE_CODE_SESSION_ID": "judge-test",
                       "CLAUDE_HAIKU_JUDGE_HOME": str(home / ".agents")})
     hook = HOOKS / "intent-ledger.sh"

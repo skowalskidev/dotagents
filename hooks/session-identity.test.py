@@ -3,7 +3,7 @@
 hooks/session-identity.sh is the no-degradation guarantee: it re-injects the untracked identity
 overlay's values into every session as context, so genericising the tracked files never costs
 adherence. This proves it (a) emits the concrete values when the overlay exists, and (b) emits the
-create-it prompt (and no stale values) when it does not. CLAUDE_IDENTITY_FILE points it at a fixture.
+create-it prompt (and no stale values) when it does not. AGENT_IDENTITY_FILE points it at a fixture.
 """
 
 import json
@@ -17,7 +17,7 @@ HOOK = Path(__file__).parent / "session-identity.sh"
 
 
 def run(identity_file: str, account_file: str = "/nonexistent", cwd: str | None = None) -> dict:
-    env = {**os.environ, "CLAUDE_IDENTITY_FILE": identity_file, "CLAUDE_ACCOUNT_FILE": account_file}
+    env = {**os.environ, "AGENT_IDENTITY_FILE": identity_file, "CLAUDE_ACCOUNT_FILE": account_file}
     out = subprocess.run(["bash", str(HOOK)], capture_output=True, text=True, env=env, cwd=cwd).stdout.strip()
     return json.loads(out) if out else {}
 

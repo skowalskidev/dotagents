@@ -72,7 +72,7 @@ or the superspeed dispatcher; each sets `AGENT_DELEGATED_WORKER=1`. A bare `clau
 `hooks/intent-ledger.sh`, and names the role in the Codex startup context. The worker then follows
 the exception in `rules/living-plan.md`: it creates, edits, updates and reconciles no plan,
 dashboard-state block or intent ledger, and returns its result for the supervisor to record.
-Security and trust checks still run. `CLAUDE_INTAKE_GATE=off` and `CLAUDE_INTENT_LEDGER=off`
+Security and trust checks still run. `AGENT_INTAKE_GATE=off` and `AGENT_INTENT_LEDGER=off`
 remain manual kill switches, not the worker marker.
 TEST: a marked worker's intake output carries no `PLAN_PATH` and its workspace gains no `.context`
 record. (the fix for a GPT copy worker that added a `running` section to its supervisor's plan,

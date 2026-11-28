@@ -167,8 +167,8 @@ def host_load():
 def suite_timeout(load1, cpus):
     """1800 s on an idle host, times 1-minute load per CPU above 1, capped at 3600 s. It catches a hung
     suite; a healthy suite on a loaded host (load 20-170 on 8 CPUs) must never fail on it.
-    CLAUDE_LAND_SUITE_TIMEOUT_S sets it exactly, for bin/config-land-check.test.py."""
-    fixed = os.environ.get("CLAUDE_LAND_SUITE_TIMEOUT_S", "")
+    AGENT_LAND_SUITE_TIMEOUT_S sets it exactly, for bin/config-land-check.test.py."""
+    fixed = os.environ.get("AGENT_LAND_SUITE_TIMEOUT_S", "")
     try:
         if fixed:
             return max(0.1, float(fixed))

@@ -185,11 +185,11 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
     elif ledger.exists():
         ledger.unlink()
     e = {k: v for k, v in os.environ.items() if k not in (
-        "CLAUDE_ALLOW_MAIN_COMMIT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "AGENT_DELEGATED_WORKER",
-        "CLAUDE_INTENT_LEDGER", "CLAUDE_INTAKE_GATE", "GH_REPO", "GH_HOST")}
-    e.update({"HOME": str(HOME), "PATH": f"{BIN}:{e.get('PATH', '')}", "CLAUDE_CONFIG_ROOT": str(CFG),
-              "CLAUDE_SESSION_ROOT_DIR": str(TMP / "roots"), "CLAUDE_IDENTITY_FILE": str(IDENTITY),
-              "CLAUDE_CONNECTOR_ROOTS": f"personal={REGISTRY},work={WORK_REGISTRY}"})
+        "AGENT_ALLOW_MAIN_COMMIT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "AGENT_DELEGATED_WORKER",
+        "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE", "GH_REPO", "GH_HOST")}
+    e.update({"HOME": str(HOME), "PATH": f"{BIN}:{e.get('PATH', '')}", "AGENT_HOME": str(CFG),
+              "AGENT_SESSION_ROOT_DIR": str(TMP / "roots"), "AGENT_IDENTITY_FILE": str(IDENTITY),
+              "AGENT_CONNECTOR_ROOTS": f"personal={REGISTRY},work={WORK_REGISTRY}"})
     e.update(env or {})
     p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True, capture_output=True,
                        cwd=cwd, env=e, timeout=60)
@@ -200,7 +200,7 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
 
 PAGE = ("Pasted:\nCI / test (pull_request) Cancel workflow\nWaiting for approval\nStop the run\n"
         "Re-run all jobs\n" * 20)
-ENV_MAIN = {"CLAUDE_ALLOW_MAIN_COMMIT": "1"}
+ENV_MAIN = {"AGENT_ALLOW_MAIN_COMMIT": "1"}
 G = "monitoring-only"
 PASS_C = f"bot-fix {C40} PASS standard {BAR}"
 BOT_MERGE = f"{M} 401 -R github.com/acme/bot --match-head-commit {C40} --squash"
@@ -488,7 +488,7 @@ CASES = [
     ("PUSH --all denies", dict(command=f"{PUSH} --all origin"), True, "every branch"),
     ("PUSH a delete of main denies", dict(command=f"{PUSH} origin :main"), True, "(main)"),
     ("PUSH a bare push on main denies", dict(command=f"{PUSH}", cwd=MAIN), True, "(main)"),
-    ("PUSH a typed override prefix denies", dict(command=f"CLAUDE_ALLOW_MAIN_COMMIT=1 {PUSH} origin main",
+    ("PUSH a typed override prefix denies", dict(command=f"AGENT_ALLOW_MAIN_COMMIT=1 {PUSH} origin main",
                                                  turn=[("open", "push it")]), True, "(main)"),
     ("PUSH the session flag plus his 'push' passes", dict(command=f"{PUSH} origin main", env=ENV_MAIN,
                                                           turn=[("open", "ok push it to main")]), False, ""),

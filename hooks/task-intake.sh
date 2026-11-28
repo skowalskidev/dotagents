@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # UserPromptSubmit advisory: initialize/reuse one session plan and point at task routing.
 # Authorization comes from the user and standing rules, never from a marker or a tool callback.
-# CLAUDE_INTAKE_GATE=off is the manual kill switch. AGENT_DELEGATED_WORKER=1 (set by the -p/exec
+# AGENT_INTAKE_GATE=off is the manual kill switch. AGENT_DELEGATED_WORKER=1 (set by the -p/exec
 # launchers) marks a headless worker: it never initializes or touches the supervisor's plan, and gets
 # a one-line boundary notice instead, because the always-on living-plan rule still loads for it.
 set -uo pipefail
 [ "${1:-submit}" = "submit" ] || exit 0
-[ "${CLAUDE_INTAKE_GATE:-on}" = "off" ] && exit 0
+[ "${AGENT_INTAKE_GATE:-on}" = "off" ] && exit 0
 if [ "${AGENT_DELEGATED_WORKER:-}" = "1" ]; then
   # Its first prompt is a supervisor's brief, never Simon's words: record the session as learned-from
   # (`empty`) now, so the end-of-session learning queue never waits on it (bin/session_learning.py).
   _wsid="$(/usr/bin/python3 -c 'import json,sys
 try: print(str(json.load(sys.stdin).get("session_id") or ""))
 except (ValueError,TypeError,AttributeError): pass' 2>/dev/null | tr -cd '[:alnum:]._-')"
-  [ -n "$_wsid" ] && /usr/bin/python3 "${CLAUDE_CONFIG_ROOT:-$HOME/.agents}/bin/session_learning.py" record "$_wsid" \
+  [ -n "$_wsid" ] && /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/session_learning.py" record "$_wsid" \
     --verdict empty --source "delegated worker: its prompts are a supervisor's brief" >/dev/null 2>&1
   printf '%s' '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan, dashboard and intent ledger. Do not create, edit, update or reconcile any of them; return your result in your final message."}}'
   exit 0
@@ -24,7 +24,7 @@ if [ "${AGENT_SESSION_RESUMED:-}" = "1" ]; then
   printf '%s' '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"AUTO-RESUMED SESSION (AGENT_SESSION_RESUMED=1): the hourly watchdog sent this prompt, not Simon. Keep your existing living plan and ledger, record no new ask, and continue the unfinished work."}}'
   exit 0
 fi
-CFG_ROOT="${CLAUDE_CONFIG_ROOT:-$HOME/.agents}"
+CFG_ROOT="${AGENT_HOME:-$HOME/.agents}"
 INPUT="$(cat)"
 json_field() {
   printf '%s' "$INPUT" | /usr/bin/python3 -c 'import json,sys

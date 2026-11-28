@@ -12,7 +12,7 @@ when `landscape` is set. An absent viewport (clearing the override) passes.
 
 THE CAP HAS ONE OWNER: MAX_VIEWPORT_H below. It is the default window (1280x900, launched by
 bin/test-browser.sh --size) minus 150 px of browser chrome. For a taller launched window, set
-CLAUDE_TEST_VIEWPORT_MAX_H (window height minus 150) in the session environment. Fails OPEN on
+AGENT_TEST_VIEWPORT_MAX_H (window height minus 150) in the session environment. Fails OPEN on
 anything malformed: a guard that breaks the session gets switched off.
 """
 
@@ -24,7 +24,7 @@ import sys
 DEFAULT_WINDOW = "1280x900"
 CHROME_PX = 150
 MAX_VIEWPORT_H = int(DEFAULT_WINDOW.split("x")[1]) - CHROME_PX  # the one source of the cap
-ENV_OVERRIDE = "CLAUDE_TEST_VIEWPORT_MAX_H"
+ENV_OVERRIDE = "AGENT_TEST_VIEWPORT_MAX_H"
 SAFE_DEFAULT = f"402x{MAX_VIEWPORT_H}x3,mobile,touch"
 
 VIEWPORT = re.compile(r"^\s*(\d+)\s*x\s*(\d+)(?:\s*x\s*[\d.]+)?\s*((?:,\s*[a-z]+\s*)*)$", re.I)

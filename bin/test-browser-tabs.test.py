@@ -66,9 +66,9 @@ def check_label_survives_the_page() -> None:
         FAILURES.append(node_playwright.not_found_message(groups))
         return
     keeper = run(["label", "--task", "PR 1272", "--persona", "SENDER 0107", "--owner", "auckland"],
-                 env={"CLAUDE_TEST_BROWSER_WALKS_DIR": tempfile.mkdtemp()}).stdout
+                 env={"AGENT_TEST_BROWSER_WALKS_DIR": tempfile.mkdtemp()}).stdout
     relabel = run(["label", "--task", "PR 1272", "--persona", "FRIEND 0108", "--owner", "auckland"],
-                  env={"CLAUDE_TEST_BROWSER_WALKS_DIR": tempfile.mkdtemp()}).stdout
+                  env={"AGENT_TEST_BROWSER_WALKS_DIR": tempfile.mkdtemp()}).stdout
     res = subprocess.run(["node", "-e", BROWSER_JS], capture_output=True, text=True, timeout=120,
                          env=dict(os.environ, PW=found[0], KEEPER=keeper, RELABEL=relabel))
     if res.returncode:
@@ -147,8 +147,8 @@ def check_sweep_closes_only_stale_tabs() -> None:
         (walks / owner).write_text("{}\n")
     old = time.time() - 45 * 60
     os.utime(walks / "daegu", (old, old))
-    env = {"CLAUDE_TEST_BROWSER_WALKS_DIR": str(walks), "CLAUDE_TEST_BROWSER_TABS_ANY_BROWSER": "1",
-           "CLAUDE_TEST_BROWSER_TABS_SESSIONS": "/w/project/auckland\n/w/project/tokyo\n/w/project/daegu"}
+    env = {"AGENT_TEST_BROWSER_WALKS_DIR": str(walks), "AGENT_TEST_BROWSER_TABS_ANY_BROWSER": "1",
+           "AGENT_TEST_BROWSER_TABS_SESSIONS": "/w/project/auckland\n/w/project/tokyo\n/w/project/daegu"}
     fake = FakeBrowser(PAGES)
     try:
         base = ["--port", str(fake.port), "--owner", "auckland", "--task", "PR 1272"]
@@ -173,11 +173,11 @@ def check_sweep_closes_only_stale_tabs() -> None:
         check(rows["own-old"] == "own", "own tab of another task must be kept when no --task is given")
         # A failed session probe keeps every other owner's tab.
         rows = {r["id"]: r["class"] for r in json.loads(run(
-            ["list", *base, "--json"], env=dict(env, CLAUDE_TEST_BROWSER_TABS_SESSIONS="!fail")).stdout)}
+            ["list", *base, "--json"], env=dict(env, AGENT_TEST_BROWSER_TABS_SESSIONS="!fail")).stdout)}
         check(rows["live"] == rows["idle"] == rows["ended"] == "unknown",
               f"failed probe must keep other owners' tabs: {rows}")
         # A port that is not Chrome for Testing is refused before anything closes.
-        strict = {k: v for k, v in env.items() if k != "CLAUDE_TEST_BROWSER_TABS_ANY_BROWSER"}
+        strict = {k: v for k, v in env.items() if k != "AGENT_TEST_BROWSER_TABS_ANY_BROWSER"}
         refused = run(["sweep", *base], env=strict)
         check(refused.returncode == 5 and fake.closed == [],
               f"non-test browser: exit {refused.returncode}, closed {fake.closed}")
@@ -189,11 +189,11 @@ def check_sweep_closes_only_stale_tabs() -> None:
 
 def check_label_cli() -> None:
     walks = tempfile.mkdtemp()
-    res = run(["label", "--task", "  "], env={"CLAUDE_TEST_BROWSER_WALKS_DIR": walks})
+    res = run(["label", "--task", "  "], env={"AGENT_TEST_BROWSER_WALKS_DIR": walks})
     check(res.returncode == 2, "an empty --task must be a usage error")
     out = Path(walks) / "keeper.js"
     res = run(["label", "--task", "PR 9", "--owner", "my space", "--out", str(out)],
-              env={"CLAUDE_TEST_BROWSER_WALKS_DIR": walks})
+              env={"AGENT_TEST_BROWSER_WALKS_DIR": walks})
     check(res.returncode == 0 and out.read_text().strip() == res.stdout.strip(),
           "--out must write the same script it prints")
     check("@my-space" in res.stdout and "__claudeTabLabel" in res.stdout,

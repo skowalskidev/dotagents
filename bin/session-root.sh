@@ -22,11 +22,11 @@
 # An empty session id, or an anchor outside any git repository, is answered without remembering
 # anything: the git top level when there is one, the cwd otherwise.
 #
-# Env: CLAUDE_SESSION_ROOT_DIR  where the records live (tests point this at a temp directory)
+# Env: AGENT_SESSION_ROOT_DIR  where the records live (tests point this at a temp directory)
 #      CLAUDE_PROJECT_DIR       the session's start directory (set by Claude Code on hook processes)
 set -u
 
-DIR="${CLAUDE_SESSION_ROOT_DIR:-$HOME/.agents/.session-root}"
+DIR="${AGENT_SESSION_ROOT_DIR:-$HOME/.agents/.session-root}"
 
 physical() { (cd -P "$1" 2>/dev/null && pwd -P); }
 git_top() { # $1 = directory; prints its physical git top level, or nothing

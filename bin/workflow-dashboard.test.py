@@ -122,7 +122,7 @@ class DashboardTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(root), 'worktree', 'add', '-q', str(nested), '-b', 'wt2'],
                            check=True, capture_output=True)
             env = {**os.environ, 'CLAUDE_CODE_SESSION_ID': 'nested-session', 'CLAUDE_PROJECT_DIR': str(root),
-                   'CLAUDE_SESSION_ROOT_DIR': str(base / 'roots')}
+                   'AGENT_SESSION_ROOT_DIR': str(base / 'roots')}
             outputs = [subprocess.run([sys.executable, str(DASHBOARD_SCRIPT), command, '--root', str(where)],
                                       capture_output=True, text=True, env=env, cwd=where)
                        for command, where in (('init', root), ('init', nested), ('link', nested))]

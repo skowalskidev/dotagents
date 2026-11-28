@@ -54,7 +54,7 @@ GLOBAL = "__claudeTabLabel"           # the page global the keeper installs; the
 IDLE_MIN = 30                         # minutes without a heartbeat before a live owner's tab is stale
 BLANK = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/", "")
 HOME = Path(os.environ.get("HOME", str(Path.home())))
-HEARTBEAT_DIR = Path(os.environ.get("CLAUDE_TEST_BROWSER_WALKS_DIR", str(HOME / ".agents" / "test-browser-walks")))
+HEARTBEAT_DIR = Path(os.environ.get("AGENT_TEST_BROWSER_WALKS_DIR", str(HOME / ".agents" / "test-browser-walks")))
 PORT_REGISTRY = Path(__file__).resolve().parent / "port-registry.sh"
 OWNER_RE = re.compile(r"[^A-Za-z0-9._-]+")
 LABEL_RE = re.compile(r"^" + re.escape(MARK) + r"(?P<body>.*)" + re.escape(SEP) + r"@(?P<owner>[A-Za-z0-9._-]+)$")
@@ -128,7 +128,7 @@ def heartbeat_age_min(owner: str):
 
 def live_owners():
     """Folder names holding a live Claude/Codex session, or None when the probe fails."""
-    fixture = os.environ.get("CLAUDE_TEST_BROWSER_TABS_SESSIONS")
+    fixture = os.environ.get("AGENT_TEST_BROWSER_TABS_SESSIONS")
     if fixture == "!fail":                                              # test suite only
         return None
     if fixture is not None:
@@ -149,7 +149,7 @@ def live_owners():
 
 
 def is_test_browser(port: int) -> bool:
-    if os.environ.get("CLAUDE_TEST_BROWSER_TABS_ANY_BROWSER") == "1":   # test suite only
+    if os.environ.get("AGENT_TEST_BROWSER_TABS_ANY_BROWSER") == "1":   # test suite only
         return True
     try:
         pids = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True,

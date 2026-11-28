@@ -64,7 +64,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-HOME_CLAUDE = Path(os.environ.get("CLAUDE_HOME", Path.home() / ".agents"))
+HOME_CLAUDE = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))
 STATE_DIR = HOME_CLAUDE / "monitor"
 SUPABASE_API = "https://api.supabase.com/v1"
 RC_API = "https://api.revenuecat.com/v2"
