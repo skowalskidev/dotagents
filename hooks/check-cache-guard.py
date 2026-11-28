@@ -136,7 +136,9 @@ def main():
         ago = int((now - max(data["done"][k] for k in keys)) / 60)
         return deny(f"This exact check finished {ago} min ago on identical inputs (same HEAD, same working "
                     "tree, same untracked contents): its result still stands, so reuse it (KPIS.md: repeated "
-                    "identical checks = 0). Change a file first, or prefix AGENT_RERUN_OK=1 to rerun a flaky check.")
+                    "identical checks = 0). Read that run's saved output; a run piped through grep or tail lost the "
+                    "rest, so send a check's full output to a file first and filter the file. Change a file first, "
+                    "or prefix AGENT_RERUN_OK=1 only for a check that is actually flaky.")
     if call:
         data["pending"][call] = {"at": now, "keys": keys}
     save(path, data, now)

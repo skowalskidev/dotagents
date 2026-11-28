@@ -549,6 +549,12 @@ Backstop: `hooks/bare-reference-guard.py` blocks Stop once when the final messag
 (the fix for hand-backs ending on "Merge list: #1297, #1497" until Simon asked for the links).
 `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>` measures a draft; expect `ok`.
 
+**DO name the new local path, and what to repoint, in the same reply as any change that moves
+something Simon opens himself** (a repo, an app, a folder): the absolute path, plus each tool that
+bookmarked the old one (Sourcetree, an editor, a terminal tab). TEST: the hand-back of a move holds
+the new absolute path (the fix for "where is the repo?" then "what dir do I open in Sourcetree?"
+after the `~/.claude` to `~/.agents` move).
+
 ## PR status block
 
 The pointer lives in `rules/communication.md` § Five rules. This section holds the rule, shape and TEST.
