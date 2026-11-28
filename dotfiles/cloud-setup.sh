@@ -12,7 +12,7 @@
 # config, nothing project-specific.
 set -euo pipefail
 
-REPO_URL="https://github.com/skowalskidev/dotagents.git"
+REPO_URL="${AGENT_REPO_URL:-https://github.com/skowalskidev/dotagents.git}"   # override only for tests
 DOT="$HOME/.agents"            # the config repo; Codex reads $DOT/skills natively
 
 # 1. Clone the config (or fast-forward an existing clone). ~/.agents may already hold
@@ -34,8 +34,9 @@ chmod +x "$DOT"/hooks/*.sh "$DOT"/hooks/*.py "$DOT"/bin/*.sh "$DOT"/bin/*.py "$D
 #    Comment this out for a Codex-only box.
 AGENT_HOME="$DOT" bash "$DOT/bin/agents-link.sh" install
 
-# 3. Native Codex instructions share the same source; an existing local file requires review.
-python3 "$DOT/bin/agent_runtime.py" install
+# 3. Native Codex instructions share the same source. Optional on a Claude-only box: it needs Python
+#    3.11+ (tomllib) and stops at an existing ~/.codex/AGENTS.md, so it never aborts the setup.
+python3 "$DOT/bin/agent_runtime.py" install 2>&1 || echo "skip: native Codex instructions (see README section Native Codex setup)"
 
 # 4. Identity overlay (untracked). Scaffolded from the template so the work/personal guard has a file;
 #    EDIT ~/.agents/identity.local.json with your real accounts. NEVER commit real accounts/secrets.

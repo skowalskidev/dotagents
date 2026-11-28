@@ -21,7 +21,7 @@ Your accounts live only in the untracked overlay (`identity.local.json`) and the
 The quickstart above is for a Mac you control. On **Claude Code on the web** (or any fresh cloud
 container) you can't run `brew` or the interactive bootstrap — instead, paste the contents of
 [`dotfiles/cloud-setup.sh`](dotfiles/cloud-setup.sh) into your environment's **setup-script** field.
-It clones this repo and non-destructively symlinks it into `~/.agents` and `~/.agents/skills`, so the
+It clones this repo to `~/.agents` and links what Claude Code reads into `~/.claude`, so the
 `/sk:*` skills load in Claude Code and Codex while their `rules/` + `references/` knowledge base and
 hook layer load in Claude Code. Prepend your
 project's own setup (e.g. `npm install`) above it, and fill in `identity.local.json` afterwards if you
@@ -129,7 +129,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `.githooks/pre-commit` + `dotfiles/secret-scan.sh` | Secret gate (gitleaks + grep fallback) — blocks any commit staging a secret |
 | `.githooks/commit-msg` | Conventional-commit gate — rejects a non-conforming subject line. The written standard lives in `references/git-pr-deploy.md`; this makes it bite in this repo |
 | `dotfiles/sync-config.sh` | On-demand commit + push of config changes (used by `/sk:agent-config-sync`) |
-| `dotfiles/cloud-setup.sh` | Cloud counterpart to `bootstrap.sh` — clones this repo and non-destructively symlinks it into `~/.agents` on a fresh cloud box (Claude Code on the web, a container). Paste its contents into the environment's setup-script field; comment out the hook-layer lines for a skills-only install |
+| `dotfiles/cloud-setup.sh` (+ `dotfiles/cloud-setup.test.sh`) | Cloud counterpart to `bootstrap.sh` — clones this repo to `~/.agents` on a fresh cloud box (Claude Code on the web, a container) and runs `bin/agents-link.sh install` to link what Claude Code reads into `~/.claude`. Paste its contents into the environment's setup-script field; comment out the agents-link line for a Codex-only box |
 | `dotfiles/Brewfile` | Reproducible CLI deps (gitleaks, jq, ffmpeg, pillow) — `brew bundle` |
 | `skills/sk/skills/agent-config-sync/` | The `/sk:agent-config-sync` skill — safe commit + push of this repo |
 | `skills/sk/skills/setup-connectors/` | The `/sk:setup-connectors` skill — guided connector setup + doctor + migration audit (no arg does all three) |
