@@ -304,6 +304,18 @@ CRITERIA: list[tuple[str, str]] = [
     ("secrets-no-credential-material-tracked",
      "No tracked file in the repo contains credential-shaped material. This repo is pushed to "
      "GitHub, so a leak here is a published leak."),
+    ("skills-frontmatter-is-portable",
+     "Every tracked skill's frontmatter meets the Agent Skills spec (agentskills.io): strict YAML with "
+     "one key per line, name equal to its folder in a-z0-9-, a 1-1024 character description, and "
+     "string values. Claude Code tolerates a broken one; Copilot CLI and Gemini CLI silently skip it "
+     "(22 of 48 skills were invisible to Copilot until 2026-11-28)."),
+    ("paths-config-lives-in-agent-home",
+     "No tracked file points a config-owned path at ~/.claude (the config lives in ~/.agents), and "
+     "no code builds a Claude Code runtime path (projects/, sessions/, session-env/, plans/, "
+     "plugins/) from the config root. Both drifted once in the 2026-11-28 move."),
+    ("naming-no-pre-dotagents-names",
+     "No tracked file carries a pre-dotagents config name: claude-config-*, dotclaude, or an own "
+     "CLAUDE_* variable. Claude Code's own variables and Claude-only resources are the keep-list."),
     ("naming-skills-carry-a-declared-group-prefix",
      "Every skill is named <group>-<what-it-does> using a prefix declared in "
      "contracts/skill_naming.py, or is a declared exception. A flat list of 16 is one you have to "
@@ -1459,6 +1471,122 @@ def _skill_descriptions() -> dict[str, str]:
 
 def _words(phrase: str) -> set[str]:
     return {w for w in re.findall(r"[a-z']+", phrase.lower()) if w not in _STOPWORDS}
+
+
+_FM_INDICATORS = tuple("[]{}>|*&!%@`'\"#,?:-")
+
+
+def _fm_value_ok(val: str) -> str:
+    """'' when a single-line frontmatter value is portable YAML, else why not."""
+    v = val.strip()
+    if not v or re.fullmatch(r"[>|][-+]?", v):
+        return ""
+    if v[0] == '"':
+        try:
+            json.loads(v)
+            return ""
+        except ValueError:
+            return "a double-quoted value that does not close cleanly"
+    if v[0] == "'":
+        return "" if v.endswith("'") and len(v) > 1 else "an unterminated single-quoted value"
+    if v.startswith(_FM_INDICATORS):
+        return f"a plain value starting with {v[0]!r} (YAML reads it as a list, map or alias); quote it"
+    if ": " in v or " #" in v or v.endswith(":"):
+        return "an unquoted ': ' or ' #' inside the value; quote it"
+    return ""
+
+
+def check_skills_frontmatter_is_portable() -> None:
+    for plugin in TRACKED_SKILL_PLUGINS:
+        for f in sorted((ROOT / "skills" / plugin / "skills").glob("*/SKILL.md")):
+            m = re.match(r"---\n(.*?)\n---\n", f.read_text(encoding="utf-8"), re.S)
+            where = f.relative_to(ROOT)
+            if not m:
+                check(False, f"{where} has no frontmatter block.")
+                continue
+            fields: dict[str, str] = {}
+            for line in m.group(1).split("\n"):
+                if line.startswith((" ", "\t")):
+                    continue  # continuation of a block value
+                k = re.match(r"([a-z][a-z-]*):(?: (.*))?$", line)
+                if not k:
+                    check(False, f"{where}: frontmatter line {line[:60]!r} is not `key: value`.")
+                    continue
+                val = k.group(2) or ""
+                why = _fm_value_ok(val)
+                check(not why, f"{where}: {k.group(1)} has {why}. Strict hosts skip the skill.")
+                v = val.strip()
+                fields[k.group(1)] = json.loads(v) if v.startswith('"') and not why else v.strip("'")
+            name = fields.get("name", "")
+            check(name == f.parent.name and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name or "-") is not None
+                  and len(name) <= 64,
+                  f"{where}: name {name!r} must equal its folder and use a-z0-9 with single hyphens.")
+            desc = fields.get("description", "")
+            if re.fullmatch(r"[>|][-+]?", desc):
+                desc = "x"  # a block scalar; its continuation lines hold the text
+            check(0 < len(desc) <= 1024,
+                  f"{where}: description is {len(desc)} characters; the spec allows 1-1024 and "
+                  f"Copilot CLI skips a longer one. Cut mechanics, keep what it is for and its triggers.")
+
+
+_CONFIG_SEGMENTS = ("bin", "hooks", "references", "state", "logs", "metrics", "identity.local.json",
+                    "work", "connectors", "dotfiles", "contracts", "apps", "console", "monitor",
+                    ".intent-ledger", "port-registry.md", "test-browser-walks", "KPIS.md", "README.md",
+                    "ABOUT.md", "AGENTS.md", ".githooks", "skills/sk/")
+_RUNTIME_SEGMENTS = ("projects", "sessions", "session-env", "plans", "plugins", "history.jsonl")
+
+
+def _tracked_text() -> list[tuple[str, str]]:
+    out = []
+    for rel in run(["git", "-C", str(ROOT), "ls-files"]).stdout.split("\n"):
+        p = ROOT / rel
+        if not rel or p.is_symlink() or not p.is_file():
+            continue
+        try:
+            out.append((rel, p.read_text(encoding="utf-8")))
+        except (UnicodeDecodeError, OSError):
+            continue
+    return out
+
+
+def check_paths_config_lives_in_agent_home() -> None:
+    home = r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+)"
+    stale = re.compile(home + r"/\.claude/(" + "|".join(re.escape(s) for s in _CONFIG_SEGMENTS) + r")(?=[/\s`'\")\],.:;]|$)")
+    built = re.compile(r"(?:\.agents['\"]?\s*[/,]\s*['\"]?|(?:AGENT_HOME|CONFIG|CFG_ROOT)\}?\s*[/)]?\s*/?\s*['\"]?)("
+                       + "|".join(re.escape(s) for s in _RUNTIME_SEGMENTS) + r")\b")
+    me = "hooks/config-contract.test.py"
+    for rel, text in _tracked_text():
+        if rel == me:
+            continue
+        for m in stale.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            check(False, f"{rel}:{line} points {m.group(0)!r} at ~/.claude; the config lives in ~/.agents.")
+        for m in built.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            check(False, f"{rel}:{line} builds Claude Code's {m.group(1)!r} from the config root; it lives "
+                         f"in ~/.claude/{m.group(1)}.")
+
+
+_CLAUDE_OWN_VARS = re.compile(r"CLAUDE_(PROJECT_DIR|CODE_[A-Z0-9_]+|CONFIG_DIR|SESSION_ID|ENV_FILE|"
+                              r"HAIKU_JUDGE[A-Z0-9_]*|PROJECTS_DIR|SESSION_ENV_DIR|ACCOUNT_FILE|"
+                              r"MODEL_CATALOG_DIR|ONLY_EVENTS|TIER_ALIASES|SETTINGS|JSON|CALLS|FAIL|BIN|HOME)$")
+
+
+def check_naming_no_pre_dotagents_names() -> None:
+    old = re.compile(r"claude-config-|dotclaude|meta-dotclaude")
+    var = re.compile(r"(?<![A-Za-z0-9_])CLAUDE_[A-Z0-9_]+")
+    me = "hooks/config-contract.test.py"
+    for rel, text in _tracked_text():
+        if rel == me:
+            continue
+        for m in old.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            check(False, f"{rel}:{line} still says {m.group(0)!r}; the config is dotagents (agent-config-*).")
+        for m in var.finditer(text):
+            if not _CLAUDE_OWN_VARS.match(m.group(0)):
+                line = text.count("\n", 0, m.start()) + 1
+                check(False, f"{rel}:{line} uses {m.group(0)}; own variables are AGENT_*. Add it to "
+                             f"_CLAUDE_OWN_VARS only if Claude Code itself defines it.")
 
 
 def check_naming_skills_carry_a_declared_group_prefix() -> None:

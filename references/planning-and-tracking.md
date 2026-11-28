@@ -527,3 +527,10 @@ he hasn't hit.
   names the repo-wide grep and its zero remaining hits.
 - **Tell me which class you concluded and what you checked** to rule out a one-off, so I can judge
   whether the generalization went too far or not far enough.
+- **DO land every class fix with a drift guard in the same change:** a check that fails on the old
+  shape anywhere in the repo, not only at the instance you fixed. In this config that is a criterion
+  in `hooks/config-contract.test.py` (or a `bin/*.test.*` for one script); in a project, a test or lint
+  rule. Prove it once on a mutant that reintroduces the old shape. The SessionStart repair
+  (`bin/agents-link.sh repair`) is the runtime half for host wiring. TEST: the fix's commit holds a
+  check that failed on the mutant (the fix for the 2026-11-28 move, where a rewrite left 7 old paths
+  and 22 Copilot-invisible skills that only three new criteria now keep out).
