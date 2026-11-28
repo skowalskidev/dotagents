@@ -70,6 +70,13 @@ paywalls).
 `rules/process.md` § Agent-written shell points here. Applies to every script, compound command, trap
 and background loop an agent writes.
 
+**DO start every headless `claude -p` or `codex exec` child as a worker:** through the `claude`/`codex`
+shell functions (the launchers), or with `AGENT_DELEGATED_WORKER=1` in the child's environment (a
+command prefix, or `env={**os.environ, "AGENT_DELEGATED_WORKER": "1"}` in a script). An unmarked child
+counts as one of Simon's sessions: ledger records, a plan, and an unlearned transcript the reaper keeps
+forever. `hooks/headless-agent-guard.py` denies the unmarked forms (the fix for 70 regression probes on
+2026-11-28).
+
 **DO, in a multi-step command run through the agent's shell tool, chain every dependent step with `&&`,
 or run the whole script inside `bash -c '<script>'` or a script file.** Open a script file or a
 `bash -c` body with `set -euo pipefail`. Use `git -C <dir>` instead of `cd <dir>` for git.

@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Both directions for hooks/headless-agent-guard.py, driven the way the harness drives it."""
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+GUARD = Path(__file__).parent / "headless-agent-guard.py"
+FAILS = []
+
+
+def decision(command, cwd):
+    p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
+                       input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}))
+    return "deny" if '"deny"' in p.stdout else "allow"
+
+
+def check(name, cond):
+    print(("ok    " if cond else "FAIL  ") + name)
+    if not cond:
+        FAILS.append(name)
+
+
+with tempfile.TemporaryDirectory() as d:
+    t = Path(d)
+    (t / "matrix.py").write_text("import subprocess\nsubprocess.run(['claude', '-p', '--output-format', 'json', 'ok'])\n")
+    (t / "marked.py").write_text("import os,subprocess\nsubprocess.run(['claude','-p','ok'], env={**os.environ, 'AGENT_DELEGATED_WORKER': '1'})\n")
+    (t / "probe.sh").write_text("#!/bin/sh\nfor i in 1 2; do claude --print hi; done\n")
+    (t / "cx.sh").write_text("codex exec 'review this'\n")
+    (t / "names.py").write_text("print('run claude -p yourself if you like')\nHELP = 'claude -p'\n")
+    (t / "plain.py").write_text("print('hello')\n")
+
+    must_fire = [
+        ("the incident: a script spawning claude -p in an argv list", "python3 matrix.py ~/.agents out.json"),
+        ("an interpreter with flags", "/usr/bin/python3 -u matrix.py"),
+        ("a shell script spawning claude --print", "bash probe.sh"),
+        ("a script spawning codex exec", "sh cx.sh"),
+        ("timeout reaches the binary", "timeout 120 claude -p 'reply ok'"),
+        ("env reaches the binary", "env FOO=1 claude -p hi"),
+        ("command builtin skips the function", "command claude --print hi"),
+        ("an absolute path to the binary", "/opt/homebrew/bin/claude -p hi"),
+        ("codex exec under timeout", "cd /tmp && timeout 60 codex exec 'hi'"),
+        ("a later stage of a chain", "cd /tmp && timeout 120 claude -p --output-format json 'x' > o.json"),
+    ]
+    must_pass = [
+        ("the launcher function as typed", "claude -p 'reply ok'"),
+        ("the launcher function after cd", "cd /tmp && claude -p hi"),
+        ("the marker as a prefix", "AGENT_DELEGATED_WORKER=1 timeout 120 claude -p hi"),
+        ("the launcher by path", "~/.agents/bin/claude-launch.py -p hi"),
+        ("a script that sets the marker", "python3 marked.py"),
+        ("a script that only names the command in text", "python3 names.py"),
+        ("an unrelated script", "python3 plain.py"),
+        ("interactive claude, no print flag", "timeout 30 claude --version"),
+        ("grep for the words", "grep -rn 'claude -p' docs/"),
+        ("the config's own bin script", f"python3 {GUARD.parent.parent / 'bin' / 'haiku_judge.py'} --help"),
+    ]
+    for name, cmd in must_fire:
+        check("fires: " + name, decision(cmd, d) == "deny")
+    for name, cmd in must_pass:
+        check("passes: " + name, decision(cmd, d) == "allow")
+    p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, input="not json")
+    check("fails open on a malformed payload", p.returncode == 0 and p.stdout == "")
+
+print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
+sys.exit(1 if FAILS else 0)

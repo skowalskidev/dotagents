@@ -2986,6 +2986,27 @@ CONTRACTS: dict[str, dict] = {
             "Use an isolated state root in offline tests and boot no simulator.",
         ],
     },
+    "hooks/headless-agent-guard.py": {
+        "mission": "Every headless claude or codex session an agent starts is recorded as a worker, so none is counted as one of Simon's sessions or left behind unlearned.",
+        "purpose": "PreToolUse Bash guard: denies a command that reaches the claude/codex binary in print or exec "
+                   "mode outside the launcher function, or runs a script that spawns one, unless "
+                   "AGENT_DELEGATED_WORKER is set.",
+        "criteria": [
+            "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
+            "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
+            "Passes the plain `claude -p` launcher function, the marker in the command or script, the launchers by "
+            "path, scripts under this config's bin/, and text that only mentions the words.",
+            "Fails open on a malformed payload.",
+        ],
+    },
+    "hooks/headless-agent-guard.test.py": {
+        "mission": "A change to the headless-session guard cannot let an unmarked probe through, or block the launcher, without a failing check.",
+        "purpose": "Must-fire and must-pass cases for hooks/headless-agent-guard.py, driven as the harness drives it.",
+        "criteria": [
+            "Covers the 2026-11-28 incident (a matrix script spawning ['claude', '-p']) and each wrapper form.",
+            "Writes only temporary scripts; runs no claude or codex process.",
+        ],
+    },
     "bin/agents-link.sh": {
         "mission": "Every host reads the one config at ~/.agents, and a broken link is found and fixed at the next session start rather than by a missing skill.",
         "purpose": "Links the repo at $AGENT_HOME into ~/.claude (CLAUDE.md, settings.json, rules/, the sk "
