@@ -551,9 +551,12 @@ Backstop: `hooks/bare-reference-guard.py` blocks Stop once when the final messag
 
 **DO name the new local path, and what to repoint, in the same reply as any change that moves
 something Simon opens himself** (a repo, an app, a folder): the absolute path, plus each tool that
-bookmarked the old one (Sourcetree, an editor, a terminal tab). TEST: the hand-back of a move holds
-the new absolute path (the fix for "where is the repo?" then "what dir do I open in Sourcetree?"
-after the `~/.claude` to `~/.agents` move).
+bookmarked the old one (Sourcetree, an editor, a terminal tab). Before the hand-back, search each
+app's own settings store for the old path, not only dotfiles: Conductor keeps executable paths and
+repository roots in its app settings (`bin/agent_runtime.py install --conductor` checks them). TEST:
+the hand-back of a move holds the new absolute path and every app that still stored the old one (the
+fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
+found" after the `~/.claude` to `~/.agents` move).
 
 ## PR status block
 
