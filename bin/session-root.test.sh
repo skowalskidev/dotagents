@@ -38,6 +38,8 @@ check "a remembered root that no longer exists is replaced" "$(bash "$SR" s4 "$T
 
 check "a vanished root re-anchors on the start directory, not the cwd" \
   "$(rm -f "$TMP/state/s4"; printf '%s\n' "$TMP/gone" > "$TMP/state/s4"; CLAUDE_PROJECT_DIR="$TMP/repo" bash "$SR" s4 "$TMP/repo/.context/nested")" "$TMP/repo"
+check "a remembered root that is no longer a git checkout re-anchors (the 2026-11-28 move)" \
+  "$(printf '%s\n' "$TMP/plain" > "$TMP/state/s4"; CLAUDE_PROJECT_DIR="$TMP/repo" bash "$SR" s4 "$TMP/repo/.context/nested")" "$TMP/repo"
 check "a first call from a nested worktree anchors on the start directory" \
   "$(CLAUDE_PROJECT_DIR="$TMP/repo" bash "$SR" s7 "$TMP/repo/.context/nested")" "$TMP/repo"
 

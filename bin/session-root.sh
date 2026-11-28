@@ -13,7 +13,8 @@
 # The first root a session resolves is written once and returned for every later call, whatever the
 # cwd. Nothing a later call does moves it. The anchor comes from CLAUDE_PROJECT_DIR (Claude Code sets
 # it on every hook process to the root the session started in; it does not follow `cd`), else from the
-# cwd of that first call. A remembered root that no longer exists is re-anchored the same way.
+# cwd of that first call. A remembered root that no longer exists, or is no longer a git checkout,
+# is re-anchored the same way.
 #
 # Usage:
 #   session-root.sh <session-id> <cwd>     print the root for this session; exit 1 = cwd is not a directory
@@ -46,7 +47,9 @@ cwd="${2:-$PWD}"
 
 if [ -n "$sid" ] && [ -f "$DIR/$sid" ]; then
   memo="$(head -1 "$DIR/$sid" 2>/dev/null)"
-  if [ -n "$memo" ] && [ -d "$memo" ]; then
+  # A root that still exists but is no longer a git checkout (its repo moved away, as ~/.claude did
+  # on 2026-11-28) re-anchors too: every reader runs git in it.
+  if [ -n "$memo" ] && [ -d "$memo" ] && [ -n "$(git_top "$memo")" ]; then
     touch "$DIR/$sid" 2>/dev/null
     printf '%s\n' "$memo"
     exit 0

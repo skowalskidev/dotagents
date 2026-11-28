@@ -3044,7 +3044,7 @@ CONTRACTS: dict[str, dict] = {
             "The first root is written once and returned for every later cwd, inside or outside it; "
             "no later call moves it.",
             "Anchors on CLAUDE_PROJECT_DIR's git root when set, else the first call's cwd; a "
-            "remembered root that no longer exists re-anchors the same way.",
+            "remembered root that no longer exists, or is no longer a git checkout, re-anchors the same way.",
             "A session that STARTS in a nested worktree owns that worktree: the record is per session id.",
             "An empty session id, or a directory outside git, is answered without writing a record.",
             "Strips a session id to letters, digits, dot, underscore and hyphen before using it as a "
