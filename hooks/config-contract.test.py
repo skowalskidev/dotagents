@@ -304,6 +304,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("secrets-no-credential-material-tracked",
      "No tracked file in the repo contains credential-shaped material. This repo is pushed to "
      "GitHub, so a leak here is a published leak."),
+    ("handback-closes-merged-session-branch",
+     "A session that hands back from its own linked worktree with that worktree's branch already merged "
+     "into the default branch is blocked once, with the detach-and-delete commands, so the ref does not "
+     "linger until the reaper's 24 h idle gate. An unmerged branch, a dirty tree or the main checkout pass."),
     ("skills-frontmatter-is-portable",
      "Every tracked skill's frontmatter meets the Agent Skills spec (agentskills.io): strict YAML with "
      "one key per line, name equal to its folder in a-z0-9-, a 1-1024 character description, and "
@@ -1847,6 +1851,53 @@ def check_native_codex_shares_canonical_config() -> None:
     claude = run(["python3", str(ROOT / "bin" / "claude-launch.test.py")])
     check(claude.returncode == 0,
           f"Native Claude instruction-policy suite failed:\n{claude.stdout}\n{claude.stderr}")
+
+
+def check_handback_closes_merged_session_branch() -> None:
+    with tempfile.TemporaryDirectory(prefix="merged-branch-") as tmp:
+        base = Path(tmp)
+        home, origin, repo, wt = base / "home", base / "origin.git", base / "repo", base / "wt"
+        home.mkdir()
+
+        def git(where, *args):
+            return subprocess.run(["git", "-C", str(where), "-c", "user.email=t@example.com", "-c", "user.name=t",
+                                   *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+        (repo / ".git" / "info" / "exclude").write_text(".context/\n")
+        (repo / "a").write_text("a\n")
+        git(repo, "add", "a"); git(repo, "commit", "-q", "-m", "a")
+        git(repo, "remote", "add", "origin", str(origin)); git(repo, "push", "-q", "-u", "origin", "main")
+        git(repo, "remote", "set-head", "origin", "main")
+        git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+        sid = "merged-branch-contract"
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
+               "CLAUDE_PROJECT_DIR": str(wt), "CLAUDE_CODE_SESSION_ID": sid}
+        env.pop("AGENT_DELEGATED_WORKER", None)
+        hook = ROOT / "hooks" / "intent-ledger.sh"
+
+        def run(mode, payload=None, args=()):
+            data = {"cwd": str(wt), "session_id": sid, "stop_hook_active": False, **(payload or {})}
+            r = subprocess.run(["bash", str(hook), mode, *args], input=json.dumps(data), text=True,
+                               capture_output=True, cwd=wt, env=env)
+            check(r.returncode == 0, f"intent-ledger {mode} failed: {r.stderr}")
+            return r.stdout
+
+        run("submit", {"prompt": "Ship it."})
+        time.sleep(1.1)
+        scratch = base / "r.md"
+        scratch.write_text("- Ship it: done, verified\n- remaining asks: none open\n")
+        subprocess.run(["bash", str(hook), "note", "reconcile", str(scratch)], capture_output=True, cwd=wt, env=env)
+        out = run("stop")
+        check('"block"' in out and "feat" in out and "branch -d feat" in out,
+              f"A merged session branch handed back with no block naming the delete command: {out[:300]!r}")
+        check(run("stop") == "", "The merged-branch gate re-blocked the same branch tip.")
+        (wt / "b").write_text("b\n")
+        git(wt, "add", "b"); git(wt, "commit", "-q", "-m", "b")
+        check(run("stop") == "", "An unmerged branch was blocked as merged.")
+        git(wt, "checkout", "-q", "--detach")
+        check(run("stop") == "", "A detached worktree was blocked.")
 
 
 def check_ship_gate_blocks_unproven_pushed_branches() -> None:

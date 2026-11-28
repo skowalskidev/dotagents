@@ -215,6 +215,11 @@ verdicts and plans).
 
 Owned by `rules/communication.md` § Close the session. Detail:
 
+- **Close what the session made before the archive line:** its merged branch (detach its own worktree,
+  then `git branch -d`), and any tag, remote or remote branch that has served its purpose. The worktree
+  itself goes when Simon archives the session. The Stop hook blocks once while the session's branch is
+  merged but still exists. TEST: `git branch --merged origin/main` lists only main at hand-back (the
+  fix for a rename session that left its branch, a rollback tag and a stale remote behind).
 - **End-of-session learning comes before the archive line, always.** Once every ask is delivered and
   verified, line 1 of the hand-back is `Action needed: say go to run the end-of-session config learning
   over your N messages in this session`, N from `~/.agents/hooks/intent-ledger.sh learning-count` (this

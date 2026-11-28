@@ -1552,6 +1552,30 @@ the new fact: rules/communication.md forbids re-printing an unchanged block. Thi
   out="$(stop_ledger)"
   if [ -n "$out" ]; then printf '%s\n' "$out"; exit 0; fi
 
+  # Merged-branch gate: a session working in its own linked worktree hands back with its branch
+  # already merged into the default branch, yet the ref lingers until the reaper's 24 h idle gate
+  # (the fix for a rename session that left claude/rename-* behind after landing every commit). Once
+  # per branch tip; the reason names the exact commands, so there is always a way out.
+  wt_top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"
+  if [ -n "$wt_top" ] && [ "$(git -C "$wt_top" rev-parse --git-dir 2>/dev/null)" != "$(git -C "$wt_top" rev-parse --git-common-dir 2>/dev/null)" ]; then
+    mb="$(git -C "$wt_top" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+    mdef="$(git -C "$wt_top" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"
+    mtip="$(git -C "$wt_top" rev-parse HEAD 2>/dev/null)"
+    if [ -n "$mb" ] && [ -n "$mdef" ] && [ "$mb" != "${mdef#origin/}" ] \
+       && [ -z "$(git -C "$wt_top" status --porcelain 2>/dev/null)" ] \
+       && git -C "$wt_top" merge-base --is-ancestor "$mtip" "$mdef" 2>/dev/null \
+       && [ "$(cat "$STATE/$SID.mergedbranch" 2>/dev/null)" != "$mb@$mtip" ]; then
+      printf '%s\n' "$mb@$mtip" > "$STATE/$SID.mergedbranch" 2>/dev/null
+      mmain="$(git -C "$wt_top" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+      jq -cn --arg r "This session's branch $mb is fully merged into $mdef but still exists. Close it before hand-back \
+(rules/process.md, close every branch and workspace this task created): \
+git -C \"$wt_top\" checkout --detach && git -C \"$mmain\" branch -d $mb  (the worktree itself is removed when Simon \
+archives the session; bin/session-reaper.py sweeps it after). Also delete any tag, remote or remote branch this \
+session made that has served its purpose. This fires at most once per branch tip." '{decision:"block",reason:$r}'
+      exit 0
+    fi
+  fi
+
   # Ship gate: every pushed branch head needs a gate record. It runs even on a stop_hook_active
   # continuation (a reconciliation block must not hide it) and is bounded by a marker on the exact
   # set of open pushes, so only a new push or a newer head re-opens it.
