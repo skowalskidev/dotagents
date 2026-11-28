@@ -1,6 +1,6 @@
 ---
 name: work-warpspeed
-description: TODO — not built yet. The THIRD and outermost layer of the parallel stack: /sk:work-warpspeed sits ON TOP OF /sk:work-hyperspeed, which sits on top of /sk:work-superspeed. Where hyperspeed runs many hand-run sessions on ONE machine/account, warpspeed spreads a whole hyperspeed relay across MULTIPLE VMs/VPSs on DIFFERENT accounts/orgs — the only thing that actually breaks the per-org rate ceiling. Each machine runs its own hyperspeed (many sessions, each superspeeding its slice). Placeholder only — invoking it explains the stack and sends you to /sk:work-hyperspeed for the working layer. Use for "warpspeed", "run the parts on different VMs", "run this across VPSs", "spread this across accounts".
+description: "TODO — not built yet. The THIRD and outermost layer of the parallel stack: /sk:work-warpspeed sits ON TOP OF /sk:work-hyperspeed, which sits on top of /sk:work-superspeed. Where hyperspeed runs many hand-run sessions on ONE machine/account, warpspeed spreads a whole hyperspeed relay across MULTIPLE VMs/VPSs on DIFFERENT accounts/orgs — the only thing that actually breaks the per-org rate ceiling. Each machine runs its own hyperspeed (many sessions, each superspeeding its slice). Placeholder only — invoking it explains the stack and sends you to /sk:work-hyperspeed for the working layer. Use for \"warpspeed\", \"run the parts on different VMs\", \"run this across VPSs\", \"spread this across accounts\"."
 argument-hint: "[the task you'd eventually spread across machines]"
 ---
 

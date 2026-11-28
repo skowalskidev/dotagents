@@ -1,6 +1,6 @@
 ---
 name: work-platform-anchor-test-feature-poc-works-before-building
-description: Simon's live experiment harness — prove a feature or fix works by iterating against the REAL platform pipeline (real endpoints, real session/prod data, run in localhost as production would) BEFORE implementing it. User-driven loop: change only what's specified, show every asset + the exact payload and confirm before each billable/outward submit, read the real result, iterate to success, capture the working recipe, then tear down the scaffolding. Use for "let me test this before I build it", debugging why a real request fails, or dialing in a third-party API's behaviour.
+description: "Simon's live experiment harness — prove a feature or fix works by iterating against the REAL platform pipeline (real endpoints, real session/prod data, run in localhost as production would) BEFORE implementing it. User-driven loop: change only what's specified, show every asset + the exact payload and confirm before each billable/outward submit, read the real result, iterate to success, capture the working recipe, then tear down the scaffolding. Use for \"let me test this before I build it\", debugging why a real request fails, or dialing in a third-party API's behaviour."
 argument-hint: "[what to prove / the real scenario to anchor to]"
 ---
 

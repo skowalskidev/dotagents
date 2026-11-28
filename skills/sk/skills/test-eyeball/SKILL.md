@@ -1,7 +1,7 @@
 ---
 name: test-eyeball
 description: Drive the changed frontend HARD in a real debug browser — fuzz edge inputs, hunt and FIX bugs, loop until a clean pass — on top of /sk:ship-screenshot-changes, which it REUSES for the capture (debug-browser login, port lane, figuring out what changed, seeding the state, screenshotting each surface with realistic inputs, the hand-back, and the opt-in GitHub-native PR post). Use for "go eyeball / QA / check my UI change in the browser". For a quick screenshot pass with no bug-hunt, use /sk:ship-screenshot-changes directly.
-argument-hint: [optional focus, e.g. "the RR SMS preview"]
+argument-hint: "[optional focus, e.g. \"the RR SMS preview\"]"
 ---
 
 # Go eyeball — the QA loop on top of the capture

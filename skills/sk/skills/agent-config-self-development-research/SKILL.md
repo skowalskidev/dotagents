@@ -2,7 +2,7 @@
 name: agent-config-self-development-research
 description: Research whether Simon's agent config, his sk/sk-work skills, the third-party packs and the tools they depend on have fallen behind current community-validated practice — then propose the worthwhile changes for approval. Audits ~/.agents against primary sources and high-adoption repos, checks installed packs and CLI deps for drift and deprecation, and separately surfaces proven workflow practices he is not using yet. Use for "what am I missing", "is my agent setup current", "research better ways to do this", "audit my config against best practice", or on a quarterly refresh. Proposes new practices for approval; routes proven existing-config defects through the automatic repair policy.
 disable-model-invocation: true
-allowed-tools:
+allowed-tools: 
   - WebSearch
   - WebFetch
   - Bash(git -C ~/.agents *)

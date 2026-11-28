@@ -1,7 +1,7 @@
 ---
 name: ship-pr
 description: Simon's PR-authoring standard — every PR body STARTS with a Change | Before | After | Why TLDR (biggest impact first) and a Do line, shown again in the chat hand-back, then a human-readable Deploy TLDR (imperative, do-only numbered steps covering cross-repo order, build prerequisites, deploy commands, and the post-deploy smoke). Apply whenever creating a PR or finalizing one for review, in any repo.
-argument-hint: [optional PR number or "draft body" context]
+argument-hint: "[optional PR number or \"draft body\" context]"
 ---
 
 # Simon's PR standard — TLDR, then Deploy TLDR

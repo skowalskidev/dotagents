@@ -1,7 +1,7 @@
 ---
 name: meta-report-standup-weekly
 description: Write the short spoken weekly standup report Simon reads aloud. Gathers the full weekly window mechanically from git commits, GitHub PRs and Linear tickets, collapses them into outcomes, and emits punchy This week or Last week / Today / Next bullets. Use for "standup report", "write my standup", "monday morning standup", "what did I do last week", or the weekly summary of work done.
-argument-hint: [optional window, e.g. "since Friday" or "2026-08-03..2026-08-10"]
+argument-hint: "[optional window, e.g. \"since Friday\" or \"2026-08-03..2026-08-10\"]"
 ---
 
 # Standup report — spoken, punchy, mechanically sourced

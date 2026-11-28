@@ -1,7 +1,7 @@
 ---
 name: ship-review
 description: Unified pre-PR review using independent subscription-backed code review passes and a user-journey pass. Inherit the current chat's provider for every reviewer; never use API-billed reviewers. Find dead ends, missing states and unreachable steps before shipping. Use for "code review", "review my changes", "walk the whole flow", "walk through this as a user", "pre-ship UX pass". Judges work that EXISTS; whether it should be built at all is /sk:work-does-this-make-sense-to-build.
-argument-hint: [optional focus, e.g. "the billing changes" or "journey" to run the journey pass alone]
+argument-hint: "[optional focus, e.g. \"the billing changes\" or \"journey\" to run the journey pass alone]"
 ---
 
 Run Simon's unified pre-PR review: combine independent subscription-backed passes, walk

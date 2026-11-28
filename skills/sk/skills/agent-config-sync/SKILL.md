@@ -1,7 +1,7 @@
 ---
 name: agent-config-sync
 description: Commit + push changes to Simon's ~/.agents config repo (his config source of truth — a public GitHub repo) SAFELY. Review the diff, NEVER commit secrets, write a conventional commit, push, confirm in sync. Use whenever ~/.agents has uncommitted config changes (the SessionStart hook flags them), right after editing any config under ~/.agents (CLAUDE.md, a hook, an sk/sk-work skill, settings.json), or when Simon says "sync my config" / "commit my config".
-allowed-tools:
+allowed-tools: 
   - Bash(git -C ~/.agents *)
 ---
 

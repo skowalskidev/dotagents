@@ -1,7 +1,7 @@
 ---
 name: ship-resolve-pr-comments
 description: Work through all actionable PR feedback across inline threads, review summaries and issue comments — read each one, judge whether it's valid (verifying against the code and researching online when the claim is checkable), fix only the valid ones, then reply to each author, resolve only resolvable threads, and commit each fix on its own. Invalid feedback gets an evidence-based reply. Track reviewed comment identities and body revisions, including new or edited feedback. When all feedback is handled it pushes, swaps the review label back to pending, and re-requests review. Use for "resolve the PR comments", "address the review feedback", "handle the reviewer's comments", "reply to and resolve the threads", or after a reviewer leaves comments on a PR.
-argument-hint: [optional PR number; defaults to the current branch's PR]
+argument-hint: "[optional PR number; defaults to the current branch's PR]"
 ---
 
 # Resolve PR review comments — verify, fix, reply, resolve, one commit each
