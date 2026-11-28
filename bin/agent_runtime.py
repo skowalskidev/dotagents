@@ -559,7 +559,7 @@ def hook(event, payload):
 
 def install(home, replace=False):
     """Link instructions without losing earlier local files. Never touch authentication stores."""
-    target = ROOT / 'dotfiles/codex-AGENTS.md'
+    target = ROOT / 'dotfiles/global-AGENTS.md'
     home.mkdir(parents=True, exist_ok=True)
     link = home / 'AGENTS.md'
     if link.is_symlink() and link.resolve() == target.resolve():

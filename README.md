@@ -90,7 +90,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/agent_runtime.py` + `bin/codex-launch.py` + `bin/claude-launch.py` | Native host launchers; resolve per-project instruction policy before Claude or Codex starts, while Codex enforces subscription-only inference and separate service boundaries |
 | `bin/agent_runtime.test.py` + `bin/claude-launch.test.py` | Offline native host policy and launcher regression tests |
 | `bin/agent_setup.py` + `bin/codex_print.py` + `bin/capacity_probes.py` | Current-chat provider dispatch validation and the headless `codex -p` adapter; offline coverage in `bin/agent_setup.test.py` |
-| `dotfiles/codex-AGENTS.md` | Native instruction entrypoint linked into the Codex subscription home |
+| `dotfiles/global-AGENTS.md` | The one global instruction entry for hosts that do not load `CLAUDE.md`: `bin/agents-link.sh` links it into Codex, Copilot CLI, opencode, Gemini CLI and Goose when each is installed (`references/agent-hosts.md` § Host matrix) |
 | `references/agent-hosts.md` | Native setup, ownership, trust, authentication and refresh protocol |
 | `connectors/` | Public templates only (`index.json.example`, `project.json.example`, `provider.json.example`, `common-index.json.example`, `common-docker.json.example`) for the local connector registry, which lives outside this repo in one root per boundary plus an optional account-free `common` root. No secrets, only paths |
 | `skills/sk/skills/work-full-detailed-workflow/` | `/sk:work-full-detailed-workflow` — the one work harness: full detailed workflow plus the session gauntlet (Ralph or independent judgement when requested), ending with `/sk:ship-full-detailed-workflow` on every PR it opened or pushed |

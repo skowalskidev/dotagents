@@ -2999,6 +2999,9 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
+            "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
+            "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
+            "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",
         ],
     },
     "bin/agents-link.test.sh": {

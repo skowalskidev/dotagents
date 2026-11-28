@@ -17,10 +17,32 @@ cannot be cleared in place.
 
 Run `python3 ~/.agents/bin/agent_runtime.py install` once. Add `--conductor` to configure its executable.
 It links the same
-`dotfiles/codex-AGENTS.md` into `~/.codex/AGENTS.md`.
+`dotfiles/global-AGENTS.md` into `~/.codex/AGENTS.md`.
 Review an existing AGENTS.md before using `install --replace`; replacement archives it once.
 Keep `AGENTS.override.md` absent unless an intentional temporary override is required.
-Bootstrap retains the existing `~/.agents/skills` links to the canonical skill directories.
+
+## Host matrix
+
+One config at `~/.agents` serves every host. `bin/agents-link.sh` owns every link below and runs
+`repair` at each session start, so a host installed later is wired at its next session. Each host
+is linked only when its home exists. To add a host, add its row here and its `host` line in
+`bin/agents-link.sh` in the same change. Paths verified 2026-11-28 from the linked vendor docs.
+
+| Host | Global instructions | User skills | Nested `sk/skills/*` found? |
+|---|---|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` + `rules/` (links) | `~/.claude/skills/sk` (folder of links) | yes, plugin |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `$CODEX_HOME/AGENTS.md` | `~/.agents/skills` | yes, 6 levels |
+| [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions) | `$COPILOT_HOME/copilot-instructions.md` | `~/.agents/skills` | yes (measured 48 of 48) |
+| [opencode](https://opencode.ai/docs/rules/) | `~/.config/opencode/AGENTS.md` | `~/.agents/skills` | yes, 6 levels |
+| [Gemini CLI](https://geminicli.com/docs/cli/gemini-md/) | `~/.gemini/GEMINI.md` | `~/.gemini/skills` (one link per skill) | no, 1 level |
+| [Goose](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-goosehints.md) | `~/.config/goose/AGENTS.md` | `~/.agents/skills` | not documented |
+| [Cursor](https://cursor.com/docs/context/skills) | none (Cursor settings) | `~/.agents/skills` | yes, recursive |
+
+Strict hosts (Copilot, Gemini) silently skip a skill whose frontmatter is not portable, so
+`hooks/config-contract.test.py` § skills-frontmatter-is-portable holds every skill to the
+[Agent Skills spec](https://agentskills.io/specification): strict YAML, `name` equal to its folder,
+`description` 1 to 1024 characters, string values only. Aider has no global file; it reads files
+listed under `read:` in `~/.aider.conf.yml`.
 
 The native entrypoint explicitly loads `CLAUDE.md` and `rules/*.md`. The SessionStart adapter
 also reads them from disk, so new rule files need no copied index or generated instruction bundle.

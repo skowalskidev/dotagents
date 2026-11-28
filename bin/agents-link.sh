@@ -11,8 +11,8 @@
 #                              linked. Measured 2026-11-28 on Claude Code 2.1.321: this shape loads in
 #                              the CLI and matches the per-skill links the desktop app already loads.
 # Codex reads ~/.agents/skills natively; machine-local work plugins (work/sk-*) get a link there.
-# Outside links: ~/.codex/AGENTS.md, ~/.gitignore_global, ~/.zsh-work-codex.zsh. A real file there
-# is reported and left alone, never moved.
+# Outside links: ~/.gitignore_global, ~/.zsh-work-codex.zsh, and each installed host's global
+# instruction file (below). A real file there is reported and left alone, never moved.
 # Cost: builtin tests only (one cmp per plugin manifest), no network; safe on every session start.
 set -u
 
@@ -87,9 +87,36 @@ for w in "$A"/work/sk-*/; do
   plugin "$w" "$C/skills/${w##*/}"
   link "$w" "$A/skills/${w##*/}"
 done
-link "$A/dotfiles/codex-AGENTS.md" "$HOME/.codex/AGENTS.md" outside
 link "$A/dotfiles/gitignore_global" "$HOME/.gitignore_global" outside
 link "$A/dotfiles/zsh-work-codex.zsh" "$HOME/.zsh-work-codex.zsh" outside
+
+# Every other agent host, only when installed (its home exists): the one global entry file goes into
+# the host's user-level instruction slot. Paths from each vendor's docs, listed in
+# references/agent-hosts.md § Host matrix; add a host there and here together.
+host() { [ -d "$1" ] && link "$A/dotfiles/global-AGENTS.md" "$1/$2" outside; return 0; }
+host "${CODEX_HOME:-$HOME/.codex}" AGENTS.md
+host "${COPILOT_HOME:-$HOME/.copilot}" copilot-instructions.md
+host "$HOME/.config/opencode" AGENTS.md
+host "${GEMINI_CLI_HOME:-$HOME/.gemini}" GEMINI.md
+host "$HOME/.config/goose" AGENTS.md
+
+# Gemini CLI finds skills one level deep only (<root>/<name>/SKILL.md), so it gets one link per sk
+# skill in its own root; Codex, Copilot, opencode and Cursor walk ~/.agents/skills recursively.
+flat() {
+  local root="$1" s l
+  [ -d "${root%/skills}" ] || return 0
+  for s in "$A"/skills/sk/skills/*/; do
+    [ -d "$s" ] || continue
+    s="${s%/}"; link "$s" "$root/${s##*/}"
+  done
+  for l in "$root"/*; do
+    if [ -L "$l" ] && [ ! -e "$l" ]; then
+      drift=1
+      if [ "$MODE" = check ]; then say "stale: $l"; else rm "$l"; fixed "removed stale $l"; fi
+    fi
+  done
+}
+flat "${GEMINI_CLI_HOME:-$HOME/.gemini}/skills"
 
 [ "$MODE" = check ] && exit "$drift"
 exit 0

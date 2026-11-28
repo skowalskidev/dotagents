@@ -10,13 +10,16 @@ fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 export HOME="$T/home"
+# Host homes come from env when set (CODEX_HOME is set in Simon's shell): unset them, or the
+# sandbox run would repoint the real host files.
+unset CODEX_HOME COPILOT_HOME GEMINI_CLI_HOME AGENT_HOME AGENT_CLAUDE_HOME
 A="$HOME/.agents"; C="$HOME/.claude"
 mkdir -p "$A/.git" "$A/rules" "$A/dotfiles" "$A/skills/sk/.claude-plugin" "$A/skills/sk/skills/alpha" \
-         "$A/work/sk-work/.claude-plugin" "$A/work/sk-work/skills/beta" "$C/skills/gstack" "$HOME/.codex"
+         "$A/work/sk-work/.claude-plugin" "$A/work/sk-work/skills/beta" "$C/skills/gstack" "$HOME/.codex" "$HOME/.copilot" "$HOME/.gemini"
 echo '# g' > "$A/CLAUDE.md"; echo '{}' > "$A/settings.json"; echo r > "$A/rules/r.md"
 echo '{"name":"sk"}' > "$A/skills/sk/.claude-plugin/plugin.json"; echo s > "$A/skills/sk/skills/alpha/SKILL.md"
 echo '{"name":"sk-work"}' > "$A/work/sk-work/.claude-plugin/plugin.json"; echo s > "$A/work/sk-work/skills/beta/SKILL.md"
-for f in codex-AGENTS.md gitignore_global zsh-work-codex.zsh; do echo x > "$A/dotfiles/$f"; done
+for f in global-AGENTS.md gitignore_global zsh-work-codex.zsh; do echo x > "$A/dotfiles/$f"; done
 echo '{"real":1}' > "$C/settings.json"   # a real file where a link belongs
 echo mine > "$HOME/.gitignore_global"     # a real dotfile the user owns
 
@@ -31,13 +34,17 @@ check "work plugin wired for Claude and Codex" '[ -L "$C/skills/sk-work/skills/b
 check "third-party skills untouched" '[ -d "$C/skills/gstack" ] && [ ! -L "$C/skills/gstack" ]'
 check "a real outside dotfile is left alone" '[ ! -L "$HOME/.gitignore_global" ] && [ "$(cat "$HOME/.gitignore_global")" = mine ]'
 rm "$HOME/.gitignore_global"; bash "$LINK" install >/dev/null 2>&1
-check "codex AGENTS.md linked" '[ "$(readlink "$HOME/.codex/AGENTS.md")" = "$A/dotfiles/codex-AGENTS.md" ]'
+check "codex AGENTS.md linked" '[ "$(readlink "$HOME/.codex/AGENTS.md")" = "$A/dotfiles/global-AGENTS.md" ]'
+check "copilot gets the global entry file" '[ "$(readlink "$HOME/.copilot/copilot-instructions.md")" = "$A/dotfiles/global-AGENTS.md" ]'
+check "gemini gets GEMINI.md and one flat link per sk skill" '[ -L "$HOME/.gemini/GEMINI.md" ] && [ "$(readlink "$HOME/.gemini/skills/alpha")" = "$A/skills/sk/skills/alpha" ]'
+check "an uninstalled host gets nothing" '[ ! -e "$HOME/.config/opencode" ] && [ ! -e "$HOME/.config/goose" ]'
 bash "$LINK" check >/dev/null; check "check is clean after install" '[ $? -eq 0 ]'
 
 # Drift: a renamed skill and a replaced settings link.
 mv "$A/skills/sk/skills/alpha" "$A/skills/sk/skills/gamma"
 rm "$C/settings.json"; echo '{}' > "$C/settings.json"
 out="$(bash "$LINK" repair 2>&1)"
+check "repair relinks a renamed skill for gemini too" '[ -L "$HOME/.gemini/skills/gamma" ] && [ ! -L "$HOME/.gemini/skills/alpha" ]'
 check "repair relinks a renamed skill" '[ -L "$C/skills/sk/skills/gamma" ] && [ ! -e "$C/skills/sk/skills/alpha" ] && [ ! -L "$C/skills/sk/skills/alpha" ]'
 check "repair restores the settings link" '[ -L "$C/settings.json" ]'
 check "repair names what it fixed" 'printf "%s" "$out" | grep -q "linked"'

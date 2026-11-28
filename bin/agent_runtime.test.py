@@ -39,7 +39,7 @@ class RuntimeTests(unittest.TestCase):
         self.write('settings.json', {'hooks': {}})
         (self.root / 'CLAUDE.md').write_text('Canonical instructions v1')
         (self.root / 'rules/example.md').write_text('Canonical rule v1')
-        (self.root / 'dotfiles/codex-AGENTS.md').write_text('Shared native entrypoint')
+        (self.root / 'dotfiles/global-AGENTS.md').write_text('Shared native entrypoint')
         self.remote = 'https://github.com/PersonalOrg/project.git'
         self.addCleanup(patch.stopall)
         patch.object(runtime, 'ROOT', self.root).start()
@@ -718,7 +718,7 @@ class RuntimeTests(unittest.TestCase):
         original = auth.stat().st_mtime_ns
         runtime.install(home)
         runtime.install(home)
-        self.assertEqual((home / 'AGENTS.md').resolve(), (self.root / 'dotfiles/codex-AGENTS.md').resolve())
+        self.assertEqual((home / 'AGENTS.md').resolve(), (self.root / 'dotfiles/global-AGENTS.md').resolve())
         self.assertEqual(auth.read_bytes(), b'fixture-auth-do-not-touch')
         self.assertEqual(auth.stat().st_mtime_ns, original)
 

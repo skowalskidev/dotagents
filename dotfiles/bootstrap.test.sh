@@ -15,7 +15,7 @@ mkdir -p "$ROOT/dotfiles" "$ROOT/hooks" "$ROOT/.githooks" "$ROOT/connectors" \
   "$ROOT/skills/sk/skills/example" "$ROOT/skills/sk-work/skills/example" \
   "$ROOT/skills/gstack" "$ROOT/bin" "$SBHOME"
 cp "$HERE/bootstrap.sh" "$ROOT/dotfiles/bootstrap.sh"
-cp "$HERE/../bin/agent_runtime.py" "$ROOT/bin/agent_runtime.py"
+cp "$HERE/../bin/agent_runtime.py" "$HERE/../bin/agent_setup.py" "$ROOT/bin/"
 cp "$HERE/../bin/connector_registry.py" "$ROOT/bin/connector_registry.py"
 cp "$HERE/../bin/agents-link.sh" "$ROOT/bin/agents-link.sh"
 cp "$HERE/codex-AGENTS.md" "$ROOT/dotfiles/codex-AGENTS.md"
@@ -25,7 +25,7 @@ cp "$HERE/zsh-work-codex.zsh" "$ROOT/dotfiles/zsh-work-codex.zsh" 2>/dev/null ||
 git -C "$ROOT" init -q 2>/dev/null   # so the core.hooksPath wiring has a repo to write to
 
 # Run bootstrap with a sandboxed HOME so its symlinks + `git config --global` never touch the real one.
-run() { HOME="$SBHOME" bash "$ROOT/dotfiles/bootstrap.sh" 2>&1; }
+run() { env -u CODEX_HOME -u COPILOT_HOME -u GEMINI_CLI_HOME -u AGENT_HOME -u AGENT_CLAUDE_HOME HOME="$SBHOME" bash "$ROOT/dotfiles/bootstrap.sh" 2>&1; }
 
 echo "bootstrap.sh"
 

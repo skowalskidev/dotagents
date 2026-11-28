@@ -21,7 +21,7 @@ execute the steps in order; they're idempotent.
 
 Keep shared rules and hook wiring in their existing sources. Read `references/agent-hosts.md`
 before changing native adapters. `bin/agent_runtime.py` projects connector metadata at Codex
-launch and dispatches shared hooks; `dotfiles/codex-AGENTS.md` is the linked native entrypoint.
+launch and dispatches shared hooks; `dotfiles/global-AGENTS.md` is the global entry `bin/agents-link.sh` links into every installed host.
 Run `python3 bin/agent_runtime.test.py` plus the config contract suite after adapter changes.
 Use the existing Codex ChatGPT subscription for all roles. Never select the retired work API home
 or copy credentials between stores. Preserve work/personal service boundaries independently of model billing.
