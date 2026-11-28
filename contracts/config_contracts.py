@@ -2999,14 +2999,6 @@ CONTRACTS: dict[str, dict] = {
             "Fails open on a malformed payload.",
         ],
     },
-    "hooks/headless-agent-guard.test.py": {
-        "mission": "A change to the headless-session guard cannot let an unmarked probe through, or block the launcher, without a failing check.",
-        "purpose": "Must-fire and must-pass cases for hooks/headless-agent-guard.py, driven as the harness drives it.",
-        "criteria": [
-            "Covers the 2026-11-28 incident (a matrix script spawning ['claude', '-p']) and each wrapper form.",
-            "Writes only temporary scripts; runs no claude or codex process.",
-        ],
-    },
     "bin/agents-link.sh": {
         "mission": "Every host reads the one config at ~/.agents, and a broken link is found and fixed at the next session start rather than by a missing skill.",
         "purpose": "Links the repo at $AGENT_HOME into ~/.claude (CLAUDE.md, settings.json, rules/, the sk "
