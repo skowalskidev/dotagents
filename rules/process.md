@@ -35,7 +35,7 @@ full runs of a suite per batch.
 
 ### Claims about third parties must come from primary sources
 DO apply `references/research.md` § Claims about third parties to every factual claim about another
-product (comparison, pricing, "they don't support X"). TEST: each such claim cites the vendor's own page.
+product, or practice you apply (pricing, support, hygiene). TEST: each such claim cites the owner's page.
 DO apply its §§ Attributing behaviour to an outsider and Attributing a defect to a change before
 calling traffic or a failure external, or naming a defect's change.
 TEST: the verdict cites the identifiers or copy key matched.

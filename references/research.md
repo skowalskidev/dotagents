@@ -41,6 +41,11 @@ on it, whoever made it: Simon, a teammate, a Slack thread, a message posted by a
 a prior agent or an earlier session. A relayed claim is a candidate, never a design premise. When the
 vendor's page is silent, label the premise unverified in the plan and ask the vendor's support or
 test it free before a commit depends on it.
+DO check the owner's docs before APPLYING an operational practice too, unasked, and cite them in the
+same reply: git and GitHub hygiene (pruning, archiving, deleting branches, tags or remotes), dependency
+and security updates (Dependabot, lockfiles, alerts), and any cleanup or migration step. TEST: each
+such step in a hand-back names its source (the fix for Simon asking "verify best most popular
+practices" four times in one session about leftovers, remotes and a Dependabot PR).
 DO cite one platform owner's page per target platform before stating any mid-session recommendation
 (UX, copy, data, animation, store or console steps), not only in a plan: Apple's page for an iOS
 choice, Google's for Android. TEST: no recommendation for an iOS-first choice rests on a Google page
