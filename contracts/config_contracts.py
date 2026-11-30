@@ -1856,6 +1856,17 @@ CONTRACTS: dict[str, dict] = {
             "The rewrite fetches first, stops on an empty or short fetch, keeps every reviewer-added line and non-SECTIONS section, replaces ours in place by heading, then re-fetches and reruns pr-landing-gate.py.",
         ],
     },
+    "skills/sk/skills/ship-update-pr/SKILL.md": {
+        "mission": "A reviewer opening a refreshed PR sees only current evidence and a current description for the whole diff, with no media or claims left from an older head.",
+        "purpose": "Thin orchestrator that brings one open PR current: base, evidence, old-media removal, description, feedback and landing gate.",
+        "criteria": [
+            "Composes ship-check-merge-readiness, ship-screenshot-changes, ship-pr and ship-resolve-pr-comments by section name, never by step number, and restates none of their methods.",
+            "Merges the base in when the PR is behind or conflicting, never rebases or force-pushes, keeps the base's own rules, and runs the gates before capturing.",
+            "Every changed surface in the PR's whole diff against the current base has a before/after pair or a reason line; AFTER captures record the pushed head.",
+            "The fetched description holds zero media from an older head and zero workflow-owned media comments remain; another author's comment is never touched.",
+            "Records the landing gate on the pushed head at the PR's tier after pr-landing-gate.py and the body_html render check.",
+        ],
+    },
     "skills/sk/skills/ship-review/SKILL.md": {
         "mission": "Independent reviewers and a cold user-journey pass catch defects before the PR opens without API billing Simon did not ask for.",
         "purpose": "Subscription-backed pre-PR review plus the user-journey pass, work/personal aware.",
