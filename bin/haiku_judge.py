@@ -46,7 +46,7 @@ import tempfile
 import time
 from pathlib import Path
 
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 TIMEOUT_S = float(os.environ.get("CLAUDE_HAIKU_JUDGE_TIMEOUT", "8"))
 CACHE_TTL_S = 30 * 86400
 MODEL = os.environ.get("CLAUDE_HAIKU_JUDGE_MODEL", "haiku")
@@ -87,16 +87,19 @@ KINDS = {
         "DATA.messages are the developer's own typed messages, oldest first; each has 'text' and "
         "'answers_merge_ask' (true when the message replied to a hand-back that asked for a merge word for this "
         "PR). ok=true only when the developer ordered this PR merged and no LATER message holds, pauses or "
-        "cancels it: an imperative like 'merge #N', 'land it', 'ship both', 'yes merge', 'go ahead and merge', "
+        "cancels it: an imperative like 'merge #N', 'land it', 'ship both', 'yes merge', 'go ahead and merge', 'merge when ready and there are no regressions' (a readiness condition still makes it an order), "
         "a referent ('merge it', 'both', 'yes') in a message that answers_merge_ask or names the PR, or a "
         "forward order for work the message describes ('when you're done, merge it', 'auto merge', 'merge the "
         "one you're working on now', 'merge the new rule') when the PR title or branch matches that work "
         "(later messages may only clarify which work, e.g. 'not X, the one you're working on now', 'the new "
         "rule after the split'). A forward order stands for the PR the work became, even though the PR number "
-        "was not known when it was given. ok=false for a question ('should we merge?'), past tense ('it "
+        "was not known when it was given. An order whose only condition is the PR's own readiness or quality "
+        "('merge when ready', 'merge once CI is green', 'merge if there are no regressions', 'merge when it passes') "
+        "is an order for this PR, named or not, unless it names or describes different work: the guard, CI and the ship gate enforce that condition. ok=false for a question ('should we merge?'), past tense ('it "
         "merged'), a negation that applies to this PR ('don't merge yet'), a definition or general rule about "
         "merging, an order that names or describes a different PR or work than this PR's title and branch "
-        "('not #N' excludes N), a later hold, or when no message orders it."
+        "('not #N' excludes N), an order waiting on a person or outside event ('after X approves', 'once the app "
+        "build is live'), a later hold, or when no message orders it."
     ),
     "decision-extract": (
         "DATA.message is the developer's newest typed message. DATA.previous_assistant is the agent's last reply "

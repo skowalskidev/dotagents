@@ -263,6 +263,8 @@ def test_merge_and_push_words() -> None:
     hj = load(ROOT / "bin" / "haiku_judge.py", "haiku_judge_prompt")
     check(hj.PROMPT_VERSION != "1" and "pr_title" in hj.KINDS["merge-order"],
           "the merge-order prompt was not versioned or does not read the PR title")
+    check("readiness or quality" in hj.KINDS["merge-order"] and "after X approves" in hj.KINDS["merge-order"],
+          "the merge-order prompt does not honour a readiness-conditional order or still honours an outside-event one")
 
     # The hook's own merge path (merge_denial) reads the judged rule, not the bare keyword one.
     os.environ.pop("AGENT_DELEGATED_WORKER", None)
