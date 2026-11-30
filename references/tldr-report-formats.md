@@ -249,6 +249,10 @@ TEST: no row shows 0 buyers with revenue above 0 unless a column names that reve
 rate column contradicts a count column in the same row (the fix for a readout whose "bought 0" row
 carried revenue from an offer the buyer column left out, which a reader caught twice).
 
+DO phrase an ask for an action Claude has the access to run as a yes for Claude ("say yes and I'll
+switch X off"), never as a step for Simon to click. TEST: no `Your call` step tells Simon to change a
+setting Claude can change.
+
 DO keep a markdown table shown in the terminal to at most 5 columns, each cell a number or at most 5
 words; put the evidence for each row in numbered lines under the table. TEST: no terminal table has a
 6th column or a cell over 5 words (the fix for a ranked list whose wide evidence column broke the

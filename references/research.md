@@ -279,6 +279,11 @@ Scale the pass to the decision, not to the task. A one-line fix in familiar code
 at most. Choosing a library, adopting a pattern, or touching an unfamiliar platform earns real digging.
 The pass is never skipped; it is sometimes two minutes.
 
+DO give every proposed change, unprompted, its practice source and a downgrade verdict: in an audit
+list, plan option or PR, each item names the primary source that recommends it and states whether it
+removes any protection, check or capability (`no downgrade`, or what it gives up and why). TEST: no
+proposal item lacks both (the fix for an audit Simon had to ask twice to verify).
+
 DO start a "does X need the same change?" check with the cheapest precondition test (does X have the
 feature, setting or path the change acts on) and stop with a one-line verdict when it does not. Measure
 X only once the precondition holds. TEST: a no-verdict on another repo or surface cites only the
