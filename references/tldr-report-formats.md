@@ -249,6 +249,17 @@ TEST: no row shows 0 buyers with revenue above 0 unless a column names that reve
 rate column contradicts a count column in the same row (the fix for a readout whose "bought 0" row
 carried revenue from an offer the buyer column left out, which a reader caught twice).
 
+DO keep a markdown table shown in the terminal to at most 5 columns, each cell a number or at most 5
+words; put the evidence for each row in numbered lines under the table. TEST: no terminal table has a
+6th column or a cell over 5 words (the fix for a ranked list whose wide evidence column broke the
+terminal render and had to be re-sent).
+
+DO end the hand-back of any speed, cost or capacity change with a before/after table, unprompted: one
+row per measured stage, Before, After and the % change, plus each side's sample size (the baseline
+window and run count, the after run count). Label an after figure from fewer than 5 runs as early.
+TEST: a performance hand-back names a % per stage and both sample sizes before Simon asks for them
+(the fix for a CI speed-up handed back as minutes, whose % saved had to be asked for twice).
+
 ## Automated message
 
 The rule and TEST live in `rules/copy-quality.md`. This section holds the shape for a message a bot,

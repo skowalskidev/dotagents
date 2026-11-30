@@ -56,6 +56,9 @@ full URL, every mention, and end a hand-back in a session that touched a PR with
 **DO rest a sent "never", "same day" or "ready to merge" claim on complete reads:** `references/code-best-practices.md` § Claims from complete reads.
 
 **DO get mechanically what you can** (a log, a version, a file) and **report a success in one line.**
+**DO phrase an ask for an action Claude has the access to run as a yes for Claude** ("say yes and I'll
+switch X off"), never as a step for Simon to click. TEST: no `Your call` step tells Simon to change a
+setting Claude can change.
 **DON'T** ask him to paste what you can read, celebrate or recap.
 
 **DO show a proposed visible change as a before/after screenshot in the same reply, unprompted.**

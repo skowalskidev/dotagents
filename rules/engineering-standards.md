@@ -22,6 +22,10 @@ security risk, not a recommendation.
 - **Cite the adoption signal** when you recommend: who backs it, rough stars/downloads, that it's
   actively maintained — from primary sources (the project's own repo/docs), per `process.md`.
 - **Name the mainstream alternative you rejected and why**, so I can judge the call.
+- **DO give every proposed change, unprompted, its practice source and a downgrade verdict:** in an
+  audit list, plan option or PR, each item names the primary source that recommends it and states
+  whether it removes any protection, check or capability (`no downgrade`, or what it gives up and why).
+  TEST: no proposal item lacks both (the fix for an audit Simon had to ask twice to verify).
 - If the honest mainstream choice is genuinely worse for my specific case, say so and recommend the fit
   anyway — but the burden is on justifying the deviation from the popular default.
 - **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
