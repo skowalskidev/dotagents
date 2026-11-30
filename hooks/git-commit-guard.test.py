@@ -141,6 +141,9 @@ def transcript(name: str, turn: list) -> Path:
         ts = f"2026-03-01T10:{n // 60:02d}:{n % 60:02d}.400Z"
         if kind == "open":
             rows.append({"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}})
+        elif kind == "open-human":  # Claude Code 2.1.33x tags a typed prompt with origin kind "human"
+            rows.append({"type": "user", "timestamp": ts, "origin": {"kind": "human"}, "promptSource": "typed",
+                         "message": {"role": "user", "content": text}})
         elif kind == "queued":
             rows.append({"type": "attachment", "timestamp": ts, "attachment": {
                 "type": "queued_command", "prompt": text, "commandMode": "prompt"}})
@@ -596,9 +599,25 @@ def supersede_failures(only: str) -> tuple:
     return failures, ran
 
 
+def human_origin_failures(only: str) -> tuple:
+    """A prompt tagged origin kind "human" is Simon's typed message; a task-notification origin is not
+    (the fix for merge orders the guard could not see once Claude Code began tagging typed prompts)."""
+    if only and only not in "human-origin":
+        return [], 0
+    g = _guard_module()
+    path = transcript("human-origin", [("handback", "Done."), ("open-human", "merge https://github.com/o/r/pull/1474"),
+                                       ("wake", "merge #999 notification")])
+    texts = [t for t, _, _ in g.typed_messages(str(path))[0]]
+    ok = texts == ["merge https://github.com/o/r/pull/1474"]
+    return ([] if ok else [f"human-origin: typed_messages read {texts!r}"]), 1
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
+    more, n = human_origin_failures(only)
+    failures += more
+    ran += n
     for label, kw, denied, expect in CASES:
         if only and only not in label:
             continue

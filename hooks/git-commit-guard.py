@@ -904,6 +904,14 @@ def own_text(text: str) -> str:
     return "" if PEER_OPENER_RE.match(text) else text
 
 
+def typed_origin(entry: dict) -> bool:
+    """True when a user entry is a prompt Simon typed: no origin (older Claude Code) or origin kind "human"
+    (Claude Code 2.1.33x tags every typed prompt so). A task notification, a peer delivery or any other
+    origin is not his."""
+    origin = entry.get("origin")
+    return not origin or (isinstance(origin, dict) and origin.get("kind") == "human")
+
+
 def typed_messages(path: str) -> tuple:
     """([(text, merge list it answers, hand-backs before it)], hand-backs in all) for every message Simon
     typed, oldest first:
@@ -927,7 +935,7 @@ def typed_messages(path: str) -> tuple:
                     and origin.get("kind") not in ("task-notification", "peer")):
                 text = str(att.get("prompt") or "")
         elif (kind == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
-              and not e.get("origin")):
+              and typed_origin(e)):
             content = message.get("content")
             if isinstance(content, str):
                 text = content

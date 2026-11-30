@@ -114,7 +114,8 @@ def _is_typed(entry, own_text):
                 and origin.get("kind") not in ("task-notification", "peer")):
             return own_text(str(att.get("prompt") or ""))
         return ""
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or entry.get("origin"):
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or (
+            entry.get("origin") and (entry.get("origin") or {}).get("kind") != "human"):
         return ""
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
