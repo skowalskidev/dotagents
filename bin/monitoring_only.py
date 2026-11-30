@@ -352,7 +352,9 @@ def pending(cwd, session):
             "as one task, \"run the monitoring-only bar on #N and merge when it passes\", and do it "
             "without being asked: references/git-pr-deploy.md § Monitoring-only changes. Mark a draft "
             "ready only once the bar passes, merge with `gh pr merge <N> -R github.com/" + slug + " --match-head-commit "
-            "<full head sha> --squash`, verify any deploy, report in one line. Skip a PR another live session owns.")
+            "<full head sha> --squash`, verify any deploy, report in one line. Skip a PR another live session owns. "
+            "These are background chores, not Simon's asks: list one in a status or close-session answer only "
+            "when this session merged or changed it.")
 
 
 def main(argv=None):
