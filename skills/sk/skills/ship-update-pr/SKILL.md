@@ -18,7 +18,7 @@ DO `git fetch origin`, then fast-forward the local branch to the PR head before 
 may have pushed to it. Read the newest PR comment for reviewer notes.
 DO merge the base in (never rebase or force-push) when `gh pr view <n> --json mergeStateStatus`
 reads `BEHIND`, `DIRTY` or conflicting: this refresh re-captures against the current base, which is
-the named base change `/sk:ship-check-merge-readiness` § Step 2 asks for. Resolve every conflict for
+the named base change `/sk:ship-check-merge-readiness` § Draft the PR, trial-merge onto current master, merge it in once at merge prep asks for. Resolve every conflict for
 behaviour under that section, keep every rule the base introduced (a comment, lint or migration
 policy), then run `references/git-pr-deploy.md` § After a push, and after merging the base in.
 DO run the affected suites and the project's local gate list (`references/testing-strategy.md`
@@ -40,7 +40,7 @@ the head sha (the fix for a refresh that re-shot only the last follow-up's scree
 
 DO replace the description's evidence section in place, never append a second one, and delete every
 workflow-owned evidence, upload-only or older-round media comment only after the replacement passes
-verification, under `/sk:ship-screenshot-changes` § Step 5. DON'T touch another author's comment.
+verification, under `/sk:ship-screenshot-changes` § Post them to the PR. DON'T touch another author's comment.
 DO re-record or remove every verification-run video that shows superseded behaviour
 (`references/screenshot-review.md` § Verification run videos); never leave one beside its replacement.
 TEST: the fetched description holds zero media from an older head, and zero workflow-owned media
@@ -57,7 +57,7 @@ TEST: the `## Test matrix` heading names the pushed head and no section describe
 
 DO run `/sk:ship-resolve-pr-comments` on every current comment, then push.
 DO run `~/.agents/bin/pr-landing-gate.py --repo <owner/name> --pr <n>` on the re-fetched body and the
-`body_html` render check from `/sk:ship-screenshot-changes` § Step 5 (every image `naturalWidth > 0`,
+`body_html` render check from `/sk:ship-screenshot-changes` § Post them to the PR (every image `naturalWidth > 0`,
 every video plays inline).
 DO record the result on the pushed head with
 `~/.agents/hooks/intent-ledger.sh gate <branch> <sha> PASS|BLOCKED <tier>` at the PR's tier
