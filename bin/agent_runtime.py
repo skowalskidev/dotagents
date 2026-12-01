@@ -84,18 +84,32 @@ def subscription_policy(args):
     return [value for key, setting in settings.items() for value in ('-c', key + '=' + toml(setting))]
 
 
-# Auto mode by default, Simon 2026-12-02: "The config should default to granting auto mode or equivalent,
-# so it doesn't have to keep clicking accept." Codex's own equivalent is `--approve-for-me`: approval
-# requests go to the automatic reviewer (approvals_reviewer = "auto_review", which denies critical-risk
-# actions and fails closed) inside the workspace-write sandbox. Network is on so gh and git fetch run.
-# A caller's own approval, sandbox or reviewer choice wins (a read-only judge keeps --sandbox read-only).
-AUTO_MODE = {'approval_policy': 'on-request', 'approvals_reviewer': 'auto_review',
-             'sandbox_mode': 'workspace-write', 'sandbox_workspace_write.network_access': True}
+# The base Codex config (dotfiles/codex/config.toml) is the one source for every session's starting
+# settings: auto mode ("Approve for me": on-request + auto_review + workspace-write), network in the
+# sandbox and high reasoning effort. Flattened to dotted keys for `-c` overrides.
+def base_codex_config():
+    import tomllib
+    data = tomllib.loads((ROOT / 'dotfiles/codex/config.toml').read_text())
+    def expand(value):
+        if isinstance(value, str) and value.startswith('~/'):
+            return str(Path.home() / value[2:])
+        return [expand(item) for item in value] if isinstance(value, list) else value
+    data = {k: ({i: expand(v) for i, v in val.items()} if isinstance(val, dict) else expand(val)) for k, val in data.items()}
+    flat = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            flat.update({key + '.' + inner: item for inner, item in value.items()})
+        else:
+            flat[key] = value
+    return flat
+
+
 AUTO_FLAGS = {'approval_policy': ('-a', '--ask-for-approval', '--approve-for-me',
                                   '--dangerously-bypass-approvals-and-sandbox'),
               'approvals_reviewer': ('--approve-for-me', '--dangerously-bypass-approvals-and-sandbox'),
               'sandbox_mode': ('-s', '--sandbox', '--approve-for-me', '--dangerously-bypass-approvals-and-sandbox'),
-              'sandbox_workspace_write.network_access': ('--dangerously-bypass-approvals-and-sandbox',)}
+              'sandbox_workspace_write.network_access': ('--dangerously-bypass-approvals-and-sandbox',),
+              'model_reasoning_effort': ()}
 
 
 def _caller_config_keys(args):
@@ -131,7 +145,7 @@ def project_hooks(cwd):
 
 
 def codex_defaults(path):
-    """Write AUTO_MODE into the Codex config.toml once, so every Codex start on the machine (a Herdr space
+    """Write the base Codex config's missing keys into config.toml, so every Codex start on the machine (a Herdr space
     launching the npm binary directly, the desktop app) gets auto mode, not only launcher starts. A value
     already in the file is Simon's choice and stays. Returns the keys added; the file is validated and
     restored if the result does not parse."""
@@ -139,16 +153,23 @@ def codex_defaults(path):
     path = Path(path)
     text = path.read_text() if path.exists() else ''
     current = tomllib.loads(text)
-    top = {k: v for k, v in AUTO_MODE.items() if '.' not in k and k not in current}
-    table = current.get('sandbox_workspace_write', {})
+    base = base_codex_config()
+    top = {k: v for k, v in base.items() if '.' not in k and k not in current}
     added = list(top)
     new = ''.join(k + ' = ' + toml(v) + '\n' for k, v in top.items()) + text
-    if 'network_access' not in table:
-        added.append('sandbox_workspace_write.network_access')
-        if re.search(r'^\[sandbox_workspace_write\]\s*$', new, re.M):
-            new = re.sub(r'^(\[sandbox_workspace_write\]\s*\n)', r'\1network_access = true\n', new, count=1, flags=re.M)
+    for dotted, value in base.items():
+        if '.' not in dotted:
+            continue
+        table, key = dotted.split('.', 1)
+        if key in current.get(table, {}):
+            continue
+        added.append(dotted)
+        line = key + ' = ' + toml(value) + '\n'
+        header = re.compile(r'^(\[' + re.escape(table) + r'\]\s*\n)', re.M)
+        if header.search(new):
+            new = header.sub(lambda m: m.group(1) + line, new, count=1)
         else:
-            new = new.rstrip('\n') + ('\n\n' if new.strip() else '') + '[sandbox_workspace_write]\nnetwork_access = true\n'
+            new = new.rstrip('\n') + ('\n\n' if new.strip() else '') + '[' + table + ']\n' + line
     if not added:
         return []
     tomllib.loads(new)  # never write a file Codex cannot read
@@ -157,6 +178,43 @@ def codex_defaults(path):
     temporary.write_text(new)
     temporary.replace(path)
     return added
+
+
+def repo_root(cwd):
+    """The main checkout of cwd's repository (a linked worktree resolves to its main checkout), or None."""
+    result = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                            capture_output=True, text=True)
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    common = Path(result.stdout.strip())
+    return common.parent if common.name == '.git' else common
+
+
+def trust_own_project(cwd, manifest_path, path=None):
+    """Mark Simon's own repository trusted in the Codex config, so a fresh space never stops on Codex's
+    folder-trust screen (Simon 2026-12-02: "if you can trust all, yes"). Own = this config repo, a repo
+    with a connector-registry project, or one whose origin matches the work org in identity.local.json.
+    Any other folder keeps Codex's own trust question. Returns the root written, or None."""
+    import tomllib
+    root = repo_root(cwd)
+    if root is None:
+        return None
+    work = read_json(ROOT / 'identity.local.json').get('workOrgMatch', '')
+    config_root = repo_root(ROOT) or ROOT
+    own = (root.resolve() == Path(config_root).resolve() or bool(manifest_path)
+           or (work and work.lower() in origin(cwd).lower()))
+    if not own:
+        return None
+    path = Path(path or subscription_home() / 'config.toml')
+    text = path.read_text() if path.exists() else ''
+    if str(root) in tomllib.loads(text).get('projects', {}):
+        return None
+    new = text.rstrip('\n') + ('\n\n' if text.strip() else '') + '[projects.' + toml(str(root)) + ']\ntrust_level = "trusted"\n'
+    tomllib.loads(new)
+    temporary = path.with_name(path.name + '.agents-tmp')
+    temporary.write_text(new)
+    temporary.replace(path)
+    return root
 
 
 def auto_mode(args, cwd):
@@ -168,8 +226,8 @@ def auto_mode(args, cwd):
     flags = {arg.split('=', 1)[0] for arg in head}
     keys = _caller_config_keys(args)
     result = []
-    for key, value in AUTO_MODE.items():
-        if key in keys or flags & set(AUTO_FLAGS[key]):
+    for key, value in base_codex_config().items():
+        if key in keys or flags & set(AUTO_FLAGS.get(key, ())):
             continue
         result += ['-c', key + '=' + toml(value)]
     if not project_hooks(cwd) and '--dangerously-bypass-hook-trust' not in flags:
@@ -590,6 +648,7 @@ def launch():
         binary = executable()
         config += retired_overrides(cwd, home)
         config += auto_mode(args, cwd)
+        trust_own_project(cwd, manifest_path)
         config += feature_overrides(binary, home, env)
         try:
             model_check_lines = check_models()

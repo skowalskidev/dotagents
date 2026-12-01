@@ -140,10 +140,30 @@ trust (only the `/hooks` review screen writes it). A checkout that ships its own
 hooks in `.codex/config.toml` keeps the native `/hooks` review: that is a repo's code.
 DON'T use `--dangerously-bypass-approvals-and-sandbox` or `approval_policy = "never"` alone as a
 default: the sandbox and the reviewer are what keep a risky command from running unasked.
+The base lives in `dotfiles/codex/config.toml` (also `model_reasoning_effort = "high"`, Simon: "why is
+the effort low? The default should be high", and writable roots for this config's own ledger, state
+and logs); `agents-link.sh install|repair` writes its missing keys on every machine, and the launcher
+marks Simon's own repository trusted (`[projects."<root>"] trust_level = "trusted"`: this config, a repo
+with a registry project, or the work org) so a fresh space never stops on Codex's folder-trust screen.
+
+### Escalate a blocked session to Full Access, never wait on Simon
+
+Standing decision, Simon 2026-12-02, on Codex prompts: "full access if need be".
+DO switch a Codex session the config launched to Full Access the moment it is blocked on an approval
+prompt the automatic reviewer escalated, then let it continue: type `/permissions` with key presses
+(`hc keys <t> / p e r m i s s i o n s`, then `hc keys <t> enter`; `hc send` wraps text as a message
+and does not run a slash command), move to `3. Full Access` and press enter. Codex then shows
+"Permission selection requested: Full Access". Record each switch in the session's plan: terminal,
+UTC time, the blocked action. DON'T wait on Simon for this switch.
+Every hook guard still applies under Full Access: secret echo, work/personal boundary, merge, prod-write
+and spend gates. TEST: no config-launched Codex session sits on an escalated approval prompt; each
+switch has a plan row (checked 2026-12-02: the menu lists `2. Approve for me (current)` for a fresh
+space, and the keys above selected Full Access).
 The secret-echo guard, work/personal boundary, prod-write and spend gates, merge guard and git guards
-run as hooks and still apply. TEST: a fresh `codex-launch.py exec` runs `head -1 ~/.agents/CLAUDE.md`,
-`git status` and `gh pr list` with no prompt, and `touch ~/Library/LaunchAgents/<x>` fails with
-`Operation not permitted` (both checked 2026-12-02 on Codex 0.172).
+run as hooks and still apply. TEST: a fresh Codex space shows `high` in its status line and runs `gh pr list` with no prompt; a fresh
+`codex-launch.py exec` runs `head -1 ~/.agents/CLAUDE.md` and `git status` with no prompt; and
+`touch ~/Library/LaunchAgents/<x>` fails with `Operation not permitted` (checked 2026-12-02 on Codex
+0.172, Mac and server).
 The native instruction file remains active when hooks have not run. A changed definition in a
 project's own hooks can require another native review.
 

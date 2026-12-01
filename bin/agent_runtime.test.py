@@ -40,6 +40,8 @@ class RuntimeTests(unittest.TestCase):
         (self.root / 'CLAUDE.md').write_text('Canonical instructions v1')
         (self.root / 'rules/example.md').write_text('Canonical rule v1')
         (self.root / 'dotfiles/global-AGENTS.md').write_text('Shared native entrypoint')
+        (self.root / 'dotfiles/codex').mkdir()
+        (self.root / 'dotfiles/codex/config.toml').write_text((SOURCE.parent.parent / 'dotfiles/codex/config.toml').read_text())
         self.remote = 'https://github.com/PersonalOrg/project.git'
         self.addCleanup(patch.stopall)
         patch.object(runtime, 'ROOT', self.root).start()
@@ -376,7 +378,7 @@ class RuntimeTests(unittest.TestCase):
     def test_auto_mode_is_the_default_and_a_callers_choice_wins(self):
         # Simon 2026-12-02: default to auto mode so a session never stalls on accept clicks.
         out = self.launched(['do a task'])
-        for want in ('approval_policy="on-request"', 'approvals_reviewer="auto_review"',
+        for want in ('model_reasoning_effort="high"', 'approval_policy="on-request"', 'approvals_reviewer="auto_review"',
                      'sandbox_mode="workspace-write"', 'sandbox_workspace_write.network_access=true'):
             self.assertIn(want, out)
         self.assertIn('--dangerously-bypass-hook-trust', out)
@@ -405,7 +407,9 @@ class RuntimeTests(unittest.TestCase):
                          ('on-request', 'auto_review', 'workspace-write'))
         self.assertIs(data['sandbox_workspace_write']['network_access'], True)
         self.assertEqual(data['projects']['/x']['trust_level'], 'trusted')
-        self.assertEqual(len(added), 4)
+        self.assertEqual(len(added), 6)
+        self.assertEqual(data['sandbox_workspace_write']['writable_roots'][0], str(self.home / '.agents/.intent-ledger'))
+        self.assertEqual(data['model_reasoning_effort'], 'high')
         self.assertEqual(runtime.codex_defaults(path), [])
         mine = self.cwd / 'mine.toml'
         mine.write_text('approval_policy = "never"\n[sandbox_workspace_write]\nwritable_roots = []\n')
@@ -413,6 +417,21 @@ class RuntimeTests(unittest.TestCase):
         data = tomllib.loads(mine.read_text())
         self.assertEqual(data['approval_policy'], 'never')
         self.assertIs(data['sandbox_workspace_write']['network_access'], True)
+
+    def test_own_repository_is_trusted_once_and_a_foreign_one_is_not(self):
+        cfg = self.cwd / 'trust.toml'
+        cfg.write_text('model = "x"\n')
+        repo = (self.base / 'ownrepo')
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        repo = repo.resolve()
+        self.assertEqual(runtime.trust_own_project(repo, '/registry/project.json', cfg), repo)
+        self.assertEqual(tomllib.loads(cfg.read_text())['projects'][str(repo)]['trust_level'], 'trusted')
+        self.assertIsNone(runtime.trust_own_project(repo, '/registry/project.json', cfg))
+        other = self.base / 'foreign'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        other = other.resolve()
+        self.assertIsNone(runtime.trust_own_project(other, None, cfg))
+        self.assertNotIn(str(other), tomllib.loads(cfg.read_text())['projects'])
 
     def test_bare_exec_gets_no_injected_model_override(self):
         # Native Codex config now owns a headless `codex exec`'s default model (Simon's own
