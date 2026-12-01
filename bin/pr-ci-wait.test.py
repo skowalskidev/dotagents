@@ -15,8 +15,11 @@ SHA = "a" * 40
 # gets the Nth response, the last one repeating. A response is {"out": <json>} or {"rc", "err"}.
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys
-kind = "pr" if sys.argv[1:3] == ["pr", "view"] else "runs" if sys.argv[1:3] == ["run", "list"] else "other"
+kind = {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other")
 scenario = json.load(open(os.environ["STUB_SCENARIO"]))
+if kind == "pr" and scenario.get("deny_rollup") and "statusCheckRollup" in " ".join(sys.argv):
+    sys.stderr.write("GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)")
+    sys.exit(1)
 state_path = os.environ["STUB_SCENARIO"] + ".count"
 counts = json.load(open(state_path)) if os.path.exists(state_path) else {}
 n = counts.get(kind, 0)
@@ -98,6 +101,19 @@ def main() -> int:
               "runs": [runs("completed")]}, [], 0, "transient error")
     run_case("a non-transient gh error exits 2 without retrying",
              {"pr": [{"rc": 1, "err": "HTTP 404: Not Found"}, pr(green)]}, [], 2, "404")
+    def jobs(*pairs):
+        return {"out": {"jobs": [{"name": n, "status": st, "conclusion": c} for n, st, c in pairs]}}
+    run_case("a token denied the check rollup reads each run's jobs and passes when all succeeded",
+             {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("completed")],
+              "runview": [jobs(("site", "completed", "success"), ("ios", "completed", "skipped"))]},
+             [], 0, "2 checks (1 skipped, 1 success)")
+    run_case("a token denied the check rollup still fails on a failed job and names it",
+             {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("completed")],
+              "runview": [jobs(("site", "completed", "success"), ("deno", "completed", "failure"))]},
+             [], 1, "failing: wf0 / deno")
+    run_case("a token denied the check rollup reads a run with no job yet as pending",
+             {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("queued")], "runview": [{"out": {"jobs": []}}]},
+             ["--once"], 6, "")
     run_case("pending checks past the timeout exit 6",
              {"pr": [pr([check("test", status="IN_PROGRESS")])], "runs": [runs("in_progress")]},
              ["--timeout-min", "0.002"], 6, "1 pending")

@@ -31,6 +31,9 @@ TRANSIENT_RE = re.compile(r"HTTP 5\d\d|\b50[0234]\b|Bad Gateway|Service Unavaila
                           r"timed out|connection reset|EOF", re.I)
 GH_ATTEMPTS = 4
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
+# A token without checks read access (a fine-grained PAT) gets this on the PR's statusCheckRollup while
+# the Actions API stays readable: the checks are then read from each run's jobs.
+ROLLUP_DENIED_RE = re.compile(r"Resource not accessible by (personal access token|integration)")
 
 _spec = importlib.util.spec_from_file_location(
     "git_commit_guard", Path(__file__).resolve().parent.parent / "hooks" / "git-commit-guard.py")
@@ -65,8 +68,33 @@ def gh_json(args: list):
 
 
 def read_pr(repo: str, pr: int) -> dict:
-    return gh_json(["pr", "view", str(pr), "--repo", repo,
-                    "--json", "mergeable,mergeStateStatus,headRefOid,statusCheckRollup"]) or {}
+    try:
+        return gh_json(["pr", "view", str(pr), "--repo", repo,
+                        "--json", "mergeable,mergeStateStatus,headRefOid,statusCheckRollup"]) or {}
+    except GhError as e:
+        if not ROLLUP_DENIED_RE.search(str(e)):
+            raise
+    found = gh_json(["pr", "view", str(pr), "--repo", repo,
+                     "--json", "mergeable,mergeStateStatus,headRefOid"]) or {}
+    return {**found, "checksFromJobs": True}
+
+
+def job_checks(repo: str, runs: list) -> list:
+    """Each job of each run as a CheckRun: the checks GitHub shows, read through the Actions API.
+    A run with no job listed yet stands as one pending check, so it is never read as done."""
+    checks = []
+    for r in runs:
+        view = gh_json(["run", "view", str(r.get("databaseId")), "--repo", repo, "--json", "jobs"]) or {}
+        jobs = view.get("jobs") or []
+        if not jobs and str(r.get("status") or "").lower() != "completed":
+            jobs = [{"name": r.get("name") or "a run", "status": r.get("status") or "queued"}]
+        for j in jobs:
+            checks.append({"__typename": "CheckRun", "name": j.get("name") or "a job",
+                           "workflowName": r.get("workflowName") or "",
+                           "status": str(j.get("status") or "").upper(),
+                           "conclusion": str(j.get("conclusion") or "").upper(),
+                           "completedAt": j.get("completedAt") or "", "startedAt": j.get("startedAt") or ""})
+    return checks
 
 
 def read_runs(repo: str, sha: str) -> list:
@@ -200,7 +228,8 @@ def wait(args: argparse.Namespace) -> int:
                 return EXIT_USAGE
             sha = head  # every read below needs the full id: gh run list --commit matches no prefix
         runs = latest_runs(read_runs(args.repo, sha))
-        checks = latest_checks(pr.get("statusCheckRollup") or [])
+        checks = latest_checks(job_checks(args.repo, runs) if pr.get("checksFromJobs")
+                               else pr.get("statusCheckRollup") or [])
         now = time.monotonic()
         missing: list = []
         if not runs and not checks:
