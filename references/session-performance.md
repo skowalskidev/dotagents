@@ -33,7 +33,8 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
-   the same pass, never at a lower KPI's expense. Then publish the session's performance report
+   the same pass, never at a lower KPI's expense. When the session gave finish-line verdicts, run `python3 ~/.agents/bin/finish_line_ledger.py outcomes`
+   and repair each WRONG one per `/sk:ship-finish-line-merge-or-close` § Self-improving. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, then the

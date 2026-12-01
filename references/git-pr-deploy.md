@@ -898,10 +898,28 @@ Keep the same project-instruction policy active before consulting a deploy runbo
 
 1. Merge, push, and watch the pipeline to completion. A green pipeline is not proof; it means the
    artifact built.
-2. Exercise the actual change against the deployed environment. Hit the endpoint, load the page,
-   check the logs for the error rate after traffic arrives.
-3. When something is wrong or merely not as expected, diagnose the cause, fix it, and go back to 1.
-4. Stop when a full pass comes back clean with nothing outstanding.
+2. Exercise the actual change against the deployed environment (§ Prod check after every production
+   deploy). Hit the endpoint, load the page, check the logs for the error rate after traffic arrives.
+3. **Observe the intended outcome,** not only the smoke: write one row per merged PR in the plan's live
+   acceptance list (`references/planning-and-tracking.md` § Runtime asks), whether or not Simon's ask
+   named a runtime clause: the outcome the PR exists for, the next real production event that shows it
+   (a bot PR that should self-merge merges, a scheduled run posts, a metric moves) and its window. An
+   event more than 30 min away gets a timed resume (§ Timed resumes in the same reference), never a wait.
+4. **On a failed smoke or observation, act in this order, unprompted:** run the PR's `Rollback:` when the
+   failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
+   cause, a regression test that fails on the deployed code, and its own Deploy TLDR, and take it
+   through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A fix PR merges on
+   Simon's merge word for it like any PR: ask `merge #<fix>` the moment it is green, never later.
+5. Stop when every row reads `observed` with a production event after the last deploy.
+
+The order follows canary practice: judge a release on production evidence, roll back on a failed
+analysis, then fix forward ([Google SRE Workbook, Canarying Releases](https://sre.google/workbook/canarying-releases/);
+Flagger rolls back automatically on failed metric analysis, [Flagger, Metrics Analysis](https://docs.flagger.app/usage/metrics)).
+NUMBER: at most 3 fix rounds per intended outcome; the fourth failure is a FLAG to Simon naming the
+outcome, each round's PR and the failure it showed.
+TEST: every merged PR has an intended-outcome row; every failed row has a fix PR opened in the same
+turn the failure was seen (the fix for a bot whose self-merge ability merged, then a CI permission error
+no test met blocked every self-merge in production until Simon noticed and fixed it himself).
 
 ### A merge word runs the Deploy TLDR
 
@@ -919,6 +937,8 @@ active installs") runs when the condition holds.
 on Simon's word" or "not part of this merge" as a hold:** the PR text is ours, not his.
 **DON'T write to production outside the merged PR's Deploy TLDR on this authority;** every other write
 keeps its per-write yes, and a billable step its spend yes (`rules/spend-approval.md`).
+**DO run § Shipping is not done until the deploy is verified after the last step:** observe the
+intended outcome and loop on a failure.
 **DO report each step after the merge as ran or held, with its check result** (`references/planning-and-tracking.md`
 § Close the session), never as a new ask.
 TEST: after a merge word, every Deploy TLDR step shows ran with its smoke result, rolled back with the
