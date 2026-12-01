@@ -101,6 +101,21 @@ CONTRACTS: dict[str, dict] = {
             "Refuse run and acquire inside a leased run on the same root with exit 1 naming stage, and name stage in the same-owner deferral, so no owner waits on its own lease.",
         ],
     },
+    "bin/config_home.py": {
+        "mission": "Simon's config has one writer, his home machine, while every remote session's learning still "
+                   "reaches it.",
+        "purpose": "Decides the home machine, disables pushing ~/.agents elsewhere, and pulls remote sessions' "
+                   "learning evidence read-only over SSH into state/remote-evidence/<host>/.",
+        "criteria": [
+            "is-home: identity configHomeHost equals the short hostname; with no key only macOS is home.",
+            "lockdown refuses on the home machine and elsewhere sets the ~/.agents push URL to no_push.",
+            "pull refuses off the home machine, copies only the listed evidence (session-learning, intent ledgers, "
+            "state ledgers, transcripts newer than --days) and never writes to the remote; no daemon.",
+            "has-evidence exits 0 only once a remote session's learning record or transcript is pulled here; a remote "
+            "worktree, branch or Herdr space is never removed before it.",
+            "Python 3.9+, standard library plus ssh and rsync; keep bin/config_home.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/settings_split.py": {
         "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
         "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
@@ -117,6 +132,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
+            "Refuses to land on any machine but the home one (bin/config_home.py is-home), before the lock, with 'config lands only on the home machine'; --diff still works there.",
             "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
@@ -381,6 +397,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every PR shows its before and after the same way, captions above the UI and callouts around the change, so a reviewer reads the delta at a glance.",
         "purpose": "Shared PR evidence template engine: composes before/after screenshot pairs, side-by-side before/after videos and banded verification run videos.",
         "criteria": [
+            "shots and video require --before-sha and refuse it unless it is the PR's merge-base with --base or a later base commit; a PR commit fails, and each output gets a <out>.json provenance (bin/pr-evidence.test.py test_before_comes_from_the_base).",
             "Stack the red BEFORE band (base) and green AFTER band (#PR) above each frame with vstack or paste; never overlay a caption on the UI.",
             "Lay portrait frames side by side at 780 px with a 40 px gap and 150 px bands; stack landscape frames at 1280 px with a 30 px gap and 130 px bands.",
             "Draw callouts as outline-only rounded rectangles (radius 28, 8 px) from source-pixel boxes; render all text with Pillow, never drawtext.",

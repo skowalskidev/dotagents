@@ -7,6 +7,8 @@ allowed-tools:
 
 # Sync Simon's agent config repo
 
+**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+
 ## Resolve the checkout
 
 DO resolve `sync_root` to the owned config-update worktree for this task, or `~/.agents` when the

@@ -89,6 +89,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "does this add up across accounts", "expect": "ship-verify-with-prod-data"},
     {"phrase": "refresh screenshots after all ticket follow-ups", "expect": "ship-screenshot-changes"},
     {"phrase": "screenshot the changes", "expect": "ship-screenshot-changes"},
+    {"phrase": "before and after of the whole PR, not the last follow-up", "expect": "ship-screenshot-changes"},
     {"phrase": "doc the new UI", "expect": "ship-screenshot-changes"},
     {"phrase": "grab screenshots of what changed", "expect": "ship-screenshot-changes"},
     {"phrase": "capture the new screens", "expect": "ship-screenshot-changes"},
