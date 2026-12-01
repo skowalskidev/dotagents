@@ -539,7 +539,29 @@ removing their branches. Do not merge merely to empty the branch list.
 DO retain another session's active work, unique unreviewed changes, protected recovery and concrete
 blockers with an owner, evidence and next action in the plan. Resume ready owned work at the next
 task boundary. Never delete work to manufacture a main-only result or weaken required checks.
-No daemon or blind automatic merge.
+No daemon or blind automatic merge. Keep GitHub's `delete_branch_on_merge` enabled.
+TEST: only main or evidenced active/protected/blocked refs remain.
+
+### Blockers first: the live checkout is activatable at every session start
+
+Simon, 2026-12-02: "fix that so there are not blockages, and blockages get dealt with first to remove
+them, i.e. solve them". DO fix a blocker on activation or landing before any other config work, in the
+session that sees it: a dirty tracked file, a failed fast-forward, link drift, a stuck landing lock.
+The SessionStart hook (`hooks/config-status.sh`) runs `bin/settings_split.py session-start`: it moves
+keys a tool wrote into the tracked `settings.json` (keys the committed file lacks, e.g. Claude Code's
+`autoMode`) to the untracked per-machine file `~/.config/agents/claude-settings.local.json` (mode 600),
+restores the tracked file, fast-forwards live main and runs `agents-link.sh repair`. That file is the
+untracked user-level layer: Claude Code reads no user-level `settings.local.json`, allows `autoMode` only
+in user or managed settings ([settings](https://code.claude.com/docs/en/settings)), and
+`bin/claude-launch.py` passes the file with `--settings`. This is the dotfile managers' split of shared
+tracked files from per-machine values ([chezmoi](https://github.com/twpayne/chezmoi) keeps machine data
+in its own untracked config; the `~/.gitconfig.local` pattern). A changed committed key is ambiguous:
+the hook prints one `BLOCKER (fix first)` line with the exact fix and never moves or commits it.
+`bin/config-land-check.py` activates the live checkout after every landing (fast-forward plus link
+repair) and fails loudly when it cannot.
+TEST: no session ends with live main behind origin or a known blocker unreported;
+`bin/settings_split.test.py` moves an injected `autoMode` block and leaves live main 0 behind (the fix for
+live main 22 commits behind for hours behind a tool-written `autoMode` block, 2026-12-02).
 
 DO apply the task-owned ref-only closure below when a finished config workspace stays open.
 

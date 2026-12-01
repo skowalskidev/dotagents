@@ -101,10 +101,22 @@ CONTRACTS: dict[str, dict] = {
             "Refuse run and acquire inside a leased run on the same root with exit 1 naming stage, and name stage in the same-owner deferral, so no owner waits on its own lease.",
         ],
     },
+    "bin/settings_split.py": {
+        "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
+        "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
+        "criteria": [
+            "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
+            "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
+            "is reported with the exact fix and nothing moves.",
+            "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
+            "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
+            "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Holds an fcntl.flock on agent-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
@@ -218,6 +230,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Claude in a project with his chosen instruction boundary while his personal rules and caller settings remain active.",
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
+            "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
             "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
@@ -2776,6 +2789,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session receives the automatic repair policy and can resume owned unfinished config work without Simon invoking it.",
         "purpose": "SessionStart: injects the repair policy and reports config state without mutating user work.",
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
+            "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
