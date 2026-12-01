@@ -82,7 +82,7 @@ if [ "${1:-}" = "--refresh" ]; then
   exit 0
 fi
 if [ -f "$CACHE" ]; then
-  age=$(( $(date +%s) - $(stat -f %m "$CACHE" 2>/dev/null || stat -c %Y "$CACHE" 2>/dev/null || echo 0) ))
+  age=$(( $(date +%s) - $(stat -c %Y "$CACHE" 2>/dev/null || stat -f %m "$CACHE" 2>/dev/null || echo 0) ))
   [ "$age" -lt "$CACHE_MAX_S" ] && cat "$CACHE" 2>/dev/null
 fi
 exit 0

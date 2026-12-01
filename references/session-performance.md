@@ -1,19 +1,22 @@
 # Session performance reports
 
 DO run the after-run analysis and config learning ONCE, at the session's end, as § End-of-session
-learning, after every task is delivered and verified and Simon says go. Never per task batch, so it
+learning, after every task is delivered and verified: unasked when nothing needs Simon, else on his go. Never per task batch, so it
 never slows the work; fix at once only an evidenced config defect that blocks the current task. Keep
 the dashboard's reserved `after-run-analysis` item through tangents and handoff; a resumed session
 continues an unfinished learning from its living plan. TEST: no Stop block or nudge for analysis fires
-on a work turn; every session's last hand-back before the archive line asks for the go with N.
+on a work turn; a finished session with nothing for Simon records the learning unasked, and one
+holding an item for him ends on that item with no learning note.
 
 ## End-of-session learning
 
 The harness holds it. `hooks/intent-ledger.sh stop` blocks an archive line while this session has asks
 no `learning` note covers, and `note learning` refuses unless an ask since the previous learning note
-is a bare go or skip (`references/planning-and-tracking.md` § Close the session).
+is a bare go or skip, or the newest reconcile note has no `open:`/`blocked:` verdict and the note says
+`needs Simon: none` (`references/planning-and-tracking.md` § Close the session).
 
-On go, invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
+On go, or unasked once the session is finished and nothing needs Simon (`references/planning-and-tracking.md`
+§ Close the session), invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
 
 1. **Read every message Simon typed this session:** the `ask` entries of `.context/intent-ledger.md`
    after its last `· learning` heading, and the transcript's user turns. Skip
@@ -23,6 +26,19 @@ On go, invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs th
    a stated preference or default, an explanation of how something should work, and an ask he repeated
    in this session or that the config already holds and did not apply (a trigger gap). A one-off task
    request is no learning; name it and drop it.
+   **Then gate every candidate for durability before routing it:** `python3 ~/.agents/bin/learning_durability.py classify "<learning>" ...`.
+   An independent judge (`bin/haiku_judge.py` kind `learning-durability`, the cheapest adequate tier, never
+   the session's own model) classes each one PERMANENT (still holds next month in a different task),
+   SITUATIONAL (true now because of quota or usage limits, load, today's priorities, an outage, a deadline,
+   one PR; deciding words like "right now", "tonight", "at this point") or ONE-OFF (this task only).
+   DO route only PERMANENT. Act on a SITUATIONAL one in the session and drop it; when the judge names a
+   general mechanism behind it, classify that mechanism as a new candidate (e.g. "when one subscription
+   nears its limit, start new tasks on the one with headroom after reading both meters", never "prefer
+   provider X"). Drop a ONE-OFF. DON'T turn a provider, tool or priority choice made because of a passing
+   state into a rule or memory. The same gate guards memory writes (`hooks/memory-durability-guard.py`).
+   TEST: `bin/learning_durability.test.py`: "use OpenAI credits for new tasks because Claude limits are
+   closing in" is SITUATIONAL and writes nothing; "always link every PR with its full URL" is PERMANENT
+   (the fix for a quota-driven, one-night provider switch saved as the memory "new tasks use Codex").
 3. **Route each through `/sk:agent-config-update`:** find the line that already says it and sharpen
    it, add only what is missing at its one home, generalize per its Step 4, and keep private text out
    of the public repo (paraphrase the mechanism, never quote the prompt). Land through
@@ -30,12 +46,17 @@ On go, invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs th
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
-   the same pass, never at a lower KPI's expense. Then publish the session's performance report
+   the same pass, never at a lower KPI's expense. When the session gave finish-line verdicts, run `python3 ~/.agents/bin/finish_line_ledger.py outcomes`
+   and repair each WRONG one per `/sk:ship-finish-line-merge-or-close` § Self-improving. When the session held the orchestrator role, run
+   `python3 ~/.agents/bin/orchestrator_log.py summary` and repair its placement defect per `/sk:meta-orchestrator-all-sessions-and-machines`
+   § Self-improving. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
-5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, then the
-   landed sha. Record `intent-ledger.sh note learning <scratch.md>` holding `session learning: done
-   (<count> learnings, <sha>)`, then give the archive line.
+5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one
+   line per gated candidate with its class and deciding words (the classifier's own line), so Simon can
+   overrule a class; then the landed sha. Record `intent-ledger.sh note learning <scratch.md>` holding `session learning: done
+   (<count> learnings, <sha>)` (plus `needs Simon: none` on an unasked run), then give the archive
+   line and close the session's Herdr space.
 
 On skip, record `session learning: skipped` and give the archive line.
 

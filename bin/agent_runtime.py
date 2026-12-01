@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import select
 import shlex
+import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -82,6 +84,157 @@ def subscription_policy(args):
     return [value for key, setting in settings.items() for value in ('-c', key + '=' + toml(setting))]
 
 
+# The base Codex config (dotfiles/codex/config.toml) is the one source for every session's starting
+# settings: auto mode ("Approve for me": on-request + auto_review + workspace-write), network in the
+# sandbox and high reasoning effort. Flattened to dotted keys for `-c` overrides.
+def base_codex_config():
+    import tomllib
+    data = tomllib.loads((ROOT / 'dotfiles/codex/config.toml').read_text())
+    def expand(value):
+        if isinstance(value, str) and value.startswith('~/'):
+            return str(Path.home() / value[2:])
+        return [expand(item) for item in value] if isinstance(value, list) else value
+    data = {k: ({i: expand(v) for i, v in val.items()} if isinstance(val, dict) else expand(val)) for k, val in data.items()}
+    flat = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            flat.update({key + '.' + inner: item for inner, item in value.items()})
+        else:
+            flat[key] = value
+    return flat
+
+
+AUTO_FLAGS = {'approval_policy': ('-a', '--ask-for-approval', '--approve-for-me',
+                                  '--dangerously-bypass-approvals-and-sandbox'),
+              'approvals_reviewer': ('--approve-for-me', '--dangerously-bypass-approvals-and-sandbox'),
+              'sandbox_mode': ('-s', '--sandbox', '--approve-for-me', '--dangerously-bypass-approvals-and-sandbox'),
+              'sandbox_workspace_write.network_access': ('--dangerously-bypass-approvals-and-sandbox',),
+              'model_reasoning_effort': ()}
+
+
+def _caller_config_keys(args):
+    keys, remaining = set(), iter(args)
+    for arg in remaining:
+        if arg == '--':
+            break
+        value = None
+        if arg in ('-c', '--config'):
+            value = next(remaining, '')
+        elif arg.startswith('--config='):
+            value = arg.split('=', 1)[1]
+        elif arg.startswith('-c') and len(arg) > 2:
+            value = arg[2:].lstrip('=')
+        if value is not None:
+            keys.add(value.split('=', 1)[0].strip().strip('\"\''))
+    return keys
+
+
+def project_hooks(cwd):
+    """True when the launch checkout ships its own Codex hooks (.codex/hooks.json or hooks in
+    .codex/config.toml): those are a repo's code, so their trust stays a native review."""
+    for folder in [Path(cwd), *Path(cwd).parents]:
+        codex = folder / '.codex'
+        if (codex / 'hooks.json').exists():
+            return True
+        config = codex / 'config.toml'
+        if config.exists() and re.search(r'^\s*\[+\s*hooks', config.read_text(errors='replace'), re.M):
+            return True
+        if (folder / '.git').exists():
+            break
+    return False
+
+
+def codex_defaults(path):
+    """Write the base Codex config's missing keys into config.toml, so every Codex start on the machine (a Herdr space
+    launching the npm binary directly, the desktop app) gets auto mode, not only launcher starts. A value
+    already in the file is Simon's choice and stays. Returns the keys added; the file is validated and
+    restored if the result does not parse."""
+    import tomllib
+    path = Path(path)
+    text = path.read_text() if path.exists() else ''
+    current = tomllib.loads(text)
+    base = base_codex_config()
+    top = {k: v for k, v in base.items() if '.' not in k and k not in current}
+    added = list(top)
+    new = ''.join(k + ' = ' + toml(v) + '\n' for k, v in top.items()) + text
+    for dotted, value in base.items():
+        if '.' not in dotted:
+            continue
+        table, key = dotted.split('.', 1)
+        if key in current.get(table, {}):
+            continue
+        added.append(dotted)
+        line = key + ' = ' + toml(value) + '\n'
+        header = re.compile(r'^(\[' + re.escape(table) + r'\]\s*\n)', re.M)
+        if header.search(new):
+            new = header.sub(lambda m: m.group(1) + line, new, count=1)
+        else:
+            new = new.rstrip('\n') + ('\n\n' if new.strip() else '') + '[' + table + ']\n' + line
+    if not added:
+        return []
+    tomllib.loads(new)  # never write a file Codex cannot read
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + '.agents-tmp')
+    temporary.write_text(new)
+    temporary.replace(path)
+    return added
+
+
+def repo_root(cwd):
+    """The main checkout of cwd's repository (a linked worktree resolves to its main checkout), or None."""
+    result = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                            capture_output=True, text=True)
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    common = Path(result.stdout.strip())
+    return common.parent if common.name == '.git' else common
+
+
+def trust_own_project(cwd, manifest_path, path=None):
+    """Mark Simon's own repository trusted in the Codex config, so a fresh space never stops on Codex's
+    folder-trust screen (Simon 2026-12-02: "if you can trust all, yes"). Own = this config repo, a repo
+    with a connector-registry project, or one whose origin matches the work org in identity.local.json.
+    Any other folder keeps Codex's own trust question. Returns the root written, or None."""
+    import tomllib
+    root = repo_root(cwd)
+    if root is None:
+        return None
+    work = read_json(ROOT / 'identity.local.json').get('workOrgMatch', '')
+    config_root = repo_root(ROOT) or ROOT
+    own = (root.resolve() == Path(config_root).resolve() or bool(manifest_path)
+           or (work and work.lower() in origin(cwd).lower()))
+    if not own:
+        return None
+    path = Path(path or subscription_home() / 'config.toml')
+    text = path.read_text() if path.exists() else ''
+    if str(root) in tomllib.loads(text).get('projects', {}):
+        return None
+    new = text.rstrip('\n') + ('\n\n' if text.strip() else '') + '[projects.' + toml(str(root)) + ']\ntrust_level = "trusted"\n'
+    tomllib.loads(new)
+    temporary = path.with_name(path.name + '.agents-tmp')
+    temporary.write_text(new)
+    temporary.replace(path)
+    return root
+
+
+def auto_mode(args, cwd):
+    """The approval, sandbox and hook-trust defaults for every launch; a caller's own choice wins.
+    The config's own hooks come from this launcher (`overrides` builds them from settings.json), so
+    they run with --dangerously-bypass-hook-trust, Codex's documented flag for automation that
+    already vets its hook sources; a checkout with its own Codex hooks keeps the native review."""
+    head = args[:args.index('--')] if '--' in args else args
+    flags = {arg.split('=', 1)[0] for arg in head}
+    keys = _caller_config_keys(args)
+    result = []
+    for key, value in base_codex_config().items():
+        if key in keys or flags & set(AUTO_FLAGS.get(key, ())):
+            continue
+        result += ['-c', key + '=' + toml(value)]
+    if not project_hooks(cwd) and '--dangerously-bypass-hook-trust' not in flags:
+        result.append('--dangerously-bypass-hook-trust')
+    return result
+
+
 def reject_project_doc_override(args):
     """A caller must not silently undo this project's native instruction exclusion."""
     remaining = iter(args)
@@ -117,6 +270,71 @@ def check_subscription_auth(args):
         raise ValueError('Subscription-only Codex: saved login is not ChatGPT; no API call was started.')
     if not auth.get('tokens') and not any(arg in ('login', 'logout', 'app-server', '--help', '-h', '--version', '-V') for arg in args):
         raise ValueError('Subscription-only Codex: sign in with codex login; no API fallback is allowed.')
+
+
+# Subscription login check, offline and free: each CLI's own status command reads local credentials
+# (code.claude.com/docs/en/cli-reference `claude auth status`; developers.openai.com/codex/auth
+# `codex login status`). Prints one line per CLI that lost its subscription login, nothing otherwise.
+SUBSCRIPTION_AUTH_METHODS = {'claude.ai'}
+STATUS_TIMEOUT = 8
+
+
+def run_status(command, env):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=STATUS_TIMEOUT,
+                                env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result
+
+
+def claude_subscription_alert(machine, env):
+    fix = 'run `claude auth login` (or /login inside claude)'
+    if env.get('ANTHROPIC_API_KEY') or env.get('ANTHROPIC_AUTH_TOKEN'):
+        return (f'Claude Code on {machine}: ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set, so it bills '
+                f'the API instead of the subscription. Fix: unset it in the shell profile, then {fix}.')
+    binary = shutil.which('claude', path=env.get('PATH'))
+    if not binary:
+        return None
+    result = run_status([binary, 'auth', 'status'], env)
+    try:
+        status = json.loads(result.stdout) if result else None
+    except ValueError:
+        status = None
+    if not isinstance(status, dict):
+        return f'Claude Code on {machine}: `claude auth status` gave no readable answer. Fix: {fix}.'
+    method = status.get('authMethod')
+    if not status.get('loggedIn') or method in (None, 'none'):
+        return f'Claude Code on {machine}: logged out of the subscription. Fix: {fix}.'
+    if method not in SUBSCRIPTION_AUTH_METHODS:
+        return (f'Claude Code on {machine}: signed in with {method}, not the claude.ai subscription. '
+                f'Fix: {fix} with the subscription account.')
+    return None
+
+
+def codex_subscription_alert(machine, env):
+    try:
+        binary = executable()
+    except ValueError:
+        return None
+    fix = 'run `~/.agents/bin/codex-launch.py login` and sign in with ChatGPT'
+    result = run_status([binary, 'login', 'status'], env)
+    text = ((result.stdout or '') + (result.stderr or '')) if result else ''
+    if 'Logged in using ChatGPT' in text:
+        return None
+    if 'API key' in text:
+        return f'Codex on {machine}: signed in with an API key, not the ChatGPT subscription. Fix: {fix}.'
+    return f'Codex on {machine}: logged out of the ChatGPT subscription. Fix: {fix}.'
+
+
+def subscription_alerts(env=None, machine=None):
+    env = dict(os.environ if env is None else env)
+    machine = machine or socket.gethostname().split('.')[0]
+    codex_env = dict(env, CODEX_HOME=str(subscription_home()))
+    for name in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_BEARER_TOKEN'):
+        codex_env.pop(name, None)
+    alerts = [claude_subscription_alert(machine, env), codex_subscription_alert(machine, codex_env)]
+    return [alert for alert in alerts if alert]
 
 
 def launch_cwd(args):
@@ -256,7 +474,16 @@ def executable():
                    if re.fullmatch(r'\d+\.\d+\.\d+', path.parent.name)]
         bundled.sort(key=lambda path: tuple(int(part) for part in path.parent.name.split('.')),
                      reverse=True)
-        candidates = [str(path) for path in bundled] + candidates
+        # npm installs (fnm, nvm, a global prefix): the vendored native binary, which needs no node on PATH
+        # (the fix for a server whose Herdr spaces ran fnm's codex the launcher could not find).
+        home = Path.home()
+        vendored = []
+        for root in (home / '.local/share/fnm/node-versions', home / '.nvm/versions/node'):
+            vendored += root.glob('*/**/node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex')
+        for root in (home / '.npm-global/lib', Path('/usr/local/lib'), Path('/usr/lib')):
+            vendored += root.glob('node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex')
+        vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+        candidates = [str(path) for path in bundled] + [str(path) for path in vendored] + candidates
     for name in candidates:
         if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() != own:
             return str(Path(name).resolve())
@@ -420,6 +647,8 @@ def launch():
         # except for the active project's instruction exclusion.
         binary = executable()
         config += retired_overrides(cwd, home)
+        config += auto_mode(args, cwd)
+        trust_own_project(cwd, manifest_path)
         config += feature_overrides(binary, home, env)
         try:
             model_check_lines = check_models()
@@ -625,6 +854,8 @@ def main():
     hooks = sub.add_parser('hook')
     hooks.add_argument('event', choices=sorted(EVENTS))
     sub.add_parser('policy-hook')
+    sub.add_parser('subscriptions')
+    sub.add_parser('codex-defaults')
     setup = sub.add_parser('install')
     setup.add_argument('--replace', action='store_true')
     setup.add_argument('--conductor', action='store_true')
@@ -638,6 +869,14 @@ def main():
             print(context(args.cwd))
         elif args.action == 'policy':
             print(policy_context(args.cwd))
+        elif args.action == 'codex-defaults':
+            added = codex_defaults(subscription_home() / 'config.toml')
+            if added:
+                print('codex config: set ' + ', '.join(added) + ' (auto mode)')
+        elif args.action == 'subscriptions':
+            alerts = subscription_alerts()
+            if alerts:
+                print('\n'.join(alerts))
         elif args.action == 'policy-hook':
             payload = json.load(sys.stdin)
             cwd = payload.get('cwd') or os.getcwd()

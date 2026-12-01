@@ -220,15 +220,23 @@ Owned by `rules/communication.md` § Close the session. Detail:
   itself goes when Simon archives the session. The Stop hook blocks once while the session's branch is
   merged but still exists. TEST: `git branch --merged origin/main` lists only main at hand-back (the
   fix for a rename session that left its branch, a rollback tag and a stale remote behind).
-- **End-of-session learning comes before the archive line, always.** Once every ask is delivered and
-  verified, line 1 of the hand-back is `Action needed: say go to run the end-of-session config learning
-  over your N messages in this session`, N from `~/.agents/hooks/intent-ledger.sh learning-count` (this
-  session's asks since its last learning note). On go, run `references/session-performance.md`
-  § End-of-session learning; on skip, record it. Either way record `intent-ledger.sh note learning
-  <scratch.md>` holding `session learning: done` or `session learning: skipped`, then give the archive
-  line. The note is refused unless an ask since the previous learning note is a bare go or skip, and
-  the Stop hook blocks an archive line while this session has asks no learning note covers (once per
-  ledger snapshot). **His go stands for the rest of the session:** after a `done` note, run the learning
+- **End-of-session learning comes before the archive line, always, and runs on its own when nothing
+  needs Simon.** Once every ask is delivered and verified, append a reconcile note with one verdict per
+  ask. When no verdict line says `-> open:` or `-> blocked:` and nothing else needs his eyes (no session
+  PR awaiting his merge or decision, no decision he owes, no new tangent, follow-up or finding to tell
+  him, no answer he has not read yet), run `references/session-performance.md` § End-of-session
+  learning unasked over N messages (`~/.agents/hooks/intent-ledger.sh learning-count`), record
+  `intent-ledger.sh note learning <scratch.md>` holding `session learning: done (auto)` and the line
+  `needs Simon: none`, then close the session's Herdr space (`references/parallelization.md` § Herdr
+  spaces) as the last step. While anything needs him, run no learning: line 1 is `Action needed: <that
+  thing>`, the session stays open for him to read and decide, and the learning runs once it clears. A
+  bare go or skip from him still runs or records it at any time. The note is refused unless an ask since
+  the previous learning note is a go or skip, or the newest reconcile note holds no `open:`/`blocked:`
+  verdict and the note says `needs Simon: none`; the Stop hook blocks an archive line while this
+  session has asks no learning note covers (once per ledger snapshot). TEST: a session whose last
+  reconcile is all `done` ends with the learning note and a closed Herdr space and never shows the go
+  ask; a session with an unmerged PR or open decision shows that item and no learning note (the fix for
+  a finished session that asked for go after Simon said everything was done). **His go stands for the rest of the session:** after a `done` note, run the learning
   over his newer messages unasked before the archive line (the Stop hook says so), and ask again only
   after a `skip` note. TEST: a session with one go never shows a second learning ask (the fix for a
   go followed by a second learning ask over the messages sent after it). The learning ask joins the other open asks in the end block; it never replaces
@@ -334,6 +342,9 @@ scheduled tasks: one run for the most recent missed time, within 7 days.
   persistent process that needs his yes (`rules/process.md` § Clean up after yourself): default to a Claude
   Desktop local scheduled task (first-party, catch-up built in, needs the app open and the Mac awake; it
   starts a NEW session, not this conversation), launchd only for custom automation.
+- DO schedule a recheck that reads an N-hour data window to fire after the window's end plus 30 min,
+  computed in UTC from the window the ask names. TEST: the cron time is at or after the window end (the
+  fix for a 24 h regression recheck that fired 3.5 h before its window closed).
 - TEST: `bin/scheduled_tasks.test.py` replays the missed 27 Nov 2026 7am resume: a restart overnight and a
   09:05 prompt surface it as OVERDUE with its prompt (the fix for a resume that vanished silently).
 

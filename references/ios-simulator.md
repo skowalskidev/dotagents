@@ -85,6 +85,9 @@ across tasks; no task report shows a device created for a recipe step, and none 
 
 ## Preflight before claiming or booting
 
+DO run `~/.agents/bin/host_platform.py has ios-simulator` first. Exit 1 means this host has no
+simulator (Linux): stop here and hand the run to a Mac host as a named remaining step
+(`references/testing-strategy.md` § Native simulator suites).
 DO record one local run receipt with the owner, workspace/source fingerprint and requested journey.
 Resolve project instruction policy before reading project guides. Resolve git origin, connector
 manifest and environment before accessing a backend; apply `rules/connectors.md` and

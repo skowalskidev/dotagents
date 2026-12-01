@@ -33,6 +33,7 @@ PREFIXES: dict[str, str] = {
     "test-": "Verifying something behaves: driving the UI, pacing a human through a flow.",
     "monitor-": "Watching live production read-only: daily health, capacity, errors and conversion.",
     "maintenance-code-": "Improving code that already exists: cleanup, performance.",
+    "setup-": "Setting up a machine, project or account so agents can work there: connectors, credentials, remote boxes.",
     "meta-": "About Simon's own work, his dev environment, and how his config's skills are used rather "
              "than a single code change: reporting what he did, housekeeping his workspaces, or routing "
              "a task to the right skills.",
@@ -40,7 +41,4 @@ PREFIXES: dict[str, str] = {
 
 # Skills allowed to carry no prefix. An exception has to be declared here rather than just happening.
 # Keep this near-empty: every entry is a skill that will not be found by filtering the menu.
-UNPREFIXED: set[str] = {
-    # Already reads verb-first, and belongs to no group with a second member.
-    "setup-connectors",
-}
+UNPREFIXED: set[str] = set()

@@ -45,6 +45,22 @@ Baseline (7 days to 2026-11-27, 947 requests): turns median 5 and p90 33, Stop b
 polls, 0.38 subagents per small request. A transcript audit of 894 requests found background
 verify/test subagents held 33% of active time and full-harness requests a 71-minute median.
 
+## Units
+
+Each automated unit keeps its own record; `python3 ~/.agents/bin/kpi.py units [--days 7] [--with-gh]`
+reads them all into one view, so the end-of-session learning judges every unit and the whole together and
+never trades one unit's SLI for another's.
+
+| Unit | SLI | SLO | Record |
+|---|---|---|---|
+| Whole system | PR opened to merged, median hours, finish-line merges (proxy for ask to merged and verified) | down | `kpi.py units --with-gh` |
+| Finish line | Verdicts later wrong (reverted, reopened, merged after a FLAG) | ≤ 0.05 | `state/finish-line-verdicts.jsonl` |
+| Post-deploy loop | Follow-up fix rounds per merged outcome; a fourth is a FLAG | ≤ 3 | follow-up verdicts, reason `follow-up of #N, round R` |
+| Placement | Machines mostly idle while another machine's task waited | = 0 | `state/orchestrator-log.jsonl` |
+| Rebalancing | Moves that lost time (handoff + actual over the stay estimate) | ≤ 0.2 | `state/orchestrator-log.jsonl` |
+| Admission | Hours heavy steps waited for a slot, per week | down | `state/local-capacity/telemetry.jsonl` |
+| Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
+
 ## How the config steers toward them
 
 - **Every landing names its KPI effect.** `bin/config-land-check.py` refuses a landing whose commits

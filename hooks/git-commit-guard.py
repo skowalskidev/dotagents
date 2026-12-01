@@ -886,6 +886,16 @@ def needs_your_ok(text: str) -> set:
     return found
 
 
+# A merge word the assistant quotes for Simon to give ("`merge #1539` ... still pending"): wherever it stands.
+ASK_WORD_RE = re.compile(r"\bmerge\s+#(\d+)\b", re.I)
+
+
+class AskList(set):
+    """The PRs a hand-back asked a merge word for. `fresh` is False once a later hand-back asked nothing new:
+    the referent carries forward ("merge both" after a status line), a bare "yes" no longer does."""
+    fresh = True
+
+
 def handback_merge_list(text: str) -> set:
     """The PRs a hand-back asks Simon to give a merge word for: its PR status block's `Needs your ok` group, else
     every #N on an `Action needed` line or an end-block numbered step that carries a merge verb. It only names the
@@ -895,12 +905,37 @@ def handback_merge_list(text: str) -> set:
         return found
     ends = list(END_BLOCK_RE.finditer(text))
     asks = ACTION_LINE_RE.findall(text) + (ASK_STEP_RE.findall(text, ends[-1].end()) if ends else [])
-    return {n for line in asks if MERGE_VERB_RE.search(line) for n in re.findall(r"#(\d+)\b", line)}
+    found = {n for line in asks if MERGE_VERB_RE.search(line) for n in re.findall(r"#(\d+)\b", line)}
+    return found | set(ASK_WORD_RE.findall(text or ""))
+
+
+# Skills whose typed invocation IS Simon's merge word for the PRs its arguments name (the skill itself decides
+# MERGE, CLOSE or FLAG after verifying). Only a prompt that OPENS with the slash command counts: the skill tool
+# Claude calls writes an isMeta entry, which typed_messages never reads, and a tag pasted mid-message is not his.
+MERGE_WORD_SKILLS = ("sk:ship-finish-line-merge-or-close",)
+TYPED_SKILL_RE = re.compile(r"\A\s*<command-message>[^<]*</command-message>\s*<command-name>/?([\w:.-]+)</command-name>"
+                            r"\s*(?:<command-args>([\s\S]*?)</command-args>)?", re.I)
+
+
+def skill_merge_order(text: str) -> str:
+    """'merge #N #M' for a typed merge-word skill invocation whose arguments name PRs, else ""."""
+    m = TYPED_SKILL_RE.match(text or "")
+    if not m or m.group(1).lower() not in MERGE_WORD_SKILLS:
+        return ""
+    args = m.group(2) or ""
+    if HOLD_MERGE_RE.search(args) or re.search(r"\bnot\b", args, re.I):
+        return ""  # a hold or exclusion inside the arguments: the plain words and the judge decide
+    bare = [t.lstrip("#") for t in re.split(r"[\s,]+", args) if re.fullmatch(r"#?\d+", t)]  # "1533 1546"
+    numbers = list(dict.fromkeys(PR_REF_RE.findall(args) + bare))
+    return f"merge {' '.join('#' + n for n in numbers)} (typed /{m.group(1)})" if numbers else ""
 
 
 def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed; "" for a relayed note."""
+    order = skill_merge_order(text or "")
     text = PASTED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or "")).strip()
+    if order:
+        return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) else text
 
 
@@ -917,7 +952,7 @@ def typed_messages(path: str) -> tuple:
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
     isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his."""
-    msgs, merge_list, handbacks = [], set(), 0
+    msgs, merge_list, handbacks, replied = [], AskList(), 0, True
     for line in _transcript(path):
         e = _entry(line)
         if not e:
@@ -925,7 +960,17 @@ def typed_messages(path: str) -> tuple:
         kind, message = e.get("type"), e.get("message") or {}
         if kind == "assistant" and message.get("stop_reason") == "end_turn":
             handbacks += 1
-            merge_list = handback_merge_list(part_text(message.get("content")))
+            found = handback_merge_list(part_text(message.get("content")))
+            if found:
+                # Asks since Simon's last typed message add up ("merge #1539" then "merge #1339", then "merge both");
+                # an ask made before his last message is not carried into a new one (it was answered or dropped).
+                merge_list = AskList(found if replied else set(merge_list) | found)
+                replied = False
+            elif merge_list:
+                # A hand-back with no merge ask (a status line) keeps the last ask as the referent of "merge both",
+                # the fix for "merge both" refused after a one-line status reply (2026-12-02).
+                merge_list = AskList(merge_list)
+                merge_list.fresh = False
             continue
         text = None
         if kind == "attachment":
@@ -945,6 +990,7 @@ def typed_messages(path: str) -> tuple:
         text = own_text(text) if text else ""
         if text:
             msgs.append((text, merge_list, handbacks))
+            replied = True
     return msgs, handbacks
 
 
@@ -1624,7 +1670,12 @@ HOLD_MERGE_RE = re.compile(r"\b(?:don't|dont|do not|never|stop|hold|wait|pause|c
                            r"|\b(?:un-?|de-?)queue\w*", re.I)
 PR_REF_RE = re.compile(r"(?:#|\bprs?\s*#?\s*|\bpull requests?\s*#?\s*|/pulls?/)(\d+)\b", re.I)
 # Words in an order that point at PRs named elsewhere: in the same message, else in the hand-back it answers.
-REFERENT_RE = re.compile(r"\b(?:both|all|them|these|those|it|this|that|the prs|yes|ok(?:ay)?|go|do it)\b", re.I)
+REFERENT_RE = re.compile(r"\b(?:both|all|them|these|those|it|this|that|the prs|yes|ok(?:ay)?|go|do it"
+                         r"|(?:the\s+)?(?:\d+|two|three)\s+(?:prs|pull requests))\b", re.I)
+# A whole reply that only says yes ("yes", "yep do it", "go ahead"): an order for the PRs the hand-back it answers
+# asked a merge word for, only while that ask is the newest hand-back (AskList.fresh).
+AFFIRM_RE = re.compile(r"^\W*(?:yes|yep|yeah|yup|ok(?:ay)?|sure|go(?: ahead)?|do it|please do|yes please)"
+                       r"(?:\W+(?:do it|go ahead|please|merge))?\W*$", re.I)
 QUESTION_RE = re.compile(r"^\W*(?:(?:so|ok|okay|and|but|then)\W+)?(?:should|shall|can|could|would|is|are|was|what|why|how|which|who|does|did"
                          r"|do (?:we|you|i))\b", re.I)
 # A sentence that defines or generalises merging ("a deploy/merge means merge", "merging is", "a merge should",
@@ -1678,6 +1729,8 @@ def orders(text: str, number: str, asked: set) -> bool:
     while the message names #N, or names no PR and answers a hand-back that asked a merge word for #N. A
     referent counts only in an imperative aimed at it (_referent_order)."""
     text = text.translate(APOSTROPHES)
+    if number in asked and getattr(asked, "fresh", True) and AFFIRM_RE.match(text.strip()):
+        return True
     covered = names_pr(text, number) or (not PR_REF_RE.search(text) and number in asked)
     return any(_gives_order(s) and (names_pr(s, number) or (covered and _referent_order(s)))
                for s in re.split(r"(?<=[.!?;])\s+|\n+", text) if s.strip())
@@ -1714,7 +1767,9 @@ def words_allow(number: str, window: list) -> tuple:
     """(allowed, cause): the newest of Simon's typed messages that mentions merging #N decides. An order names
     #N (or a referent that reaches it, or an unnamed "merge it" once he has named #N in any typed message); a
     hold decides only when its scope covers #N. A later order clears an earlier hold."""
-    named = any(names_pr(t, number) or number in a for t, a, _ in window)
+    # Only Simon naming #N lets a later bare "merge it" reach it; a PR the assistant once asked about is reached
+    # only by a reply to that ask (orders(), the ask list each message answers).
+    named = any(names_pr(t, number) for t, a, _ in window)
     for text, asked, _ in reversed(window):
         if orders(text, number, asked) or (named and _unnamed_order(text)):
             return True, ""
@@ -1742,6 +1797,11 @@ def judged_merge(number: str, window: list, pr: dict = None) -> tuple:
     one you're working on now", is explained there). `pr` ({title, headRefName}) lets the judge match such a
     description to this PR. Its input is Simon's typed text only (typed_messages), never assistant text."""
     allowed, cause = words_allow(number, window)
+    # Simon's own reply to a hand-back that asked a merge word for #N ("merge both", "yes" right after the ask)
+    # is his order for exactly the PRs that ask named; the judge does not overrule it (the fix for "merge both"
+    # refused twice, 2026-12-02). words_allow has already let any later hold win.
+    if allowed and any(number in asked and orders(t, number, asked) for t, asked, _ in window):
+        return True, ""
     hit = [names_pr(t, number) or number in asked or bool(MERGE_VERB_RE.search(t) or BARE_HOLD_RE.match(t)
                                                              or HOLD_MERGE_RE.search(t)) for t, asked, _ in window]
     if not any(hit):
@@ -1759,6 +1819,49 @@ def judged_merge(number: str, window: list, pr: dict = None) -> tuple:
     if verdict.get("ok") is False:
         return False, f"the user's messages give no standing merge order for #{number} ({verdict.get('reason', '')})"
     return allowed, cause
+
+
+def _gh_json(args: list, where, slug: str):
+    p = _run(["gh", *args, *(["--repo", slug] if slug else [])], cwd=where or None, capture_output=True, text=True,
+             timeout=min(6, time_left()))
+    return json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+
+
+def followup_merge(number: str, window: list, pr: dict, where, slug: str) -> tuple:
+    """(allowed, cause) for a follow-up fix PR of a finish-line run (bin/decision_ledger.py followup_for): Simon's
+    typed finish-line order for the original #N, logged from his prompt before this PR opened, grants it while #N
+    is merged, fewer than FOLLOWUP_MAX follow-ups of #N merged and no later typed message holds. The PR's own
+    'Follow-up fix for #N' line only binds it to #N. (False, "") when it is no follow-up."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+        import decision_ledger
+        found = decision_ledger.followup_for(decision_ledger.root_of(where or os.getcwd()), number,
+                                             [t for t, _, _ in window], pr)
+        if not found:
+            return False, ""
+        original = found["original"]
+        quote = " ".join(found["quote"].lower().split())
+        at = max(i for i, (t, _, _) in enumerate(window) if quote in " ".join(t.lower().replace("\u2019", "'").split()))
+        for text, asked, _ in window[at + 1:]:
+            if (holds(text, number) and _hold_scope_covers(text, asked, number)) or (
+                    holds(text, original) and _hold_scope_covers(text, asked, original)):
+                return False, f"the user's later message (\"{' '.join(text.split())[:80]}\") holds merging"
+        state = (_gh_json(["pr", "view", original, "--json", "state"], where, slug) or {}).get("state")
+        if state != "MERGED":
+            return False, f"follow-up of #{original}, which is {str(state or 'unreadable').lower()}, not merged"
+        merged = _gh_json(["pr", "list", "--state", "merged", "--limit", "20", "--json", "number", "--search",
+                           f'"Follow-up fix for #{original}" in:body'], where, slug)
+        if merged is None:
+            return False, f"the merged follow-ups of #{original} could not be counted"
+        done = [str(r.get("number")) for r in merged if isinstance(r, dict) and str(r.get("number")) != number]
+        if len(done) >= decision_ledger.FOLLOWUP_MAX:
+            return False, (f"#{original} already has {len(done)} merged follow-up fixes, the finish-line limit; "
+                           "flag it to the user")
+        return True, ""
+    except OutOfTime:
+        raise
+    except Exception:
+        return False, ""
 
 
 def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
@@ -1784,7 +1887,7 @@ def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
 
 def pr_view(number: str, slug: str, where) -> dict:
     try:
-        p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,state,url",
+        p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,state,url,body,createdAt",
                   *(["--repo", slug] if slug else [])], cwd=where or None, capture_output=True, text=True,
                  timeout=min(6, time_left()))
         pr = json.loads(p.stdout) if p.returncode == 0 else {}
@@ -1794,6 +1897,57 @@ def pr_view(number: str, slug: str, where) -> dict:
         pr = {}
     got = re.search(r"/pull/(\d+)/?$", str(pr.get("url", ""))) if isinstance(pr, dict) else None
     return pr if got and got.group(1) == number else {}
+
+
+HOLD_LABEL_RE = re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked|wip)\b", re.I)
+
+
+def last_assistant_text(path: str) -> str:
+    """The assistant's newest text in this session's transcript (the message the merge call belongs to)."""
+    for line in reversed(_transcript(path)):
+        e = _entry(line)
+        if e and e.get("type") == "assistant" and not e.get("isSidechain"):
+            text = part_text((e.get("message") or {}).get("content"))
+            if text.strip():
+                return text
+    return ""
+
+
+def stated_merge(number: str, window: list, transcript: str, words: list, slug: str, where) -> tuple:
+    """(allowed, cause) for a merge the session states instead of asking (Simon 2026-12-02: "just state which
+    ones you're merging and merge them, so I just see the thing you're doing and intervene only if I want").
+    Allowed when ALL hold: the session's newest message says "Merging #N"; Simon's newest typed message about
+    #N is no hold; the PR is the current gh user's own, open, not a draft, mergeable CLEAN (required checks
+    green), with no changes-requested review and no hold label; and the command pins its head sha. Another
+    owner's PR or a teammate's hold still needs Simon's word. (False, "") when no merge was stated."""
+    n = number.lstrip("0") or "0"
+    if not re.search(rf"\bMerging\s+#0*{n}(?!\d)", last_assistant_text(transcript)):
+        return False, ""
+    for text, asked, _ in reversed(window):
+        if holds(text, number) and _hold_scope_covers(text, asked, number):
+            return False, f"the user's message (\"{' '.join(text.split())[:80]}\") holds merging"
+        if orders(text, number, asked):
+            break
+    pr = _gh_json(["pr", "view", number, "--json",
+                   "state,isDraft,mergeStateStatus,reviewDecision,labels,author,headRefOid,url"], where, slug) or {}
+    me = (_gh_json(["api", "user"], where, "") or {}).get("login", "")
+    got = re.search(r"/pull/(\d+)/?$", str(pr.get("url", "")))
+    if not got or got.group(1) != number:
+        return False, f"the stated merge of #{number} could not read the PR"
+    author = str((pr.get("author") or {}).get("login", ""))
+    if not me or author.lower() != me.lower():
+        return False, f"#{number} is {author or 'another'}'s PR: a stated merge covers only the session's own PRs"
+    labels = [str(lab.get("name", "")) for lab in pr.get("labels") or [] if isinstance(lab, dict)]
+    problems = [why for bad, why in (
+        (pr.get("state") != "OPEN", "it is not open"), (pr.get("isDraft"), "it is a draft"),
+        (pr.get("mergeStateStatus") != "CLEAN", f"its merge state is {pr.get('mergeStateStatus')}, not CLEAN"),
+        (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
+        (any(HOLD_LABEL_RE.search(x) for x in labels), "it carries a hold label"),
+        (pinned_head(words) != str(pr.get("headRefOid") or "").lower(), "the command does not pin its head sha"))
+        if bad]
+    if problems:
+        return False, f"the stated merge of #{number} is not at its bar: {'; '.join(problems)}"
+    return True, ""
 
 
 def pinned_head(words: list) -> str:
@@ -1858,7 +2012,13 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
             info = {}
         allowed, cause = logged_merge(number, msgs, info, where)
         if not allowed and not cause:
+            allowed, cause = followup_merge(number, msgs, info, where, slug)
+        if not allowed and not cause:
             allowed, cause = judged_merge(number, msgs, info)
+        if not allowed:
+            stated, why = stated_merge(number, msgs, str(payload.get("transcript_path") or ""), words, slug, where)
+            if stated or why:
+                allowed, cause = stated, why or cause
     except OutOfTime:
         allowed, cause = False, "the merge check ran out of time"
     except Exception as exc:

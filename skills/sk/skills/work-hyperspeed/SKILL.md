@@ -1,6 +1,6 @@
 ---
 name: work-hyperspeed
-description: "Two-level, hand-run parallelism on TOP OF /sk:work-superspeed. The outer layer is you: the orchestrator commits a clean START commit and writes ONE durable plan file split into self-contained paste-and-forget parts, and you paste each part into its own session. The inner layer is superspeed: each session runs its slice through /sk:work-full-detailed-workflow, fans out where it makes sense, proves its goals and writes its status to a shared file. The orchestrator POLLS that file, so you never relay anything back; when all are done it merges the branches, deletes them and cleans up. Use for \"hyperspeed\", \"I'll paste the parts into separate sessions myself\", \"split this into paste-and-forget parts\", \"hand-parallelise this\", or when you want more parallelism than one superspeed run's caps. /sk:work-warpspeed is the planned third layer across machines."
+description: "Two-level parallelism on TOP OF /sk:work-superspeed. The orchestrator commits a clean START, writes ONE plan file split into self-contained parts, places each part on a machine with bin/machine_allocator.py (by platform, work/personal boundary, capacity and live load) and starts it in its own Herdr space, or hands you paste blocks as the fallback. Each part runs its slice through /sk:work-full-detailed-workflow and writes status to a shared file the orchestrator POLLS; when all are done it merges the branches and cleans up. It splits ONE task into subtasks only when split measured faster. Use for \"hyperspeed\", \"spread this across my machines\", \"split this task up\", \"I'll paste the parts into separate sessions myself\", \"split this into paste-and-forget parts\", \"hand-parallelise this\", or for more parallelism than one superspeed run's caps."
 argument-hint: "[the task to hand-parallelise]"
 ---
 
@@ -51,6 +51,12 @@ below are the CONTENT of those handoffs, not a wall to paste at him. Each round 
 then: paste handoff → poll → assemble → cleanup handoff → next round.
 
 ## Step 0 — decide whether to fan out at all
+
+**Split ONE task into subtasks only when it measured faster.** Run
+`python3 ~/.agents/bin/machine_allocator.py recommend` first: `whole` means keep the task in one
+session on one machine (place it and stop here); `split` means cut it into parts below. After the run,
+record its wall time with `machine_allocator.py record` (`references/parallelization.md` § Split or
+whole: the self-learning default), so the default follows measurement, not this file.
 
 Same test as superspeed (`references/parallelization.md` § "decide whether to fan out"): only fan out
 work that splits into slices touching DISJOINT files, at 3-5+ slices. If it does not divide, work in
@@ -197,6 +203,18 @@ when its harness boots a server). Paste the part, forget it — that is Simon's 
 session runs the full harness on its slice (Step 3, item 3) and writes its status to `$STATUS_DIR`; the
 orchestrator POLLS that dir (Step 4.5), so Simon copies NOTHING back. The printed report block is only a
 fallback he pastes if the orchestrator reports a part's status file never arrived.
+
+## Step 4a — place each part on a machine, then start it there yourself
+
+Before handing blocks over, run `python3 ~/.agents/bin/machine_allocator.py place --boundary
+<work|personal> --kind <general|ios|android> --size <small|big> --count <parts>` and give part i the
+i-th placement (`references/parallelization.md` § Place tasks across machines). For each placement,
+start the part in its own named Herdr space on that machine (`herdr-app do space.new` with `machine`
+set for a remote one, § Herdr spaces) with the block as its task, read the screen to confirm it
+started, and name the space in the plan. The paste-by-hand blocks stay as the fallback when Herdr is
+unavailable. Exit 3 names the machines refused and why; exit 75 means every eligible machine is busy:
+start only the parts placed, queue the rest and say so. TEST: every part names its machine and Herdr
+terminal in the plan, and no iOS part sits on a machine without `ios-simulator`.
 
 ## Step 4.5 — POLL the shared status, with a PROGRESS BAR, until every part reports
 

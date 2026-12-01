@@ -493,7 +493,8 @@ shows no `priority:` line and another owner is admitted when a slot is free.
 DO run at most ONE simulator machine-wide, across every session (`MAX_BOOTED_SIMULATORS = 1` in
 `bin/local-capacity.py`). A device counts while it is claimed, leased or not Shutdown, including a
 booted device nobody leased. `claim-sim` and `run --simulator` exit 75 naming the holder while another
-counts, the same owner's second device included. A before/after on iOS stages ONE device and switches
+counts; for the same owner's second device `claim-sim` hands off instead (§ Close what is finished,
+keep warm only what is queued), and `run --simulator` still exits 75. A before/after on iOS stages ONE device and switches
 its backend between the two runs. WHY: one booted device's SpringBoard ran at 300-480% CPU, and two
 took about 790% of an 8-core machine. TEST: a second `claim-sim` or `run --simulator` for a different
 UDID exits 75 while the first is claimed or booted.
@@ -652,12 +653,43 @@ stack: one whose workspace has no live Claude session (`bin/port-registry.sh ses
 index or changed file for 60 minutes (`STACK_IDLE_MIN`). It runs what `supabase stop` runs without
 `--no-backup`: stop the project's containers, then prune its containers and network by the
 `com.supabase.cli.project` label, keeping data volumes (supabase/cli `stop/SIDE_EFFECTS.md`, read
-2026-10-20). `stack-sweep` lists idle stacks and `stack-sweep --apply` stops them; the SessionStart
-report only lists them. A compose stack without that label is reported, never stopped. WHY: Docker
+2026-10-20). `stack-sweep` lists idle stacks and `stack-sweep --apply` stops them; every
+SessionStart applies it (`hooks/port-registry-sweep.sh`) and prints what it stopped. A compose stack without that label is reported, never stopped. WHY: Docker
 Desktop's Resource Saver stops the VM only "when no containers are running for a period of time". TEST: a stack with a
 live session or a change in the last 60 minutes is never stopped, and no data volume is removed.
 DO never sweep a stack whose lease is held by a live owner or carries a keep-until marker. A lease whose owner label appears in a live session's working directory protects its stack; set the marker with `stack-acquire --keep-hours <n>` or `local-capacity.py stack-keep --workspace <path> --hours <n>` (at most 24, `STACK_KEEP_MAX_HOURS`) whenever you leave a stack running for Simon's walk-through, because your own session's cwd may be elsewhere. Only an unleased stack, or a lease whose owner is gone and whose marker expired, is swept. WHY: a preview stack left for Simon was stopped by another session's `stack-acquire` sweep an hour before his walk. TEST: a leased stack with a live owner or a future `keep_until` is kept; an unleased idle stack with no live session is stopped.
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
+
+### Close what is finished, keep warm only what is queued
+
+Measured on this 8-core Mac, 2026-12-01, idle (no build, no walk):
+
+| Resource | Idle cost | Reopen cost | Policy |
+|---|---|---|---|
+| Booted iOS simulator (`agent`) | 0.4-3.7% CPU over 10 s `top` samples, about 296 processes, about 12.9 GB summed footprint (shared pages counted per process, so an upper bound); holds the machine's 1 simulator and, unleased, every heavy slot | one `simctl boot` + `bootstatus` (bounded 60 s + 120 s); the first-boot warm-up stays on disk in `agent` | shut down after the owner's last native step; stay booted only while that owner has its next native step queued in the same task |
+| Docker Desktop VM, 2 idle Supabase stacks | about 10% CPU, 3.3 GB VM footprint, containers 0-5% CPU and 1.6 GiB | VM resume 3-10 s on macOS ([Docker docs, Resource Saver mode](https://docs.docker.com/desktop/use-desktop/resource-saver)); a stack start needs a stack lease | keep Docker Desktop running with Resource Saver on (the default, 5 min); stop each stack at task end; SessionStart stops idle ones |
+| Android emulator | not measured (none running) | Quick Boot restores up to 10x faster than a cold boot ([Android docs, emulator snapshots](https://developer.android.com/studio/run/emulator-snapshots)) | quit at task end with the snapshot saved (no `-no-snapshot-save`), so reopening is cheap |
+
+DEFAULT: close a simulator, emulator or stack when its owner's task step ends; reopening costs seconds,
+and an idle one blocks other sessions (1 simulator machine-wide) or keeps the Docker VM awake (Resource
+Saver pauses only "when no containers are running"). Keep one open only across consecutive steps of the
+same queued task, or under a `stack-keep` marker for Simon's walk-through.
+DO hand off at acquire time, one heavy runtime per owner: moving from one runtime to the next (the iOS
+simulator to the Android emulator, one dev stack to another), shut the previous one down first. The
+engine does it on the event: `claim-sim` (and `native-slot.sh claim-sim`) shuts down and unclaims the
+same owner's other unleased simulator, `stack-acquire` stops the same owner's other leased stack without a
+keep marker (data volumes kept), and `native-slot.sh handoff` does both before an Android emulator boot,
+which the engine does not track; before the next simulator, quit your own emulator with
+`adb -s <serial> emu kill` (its Quick Boot snapshot saves). Pass `--keep-previous` only when you will
+return to the previous runtime within this task's next step (a before/after across two stacks).
+NUMBER: hand off by default, because reopening costs seconds (the table's reopen column) against minutes
+to hours of an idle runtime holding the 1 machine-wide simulator or keeping the Docker VM awake.
+DON'T add a timer or watcher: the events are the step's end, the next acquire, session start (stack
+sweep) and the watchdog line that names an unleased booted simulator to its owner.
+TEST: at hand-back, `local-capacity.py status` shows no simulator claimed by this session, no stack
+leased by it without a keep marker, and no `watchdog:` line naming it; while it runs, it holds at most
+one simulator and one stack unless `--keep-previous` was passed (the fix for the shared `agent` simulator
+left booted with no lease, which marked all 3 heavy slots unavailable for other sessions).
 
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no
@@ -698,6 +730,10 @@ defines `pass_fds` and the default `close_fds` behavior (checked 2026-10-09).
 
 
 ## Track what you started
+
+**DO list everything you backgrounded before hand-back:** dev and preview servers, watchers,
+tunnels, `stripe listen`, a held `:3000`/`:3100` port. Kill each and verify it is gone. DO prefer
+on-demand and event-driven work over anything always-on.
 
 **DO keep a branch's build caches until the branch lands or is abandoned.** Stop its processes at
 hand-back unless an explicitly requested preview remains under its bounded owned lifecycle; leave

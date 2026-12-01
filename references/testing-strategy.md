@@ -1359,6 +1359,11 @@ and screenshot pairs, or a named blocker; a head-only 4xx/5xx or changed screen 
 
 ## Native simulator suites
 
+**DO check the host first: `~/.agents/bin/host_platform.py has ios-simulator`.** Exit 1 (a Linux box)
+means this section's runs are not available on this host: run every other check here, then list each
+iOS run as a remaining step for a Mac host with its exact command. DON'T mark an iOS row passed, skipped
+or N/A on such a host (`references/remote-machine-setup.md` § Host platform).
+
 **DO run iPhone/iOS simulator runtime tests, UI tests and screen captures by default for every change
 the iPhone app reaches:** native source, or a backend, API or shared web change a native screen calls or
 renders. Run the touched native unit and UI test classes, the XCUITest journey walk of § Pre-merge

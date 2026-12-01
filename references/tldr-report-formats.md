@@ -47,7 +47,10 @@ WHY, one per rule:
 - The caps hold per message, not per part: a reply answering three questions that gives each part its
   own bullets and step block reaches 9 bullets, which is how replies kept growing.
 - State the expected result: "Run X" with no outcome can only be obeyed, never checked, so neither
-  of you can tell it went wrong.
+  of you can tell it went wrong. Put each command alone in its own fenced block and the expected
+  result as text on the next line: a copied line that also holds "Expect `other cmd`" passes the extra
+  words as arguments (the fix for a secret-set command that failed with "received 5 args").
+  TEST: no fenced command block holds prose or a second command.
 - Close the session without invented checks: a time-only "the next X will confirm" item blocks
   archiving for nothing.
 - The five writing rules live in `rules/communication.md`; `copilot-testing` and `parallelization.md`
@@ -572,6 +575,23 @@ repository roots in its app settings (`bin/agent_runtime.py install --conductor`
 the hand-back of a move holds the new absolute path and every app that still stored the old one (the
 fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
 found" after the `~/.claude` to `~/.agents` move).
+
+## Orchestrator overview
+
+**DO answer "what is waiting on me", "what are all my sessions doing" or any status ask to the
+orchestrator with these groups, in this order, omitting an empty one:**
+- `Waiting on your word`: ready and green; the exact words in a code span (`merge #N`), or the decision.
+- `You walk later`: a preview or device check only Simon can do; the link and what to check.
+- `Being finished`: a worker is on it; its space (`<machine>/t<N>` or the space name) and the stage.
+- `Other sessions working`: spaces running tasks this orchestrator did not dispatch, one line each.
+- `Not started`: queued, with the reason it waits (placement exit 75, a dependency).
+- `Parked`: held by Simon's word or a blocker, with the next step.
+
+One line per item, at most 20 words, every PR as `[#N short title](url)`. Build it from a fresh
+`herdr-app ls`, `hc read` of each busy space and `gh pr view`, never from memory. A hand-back that also
+touched PRs ends with § PR status block after it.
+TEST: every live Herdr space and every open plan row appears exactly once; every `Waiting on your word`
+line holds the words to type.
 
 ## PR status block
 
