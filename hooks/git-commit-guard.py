@@ -1785,6 +1785,49 @@ def judged_merge(number: str, window: list, pr: dict = None) -> tuple:
     return allowed, cause
 
 
+def _gh_json(args: list, where, slug: str):
+    p = _run(["gh", *args, *(["--repo", slug] if slug else [])], cwd=where or None, capture_output=True, text=True,
+             timeout=min(6, time_left()))
+    return json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+
+
+def followup_merge(number: str, window: list, pr: dict, where, slug: str) -> tuple:
+    """(allowed, cause) for a follow-up fix PR of a finish-line run (bin/decision_ledger.py followup_for): Simon's
+    typed finish-line order for the original #N, logged from his prompt before this PR opened, grants it while #N
+    is merged, fewer than FOLLOWUP_MAX follow-ups of #N merged and no later typed message holds. The PR's own
+    'Follow-up fix for #N' line only binds it to #N. (False, "") when it is no follow-up."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+        import decision_ledger
+        found = decision_ledger.followup_for(decision_ledger.root_of(where or os.getcwd()), number,
+                                             [t for t, _, _ in window], pr)
+        if not found:
+            return False, ""
+        original = found["original"]
+        quote = " ".join(found["quote"].lower().split())
+        at = max(i for i, (t, _, _) in enumerate(window) if quote in " ".join(t.lower().replace("\u2019", "'").split()))
+        for text, asked, _ in window[at + 1:]:
+            if (holds(text, number) and _hold_scope_covers(text, asked, number)) or (
+                    holds(text, original) and _hold_scope_covers(text, asked, original)):
+                return False, f"the user's later message (\"{' '.join(text.split())[:80]}\") holds merging"
+        state = (_gh_json(["pr", "view", original, "--json", "state"], where, slug) or {}).get("state")
+        if state != "MERGED":
+            return False, f"follow-up of #{original}, which is {str(state or 'unreadable').lower()}, not merged"
+        merged = _gh_json(["pr", "list", "--state", "merged", "--limit", "20", "--json", "number", "--search",
+                           f'"Follow-up fix for #{original}" in:body'], where, slug)
+        if merged is None:
+            return False, f"the merged follow-ups of #{original} could not be counted"
+        done = [str(r.get("number")) for r in merged if isinstance(r, dict) and str(r.get("number")) != number]
+        if len(done) >= decision_ledger.FOLLOWUP_MAX:
+            return False, (f"#{original} already has {len(done)} merged follow-up fixes, the finish-line limit; "
+                           "flag it to the user")
+        return True, ""
+    except OutOfTime:
+        raise
+    except Exception:
+        return False, ""
+
+
 def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
     """(allowed, cause) from the decision ledger (bin/decision_ledger.py): an unsuperseded merge decision the
     hook logged from Simon's typed prompt, bound to #N, whose quote is in a message he typed, with no later typed
@@ -1808,7 +1851,7 @@ def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
 
 def pr_view(number: str, slug: str, where) -> dict:
     try:
-        p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,state,url",
+        p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,state,url,body,createdAt",
                   *(["--repo", slug] if slug else [])], cwd=where or None, capture_output=True, text=True,
                  timeout=min(6, time_left()))
         pr = json.loads(p.stdout) if p.returncode == 0 else {}
@@ -1881,6 +1924,8 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         except OutOfTime:
             info = {}
         allowed, cause = logged_merge(number, msgs, info, where)
+        if not allowed and not cause:
+            allowed, cause = followup_merge(number, msgs, info, where, slug)
         if not allowed and not cause:
             allowed, cause = judged_merge(number, msgs, info)
     except OutOfTime:

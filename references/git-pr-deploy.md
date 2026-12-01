@@ -908,8 +908,10 @@ Keep the same project-instruction policy active before consulting a deploy runbo
 4. **On a failed smoke or observation, act in this order, unprompted:** run the PR's `Rollback:` when the
    failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
    cause, a regression test that fails on the deployed code, and its own Deploy TLDR, and take it
-   through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A fix PR merges on
-   Simon's merge word for it like any PR: ask `merge #<fix>` the moment it is green, never later.
+   through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A follow-up of a
+   finish-line PR carries `Follow-up fix for #N` and merges under that finish-line order, at most 3
+   (`/sk:ship-finish-line-merge-or-close` § Authority); any other fix PR asks `merge #<fix>` the moment
+   it is green, never later.
 5. Stop when every row reads `observed` with a production event after the last deploy.
 
 The order follows canary practice: judge a release on production evidence, roll back on a failed
