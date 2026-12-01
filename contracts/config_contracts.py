@@ -231,6 +231,15 @@ CONTRACTS: dict[str, dict] = {
             "Keep native trust review explicit and never prescribe a default trust bypass.",
         ],
     },
+    "references/remote-machine-setup.md": {
+        "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
+        "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
+        "criteria": [
+            "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
+            "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
+            "Cite each third-party tool's official page for every claim about it.",
+        ],
+    },
     "references/workflow-loops.md": {
         "mission": "Simon returns to any task and sees its complete current record in one familiar interface while every required outcome is verified.",
         "purpose": "Universal plan-derived dashboard, state, execution adapter and independent judge protocol.",
@@ -2300,6 +2309,15 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Reads the registry through bin/connector_registry.py and resolves routes before setup. Asks before creating or reading a credential.",
             "Routes official Slack setup and requested completion messages through the shared connector catalog, preserving per-message authorization and unfinished notification tasks.",
+        ],
+    },
+    "skills/sk/skills/setup-remote-machine-copilot/SKILL.md": {
+        "mission": "A new remote machine runs real agent work on Simon's config, and Simon does only the logins and installs nobody else can.",
+        "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
+        "criteria": [
+            "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
         ],
     },
     "skills/sk/skills/work-ask-reply-in-full-before-after-artifact/SKILL.md": {

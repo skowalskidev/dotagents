@@ -344,6 +344,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "connect Slack", "expect": "setup-connectors"},
     {"phrase": "message someone when work is done", "expect": "setup-connectors"},
     {"phrase": "send a Slack completion message", "expect": "setup-connectors"},
+    {"phrase": "set up the remote server", "expect": "setup-remote-machine-copilot"},
+    {"phrase": "set up a new machine for agents", "expect": "setup-remote-machine-copilot"},
 
     # --- Read-only before/after design viewer --------------------------------
     {"phrase": "show me the design options", "expect": "work-ask-reply-in-full-before-after-artifact"},
