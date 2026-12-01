@@ -119,11 +119,53 @@ binary rejects the subscription config), and put `-i` before `--sandbox`, never 
 swallowed as another image). TEST: every image on disk traces to one `codex-launch.py exec` line
 and no OpenAI or Gemini API call appears in the shell.
 
-## Hooks
+## Auto mode and hook trust
 
-Review native definitions in `/hooks` in the selected Codex profile before relying on enforcement.
-Do not use `--dangerously-bypass-hook-trust` as a default. The native instruction file remains active
-when hooks have not been trusted. A changed definition can require another native review.
+Standing decision, Simon 2026-12-02: "if you can trust all, yes, and update the config to grant all
+those. I want to move and not get stuck. The config should default to granting auto mode or
+equivalent, so it doesn't have to keep clicking accept."
+DO start every Codex session in Codex's own auto mode, the `--approve-for-me` preset plus network:
+`approval_policy = "on-request"`, `approvals_reviewer = "auto_review"` (an automatic reviewer that
+denies critical-risk actions and fails closed), `sandbox_mode = "workspace-write"` and
+`[sandbox_workspace_write] network_access = true`
+([approvals and security](https://developers.openai.com/codex/agent-approvals-security),
+[config reference](https://developers.openai.com/codex/config-reference)). `bin/codex-launch.py`
+passes them unless the caller chose its own (a read-only judge keeps `--sandbox read-only`), and
+`agent_runtime.py codex-defaults` (run by `agents-link.sh install|repair`) writes any missing key into
+`~/.codex/config.toml`, so a direct `codex` start gets them too; a value Simon set stays.
+DO trust the config's own hooks through `--dangerously-bypass-hook-trust`, which the launcher adds:
+Codex documents it for automation that already vets its hook sources, and these hooks are built by the
+launcher from this repo's `settings.json`. Codex has no documented non-interactive way to persist
+trust (only the `/hooks` review screen writes it). A checkout that ships its own `.codex/hooks.json` or
+hooks in `.codex/config.toml` keeps the native `/hooks` review: that is a repo's code.
+DON'T use `--dangerously-bypass-approvals-and-sandbox` or `approval_policy = "never"` alone as a
+default: the sandbox and the reviewer are what keep a risky command from running unasked.
+The base lives in `dotfiles/codex/config.toml` (also `model_reasoning_effort = "high"`, Simon: "why is
+the effort low? The default should be high", and writable roots for this config's own ledger, state
+and logs); `agents-link.sh install|repair` writes its missing keys on every machine, and the launcher
+marks Simon's own repository trusted (`[projects."<root>"] trust_level = "trusted"`: this config, a repo
+with a registry project, or the work org) so a fresh space never stops on Codex's folder-trust screen.
+
+### Escalate a blocked session to Full Access, never wait on Simon
+
+Standing decision, Simon 2026-12-02, on Codex prompts: "full access if need be".
+DO switch a Codex session the config launched to Full Access the moment it is blocked on an approval
+prompt the automatic reviewer escalated, then let it continue: type `/permissions` with key presses
+(`hc keys <t> / p e r m i s s i o n s`, then `hc keys <t> enter`; `hc send` wraps text as a message
+and does not run a slash command), move to `3. Full Access` and press enter. Codex then shows
+"Permission selection requested: Full Access". Record each switch in the session's plan: terminal,
+UTC time, the blocked action. DON'T wait on Simon for this switch.
+Every hook guard still applies under Full Access: secret echo, work/personal boundary, merge, prod-write
+and spend gates. TEST: no config-launched Codex session sits on an escalated approval prompt; each
+switch has a plan row (checked 2026-12-02: the menu lists `2. Approve for me (current)` for a fresh
+space, and the keys above selected Full Access).
+The secret-echo guard, work/personal boundary, prod-write and spend gates, merge guard and git guards
+run as hooks and still apply. TEST: a fresh Codex space shows `high` in its status line and runs `gh pr list` with no prompt; a fresh
+`codex-launch.py exec` runs `head -1 ~/.agents/CLAUDE.md` and `git status` with no prompt; and
+`touch ~/Library/LaunchAgents/<x>` fails with `Operation not permitted` (checked 2026-12-02 on Codex
+0.172, Mac and server).
+The native instruction file remains active when hooks have not run. A changed definition in a
+project's own hooks can require another native review.
 
 The dispatcher reads the shared event wiring, preserves block/ask decisions, maps native shell and
 agent tools, and extracts every apply_patch source/destination for the shared edit guards.

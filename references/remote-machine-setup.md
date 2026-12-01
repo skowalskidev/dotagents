@@ -74,8 +74,17 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
   prints nothing when both are on the subscription and one fix line per CLI when not. The
   SessionStart hook `hooks/config-status.sh` runs the same check on every session, on every machine.
+- **DO install `bubblewrap` on Ubuntu 24.04 or later** (`sudo apt-get install -y bubblewrap`):
+  Ubuntu's AppArmor restricts unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns
+  = 1`) and its exception covers only `/usr/bin/bwrap`, so Codex's bundled bwrap fails with `bwrap:
+  loopback: Failed RTM_NEWADDR: Operation not permitted` and every command falls back to an approval
+  prompt ([openai/codex#14919](https://github.com/openai/codex/issues/14919)). DON'T turn the sysctl
+  off machine-wide. Then run `bash ~/.agents/bin/agents-link.sh repair`, which writes Codex auto mode
+  (`references/agent-hosts.md` § Auto mode and hook trust) into `~/.codex/config.toml`.
 TEST: `claude auth status` shows `"authMethod": "claude.ai"`; `codex login status` prints
-"Logged in using ChatGPT"; `agent_runtime.py subscriptions` prints nothing.
+"Logged in using ChatGPT"; `agent_runtime.py subscriptions` prints nothing; `codex sandbox -- /bin/echo
+ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `gh pr list` with no prompt
+(the fix for a server whose Codex spaces stalled on accept prompts, 2026-12-02).
 
 ## 5 · This config and its skills
 
