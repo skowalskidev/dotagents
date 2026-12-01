@@ -279,9 +279,32 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   `load_per_core` from the answer (or the busy reason) and the choice, e.g. "server: 0.05 per core,
   parallel: second space beside the CI wait" or "server: 5.5 per core over 1.0, queued".
   TEST: every dispatch line in a hand-back names the machine, its live load and queue or parallel.
+- **DO balance in this order (Simon 2026-12-02: tasks and subtasks "fluid across machines", in progress
+  ones too, verified against practice):** (1) place every new task and subtask at dispatch on the
+  machine with the most headroom that has its capabilities (`place`; Mac-only work, work-only accounts
+  and data routes are hard filters): the cheapest and biggest win. (2) Steal queued work: a task that has
+  not started moves off a saturated machine to one with headroom, both ways (`should-move --state
+  queued`). (3) Let running work finish: moving it costs a context rebuild, a dependency and worktree
+  re-fetch, broken local state (stack, simulator, ports) and duplicate-work risk, so it moves only when it
+  has over 30 min left, sits at a clean checkpoint (committed and pushed, no live stack) and the source
+  has been saturated over 10 min (`should-move --state running --checkpoint-clean --saturated-for-s
+  <n>`), through the handoff skill, never a copy of a live session. (4) Split only independent slices
+  (`machine_allocator.py split --slices '<json>'`: no shared files, each slice 15 min or more) with
+  `/sk:work-hyperspeed` or `/sk:work-superspeed`; else one machine, one session. Sources: Dask work
+  stealing moves only tasks that have not started and skips a steal whose transfer costs more than the
+  compute ([Dask](https://distributed.dask.org/en/latest/work-stealing.html)); the Kubernetes
+  descheduler evicts and re-places, never live-migrates ([descheduler](https://sigs.k8s.io/descheduler)).
+  DO write one metrics row per dispatch and per finish: `orchestrator_log.py dispatch --machine <m>
+  --space <s> --kind <k> --queued-s <n>` and `orchestrator_log.py finish ... --runtime-s <n> --outcome
+  done|failed|moved --moves <n>`. The end-of-session learning reads them and tunes a threshold only with
+  `orchestrator_log.py set-threshold --key <k> --value <v> --evidence "<measured finding>"`, which refuses
+  a change without evidence and keeps every change. No cron: event-driven.
+  TEST: a dispatch to an overloaded machine lands on the idle one; a queued task moves when its machine
+  overloads; a running task without a clean checkpoint stays; each dispatch and finish has its row; each
+  threshold change carries its evidence (`bin/machine_allocator.test.py`, `bin/orchestrator_log.test.py`).
 - **DO rebalance a saturated machine at task boundaries and status checks, never from a watcher:** for
   each waiting or early-stage task on it, run `machine_allocator.py should-move --from <machine>
-  --boundary <b> --kind <k> --remaining-s <estimate> [--pinned "<why>"] `. It moves only when the
+  --boundary <b> --kind <k> --remaining-s <estimate> --state queued|running [--pinned "<why>"] `. It moves only when the
   machine is over its busy line on both the 1- and 5-minute averages and handoff cost plus the
   remaining work at the target's pace beats the remaining work where it is (seed handoff 300 s until 3
   moves are measured, then their median). Exit 0: hand it off with `/sk:work-handoff-prepare-and-pickup`

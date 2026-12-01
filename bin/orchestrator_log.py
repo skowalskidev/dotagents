@@ -8,6 +8,13 @@
                                           a task moved off a saturated machine (machine_allocator.py should-move)
   orchestrator_log.py moved --space S --actual-s N
                                           the moved task finished N seconds after its pickup
+  orchestrator_log.py dispatch --machine M --space S --kind K --queued-s N [--moves N]
+  orchestrator_log.py finish --machine M --space S --kind K --runtime-s N --outcome done|failed|moved [--moves N]
+                                          one metrics row per dispatch and per finish (machine, task type, queued
+                                          wait, runtime, moves, outcome)
+  orchestrator_log.py set-threshold --key K --value V --evidence "<measured finding>"
+                                          tune a balancing threshold (machine_allocator.py THRESHOLDS); refused
+                                          without evidence; the change and its evidence are kept
   orchestrator_log.py summary [--hours 24]
                                           per machine: share of agent terminals working vs idle, waits and their median
 
@@ -82,6 +89,47 @@ def moved(space: str, actual_s: float, path: str = LOG) -> dict:
     row = {"t": "moved", "at": _now(), "space": space, "actual_s": round(actual_s)}
     _append([row], path)
     return row
+
+
+def dispatch(machine: str, space: str, kind: str, queued_s: float, moves: int = 0, path: str = LOG) -> dict:
+    row = {"t": "dispatch", "at": _now(), "machine": machine, "space": space, "kind": kind,
+           "queued_s": round(queued_s, 1), "moves": moves}
+    _append([row], path)
+    return row
+
+
+def finish(machine: str, space: str, kind: str, runtime_s: float, outcome: str, moves: int = 0, path: str = LOG) -> dict:
+    if outcome not in ("done", "failed", "moved"):
+        raise SystemExit("outcome is done, failed or moved")
+    row = {"t": "finish", "at": _now(), "machine": machine, "space": space, "kind": kind,
+           "runtime_s": round(runtime_s), "outcome": outcome, "moves": moves}
+    _append([row], path)
+    return row
+
+
+THRESHOLDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "allocator-thresholds.json")
+
+
+def set_threshold(key: str, value: float, evidence: str, path: str = THRESHOLDS) -> dict:
+    """Tune one balancing threshold from measured evidence; the history keeps every change and why."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from machine_allocator import THRESHOLDS as DEFAULTS
+    if key not in DEFAULTS:
+        raise SystemExit(f"unknown threshold {key}; known: {', '.join(sorted(DEFAULTS))}")
+    if len(evidence.split()) < 4:
+        raise SystemExit("a threshold change needs its evidence: the measured finding that moves it")
+    data = {}
+    if os.path.exists(path):
+        with open(path) as fh:
+            data = json.load(fh)
+    old = data.get("values", {}).get(key, DEFAULTS[key])
+    data.setdefault("values", {})[key] = value
+    data.setdefault("history", []).append({"at": _now(), "key": key, "from": old, "to": value, "evidence": evidence})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(path + ".tmp", path)
+    return data["history"][-1]
 
 
 def _rows(path: str, cutoff: str = "") -> list:
@@ -159,6 +207,20 @@ def main(argv: list) -> int:
     done = sub.add_parser("moved")
     done.add_argument("--space", required=True)
     done.add_argument("--actual-s", type=float, required=True)
+    dp = sub.add_parser("dispatch")
+    for flag in ("--machine", "--space", "--kind"):
+        dp.add_argument(flag, required=True)
+    dp.add_argument("--queued-s", type=float, required=True)
+    dp.add_argument("--moves", type=int, default=0)
+    fn = sub.add_parser("finish")
+    for flag in ("--machine", "--space", "--kind", "--outcome"):
+        fn.add_argument(flag, required=True)
+    fn.add_argument("--runtime-s", type=float, required=True)
+    fn.add_argument("--moves", type=int, default=0)
+    th = sub.add_parser("set-threshold")
+    th.add_argument("--key", required=True)
+    th.add_argument("--value", type=float, required=True)
+    th.add_argument("--evidence", required=True)
     s = sub.add_parser("summary")
     s.add_argument("--hours", type=float, default=24)
     a = ap.parse_args(argv)
@@ -169,6 +231,12 @@ def main(argv: list) -> int:
         print(json.dumps(move(a.source, a.to, a.space, a.handoff_s, a.stay_s, a.move_s)))
     elif a.cmd == "moved":
         print(json.dumps(moved(a.space, a.actual_s)))
+    elif a.cmd == "dispatch":
+        print(json.dumps(dispatch(a.machine, a.space, a.kind, a.queued_s, a.moves)))
+    elif a.cmd == "finish":
+        print(json.dumps(finish(a.machine, a.space, a.kind, a.runtime_s, a.outcome, a.moves)))
+    elif a.cmd == "set-threshold":
+        print(json.dumps(set_threshold(a.key, a.value, a.evidence)))
     elif a.cmd == "wait":
         print(json.dumps(wait(a.machine, a.space, a.seconds, a.reason)))
     else:

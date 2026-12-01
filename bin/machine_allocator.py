@@ -269,6 +269,66 @@ def stretch(machine, load):
     return max(1.0, load['load_per_core'] / limit)
 
 
+# Load balancing (Simon 2026-12-02: tasks "fluid across machines ... when e.g. this machine becomes overloaded,
+# tasks automatically spread to available machines and vice versa, and even ones in progress"). Practice:
+# balance at dispatch (place()), steal QUEUED work from an overloaded machine, let RUNNING work finish (Dask
+# work stealing moves only tasks that have not started and skips a steal costing more than the compute,
+# https://distributed.dask.org/en/latest/work-stealing.html; the Kubernetes descheduler never live-migrates,
+# https://sigs.k8s.io/descheduler). A running task moves only when long, at a clean checkpoint, and the source
+# has been saturated a while; then through the handoff skill (commit, push, brief), never a live-session copy.
+# The defaults below are tuned by evidence (orchestrator_log.py set-threshold), read from THRESHOLDS_FILE.
+THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900}
+
+
+def thresholds():
+    try:
+        tuned = json.loads((agents_home() / 'state' / 'allocator-thresholds.json').read_text()).get('values', {})
+    except (OSError, ValueError):
+        tuned = {}
+    return {k: tuned.get(k, v) for k, v in THRESHOLDS.items()}
+
+
+def balance_decision(machines, loads, task, source, state, remaining_s=0, checkpoint_clean=False,
+                     saturated_for_s=0, pinned=None, handoff_s=HANDOFF_SEED_S):
+    """Move a task off `source`? state 'queued': steal it whenever the source is saturated and another eligible
+    machine has headroom (work stealing). state 'running': let it finish unless ALL hold: at least
+    running_min_remaining_s left, a clean checkpoint (committed and pushed, no live stack, simulator or port),
+    the source saturated for at least running_min_saturated_s, and moving beats staying (move_decision)."""
+    t = thresholds()
+    if state == 'running':
+        blockers = [why for bad, why in (
+            (remaining_s < t['running_min_remaining_s'], 'under %d s left' % t['running_min_remaining_s']),
+            (not checkpoint_clean, 'no clean checkpoint (commit, push, no live stack)'),
+            (saturated_for_s < t['running_min_saturated_s'], 'source saturated under %d s' % t['running_min_saturated_s']))
+            if bad]
+        if blockers:
+            return {'move': False, 'from': source, 'to': None, 'reason': 'let it finish: ' + '; '.join(blockers)}
+        return move_decision(machines, loads, task, source, remaining_s, pinned, handoff_s)
+    decision = move_decision(machines, loads, task, source, max(remaining_s, 1), pinned, 0)
+    if decision.get('to') and not pinned and 'not saturated' not in decision.get('reason', ''):
+        decision.update(move=True, reason='steal queued work: %s is saturated, %s has headroom' % (source, decision['to']))
+    return decision
+
+
+def split_decision(slices):
+    """Split a task across machines only when every slice owns its own files and each runs at least
+    split_min_slice_s; otherwise one machine, one session (coordination costs more than it saves)."""
+    t = thresholds()
+    if len(slices) < 2:
+        return {'split': False, 'reason': 'one slice'}
+    seen, shared = set(), set()
+    for s in slices:
+        files = set(s.get('files', []))
+        shared |= seen & files
+        seen |= files
+    short = [s.get('name', '?') for s in slices if s.get('est_s', 0) < t['split_min_slice_s']]
+    if shared:
+        return {'split': False, 'reason': 'slices share files: ' + ', '.join(sorted(shared)[:5])}
+    if short:
+        return {'split': False, 'reason': 'slices under %d s: %s' % (t['split_min_slice_s'], ', '.join(short))}
+    return {'split': True, 'reason': '%d independent slices of %d s or more' % (len(slices), t['split_min_slice_s'])}
+
+
 def move_decision(machines, loads, task, source, remaining_s, pinned=None, handoff_s=HANDOFF_SEED_S):
     """Should a task on `source` move? Move only when handoff + remaining at the target's pace beats remaining at
     the source's pace, the source is saturated, and nothing pins the task (Kubernetes descheduler
@@ -508,7 +568,8 @@ def cmd_should_move(args):
     if handoff is None:
         import orchestrator_log
         handoff = orchestrator_log.handoff_median() or HANDOFF_SEED_S
-    result = move_decision(data['machines'], loads, task, args.source, args.remaining_s, args.pinned, handoff)
+    result = balance_decision(data['machines'], loads, task, args.source, args.state, args.remaining_s,
+                              args.checkpoint_clean, args.saturated_for_s, args.pinned, handoff)
     print(json.dumps(result, indent=2))
     return 0 if result['move'] else 1
 
@@ -550,7 +611,16 @@ def main(argv=None):
     p.add_argument('--remaining-s', type=float, required=True, help='estimated seconds of work left')
     p.add_argument('--pinned', help='why it may not move: a held lease or simulator, mid-push, mid-merge')
     p.add_argument('--handoff-s', type=float, help='default: the measured median, else %d' % HANDOFF_SEED_S)
+    p.add_argument('--state', default='running', choices=('queued', 'running'),
+                   help='queued: steal it off a saturated machine; running: let it finish unless long, checkpointed '
+                        'and the source saturated a while')
+    p.add_argument('--checkpoint-clean', action='store_true', help='committed and pushed, no live stack, simulator or port')
+    p.add_argument('--saturated-for-s', type=float, default=0, help='how long the source has been over its busy line')
     p.set_defaults(fn=cmd_should_move)
+    p = sub.add_parser('split', help='exit 0 when the slices should run split across machines, else 1')
+    p.add_argument('--slices', required=True, help='JSON list of {name, files, est_s}')
+    p.set_defaults(fn=lambda a: (lambda r: (print(json.dumps(r, indent=2)), 0 if r['split'] else 1)[1])(
+        split_decision(json.loads(a.slices))))
     p = sub.add_parser('record')
     p.add_argument('--mode', required=True, choices=('whole', 'split'))
     p.add_argument('--kind', default='general')

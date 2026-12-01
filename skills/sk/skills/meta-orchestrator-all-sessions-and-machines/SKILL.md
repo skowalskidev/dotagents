@@ -19,7 +19,9 @@ survives a compaction.
    --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
    a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
-   approval step is added: the worker proceeds. Exit 75: queue
+   approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
+   independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
+   write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
    it under `Not started` and record the wait with `orchestrator_log.py wait`.
 4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` in the background; on a hit, run `references/connectors-setup.md` § Remote

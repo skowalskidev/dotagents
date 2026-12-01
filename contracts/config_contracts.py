@@ -1518,6 +1518,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "
                    "the untracked state/orchestrator-log.jsonl, and summarises them per machine.",
         "criteria": [
+            "dispatch and finish write one metrics row each (machine, kind, queued wait, runtime, moves, outcome); set-threshold refuses a change without evidence and keeps each change with its evidence (bin/orchestrator_log.test.py).",
             "snapshot reads herdr-app ls once and records only claude-code and codex terminals, a space with no "
             "machine counting as local; no daemon.",
             "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
@@ -3087,6 +3088,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
             "should-move moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
             "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
             "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",

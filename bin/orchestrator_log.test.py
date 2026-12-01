@@ -2,6 +2,7 @@
 """Tests for bin/orchestrator_log.py: agent terminals are read per machine, waits are recorded, and the summary
 shows idle and waiting machines side by side."""
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -46,6 +47,25 @@ with tempfile.TemporaryDirectory() as d:
     check(s["box"]["working_share"] == 1.0 and s["box"]["waits"] == 2 and s["box"]["median_wait_s"] == 60,
           f"box summary {s.get('box')}")
     check(s["local"]["idle_share"] == 0.5 and s["local"]["waits"] == 0, f"local summary {s.get('local')}")
+
+with tempfile.TemporaryDirectory() as d:
+    # one metrics row per dispatch and per finish; a threshold moves only with its evidence, and keeps it
+    log = os.path.join(d, "o.jsonl")
+    olog.dispatch("box", "fix timer", "android", 42, path=log)
+    olog.finish("box", "fix timer", "android", 1800, "done", moves=1, path=log)
+    rows = [json.loads(x) for x in open(log)]
+    check([r["t"] for r in rows] == ["dispatch", "finish"] and rows[1]["moves"] == 1 and rows[0]["queued_s"] == 42,
+          f"metrics rows {rows}")
+    th = os.path.join(d, "th.json")
+    try:
+        olog.set_threshold("split_min_slice_s", 600, "short", path=th)
+        check(False, "a threshold changed without evidence")
+    except SystemExit:
+        pass
+    rec = olog.set_threshold("split_min_slice_s", 600, "12 split runs of 10-15 min slices finished 30% faster", path=th)
+    data = json.load(open(th))
+    check(data["values"]["split_min_slice_s"] == 600 and data["history"][-1]["evidence"].startswith("12 split")
+          and rec["from"] == 900, f"threshold record {data}")
 
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "log.jsonl")
