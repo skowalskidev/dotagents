@@ -559,6 +559,23 @@ in its own untracked config; the `~/.gitconfig.local` pattern). A changed commit
 the hook prints one `BLOCKER (fix first)` line with the exact fix and never moves or commits it.
 `bin/config-land-check.py` activates the live checkout after every landing (fast-forward plus link
 repair) and fails loudly when it cannot.
+
+### Every machine keeps the current config
+
+Simon, 2026-12-02: "add a versioning or simple pull-and-check system so that all machines keep the
+up-to-date config, i.e. they keep pulling to stay up to date". The model is chezmoi's `update`, pull and
+apply as one step, run often, applied only as a fast-forward of a clean tree
+([chezmoi](https://github.com/twpayne/chezmoi)); event-driven, no cron or daemon.
+DO keep both halves: every session start on every machine fetches (at most once per 10 min per machine,
+6 s cap, a stamp in the Git dir), fast-forwards a clean `main`, repairs links and prints one version line,
+`config <sha> (N behind origin/main)` (before and after when it moved); a dirty or diverged checkout is a
+blocker fixed first (above). After every landing the lander also runs `bin/settings_split.py remotes`:
+each remote machine in the allocator registry (`bin/machine_allocator.py register`) fast-forwards
+`~/.agents` over ssh and repairs its links, one line per machine; a machine it cannot reach is named and
+catches up at its next session start. `bin/settings_split.py version` prints the line on demand.
+TEST: `bin/settings_split.test.py`: a behind clean checkout fast-forwards; a dirty one is not touched and
+is reported; a second fetch inside 10 min does not run; a remote that fails is named (the fix for a server
+29 commits behind with a clean tree, 2026-12-02).
 TEST: no session ends with live main behind origin or a known blocker unreported;
 `bin/settings_split.test.py` moves an injected `autoMode` block and leaves live main 0 behind (the fix for
 live main 22 commits behind for hours behind a tool-written `autoMode` block, 2026-12-02).

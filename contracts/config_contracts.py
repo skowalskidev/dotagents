@@ -105,6 +105,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
         "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
         "criteria": [
+            "session-start fetches at most once per FETCH_EVERY_S (600 s) per machine, capped at FETCH_TIMEOUT_S (6 s), then fast-forwards a clean main and prints one version line (config <sha>, N behind origin/main); remotes fast-forwards ~/.agents on every registered remote machine over ssh, repairs its links and names any machine not updated; bin/config-land-check.py runs it after each landing.",
             "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
             "is reported with the exact fix and nothing moves.",

@@ -333,6 +333,14 @@ def activate_live(root):
         fail(f"landed, but the live checkout {live} was not activated: {r.stderr.strip()}. Fix that first: "
              "rules/config-repo.md")
     print(f"activated {live} at {git(live, 'rev-parse', '--short', 'HEAD')}")
+    if os.environ.get("AGENT_LAND_SKIP_REMOTES") != "1":
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings_split.py"),
+                            "remotes"], capture_output=True, text=True)
+        for line in (r.stdout or "").splitlines():
+            print(f"remote {line}")
+        if r.returncode:
+            sys.stderr.write("config-land-check: WARNING: a registered remote machine was not updated (above); "
+                             "its next session start fast-forwards it, or rerun settings_split.py remotes\n")
 
 
 def main():

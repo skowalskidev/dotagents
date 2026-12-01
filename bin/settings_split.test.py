@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("ss", HERE / "settings_split.py")
 ss = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ss)
@@ -59,6 +60,39 @@ with tempfile.TemporaryDirectory() as d:
     check(moved == [] and blockers and "model" in blockers[0] and "/sk:agent-config-update" in blockers[0],
           f"a changed committed key: moved={moved} blockers={blockers}")
     check(ss.activate(live).startswith(f"{live} has uncommitted"), "activate ran over a dirty tracked file")
+
+# The fetch runs at most once per FETCH_EVERY_S per machine; the version line names sha and lag;
+# remotes fast-forwards each registered remote over ssh and reports one that failed.
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    origin, live = d / "origin.git", d / "live"
+    sh(d, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+    sh(d, "git", "clone", "-q", str(origin), str(live))
+    sh(live, "git", "config", "user.email", "t@example.invalid"); sh(live, "git", "config", "user.name", "t")
+    (live / "a").write_text("a\n"); sh(live, "git", "add", "-A"); sh(live, "git", "commit", "-qm", "a")
+    sh(live, "git", "push", "-q", "origin", "HEAD:main"); sh(live, "git", "branch", "-q", "--set-upstream-to=origin/main")
+    check(ss.fetch_if_due(live, every_s=600, now=1000.0) is True, "the first fetch did not run")
+    check(ss.fetch_if_due(live, every_s=600, now=1300.0) is False, "a second fetch inside 10 minutes ran")
+    check(ss.fetch_if_due(live, every_s=600, now=1700.0) is True, "a fetch after 10 minutes did not run")
+    check(ss.version(live).endswith("(0 behind origin/main)"), f"version line {ss.version(live)!r}")
+
+calls = []
+def fake_run(argv, **kw):
+    calls.append(argv)
+    class R: pass
+    r = R(); r.returncode = 0 if argv[-2] == "box" else 255
+    r.stdout = "abc1234 -> def5678\n" if r.returncode == 0 else ""; r.stderr = "" if r.returncode == 0 else "unreachable"
+    return r
+import machine_allocator as ma
+real = ma.read_registry
+ma.read_registry = lambda: {"machines": [{"name": "mac", "local": True}, {"name": "box", "ssh": "box"},
+                                         {"name": "gone", "ssh": "gone"}]}
+try:
+    rows = dict(ss.remotes(run=fake_run))
+finally:
+    ma.read_registry = real
+check(rows.get("box") == "abc1234 -> def5678" and rows.get("gone", "").startswith("not updated")
+      and "mac" not in rows and all("--ff-only" in c[-1] for c in calls), f"remotes {rows} {calls}")
 
 for f in fails:
     print("FAIL", f)

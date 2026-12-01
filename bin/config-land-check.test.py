@@ -84,7 +84,7 @@ class Repo:
 
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(HOME=str(self.home), **extra)
+        env.update(HOME=str(self.home), AGENT_LAND_SKIP_REMOTES="1", **extra)
         return env
 
     def worktree(self, name, filename):

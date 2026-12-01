@@ -21,6 +21,15 @@ pattern).
   settings_split.py activate [--repo R]        fast-forward live main to its upstream and run
                                                agents-link.sh repair; exit 1 with the reason if it can't
                                                (bin/config-land-check.py runs it after every landing)
+  settings_split.py version [--repo R]         "config <sha> (N behind origin/main)" for this machine
+  settings_split.py remotes                    fast-forward ~/.agents on every registered remote machine
+                                               (bin/machine_allocator.py registry) over ssh and repair its
+                                               links; one line per machine (the lander runs it)
+
+Keeping every machine current is chezmoi's `update` model, pull and apply as one step, run often
+(https://github.com/twpayne/chezmoi): here at every session start (a fetch at most once per FETCH_EVERY_S per
+machine, bounded by FETCH_TIMEOUT_S) and after every landing, applied only as a fast-forward of a clean main.
+Event-driven: no cron, no daemon.
 """
 import argparse
 import json
@@ -30,6 +39,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))
+FETCH_EVERY_S = 600
+FETCH_TIMEOUT_S = 6
 MACHINE = Path(os.environ.get("AGENT_MACHINE_SETTINGS",
                               Path.home() / ".config/agents/claude-settings.local.json"))
 
@@ -100,17 +111,77 @@ def activate(repo=REPO):
     return ""
 
 
+def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, now=None):
+    """Fetch origin at most once per every_s on this machine (a stamp in the Git dir), bounded by timeout_s, so
+    many session starts do not each reach GitHub. True when a fetch ran and succeeded."""
+    import time
+    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    if not common:
+        return False
+    stamp = Path(common) / ".last-config-fetch"
+    now = time.time() if now is None else now
+    if stamp.exists() and now - stamp.stat().st_mtime < every_s:
+        return False
+    stamp.touch()
+    os.utime(stamp, (now, now))
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "fetch", "--quiet", "origin"], capture_output=True,
+                           text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
+
+
+def version(repo=REPO):
+    sha = git(repo, "rev-parse", "--short", "HEAD").stdout.strip() or "?"
+    behind = git(repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() or "?"
+    return f"config {sha} ({behind} behind origin/main)"
+
+
+def remotes(run=subprocess.run):
+    """Fast-forward ~/.agents on each registered remote machine and repair its links; [(name, line)]."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import machine_allocator
+        machines = [m for m in machine_allocator.read_registry().get("machines", []) if not m.get("local") and m.get("ssh")]
+    except Exception as error:
+        return [("registry", f"unreadable: {error}")]
+    script = ("cd ~/.agents && b=$(git rev-parse --short HEAD) && git pull --ff-only -q && "
+              "bash bin/agents-link.sh repair >/dev/null 2>&1; echo \"$b -> $(git rev-parse --short HEAD)\"")
+    out = []
+    for m in machines:
+        try:
+            r = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", m["ssh"], script],
+                    capture_output=True, text=True, timeout=90)
+            line = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else \
+                f"not updated: {(r.stderr or r.stdout).strip()[:160]}"
+        except Exception as error:
+            line = f"not updated: {error}"
+        out.append((m["name"], line))
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "activate"))
+    ap.add_argument("action", choices=("session-start", "activate", "version", "remotes"))
     ap.add_argument("--repo", default=str(REPO))
     a = ap.parse_args(argv)
+    if a.action == "version":
+        print(version(a.repo))
+        return 0
+    if a.action == "remotes":
+        rows = remotes()
+        for name, line in rows:
+            print(f"{name}: {line}")
+        return 1 if any(line.startswith(("not updated", "unreadable")) for _, line in rows) else 0
     if a.action == "activate":
         problem = activate(a.repo)
         if problem:
             print("config not activated: " + problem, file=sys.stderr)
             return 1
         return 0
+    before = version(a.repo)
+    fetch_if_due(a.repo)
     moved, blockers = split(a.repo)
     if moved:
         print(f"settings: moved tool-written key(s) {', '.join(moved)} from the tracked settings.json to "
@@ -121,6 +192,8 @@ def main(argv):
         problem = activate(a.repo)
         if problem:
             print("BLOCKER (fix first): " + problem)
+    after = version(a.repo)
+    print(before if after == before else f"{before} -> {after}")
     return 0
 
 

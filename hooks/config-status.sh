@@ -2,8 +2,8 @@
 # SessionStart hook: load automatic repair policy and report config state for owned resumption.
 # Runs on session start and can re-fire mid-session (Conductor re-runs SessionStart between messages),
 # event-driven, NO daemon. Fast — local git only. A rate-limited
-# BACKGROUND fetch (at most once / 4h, fully detached) keeps the remote-tracking ref fresh for
-# multi-machine use; it never blocks session start and is not an always-on process.
+# fetch (at most once / 10 min, 6 s cap, in bin/settings_split.py) keeps the remote-tracking ref fresh for
+# multi-machine use; it adds at most 6 s to a session start and is not an always-on process.
 REPO="$HOME/.agents"
 
 [ -d "$REPO/.git" ] || exit 0
@@ -12,12 +12,8 @@ REPO="$HOME/.agents"
 # Repair quietly (one lstat per link); report only what it had to fix.
 linkfix="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
 
-# Rate-limited, non-blocking background fetch (keeps @{upstream} fresh across machines).
-stamp="$REPO/.git/.last-config-fetch"
-if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +240 2>/dev/null)" ]; then
-  touch "$stamp" 2>/dev/null
-  ( git -C "$REPO" fetch -q origin >/dev/null 2>&1 & ) >/dev/null 2>&1
-fi
+# The fetch (at most once per 10 min per machine, 6 s cap) runs inside bin/settings_split.py session-start
+# below, which then fast-forwards a clean main and prints the version line.
 
 # Blockers first: move tool-written settings keys to the untracked machine file, then fast-forward live
 # main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
