@@ -1,6 +1,6 @@
 # Automatic config repair
 
-DO run config learning once, at the session's end, on Simon's go (`references/session-performance.md`
+DO run config learning once, at the session's end: unasked when nothing needs Simon, else on his go (`references/session-performance.md`
 § End-of-session learning, `/sk:agent-config-self-optimize-analysis-after-run`), never per task batch;
 fix at once only an evidenced config defect blocking the current task. No cron or watcher.
 
@@ -40,7 +40,8 @@ no agent-typed string passes a human-only gate (the fix for an agent-typed `AGEN
    task check it cites is green: `/sk:agent-config-update` § Lessons that arrive before the fix.
 2. **The right part was never invoked.** Compare the task and intent ledger with installed routing.
    Repair a missed trigger at its description or routing source; do not blame task memory.
-3. **The session reaches its end.** Ask for the go once all task work is verified; on go, learn from
+3. **The session reaches its end.** Once all task work is verified, learn unasked unless an item needs
+   Simon (then on its clearing or his go); learn from
    every message Simon typed. Missing evidence is an explicit gap, not a fabricated lesson.
 
 DO use the bounded evidence already collected. A one-off without a durable config cause is a

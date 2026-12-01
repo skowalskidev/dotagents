@@ -101,8 +101,9 @@ CRITERIA: list[tuple[str, str]] = [
     ("session-learning-gates-archive-line",
      "Stop never blocks a work turn for an after-run analysis; it blocks an archive line once per ledger "
      "snapshot while this session has asks no learning note covers, a learning note needs Simon's go "
-     "or skip ask after the previous one unless that one said done (his go stands until a skip), and "
-     "learning-count prints N."),
+     "or skip ask after the previous one unless that one said done (his go stands until a skip) or the "
+     "session finished with nothing for Simon (no ask after a reconcile free of open/blocked verdicts, "
+     "note saying needs Simon: none), an item for Simon holds the learning, and learning-count prints N."),
     ("intent-ledger-retains-and-rechecks-new-asks",
      "Full requests survive capture and every later ask or pivot requires fresh reconciliation, without a stop loop."),
     ("ship-gate-blocks-unproven-pushed-branches",
@@ -712,12 +713,19 @@ def check_session_learning_gates_archive_line() -> None:
         invoke("submit", "Build the importer and verify it.")
         time.sleep(1.1)
         invoke("submit", "Also make the export default to CSV.")
+        check(note("reconcile", "- \"Build the importer\" -> done, verified\n- \"CSV default\" -> blocked: PR awaits Simon's merge").returncode == 0, "reconcile note failed")
+        held = invoke("stop", last=archive)
+        check('"block"' in held and "Action needed: <it>" in held and "run no learning" in held,
+              "A session with an open item for Simon was told to run the learning instead of holding on the item.")
+        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
+              "An unasked learning note passed while the newest reconcile held an open verdict.")
         check(note("reconcile", "- Done and verified.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
         check(invoke("stop") == "", "A reconciled work turn was blocked: the per-batch after-run nudge is back.")
         check(invoke("learning-count").strip() == "2", "learning-count did not print this session's 2 asks.")
         out = invoke("stop", last=archive)
-        check(learning_block(out) and "over your 2 messages" in out,
-              "The archive line passed with 2 unlearned asks, or the block lacks the go ask with N.")
+        check(learning_block(out) and "2 of Simon's" in out and "unasked" in out and "Herdr space" in out
+              and "say go" not in out,
+              "A finished session with nothing open asked for go instead of running the learning unasked and closing its Herdr space.")
         check(invoke("stop", last=archive) == "", "The learning gate re-blocked an unchanged ledger snapshot.")
         refused = note("learning", "session learning: done")
         check(refused.returncode != 0 and "go or skip" in refused.stderr,
@@ -765,6 +773,19 @@ def check_session_learning_gates_archive_line() -> None:
         check(note("reconcile", "- Learning ran.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
         check(note("learning", "session learning: done").returncode == 0,
               "A numbered reply whose own line is 'go' was refused as Simon's go (the fix for a multi-line go).")
+        time.sleep(1.1)
+        invoke("submit", "skip")
+        check(note("reconcile", "- \"skip\" -> done, recorded").returncode == 0, "reconcile note failed")
+        check(note("learning", "session learning: skipped").returncode == 0, "A skip was refused.")
+        time.sleep(1.1)
+        invoke("submit", "rename the export button")
+        time.sleep(1.1)
+        invoke("submit", "and its tooltip")
+        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
+              "An unasked learning note passed with an ask after the newest reconcile.")
+        check(note("reconcile", "- \"rename\" -> done, verified\n- \"tooltip\" -> done, verified").returncode == 0, "reconcile note failed")
+        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode == 0,
+              "A finished session with nothing open was refused the unasked learning (the fix for a go ask after Simon said everything was done).")
 
 
 def check_runtime_asks_met_only_in_production() -> None:

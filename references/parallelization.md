@@ -192,8 +192,10 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   After `space.new` with an agent, read the screen: answer the folder-trust and MCP prompts, then
   resend the task if it was swallowed.
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
-  merged or closed, no agent working, no question to Simon open, and its learning recorded. Record the
-  space id and its disposition in the plan. DON'T close a space Simon may still use or that holds an
+  merged or closed, no agent working, no question to Simon open, and its learning recorded. A session
+  that finishes with nothing for Simon closes its own space as its last step, right after the learning
+  note (`references/planning-and-tracking.md` § Close the session): find it in `herdr-app ls` by the
+  session's worktree folder. Record the space id and its disposition in the plan. DON'T close a space Simon may still use or that holds an
   unread answer; name it in the hand-back instead.
 - **DO tell Simon which space holds each task** whenever he asks where work runs, by its exact name.
 
