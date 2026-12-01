@@ -47,7 +47,7 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 full URL, every mention, and end a hand-back in a session that touched a PR with the PR status block.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
-**DO state the expected result.** "Run X, expect Y."
+**DO state the expected result:** each command alone in a code block, "Expect Y" below.
 **DON'T** write an instruction with no stated outcome.
 
 **DO name the real thing:** the URL, the button label, the command, the flag, the file.

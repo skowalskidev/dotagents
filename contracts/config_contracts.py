@@ -53,6 +53,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Defer ordinary admission, stack starts included, only below 20% CPU idle or above 1.5 load per core while idle is below 35%; cpu reports the reading. Never read or defer on memory pressure (swap on the SSD absorbs it): a memory warning or critical level with CPU headroom admits.",
@@ -1490,6 +1491,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Acts only on PRs Simon named; a typed invocation with PR numbers is his merge and close word for them, "
             "read by hooks/git-commit-guard.py MERGE_WORD_SKILLS; with no numbers it asks for them.",
+            "Merges a named PR only when nothing needs Simon's eyes, decision or validation (else FLAG), and merges up to 3 "
+            "follow-up fix PRs per named PR that carry 'Follow-up fix for #N', each under the same gate.",
             "Refreshes each PR by merging the default branch in, never rebase or force, and every later stage reads that head.",
             "Composes /sk:work-does-this-make-sense-to-build, /sk:plan-research, /sk:ship-verify-with-prod-data, "
             "/sk:ship-check-merge-readiness and /sk:ship-full-detailed-workflow by name and restates none of their methods.",
@@ -2503,6 +2506,7 @@ CONTRACTS: dict[str, dict] = {
             "typed words decide: the shared Haiku step (bin/haiku_judge.py, kind merge-order) reads the newest 12 typed messages that mention merging, "
             "name #N, answer a hand-back asking for #N or hold (plus the 3 messages after each) and the PR's title and branch, so a forward order that describes the work ('when you are done, merge it', 'the one you are working on now') reaches the PR that work became unless a later message holds it or the order names a different PR, and its verdict decides; "
             "A typed prompt that opens with a MERGE_WORD_SKILLS slash command (/sk:ship-finish-line-merge-or-close) whose arguments name PRs reads as 'merge #N' for each; a skill-tool (isMeta) call, the tag pasted mid-message, or arguments holding or excluding a PR give no such order (hooks/git-commit-guard.test.py finish-line-order). "
+            "A follow-up fix PR merges through followup_merge only on Simon's typed finish-line order for its original #N, made before it opened, while #N is MERGED, fewer than 3 follow-ups of #N merged and no later typed message holds either. "
             "first, an unsuperseded merge decision that bin/decision_ledger.py logged from his typed prompt and bound to #N allows it when its quote is in a typed message and no later typed message holds it; with no verdict (or no such message) the keyword rule "
             "decides: among every message he typed in the session (no count window) the "
             "newest that orders #N (a present-tense merge verb, not negated, not a question or a noun) names #N, "
@@ -2752,6 +2756,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart: reconciles the shared port registry and names who holds which port, "
                    "the heavy lease and each simulator claim.",
         "criteria": [
+            "At SessionStart runs local-capacity.py stack-sweep --apply before its report and prints each stack it stopped, so an idle stack (no live session, 60 min quiet, no keep marker) stops without waiting for another stack-acquire.",
             "Reports only. Never kills a process and never releases another session's claim; its note allows a shutdown only through a printed reclaim-sim command for an ended owner.",
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
@@ -3151,6 +3156,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
         "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit extracts decisions with one Haiku step, Stop binds them to new PRs and surfaces the merge once, PostToolUse marks a PR merge executed, and the merge guard reads it.",
         "criteria": [
+            "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
             "UserPromptSubmit runs the extractor only when a decision word is present or an order still waits for its PR; each decision records action, target (a PR number, else the described work), exclusions, condition and a quote that must appear verbatim in the typed message.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only the hook writes a decision, from a typed prompt.",
