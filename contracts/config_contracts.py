@@ -3054,6 +3054,11 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
+            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each dotfiles/herdr-app file in only when missing, "
+            "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
+            "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
+            "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
+            "copied. bin/agents-link.test.sh covers copy, drift, no-overwrite, mod drift and capture.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",

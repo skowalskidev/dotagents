@@ -13,6 +13,14 @@
 # Codex reads ~/.agents/skills natively; machine-local work plugins (work/sk-*) get a link there.
 # Outside links: ~/.gitignore_global, ~/.zsh-work-codex.zsh, and each installed host's global
 # instruction file (below). A real file there is reported and left alone, never moved.
+# Herdr app (only when its home exists): Simon's own files in dotfiles/herdr-app/ are COPIED into
+# ~/.config/herdr-app (HERDR_APP_HOME), never linked: Herdr reloads live only on a write to the real
+# file in its folder (measured 2026-12-02: an edit through a symlinked theme did not reload, the same
+# edit to a real file did). A missing file is copied in; a live file that differs is reported by check
+# and never overwritten (it may hold newer edits): `agents-link.sh herdr-capture <worktree>` copies
+# the live files back into a config-update worktree. each cloned mod (simon-spaces, simon-agents) is a patch
+# over its shipped mod (no Herdr code in this public repo): install clones it with herdr-app and applies it.
+#   agents-link.sh herdr-capture <root>   copy the live Herdr files and mod patch into <root>/dotfiles/herdr-app
 # Cost: builtin tests only (one cmp per plugin manifest), no network; safe on every session start.
 set -u
 
@@ -74,8 +82,75 @@ plugin() {
   done
 }
 
-case "$MODE" in install|check|repair) ;; *) echo "usage: agents-link.sh install|check|repair" >&2; exit 2 ;; esac
+# Simon's own Herdr files, relative to dotfiles/herdr-app and ~/.config/herdr-app. Never Herdr's generated
+# or runtime files (AGENTS.md, *.d.ts, icons/, data/, telemetry/, frame/, shared.json, installed.json,
+# seen.json, view.json, window.json, layouts/.state/, herdr-app.sock).
+HERDR_FILES="themes/simon-dark.json layouts/simon.json settings.json keys.json AGENTS.local.md mods/simon-spaces/cloud.svg"
+# <shipped mod>:<Simon's clone>, each tracked as dotfiles/herdr-app/mods/<clone>.patch over the shipped main.js.
+HERDR_MODS="spaces:simon-spaces agents:simon-agents"
+HD="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+HSRC="$A/dotfiles/herdr-app"
+
+# copyin <src> <dst>: copy a missing file in; report a differing one, never overwrite it.
+copyin() {
+  local src="$1" dst="$2"
+  [ -e "$dst" ] && cmp -s "$src" "$dst" && return
+  drift=1
+  if [ -e "$dst" ]; then
+    say "differs: $dst (live edits? agents-link.sh herdr-capture <config-update worktree>)"; return
+  fi
+  if [ "$MODE" = check ]; then say "missing: $dst"; return; fi
+  mkdir -p "${dst%/*}"; cp "$src" "$dst"; fixed "copied $dst"
+}
+
+# clonemod <shipped> <clone>: install clones the shipped mod (Herdr must run) and applies the patch;
+# check and repair report a missing or changed clone. The mods come first: mod.clone refuses a taken name
+# (an asset file copied into mods/<clone>/ first would block it).
+clonemod() {
+  local from="$1" mod="$HD/mods/$2" patch="$HSRC/mods/$2.patch"
+  [ -f "$patch" ] || return 0
+  if [ ! -d "$mod" ]; then
+    drift=1
+    if [ "$MODE" != install ]; then say "missing: $mod (agents-link.sh install clones it)"; return 0; fi
+    herdr-app do mod.clone "{\"name\":\"$from\",\"as\":\"$2\"}" >/dev/null 2>&1 \
+      && patch -s -p1 -d "$mod" < "$patch" && fixed "cloned $from as $mod and applied its patch" \
+      || fixed "could not clone the $from mod (is Herdr running?); rerun agents-link.sh install"
+  elif ! patch --dry-run -R -s -f -p1 -d "$mod" < "$patch" >/dev/null 2>&1; then
+    drift=1; say "differs: $mod (live edits? agents-link.sh herdr-capture <config-update worktree>)"
+  fi
+}
+
+herdr() {
+  [ -d "$HD" ] && [ -d "$HSRC" ] || return 0
+  local f pair
+  for pair in $HERDR_MODS; do clonemod "${pair%%:*}" "${pair#*:}"; done
+  for f in $HERDR_FILES; do [ -e "$HSRC/$f" ] && copyin "$HSRC/$f" "$HD/$f"; done
+  return 0
+}
+
+capture() {
+  local root="$1" f out pair
+  [ -d "$root/dotfiles" ] || { echo "agents-link: $root is not a config checkout" >&2; exit 1; }
+  [ -d "$HD" ] || { echo "agents-link: no Herdr home at $HD" >&2; exit 1; }
+  out="$root/dotfiles/herdr-app"
+  for f in $HERDR_FILES; do
+    [ -e "$HD/$f" ] || continue
+    case "$f" in */*) mkdir -p "$out/${f%/*}" ;; *) mkdir -p "$out" ;; esac
+    cp "$HD/$f" "$out/$f"
+  done
+  mkdir -p "$out/mods"
+  for pair in $HERDR_MODS; do
+    [ -d "$HD/mods/${pair#*:}" ] || continue
+    (cd "$HD/mods" && diff -u "${pair%%:*}/main.js" "${pair#*:}/main.js") \
+      | sed -e '1s|^--- .*|--- a/main.js|' -e '2s|^+++ .*|+++ b/main.js|' > "$out/mods/${pair#*:}.patch"
+  done
+  echo "captured $HD into $out; read the diff before landing"
+}
+
+case "$MODE" in install|check|repair) ;; herdr-capture) ;;
+  *) echo "usage: agents-link.sh install|check|repair|herdr-capture <root>" >&2; exit 2 ;; esac
 [ -e "$A/.git" ] || { echo "agents-link: $A is not the config repo" >&2; exit 1; }
+if [ "$MODE" = herdr-capture ]; then capture "${2:?usage: agents-link.sh herdr-capture <root>}"; exit 0; fi
 
 link "$A/CLAUDE.md" "$C/CLAUDE.md"
 link "$A/settings.json" "$C/settings.json"
@@ -117,6 +192,7 @@ flat() {
   done
 }
 flat "${GEMINI_CLI_HOME:-$HOME/.gemini}/skills"
+herdr
 
 [ "$MODE" = check ] && exit "$drift"
 exit 0

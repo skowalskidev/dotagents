@@ -186,7 +186,12 @@ Herdr is the window Simon watches his sessions in: `herdr-app ls` lists spaces, 
 waits on a terminal. A space on another machine carries the machine prefix (`<machine>/t4`).
 
 - **DO run every agent task in its own Herdr space named for the task**, 2-6 words, the plan's title
-  ("SRE research job security audit"); add `(server)` for a remote machine. Local and remote alike.
+  ("SRE research job security audit"). Local and remote alike, with the plain name and no machine
+  marker in it: `space.new {name}` takes the task or branch name only. Simon's `simon-spaces` and
+  `simon-agents` mods (`dotfiles/herdr-app/`) mark remote work from each space's and agent's `machine`
+  field: a machine header naming the host, and a cloud badge plus the host name in the theme's blue
+  `remote` colour (text plus colour, as VS Code Remote-SSH, Zed and iTerm2 badges show the host; WCAG
+  1.4.1). DON'T add "☁️ ", `(server)` or another prefix: it duplicates the marker.
 - **DO read `herdr-app ls` first and reuse the space already holding the task** (same name, folder or
   branch): `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create
   a new space only for a task with none. DON'T start a duplicate.
@@ -214,7 +219,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   or closed.
 
 TEST: `herdr-app ls` shows one space per live task, each named for it, no two for the same task, none
-for finished work; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
+for finished work, no space name carrying a machine prefix; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
 a server audit first run over `ssh` and `claude -p`, a server space closed while still wanted, and
 config changes drafted from a project task's space instead of the config repo's own).
 
