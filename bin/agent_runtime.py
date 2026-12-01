@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import select
 import shlex
+import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -117,6 +119,71 @@ def check_subscription_auth(args):
         raise ValueError('Subscription-only Codex: saved login is not ChatGPT; no API call was started.')
     if not auth.get('tokens') and not any(arg in ('login', 'logout', 'app-server', '--help', '-h', '--version', '-V') for arg in args):
         raise ValueError('Subscription-only Codex: sign in with codex login; no API fallback is allowed.')
+
+
+# Subscription login check, offline and free: each CLI's own status command reads local credentials
+# (code.claude.com/docs/en/cli-reference `claude auth status`; developers.openai.com/codex/auth
+# `codex login status`). Prints one line per CLI that lost its subscription login, nothing otherwise.
+SUBSCRIPTION_AUTH_METHODS = {'claude.ai'}
+STATUS_TIMEOUT = 8
+
+
+def run_status(command, env):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=STATUS_TIMEOUT,
+                                env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result
+
+
+def claude_subscription_alert(machine, env):
+    fix = 'run `claude auth login` (or /login inside claude)'
+    if env.get('ANTHROPIC_API_KEY') or env.get('ANTHROPIC_AUTH_TOKEN'):
+        return (f'Claude Code on {machine}: ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set, so it bills '
+                f'the API instead of the subscription. Fix: unset it in the shell profile, then {fix}.')
+    binary = shutil.which('claude', path=env.get('PATH'))
+    if not binary:
+        return None
+    result = run_status([binary, 'auth', 'status'], env)
+    try:
+        status = json.loads(result.stdout) if result else None
+    except ValueError:
+        status = None
+    if not isinstance(status, dict):
+        return f'Claude Code on {machine}: `claude auth status` gave no readable answer. Fix: {fix}.'
+    method = status.get('authMethod')
+    if not status.get('loggedIn') or method in (None, 'none'):
+        return f'Claude Code on {machine}: logged out of the subscription. Fix: {fix}.'
+    if method not in SUBSCRIPTION_AUTH_METHODS:
+        return (f'Claude Code on {machine}: signed in with {method}, not the claude.ai subscription. '
+                f'Fix: {fix} with the subscription account.')
+    return None
+
+
+def codex_subscription_alert(machine, env):
+    try:
+        binary = executable()
+    except ValueError:
+        return None
+    fix = 'run `~/.agents/bin/codex-launch.py login` and sign in with ChatGPT'
+    result = run_status([binary, 'login', 'status'], env)
+    text = ((result.stdout or '') + (result.stderr or '')) if result else ''
+    if 'Logged in using ChatGPT' in text:
+        return None
+    if 'API key' in text:
+        return f'Codex on {machine}: signed in with an API key, not the ChatGPT subscription. Fix: {fix}.'
+    return f'Codex on {machine}: logged out of the ChatGPT subscription. Fix: {fix}.'
+
+
+def subscription_alerts(env=None, machine=None):
+    env = dict(os.environ if env is None else env)
+    machine = machine or socket.gethostname().split('.')[0]
+    codex_env = dict(env, CODEX_HOME=str(subscription_home()))
+    for name in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_BEARER_TOKEN'):
+        codex_env.pop(name, None)
+    alerts = [claude_subscription_alert(machine, env), codex_subscription_alert(machine, codex_env)]
+    return [alert for alert in alerts if alert]
 
 
 def launch_cwd(args):
@@ -625,6 +692,7 @@ def main():
     hooks = sub.add_parser('hook')
     hooks.add_argument('event', choices=sorted(EVENTS))
     sub.add_parser('policy-hook')
+    sub.add_parser('subscriptions')
     setup = sub.add_parser('install')
     setup.add_argument('--replace', action='store_true')
     setup.add_argument('--conductor', action='store_true')
@@ -638,6 +706,10 @@ def main():
             print(context(args.cwd))
         elif args.action == 'policy':
             print(policy_context(args.cwd))
+        elif args.action == 'subscriptions':
+            alerts = subscription_alerts()
+            if alerts:
+                print('\n'.join(alerts))
         elif args.action == 'policy-hook':
             payload = json.load(sys.stdin)
             cwd = payload.get('cwd') or os.getcwd()

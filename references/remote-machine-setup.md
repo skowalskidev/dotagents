@@ -1,0 +1,149 @@
+# Remote machine setup — an agent box that does real work
+
+How `/sk:setup-remote-machine-copilot` turns a fresh remote Linux machine (a VPS, a cloud VM, a spare
+box) into one that runs Claude Code and Codex sessions on this config: GitHub, both agents on their
+subscriptions, this config and its skills, the project runtimes, and a verified pass over each.
+The Mac setup is README § Agent setup; a cloud container is `dotfiles/cloud-setup.sh`. This file
+covers only what a remote machine adds.
+
+WHY: each step below failed once when it was done by hand, with a later session wrongly reporting
+the box ready (the fix for a server that was called ready while its config files differed by mode
+bits, its third-party skills were missing and a SSH check-mode re-auth was due every 12 hours).
+
+## Ground rules
+
+**DO run every step you can over `ssh` yourself, and hand Simon numbered copy-paste steps only for
+the human-only ones:** a browser login (`gh auth login`, `claude auth login`, `codex login`), a
+`sudo` password prompt, and an install the permission classifier blocks (a `curl ... | bash`
+installer). Put all of them in ONE block at the first point you need them, then wait.
+**DON'T copy production keys, a repo's root `.env` or any `~/.config` credential directory to the
+box.** Least privilege: the box writes code, runs tests and opens PRs; production reads stay on the
+machine that already holds the routes (`rules/connectors.md`). A task needing them stays there.
+**DO keep every agent task on the box in its own Herdr space** (`references/parallelization.md`
+§ Herdr spaces). Bare `ssh` is for these setup and admin steps only.
+TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every step Simon ran is in
+the one block.
+
+## 1 · Reach it: SSH key login over the tailnet
+
+- **DO log in with an SSH key over the tailnet address** (`ssh <alias>` with an `~/.ssh/config`
+  entry naming the tailnet IP or MagicDNS name, `BatchMode=yes` works).
+- **DO turn Tailscale SSH off on the box when its check mode would re-prompt:** `sudo tailscale set
+  --ssh=false`, so plain OpenSSH key login runs over the tailnet. Tailscale's check mode re-asks for
+  authentication "for the next 12 hours or for a specified check period"
+  ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)); an agent cannot answer that prompt.
+- **DO refresh `known_hosts` after any SSH server change** (`ssh-keygen -R <host>` then one
+  `ssh -o StrictHostKeyChecking=accept-new <alias> true`). A "Host key verification failed" from a
+  tool on top (Herdr) is this.
+TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no prompt.
+
+## 2 · Register it with Herdr
+
+- **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
+  `hc machine ls`.
+- **DO create each task's space with the machine set and an absolute folder:**
+  `herdr-app do space.new '{"name":"<task> (server)","folder":"/home/<user>/...","machine":"<name>","argv":["/home/<user>/.local/bin/claude"],"focus":false}'`.
+  A `~/...` folder fails with "cannot start sh".
+- **DO read the new terminal's screen before sending the task** (`hc read <name>/t<N>`): a new
+  folder shows the folder-trust prompt and a repo with project MCP servers shows the MCP prompt.
+  Answer both, then `hc send` the task; resend it when the prompts swallowed it.
+- **DO register it with the allocator** so tasks get placed there: `~/.agents/bin/machine_allocator.py
+  register --name <name> --ssh <alias> --herdr <name> --boundary work|personal|shared --sub
+  claude:<boundary> --sub codex:<boundary>`, with Simon's answer for the boundary and each login
+  (`references/parallelization.md` § Place tasks across machines).
+TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
+machine with its live load.
+
+## 3 · GitHub and git identity
+
+- **DO copy the git identity from the local machine** (`git config --global user.name` and
+  `user.email` read locally, written on the box). Never print the email into chat.
+- **DO install `gh` from GitHub's own apt repository** ([gh Linux install](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
+  and hand Simon `gh auth login` (or `gh auth login --with-token` from a fine-grained token he mints).
+  Verify `gh auth status` names the expected account.
+TEST: `gh api user --jq .login` returns the account; `git config user.email` matches the local one.
+
+## 4 · Claude Code and Codex on subscriptions
+
+- **DO install Claude Code with Anthropic's native installer** and Codex with OpenAI's
+  ([Claude Code setup](https://code.claude.com/docs/en/setup), [Codex CLI](https://developers.openai.com/codex/cli)).
+  Both land under `~/.local/bin`; put it on `PATH` (step 6).
+- **DO sign both in on the subscription, never an API key:** hand Simon `claude auth login` and
+  `codex login --device-auth` (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
+  documents for headless machines: [Codex auth](https://developers.openai.com/codex/auth)).
+- **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
+  prints nothing when both are on the subscription and one fix line per CLI when not. The
+  SessionStart hook `hooks/config-status.sh` runs the same check on every session, on every machine.
+TEST: `claude auth status` shows `"authMethod": "claude.ai"`; `codex login status` prints
+"Logged in using ChatGPT"; `agent_runtime.py subscriptions` prints nothing.
+
+## 5 · This config and its skills
+
+- **DO run `dotfiles/cloud-setup.sh` on the box** (copy it over, or `curl` it from the public repo):
+  it clones `~/.agents` and runs `bin/agents-link.sh install`, which links `~/.claude/CLAUDE.md`,
+  `settings.json`, `rules/` and the `sk` plugin, moving a real file aside first.
+- **DO set `git -C ~/.agents config core.fileMode false`.** Tools that chmod files make every file
+  read as modified with zero content change, and `git pull --ff-only` then refuses.
+- **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the
+  untracked overlay naming the work/personal boundary; the guard hooks need it.
+- **DO run `bin/install-third-party-skills.sh`**, then gstack's own `./setup` in
+  `~/.claude/skills/gstack`. gstack needs Bun; its installer is `curl -fsSL https://bun.sh/install |
+  bash` ([Bun install](https://bun.com/docs/installation)), which the permission classifier blocks,
+  so it goes in Simon's block.
+TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C ~/.agents status
+--porcelain` is empty; `bin/agents-link.sh check` exits 0; `ls ~/.claude/skills` lists `sk`,
+`gstack`, `impeccable`, `agency-agents` and the gstack skill folders.
+
+## 6 · Project runtimes and tooling, from the repo's own pins
+
+- **DO read each runtime's version from the repo** (`.nvmrc`, `.node-version`, `.dvmrc`,
+  `.tool-versions`, `package.json` `engines`) and install that version: Node through `fnm`, Deno
+  through its installer with the pinned version.
+- **DO put every `PATH` line in `~/.bashrc` ABOVE its interactive guard** (`case $- in *i*) ;; *)
+  return;; esac`). A non-interactive `ssh <alias> cmd` stops at the guard, so a line below it is
+  invisible to every agent command.
+- **DO install the repo's pinned hook tools at the pinned version with checksum verification:**
+  download the release asset and its checksums file, `sha256sum --check --ignore-missing`, then
+  install (e.g. gitleaks to `/usr/local/bin`). Install `lefthook` through the repo's own `npm ci`
+  when it is a dev dependency.
+TEST: `ssh <alias> 'node --version; deno --version; gitleaks version'` prints the pinned versions
+non-interactively.
+
+## Host platform: what a Linux box skips, and what it must install
+
+**DO read `~/.agents/bin/host_platform.py` (one summary line) before planning work on a host, and
+`host_platform.py has <cap>` before a native step.** It is the one probe; never write your own
+`uname` or `xcrun` check. A missing capability is "not available on this host": skip the step with
+the printed reason and hand iOS work to a Mac host as a named remaining step, never as passed.
+- **Mac-only, skipped on Linux with a reason** (config-contract `REQUIRES`): the iOS simulator walks
+  and captures, `bin/native-slot.sh` heavy leases (BSD `lockf`, `xcrun simctl`), the capacity tests
+  of `session-performance-and-capacity`, launchd jobs, Homebrew and the `dotfiles/Brewfile`, and the
+  zsh snippets (`node24-shell-runtime`, `agent-setups-preserve-provider-choice`; `apt install zsh`
+  makes them run). The Android emulator needs `android-emulator` (VM-x/AMD-V or `/dev/kvm`).
+- **Dependencies the box must install** (each failed a criterion until present):
+  `ruby` (bin/ci-gate-list.py parses workflow YAML with it: `ci-gate-list-counts-every-pr-run-step`),
+  Pillow for the system `python3` (`apt install python3-pil`: `pr-evidence-template-stacks-bands-above-ui`,
+  `design-type-match-names-weight-from-strokes`), Node Playwright with Chromium
+  (`npm install -g playwright && npx playwright install --with-deps chromium`:
+  `test-browser-tabs-stay-labelled-and-swept`), `ffmpeg` (videos), `uv` (the Python Playwright tests).
+TEST: on the box, `python3 ~/.agents/hooks/config-contract.test.py` ends with 0 fail and each SKIP
+line names a capability above.
+
+## 7 · Verify before calling it ready
+
+Run each, and hand back one pass table, one row per check:
+1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
+2. **An agent end-to-end check**, in a Herdr space: `gh` reads a PR, a throwaway commit passes the
+   repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
+   Chromium saves a screenshot. Drop the throwaway commit after.
+3. **Online research proof**, in an interactive Herdr session: one WebSearch result URL and one
+   WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
+4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
+4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
+   § Host platform.
+5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
+6. **Load benchmark:** run three full test suites at once with `vmstat 5` logging; keep the box
+   when average CPU steal is under 10%, ask for a refund over 15% sustained. Stop `vmstat` after.
+7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
+   nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
+TEST: every row has evidence from this run; a row without it is "not ready", never "ready".

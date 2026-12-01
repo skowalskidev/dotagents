@@ -39,7 +39,8 @@ to. Read each when its stage is in play:
   and dashboard, continuous request reconciliation, run options, Ralph execution, the shared judge
   stage, handoff and resume, and the supplied-design-source intake.
 - **Parallelize & delegate** → `~/.agents/references/parallelization.md` — fan out across tasks AND
-  stages using the saved setup for every worker and reviewer. Verify on disk and review the delegated diff.
+  stages using the saved setup for every worker and reviewer, each placed on a machine by
+  `bin/machine_allocator.py place` (§ Place tasks across machines). Verify on disk and review the delegated diff.
 - **Test** → `~/.agents/references/testing-strategy.md` — plan coverage as a tree
   (unit → integration → e2e), gated "needs-resources" suites; the exhaustive full-diff automated
   matrix (Stage-1 deterministic + Stage-2 judge on the saved setup, saved + posted to the PR) is

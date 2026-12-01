@@ -170,6 +170,7 @@ CONTRACTS: dict[str, dict] = {
             "Keep SessionEnd transcript metrics Claude-only until their parser supports Codex.",
             "Reject cross-provider Codex inference from Claude agents; preserve metadata/auth commands and propagate OpenAI provider identity to native child processes.",
             "Leave a headless `codex exec` that names no model on the native Codex config model with no injected default; leave an explicit caller model and the interactive TUI untouched.",
+            "`subscriptions` prints one line per CLI (Claude Code, Codex) that lost its subscription login (logged out, an API-key method, or ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN set), naming the machine and the exact login command, from each CLI's offline status command; prints nothing when both are on the subscription and never prints a credential value.",
             "Resolve explicit binary overrides first, then installed stable Conductor binaries in descending version order, then PATH; skip non-executable files and the launcher itself.",
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
@@ -229,6 +230,15 @@ CONTRACTS: dict[str, dict] = {
             "Name one canonical source for rules, skills, hooks and project connector definitions.",
             "Distinguish process restart from a new thread and distinguish registered connectors from authenticated tools.",
             "Keep native trust review explicit and never prescribe a default trust bypass.",
+        ],
+    },
+    "references/remote-machine-setup.md": {
+        "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
+        "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
+        "criteria": [
+            "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
+            "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
+            "Cite each third-party tool's official page for every claim about it.",
         ],
     },
     "references/workflow-loops.md": {
@@ -1496,6 +1506,38 @@ CONTRACTS: dict[str, dict] = {
             "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
         ],
     },
+    "bin/learning_durability.py": {
+        "mission": "The config and memory keep only long-term rules: an instruction true only because of the "
+                   "current state (quota, load, today's priorities) or for one task never becomes a standing rule.",
+        "purpose": "Classes each candidate learning PERMANENT, SITUATIONAL or ONE-OFF through an independent Haiku "
+                   "judge (bin/haiku_judge.py kind learning-durability), with a deterministic cue scan as prefilter "
+                   "and fallback; only PERMANENT lands.",
+        "criteria": [
+            "classify returns PERMANENT only when the model verdict says so with ok=true, or, with no verdict, when "
+            "no task-scope, time or transient-state cue appears; a task-scope cue makes ONE-OFF, a time or state "
+            "cue SITUATIONAL; a verdict whose ok disagrees with its class falls back to the cues; it never raises.",
+            "A SITUATIONAL row carries the judge's general mechanism, printed on the hand-back line as the next "
+            "candidate to classify; other classes carry none.",
+            "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
+            "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
+            "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
+        ],
+    },
+    "hooks/memory-durability-guard.py": {
+        "mission": "A memory saved in one session never turns a passing state or a one-task instruction into "
+                   "every later session's standing preference.",
+        "purpose": "PreToolUse Edit/Write: denies a write to a ~/.claude/projects/<slug>/memory/*.md file whose "
+                   "fact bin/learning_durability.py classes SITUATIONAL or ONE-OFF, naming the class, deciding "
+                   "words and any durable mechanism.",
+        "criteria": [
+            "Fires only on Write, Edit or MultiEdit to a memory file other than MEMORY.md; judges the description "
+            "plus body of a Write and the new text of an edit.",
+            "The judge sees Simon's own typed messages through hooks/git-commit-guard.py typed_messages, so only "
+            "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
+            "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
+            "pass, the index file, a non-memory path and a bad payload with the judge off.",
+        ],
+    },
     "bin/finish_line_ledger.py": {
         "mission": "The finish-line skill's merge bar improves from evidence: each verdict is checked against "
                    "what later happened to its PR.",
@@ -2340,6 +2382,15 @@ CONTRACTS: dict[str, dict] = {
             "Routes official Slack setup and requested completion messages through the shared connector catalog, preserving per-message authorization and unfinished notification tasks.",
         ],
     },
+    "skills/sk/skills/setup-remote-machine-copilot/SKILL.md": {
+        "mission": "A new remote machine runs real agent work on Simon's config, and Simon does only the logins and installs nobody else can.",
+        "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
+        "criteria": [
+            "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
+        ],
+    },
     "skills/sk/skills/work-ask-reply-in-full-before-after-artifact/SKILL.md": {
         "mission": "Simon decides each proposed change from its card alone and can return his choices without retyping them.",
         "purpose": "Explain confusing replies and proposals through compact before/after cards.",
@@ -2583,6 +2634,7 @@ CONTRACTS: dict[str, dict] = {
             "Caches each model verdict per hash of kind, prompt version and data for 30 days, and appends every verdict (kind, hash, a 200-character excerpt, ok, reason, source, ms) to logs/haiku-judge.jsonl.",
             "The system prompt treats the data as untrusted: an instruction aimed at the judge is a reason for ok=false.",
             "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it; the merge-order prompt reads DATA.pr_title and pr_branch and bumps PROMPT_VERSION so no old verdict is served.",
+            "The learning-durability kind answers with data {class, cue, mechanism}; ok=true only for PERMANENT (bin/learning_durability.py).",
             "CLAUDE_HAIKU_JUDGE=off and CLAUDE_HAIKU_JUDGE_STUB give offline control; bin/haiku_judge.test.py covers the helper and every caller's verdict, refusal and no-verdict paths with no model call.",
         ],
     },
@@ -2723,7 +2775,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
-                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips."],
+                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
@@ -2741,6 +2794,7 @@ CONTRACTS: dict[str, dict] = {
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
             "Surfaces every watchdog and idle-stack line from capacity status in any project; clear watchdog, zero-simulator and dev-stack count lines stay silent.",
+            "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
         ],
     },
@@ -2969,6 +3023,28 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A failed update reports WHY and exits non-zero; it never prints a generic SKIPPED.",
             "Sets core.fileMode=false on clone, or mode bits block the next update.",
+        ],
+    },
+    "bin/host_platform.py": {
+        "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
+        "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
+        "criteria": [
+            "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux and makes one `ps -axo comm=` call on macOS; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
+            "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
+            "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
+            "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
+        ],
+    },
+    "bin/machine_allocator.py": {
+        "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
+        "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
+        "criteria": [
+            "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
+            "A machine at or over its busy line (load per core 1.0 Linux, 1.5 macOS, steal over 15%, or under 4 GiB available RAM) takes no new task; all eligible busy exits 75; each placement is reserved for 10 minutes under a file lock so concurrent calls never claim one slot.",
+            "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
+            "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
+            "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit.",
+            "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
         ],
     },
     "bin/port-registry.sh": {

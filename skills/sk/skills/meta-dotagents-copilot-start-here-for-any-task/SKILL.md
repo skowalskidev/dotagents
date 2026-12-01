@@ -54,6 +54,9 @@ applied through to a verified finish — resuming the main thread after any tang
   reference broke a whole parallel round). TEST: every skill in the plan resolves to an installed SKILL.md.
 - Decide HOW too (`references/parallelization.md`): serial, a small in-session fan-out, or
   `/sk:work-superspeed` / `/sk:work-hyperspeed` when it splits into 3-5+ genuinely independent slices.
+- Decide WHERE too: `python3 ~/.agents/bin/machine_allocator.py place` picks the machine for each task
+  or part by platform, work/personal boundary, capacity and live load; `recommend` says whole or split
+  (`references/parallelization.md` § Place tasks across machines). TEST: the plan names each task's machine.
 
 ## Step 2 — record the plan and continue
 
