@@ -55,6 +55,11 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || die 'release-sim needs a UUID'
     engine release-sim --udid "$1" --owner "$(session)"
     ;;
+  handoff)
+    shift
+    [ "$#" -eq 0 ] || die 'handoff takes no arguments'
+    engine handoff --owner "$(session)"
+    ;;
   reclaim-sim)
     shift
     [ "$#" -eq 1 ] || die 'reclaim-sim needs a UUID'

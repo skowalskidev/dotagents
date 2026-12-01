@@ -172,8 +172,73 @@ def last_assistant_text(path: str) -> str:
 
 
 # ------------------------------------------------------------------ record, bind, surface
+# A finish-line order (/sk:ship-finish-line-merge-or-close): Simon's typed call, or his words "take #N to the
+# finish line". It orders each named PR merged once every check passes, and each follow-up fix PR the
+# post-deploy loop opens for it (FOLLOWUP_MAX), so it is logged with no model step, from the typed prompt only.
+FINISH_SKILL = "sk:ship-finish-line-merge-or-close"
+FINISH_RE = re.compile(r"\A\s*/?" + re.escape(FINISH_SKILL) + r"\b(?P<args>[\s\S]*)|\bfinish[- ]line\b", re.I)
+FINISH_NEGATED_RE = re.compile(r"\b(?:don'?t|do not|never|not|no need to)\b[^.!?\n]{0,30}\bfinish[- ]line\b", re.I)
+FINISH_PR_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w#/.-])(\d{3,6})(?![\w/.-])", re.I)
+FINISH_PASTED_RE = re.compile(r"<pasted_content\b[^>]*>[\s\S]*?</pasted_content\b[^>]*>|^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$"
+                              r"|^[ \t]*>.*$", re.I | re.M)
+FOLLOWUP_MAX = 3
+FOLLOWUP_RE = re.compile(r"\bfollow-up fix for #(\d+)\b", re.I)
+
+
+def finish_line_order(prompt: str) -> tuple:
+    """(PR numbers, quote) of a typed finish-line order, or ((), ""). The quote is what the merge guard re-finds
+    in the typed message: the arguments of a slash call, else the whole message."""
+    own = FINISH_PASTED_RE.sub("", prompt or "")  # pasted material may be someone else's words
+    m = FINISH_RE.search(own)
+    if not m or FINISH_NEGATED_RE.search(own):
+        return (), ""
+    if m.group("args") is not None:
+        text = m.group("args")
+    else:  # the sentence that says it, so the guard re-finds it as one piece of the typed message
+        text = next(s for s in re.split(r"(?<=[.!?])\s+|\n+", own) if re.search(r"\bfinish[- ]line\b", s, re.I))
+    numbers = tuple(dict.fromkeys(a or b for a, b in FINISH_PR_RE.findall(text)))
+    return numbers, " ".join(text.split())[:300]
+
+
+def _record_finish_line(root: Path, payload: dict, prompt: str) -> None:
+    numbers, quote = finish_line_order(prompt)
+    for n in numbers if quote else ():
+        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                      "action": "merge", "kind": "finish-line", "target": n, "target_text": "", "exclude": [],
+                      "condition": "every finish-line check passes", "quote": quote, "supersedes": [],
+                      "followups": FOLLOWUP_MAX, "open_before": []})
+
+
+def _instant(stamp: str):
+    """An aware datetime for a ledger ts (local, naive) or a GitHub createdAt (UTC, Z)."""
+    try:
+        t = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.astimezone()
+
+
+def followup_for(root: Path, number: str, typed: list, pr: dict) -> dict | None:
+    """The finish-line decision that authorises merging #number as a follow-up fix, or None. The PR body line
+    'Follow-up fix for #N' only BINDS it to #N; the grant is Simon's typed finish-line order for #N, logged from
+    his prompt (signed) and re-found in his typed messages, made before the follow-up PR was opened. The caller
+    checks that #N is merged, that fewer than FOLLOWUP_MAX follow-ups merged and that no later message holds."""
+    found = FOLLOWUP_RE.search(str((pr or {}).get("body") or ""))
+    if not found or found.group(1) == str(number):
+        return None
+    original, opened = found.group(1), _instant((pr or {}).get("createdAt", ""))
+    flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
+    for d in replay(root).values():
+        given = _instant(d.get("ts", ""))
+        if (d.get("kind") == "finish-line" and d["status"] in ("pending", "executed") and d["pr"] == original
+                and opened and given and given <= opened and any(d["quote"].lower() in t for t in flat)):
+            return {**d, "original": original}
+    return None
+
+
 def record(root: Path, payload: dict) -> None:
     prompt = str(payload.get("prompt") or "").strip()
+    _record_finish_line(root, payload, prompt)
     state = replay(root)
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order

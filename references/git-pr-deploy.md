@@ -908,8 +908,10 @@ Keep the same project-instruction policy active before consulting a deploy runbo
 4. **On a failed smoke or observation, act in this order, unprompted:** run the PR's `Rollback:` when the
    failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
    cause, a regression test that fails on the deployed code, and its own Deploy TLDR, and take it
-   through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A fix PR merges on
-   Simon's merge word for it like any PR: ask `merge #<fix>` the moment it is green, never later.
+   through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A follow-up of a
+   finish-line PR carries `Follow-up fix for #N` and merges under that finish-line order, at most 3
+   (`/sk:ship-finish-line-merge-or-close` § Authority); any other fix PR asks `merge #<fix>` the moment
+   it is green, never later.
 5. Stop when every row reads `observed` with a production event after the last deploy.
 
 The order follows canary practice: judge a release on production evidence, roll back on a failed
@@ -928,6 +930,10 @@ run every step of that PR's Deploy TLDR in its order** (migrations, function dep
 flag turn-ons, config edits, smokes), each with its `Check:` before and `Smoke:` after. This is his
 standing authorization for the production writes that Deploy TLDR lists, and the per-write yes of
 `rules/connectors.md` § Prod / live safety for them; use the provisioned write path, torn down after.
+**DO write a Deploy TLDR step as Simon's only when no registry route can run it** (a console click with
+no API, a login, a physical device). A gated write a route can do is Claude's step, run on his merge
+word or a "say yes and I run it" ask. TEST: every step labelled for Simon names why no route can run it
+(the fix for a secret-store write handed over as SQL-editor steps while a database API route worked).
 **DO stop and run a step's `Rollback:` only when its `Check:` or `Smoke:` fails,** then report it.
 **DO hold a step only when Simon said to keep it off** ("merge but keep it off", "don't turn it on"),
 or it needs a credential, device or app build only he has: name it in the hand-back with its exact
