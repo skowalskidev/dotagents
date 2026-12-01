@@ -124,7 +124,7 @@ def check_subscription_auth(args):
 # Subscription login check, offline and free: each CLI's own status command reads local credentials
 # (code.claude.com/docs/en/cli-reference `claude auth status`; developers.openai.com/codex/auth
 # `codex login status`). Prints one line per CLI that lost its subscription login, nothing otherwise.
-CLAUDE_SUBSCRIPTION_METHODS = {'claude.ai'}
+SUBSCRIPTION_AUTH_METHODS = {'claude.ai'}
 STATUS_TIMEOUT = 8
 
 
@@ -155,7 +155,7 @@ def claude_subscription_alert(machine, env):
     method = status.get('authMethod')
     if not status.get('loggedIn') or method in (None, 'none'):
         return f'Claude Code on {machine}: logged out of the subscription. Fix: {fix}.'
-    if method not in CLAUDE_SUBSCRIPTION_METHODS:
+    if method not in SUBSCRIPTION_AUTH_METHODS:
         return (f'Claude Code on {machine}: signed in with {method}, not the claude.ai subscription. '
                 f'Fix: {fix} with the subscription account.')
     return None
