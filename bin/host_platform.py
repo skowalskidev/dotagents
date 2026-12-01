@@ -183,7 +183,8 @@ def load():
     cores = os.cpu_count() or 1
     linux = Path('/proc/stat').exists()
     info = _meminfo() if linux else {}
-    return {'load_per_core': round(os.getloadavg()[0] / cores, 2),
+    avg = os.getloadavg()
+    return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'mem_available_gib': _gib(info.get('MemAvailable')),
             'steal_percent': _steal_percent() if linux else None,
             'agents': _agent_count(), 'cores': cores,

@@ -1497,6 +1497,52 @@ CONTRACTS: dict[str, dict] = {
             "opening TLDR and the Deploy-TLDR are confirmed on EVERY FETCHED PR, not just produced in-session.",
         ],
     },
+    "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
+        "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
+                   "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
+        "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
+                   "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
+                   "answers with the grouped overview.",
+        "criteria": [
+            "Never edits product code or runs a build; every change goes to a worker space or subagent.",
+            "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
+            "Reads herdr-app ls and the busy spaces before every status answer and answers with "
+            "references/tldr-report-formats.md § Orchestrator overview.",
+            "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
+            "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
+            "placement defect its summary shows.",
+        ],
+    },
+    "bin/data_broker.py": {
+        "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
+                   "credential itself.",
+        "purpose": "Parses a remote session's DATA REQUEST block, gives each read a verdict, redacts the result and "
+                   "sends it back with hc send, logging every request per task in the untracked state/data-requests.jsonl.",
+        "criteria": [
+            "gate cuts a secret-value clause (a digest, a hash compared to guesses, a listing with digests, a printed key) out of each read, refuses it with the reason to answer from code or the non-secret owner, and appends it to the task's notes.md; the rest of the read is gated as usual and a probe-only read is `redirected` (bin/data_broker.test.py).",
+            "Refuses a write (capability or query), a credential ask and a capability with no home route; defers "
+            "every read in the production quiet window :20-:35; otherwise run.",
+            "reply redacts emails, API keys, tokens, JWTs, long hex secrets and phone numbers before sending.",
+            "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
+            "No daemon: the watch is hc wait --output in the background while the task runs.",
+            "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/orchestrator_log.py": {
+        "mission": "Placement improves from evidence: idle machines beside waiting tasks show up in numbers.",
+        "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "
+                   "the untracked state/orchestrator-log.jsonl, and summarises them per machine.",
+        "criteria": [
+            "dispatch and finish write one metrics row each (machine, kind, queued wait, runtime, moves, outcome); set-threshold refuses a change without evidence and keeps each change with its evidence (bin/orchestrator_log.test.py).",
+            "snapshot reads herdr-app ls once and records only claude-code and codex terminals, a space with no "
+            "machine counting as local; no daemon.",
+            "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
+            "median wait per machine.",
+            "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
+            "moves exist, else None; summary counts finished moves and those that saved time.",
+            "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "skills/sk/skills/ship-finish-line-merge-or-close/SKILL.md": {
         "mission": "A PR Simon is almost sure of reaches a correct end state without him driving it: merged when "
                    "every check holds, closed when evidence shows it is no longer needed, flagged with one exact "
@@ -2759,6 +2805,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
+            "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
+            "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Prints and stores counts only, never command, prompt or tool-input text.",
@@ -3057,6 +3106,10 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
+            "move_decision (the CLI's move check) moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
+            "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
+            "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
             "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
             "A machine at or over its busy line (load per core 1.0 Linux, 1.5 macOS, steal over 15%, or under 4 GiB available RAM) takes no new task; all eligible busy exits 75; each placement is reserved for 10 minutes under a file lock so concurrent calls never claim one slot.",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
@@ -3148,6 +3201,11 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
+            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each dotfiles/herdr-app file in only when missing, "
+            "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
+            "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
+            "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
+            "copied. install, the explicit setup step, sets a differing live file aside with a timestamp before copying, and on a run that set the look up selects the simon layout with simon-dark (dark) and paper (light), Herdr runtime state outside the tracked files; a re-run selects nothing. Patches are taken against a fresh clone (the shipped main.js with its own names rewritten). bin/agents-link.test.sh covers copy, drift, no-overwrite, install replace, selection once, mod drift and capture.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",

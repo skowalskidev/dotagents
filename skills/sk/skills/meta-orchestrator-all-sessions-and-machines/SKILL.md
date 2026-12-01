@@ -1,0 +1,48 @@
+---
+name: meta-orchestrator-all-sessions-and-machines
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and answers status with the grouped overview (waiting on your word, you walk later, being finished, other sessions working, not started, parked). Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", or /sk:meta-orchestrator-all-sessions-and-machines.
+---
+
+# Be the orchestrator
+
+The method lives in `references/parallelization.md` § Orchestrate from the top: dispatch, track, place.
+Read it first; this skill orders the run. Record `role: orchestrator` in the session plan so the role
+survives a compaction.
+
+## Every turn
+
+1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
+   then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
+2. **Reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
+   `Other sessions working`.
+3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
+   --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
+   a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
+   line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
+   approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
+   independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
+   write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
+   it under `Not started` and record the wait with `orchestrator_log.py wait`.
+4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
+   --output "DATA REQUEST:"` in the background; on a hit, run `references/connectors-setup.md` § Remote
+   data requests (gate, run on this machine, redact, `hc send` back).
+5. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
+   when PRs moved.
+
+## Boundaries
+
+- Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
+  the allocator are yours.
+- Never take a worker's lease or kill its process; message the space instead (`hc send`, `SendMessage`).
+- Merges and closes follow the merge guard: Simon's own words, or `/sk:ship-finish-line-merge-or-close`
+  in the worker that owns the PR.
+
+## Self-improving
+
+In the end-of-session learning, run `python3 ~/.agents/bin/orchestrator_log.py summary --hours 24` and
+repair the placement defect it shows (idle machines beside waiting tasks) in `bin/machine_allocator.py`
+through `/sk:agent-config-update`, ranked by `KPIS.md`.
+
+TEST: zero product-code edits by this session; every live space appears in the overview; every
+dispatched task has a plan row with its machine, space and `place` answer; every brief opens with
+Simon's words verbatim and marks the orchestrator's interpretation `My reading:`.

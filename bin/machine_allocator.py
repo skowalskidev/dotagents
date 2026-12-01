@@ -253,6 +253,109 @@ def busy_reason(machine, load):
     return None
 
 
+HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
+
+
+def saturated(machine, load):
+    """The busy line crossed on BOTH the 1-minute and the 5-minute average: a sustained squeeze, not a burst."""
+    limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+    five = load.get('load5_per_core')
+    return five is not None and load['load_per_core'] >= limit and five >= limit
+
+
+def stretch(machine, load):
+    """How much longer work takes there than on an unsaturated machine: 1 under the busy line, load / line over it."""
+    limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+    return max(1.0, load['load_per_core'] / limit)
+
+
+# Load balancing (Simon 2026-12-02: tasks "fluid across machines ... when e.g. this machine becomes overloaded,
+# tasks automatically spread to available machines and vice versa, and even ones in progress"). Practice:
+# balance at dispatch (place()), steal QUEUED work from an overloaded machine, let RUNNING work finish (Dask
+# work stealing moves only tasks that have not started and skips a steal costing more than the compute,
+# https://distributed.dask.org/en/latest/work-stealing.html; the Kubernetes descheduler never live-migrates,
+# https://sigs.k8s.io/descheduler). A running task moves only when long, at a clean checkpoint, and the source
+# has been saturated a while; then through the handoff skill (commit, push, brief), never a live-session copy.
+# The defaults below are tuned by evidence (orchestrator_log.py set-threshold), read from THRESHOLDS_FILE.
+THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900}
+
+
+def thresholds():
+    try:
+        tuned = json.loads((agents_home() / 'state' / 'allocator-thresholds.json').read_text()).get('values', {})
+    except (OSError, ValueError):
+        tuned = {}
+    return {k: tuned.get(k, v) for k, v in THRESHOLDS.items()}
+
+
+def balance_decision(machines, loads, task, source, state, remaining_s=0, checkpoint_clean=False,
+                     saturated_for_s=0, pinned=None, handoff_s=HANDOFF_SEED_S):
+    """Move a task off `source`? state 'queued': steal it whenever the source is saturated and another eligible
+    machine has headroom (work stealing). state 'running': let it finish unless ALL hold: at least
+    running_min_remaining_s left, a clean checkpoint (committed and pushed, no live stack, simulator or port),
+    the source saturated for at least running_min_saturated_s, and moving beats staying (move_decision)."""
+    t = thresholds()
+    if state == 'running':
+        blockers = [why for bad, why in (
+            (remaining_s < t['running_min_remaining_s'], 'under %d s left' % t['running_min_remaining_s']),
+            (not checkpoint_clean, 'no clean checkpoint (commit, push, no live stack)'),
+            (saturated_for_s < t['running_min_saturated_s'], 'source saturated under %d s' % t['running_min_saturated_s']))
+            if bad]
+        if blockers:
+            return {'move': False, 'from': source, 'to': None, 'reason': 'let it finish: ' + '; '.join(blockers)}
+        return move_decision(machines, loads, task, source, remaining_s, pinned, handoff_s)
+    decision = move_decision(machines, loads, task, source, max(remaining_s, 1), pinned, 0)
+    if decision.get('to') and not pinned and 'not saturated' not in decision.get('reason', ''):
+        decision.update(move=True, reason='steal queued work: %s is saturated, %s has headroom' % (source, decision['to']))
+    return decision
+
+
+def split_decision(slices):
+    """Split a task across machines only when every slice owns its own files and each runs at least
+    split_min_slice_s; otherwise one machine, one session (coordination costs more than it saves)."""
+    t = thresholds()
+    if len(slices) < 2:
+        return {'split': False, 'reason': 'one slice'}
+    seen, shared = set(), set()
+    for s in slices:
+        files = set(s.get('files', []))
+        shared |= seen & files
+        seen |= files
+    short = [s.get('name', '?') for s in slices if s.get('est_s', 0) < t['split_min_slice_s']]
+    if shared:
+        return {'split': False, 'reason': 'slices share files: ' + ', '.join(sorted(shared)[:5])}
+    if short:
+        return {'split': False, 'reason': 'slices under %d s: %s' % (t['split_min_slice_s'], ', '.join(short))}
+    return {'split': True, 'reason': '%d independent slices of %d s or more' % (len(slices), t['split_min_slice_s'])}
+
+
+def move_decision(machines, loads, task, source, remaining_s, pinned=None, handoff_s=HANDOFF_SEED_S):
+    """Should a task on `source` move? Move only when handoff + remaining at the target's pace beats remaining at
+    the source's pace, the source is saturated, and nothing pins the task (Kubernetes descheduler
+    LowNodeUtilization: evict from over-used nodes so the scheduler re-places on under-used ones)."""
+    by_name = {m['name']: m for m in machines}
+    here, load = by_name.get(source), loads.get(source)
+    out = {'move': False, 'from': source, 'to': None, 'handoff_s': handoff_s}
+    if pinned:
+        return dict(out, reason='pinned: %s' % pinned)
+    if not here or not load or not here.get('audit'):
+        return dict(out, reason='source %s unreadable' % source)
+    if not saturated(here, load):
+        return dict(out, reason='%s not saturated (1-min %.2f, 5-min %s per core)' % (
+            source, load['load_per_core'], load.get('load5_per_core')))
+    others = [m for m in machines if m['name'] != source]
+    picked = place(others, {m['name']: loads.get(m['name']) for m in others}, task)['placements']
+    if not picked:
+        return dict(out, reason='no other eligible machine has headroom')
+    target = by_name[picked[0]['name']]
+    stay_s = remaining_s * stretch(here, load)
+    move_s = handoff_s + remaining_s * stretch(target, dict(loads[target['name']], load_per_core=picked[0]['load_per_core']))
+    out.update(to=target['name'], stay_s=round(stay_s), move_s=round(move_s), move=move_s < stay_s)
+    out['reason'] = '%s %s: stay %d s vs move %d s' % ('move to' if out['move'] else 'stay; would move to',
+                                                       target['name'], stay_s, move_s)
+    return out
+
+
 def place(machines, loads, task, count=1):
     """machines: registry entries; loads: name -> load dict or None (unreachable).
 
@@ -300,6 +403,7 @@ def place(machines, loads, task, count=1):
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
                                      'strength': round(strength, 3),
+                                     'load_per_core': load['load_per_core'],  # the live reading it was picked at
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
         hw = machine['audit']['hardware']
         load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)
@@ -456,6 +560,20 @@ def cmd_recommend(args):
     return 0
 
 
+def cmd_should_move(args):
+    data = read_registry()
+    loads, _ = live_loads(data)
+    task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent}
+    handoff = args.handoff_s
+    if handoff is None:
+        import orchestrator_log
+        handoff = orchestrator_log.handoff_median() or HANDOFF_SEED_S
+    result = balance_decision(data['machines'], loads, task, args.source, args.state, args.remaining_s,
+                              args.checkpoint_clean, args.saturated_for_s, args.pinned, handoff)
+    print(json.dumps(result, indent=2))
+    return 0 if result['move'] else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -483,6 +601,26 @@ def main(argv=None):
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
     p.set_defaults(fn=cmd_place)
+    p = sub.add_parser('should-move', help='exit 0 and name the target when moving a task off a saturated machine '
+                       'beats staying; exit 1 to stay')
+    p.add_argument('--from', dest='source', required=True)
+    p.add_argument('--boundary', required=True, choices=('work', 'personal'))
+    p.add_argument('--kind', default='general', choices=sorted(KINDS))
+    p.add_argument('--size', default='small', choices=('small', 'big'))
+    p.add_argument('--agent', default='claude', choices=('claude', 'codex'))
+    p.add_argument('--remaining-s', type=float, required=True, help='estimated seconds of work left')
+    p.add_argument('--pinned', help='why it may not move: a held lease or simulator, mid-push, mid-merge')
+    p.add_argument('--handoff-s', type=float, help='default: the measured median, else %d' % HANDOFF_SEED_S)
+    p.add_argument('--state', default='running', choices=('queued', 'running'),
+                   help='queued: steal it off a saturated machine; running: let it finish unless long, checkpointed '
+                        'and the source saturated a while')
+    p.add_argument('--checkpoint-clean', action='store_true', help='committed and pushed, no live stack, simulator or port')
+    p.add_argument('--saturated-for-s', type=float, default=0, help='how long the source has been over its busy line')
+    p.set_defaults(fn=cmd_should_move)
+    p = sub.add_parser('split', help='exit 0 when the slices should run split across machines, else 1')
+    p.add_argument('--slices', required=True, help='JSON list of {name, files, est_s}')
+    p.set_defaults(fn=lambda a: (lambda r: (print(json.dumps(r, indent=2)), 0 if r['split'] else 1)[1])(
+        split_decision(json.loads(a.slices))))
     p = sub.add_parser('record')
     p.add_argument('--mode', required=True, choices=('whole', 'split'))
     p.add_argument('--kind', default='general')

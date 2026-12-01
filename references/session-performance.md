@@ -47,7 +47,9 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
    the same pass, never at a lower KPI's expense. When the session gave finish-line verdicts, run `python3 ~/.agents/bin/finish_line_ledger.py outcomes`
-   and repair each WRONG one per `/sk:ship-finish-line-merge-or-close` § Self-improving. Then publish the session's performance report
+   and repair each WRONG one per `/sk:ship-finish-line-merge-or-close` § Self-improving. When the session held the orchestrator role, run
+   `python3 ~/.agents/bin/orchestrator_log.py summary` and repair its placement defect per `/sk:meta-orchestrator-all-sessions-and-machines`
+   § Self-improving. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one

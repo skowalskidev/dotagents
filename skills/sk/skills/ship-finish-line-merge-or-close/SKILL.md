@@ -34,7 +34,7 @@ Simon's "cancel" means close.
 
 1. **Place the run.** One Herdr space named `Finish <N> + <M>` per `references/parallelization.md` § Herdr
    spaces, on the machine with free capacity: local when `local-capacity.py` grants a slot, else a remote
-   agent machine (`(server)` suffix). Record the space and terminal in the plan.
+   agent machine (`machine` set, the plain name; the Herdr mods mark it remote). Record the space and terminal in the plan.
 2. **Refresh onto main.** Merge the current default branch into each PR branch (never rebase or force),
    keep both sides' intent, renumber colliding numbered files (migrations, manifests) per
    `references/git-pr-deploy.md` § Merging several PRs at once, push, and wait on CI for that head with
@@ -58,7 +58,8 @@ Simon's "cancel" means close.
    - CLOSE: `gh pr close <N> --comment "<one-line reason> <evidence link>"`. Keep the branch.
    - FLAG: stop that PR; the others keep moving.
 8. **Record** every verdict: `python3 ~/.agents/bin/finish_line_ledger.py record --repo <owner/name> --pr <N>
-   --verdict MERGE|CLOSE|FLAG --head <sha> --reason "<one line>"`.
+   --verdict MERGE|CLOSE|FLAG --head <sha> --reason "<one line>"`. A post-deploy fix PR's reason starts
+   `follow-up of #N, round R`, so `kpi.py units` counts the rounds (`KPIS.md` § Units).
 9. **Hand back** one bullet per PR: verdict, the deciding evidence, and for a FLAG the exact ask
    (`merge #N` or `close #N`), then the PR status block.
 

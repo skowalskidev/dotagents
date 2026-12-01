@@ -31,6 +31,9 @@ Reach it, register it with Herdr, GitHub, both agents, this config, runtimes. Ru
 TEST right after it; fix and rerun a failing one before the next section. Record each section's
 evidence in the plan.
 
+Install no production key or personal connector on the remote: a read it lacks goes to the home
+machine as a `DATA REQUEST:` (`references/connectors-setup.md` § Remote data requests).
+
 ## Step 3 · Verify and hand back
 
 Run the reference's § Verify before calling it ready, every row, in a Herdr space on the machine.

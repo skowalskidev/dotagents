@@ -81,6 +81,56 @@ class HardFilters(unittest.TestCase):
         result = alloc.place([MAC], {'mac': IDLE_MAC}, task(boundary='work'))
         self.assertEqual(result['placements'][0]['login'], {'agent': 'claude', 'boundary': 'work'})
 
+    def test_a_saturated_machine_moves_an_eligible_task_when_it_saves_time(self):
+        hot = {'load_per_core': 6.0, 'load5_per_core': 5.0, 'mem_available_gib': None, 'steal_percent': None, 'agents': 9}
+        loads = {'mac': hot, 'box': dict(IDLE_LINUX, load5_per_core=0.1)}
+        moved = alloc.move_decision([MAC, LINUX], loads, task(), 'mac', remaining_s=1800, handoff_s=300)
+        self.assertTrue(moved['move'])
+        self.assertEqual(moved['to'], 'box')
+        self.assertLess(moved['move_s'], moved['stay_s'])
+        short = alloc.move_decision([MAC, LINUX], loads, task(), 'mac', remaining_s=60, handoff_s=300)
+        self.assertFalse(short['move'])  # the handoff costs more than the squeeze
+        burst = dict(hot, load5_per_core=0.4)
+        self.assertFalse(alloc.move_decision([MAC, LINUX], dict(loads, mac=burst), task(), 'mac', 1800)['move'])
+        self.assertIn('pinned', alloc.move_decision([MAC, LINUX], loads, task(), 'mac', 1800, pinned='holds a simulator')['reason'])
+        ios = alloc.move_decision([MAC, LINUX], loads, task(kind='ios'), 'mac', 1800)
+        self.assertFalse(ios['move'])  # the Linux box cannot run the iOS simulator
+        self.assertIn('no other eligible machine', ios['reason'])
+
+    def test_balance_places_at_dispatch_steals_queued_work_and_lets_running_work_finish(self):
+        hot = {'load_per_core': 6.0, 'load5_per_core': 5.0, 'mem_available_gib': None, 'steal_percent': None, 'agents': 9}
+        loads = {'mac': hot, 'box': dict(IDLE_LINUX, load5_per_core=0.1)}
+        # a dispatch to an overloaded machine goes to the idle one
+        self.assertEqual(alloc.place([MAC, LINUX], loads, task())['placements'][0]['name'], 'box')
+        # a queued task moves when its machine overloads
+        queued = alloc.balance_decision([MAC, LINUX], loads, task(), 'mac', 'queued', remaining_s=600)
+        self.assertTrue(queued['move'])
+        self.assertEqual(queued['to'], 'box')
+        # a running task without a clean checkpoint stays, whatever the load
+        running = alloc.balance_decision([MAC, LINUX], loads, task(), 'mac', 'running', remaining_s=3600,
+                                         checkpoint_clean=False, saturated_for_s=1200)
+        self.assertFalse(running['move'])
+        self.assertIn('let it finish', running['reason'])
+        # a long running task at a clean checkpoint on a long-saturated source moves
+        ready = alloc.balance_decision([MAC, LINUX], loads, task(), 'mac', 'running', remaining_s=3600,
+                                       checkpoint_clean=True, saturated_for_s=1200, handoff_s=300)
+        self.assertTrue(ready['move'])
+        # a pinned or Mac-only queued task never leaves
+        self.assertFalse(alloc.balance_decision([MAC, LINUX], loads, task(kind='ios'), 'mac', 'queued', 600)['move'])
+
+    def test_split_only_independent_long_slices(self):
+        long_ = [{'name': 'a', 'files': ['x.py'], 'est_s': 1200}, {'name': 'b', 'files': ['y.py'], 'est_s': 1500}]
+        self.assertTrue(alloc.split_decision(long_)['split'])
+        shared = [dict(long_[0]), dict(long_[1], files=['x.py'])]
+        self.assertIn('share files', alloc.split_decision(shared)['reason'])
+        short = [dict(long_[0]), dict(long_[1], est_s=300)]
+        self.assertFalse(alloc.split_decision(short)['split'])
+
+    def test_placement_reports_the_live_load_it_was_picked_at(self):
+        result = alloc.place([MAC], {'mac': IDLE_MAC}, task(), count=2)
+        self.assertEqual(result['placements'][0]['load_per_core'], IDLE_MAC['load_per_core'])
+        self.assertGreater(result['placements'][1]['load_per_core'], IDLE_MAC['load_per_core'])  # after the reserve
+
     def test_unreachable_machine_is_refused(self):
         self.assertEqual(alloc.place([LINUX], {'box': None}, task())['refused']['box'], 'unreachable')
 

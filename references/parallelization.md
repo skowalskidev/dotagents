@@ -254,6 +254,87 @@ Research behind the design (checked 2026-12-01):
     measured completion time once runs exist.
   - The Claude judge did not run: the author was a forked worker that cannot start subagents.
 
+## Orchestrate from the top: dispatch, track, place
+
+One session can hold the orchestrator role (`/sk:meta-orchestrator-all-sessions-and-machines`): it sees
+every Herdr space, local and remote, dispatches tasks to them and tracks each to done. Workers below it
+build. This is the orchestrator-workers shape ([Anthropic, Building effective agents](https://www.anthropic.com/engineering/building-effective-agents);
+the lead agent of [Anthropic's multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
+delegates with an objective, an output format, tools and boundaries), and the manager pattern that keeps
+the reply with the manager ([OpenAI, Orchestration and handoffs](https://developers.openai.com/api/docs/guides/agents/orchestration)).
+Placement is two-level, as in Kubernetes: the scheduler picks a node, the node's kubelet admits or
+rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/)).
+
+- **DO keep the orchestrator at the top: it never edits product code.** It reads (`herdr-app ls`,
+  `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
+  to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
+  repair still runs through `/sk:agent-config-update`.
+- **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
+  machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
+  its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`
+  § Machine-wide capacity). That is the node level. The orchestrator never takes a worker's lease.
+- **DO choose queue or a parallel space from that live reading, and say it in one line per dispatch:**
+  a placement means a new space now, even beside a space of the same task that mostly waits on CI; exit
+  75 (every eligible machine at its busy line) means queue it under `Not started`. Write the machine, its
+  `load_per_core` from the answer (or the busy reason) and the choice, e.g. "server: 0.05 per core,
+  parallel: second space beside the CI wait" or "server: 5.5 per core over 1.0, queued".
+  TEST: every dispatch line in a hand-back names the machine, its live load and queue or parallel.
+- **DO balance in this order (Simon 2026-12-02: tasks and subtasks "fluid across machines", in progress
+  ones too, verified against practice):** (1) place every new task and subtask at dispatch on the
+  machine with the most headroom that has its capabilities (`place`; Mac-only work, work-only accounts
+  and data routes are hard filters): the cheapest and biggest win. (2) Steal queued work: a task that has
+  not started moves off a saturated machine to one with headroom, both ways (`should-move --state
+  queued`). (3) Let running work finish: moving it costs a context rebuild, a dependency and worktree
+  re-fetch, broken local state (stack, simulator, ports) and duplicate-work risk, so it moves only when it
+  has over 30 min left, sits at a clean checkpoint (committed and pushed, no live stack) and the source
+  has been saturated over 10 min (`should-move --state running --checkpoint-clean --saturated-for-s
+  <n>`), through the handoff skill, never a copy of a live session. (4) Split only independent slices
+  (`machine_allocator.py split --slices '<json>'`: no shared files, each slice 15 min or more) with
+  `/sk:work-hyperspeed` or `/sk:work-superspeed`; else one machine, one session. Sources: Dask work
+  stealing moves only tasks that have not started and skips a steal whose transfer costs more than the
+  compute ([Dask](https://distributed.dask.org/en/latest/work-stealing.html)); the Kubernetes
+  descheduler evicts and re-places, never live-migrates ([descheduler](https://sigs.k8s.io/descheduler)).
+  DO write one metrics row per dispatch and per finish: `orchestrator_log.py dispatch --machine <m>
+  --space <s> --kind <k> --queued-s <n>` and `orchestrator_log.py finish ... --runtime-s <n> --outcome
+  done|failed|moved --moves <n>`. The end-of-session learning reads them and tunes a threshold only with
+  `orchestrator_log.py set-threshold --key <k> --value <v> --evidence "<measured finding>"`, which refuses
+  a change without evidence and keeps every change. No cron: event-driven.
+  TEST: a dispatch to an overloaded machine lands on the idle one; a queued task moves when its machine
+  overloads; a running task without a clean checkpoint stays; each dispatch and finish has its row; each
+  threshold change carries its evidence (`bin/machine_allocator.test.py`, `bin/orchestrator_log.test.py`).
+- **DO rebalance a saturated machine at task boundaries and status checks, never from a watcher:** for
+  each waiting or early-stage task on it, run `machine_allocator.py should-move --from <machine>
+  --boundary <b> --kind <k> --remaining-s <estimate> --state queued|running [--pinned "<why>"] `. It moves only when the
+  machine is over its busy line on both the 1- and 5-minute averages and handoff cost plus the
+  remaining work at the target's pace beats the remaining work where it is (seed handoff 300 s until 3
+  moves are measured, then their median). Exit 0: hand it off with `/sk:work-handoff-prepare-and-pickup`
+  (commit and push a clean START, pick up in a space on the target), then record
+  `orchestrator_log.py move ...` and, when it finishes, `orchestrator_log.py moved --space <s> --actual-s
+  <n>`. Pass `--pinned` for a task holding a lease or simulator, mid-push or mid-merge; the hard filters
+  keep iOS on a Mac and each task inside its boundary and subscription. This is the Kubernetes
+  descheduler's LowNodeUtilization move: evict from an over-used node so the scheduler re-places on an
+  under-used one ([descheduler](https://github.com/kubernetes-sigs/descheduler)); an idle machine pulling
+  waiting work is work stealing ([Blumofe and Leiserson, JACM 1999](https://doi.org/10.1145/324133.324234)).
+  TEST: every move names its `should-move` answer, and the learning compares `moves: N finished, M saved
+  time` against the threshold; a move that lost time raises the seed or the handoff median it used.
+- **DO brief each worker as the research post says:** objective, the done test, the files and skills,
+  what is out of scope, and where to report (`hc` back to the orchestrator's terminal).
+- **DO keep every workstream in the one plan** (`rules/living-plan.md`): one row per task with its space
+  (`<machine>/t<N>`), PR, state and next step. Re-read the spaces before every status answer; never
+  answer from memory.
+- **DO answer "what is waiting on me" and "what are all my sessions doing" with the orchestrator
+  overview** (`references/tldr-report-formats.md` § Orchestrator overview).
+- **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each
+  dispatch, and `orchestrator_log.py wait --machine <m> --space <s> --seconds <n> --reason "<why>"`
+  whenever a task waited for placement (exit 75) or a lease. In the end-of-session learning, read
+  `orchestrator_log.py summary` against `KPIS.md` speed: a machine whose agents sit idle over half the
+  samples while another machine's tasks wait is a placement defect; repair the allocator's busy line,
+  slot size or score in `bin/machine_allocator.py`, never by hand-placing.
+
+TEST: an orchestrator session shows zero Edit or Write calls on product code; every dispatched task has a
+plan row naming its space and machine and a `place` answer; every status answer follows a fresh
+`herdr-app ls` (the fix for an overview Simon liked being something he had to ask for by hand).
+
 ### Split or whole: the self-learning default
 
 `machine_allocator.py recommend` answers whether a task runs whole on one machine or split into
@@ -291,7 +372,12 @@ Herdr is the window Simon watches his sessions in: `herdr-app ls` lists spaces, 
 waits on a terminal. A space on another machine carries the machine prefix (`<machine>/t4`).
 
 - **DO run every agent task in its own Herdr space named for the task**, 2-6 words, the plan's title
-  ("SRE research job security audit"); add `(server)` for a remote machine. Local and remote alike.
+  ("SRE research job security audit"). Local and remote alike, with the plain name and no machine
+  marker in it: `space.new {name}` takes the task or branch name only. Simon's `simon-spaces` and
+  `simon-agents` mods (`dotfiles/herdr-app/`) mark remote work from each space's and agent's `machine`
+  field: a machine header naming the host, and a cloud badge plus the host name in the theme's blue
+  `remote` colour (text plus colour, as VS Code Remote-SSH, Zed and iTerm2 badges show the host; WCAG
+  1.4.1). DON'T add "☁️ ", `(server)` or another prefix: it duplicates the marker.
 - **DO read `herdr-app ls` first and reuse the space already holding the task** (same name, folder or
   branch): `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create
   a new space only for a task with none. DON'T start a duplicate.
@@ -318,8 +404,39 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   and closes. Session hand-back names each space this session opened with its disposition: kept (why)
   or closed.
 
+### Worktrees: one root per machine, one name per task
+
+DO create every task's worktree at `~/.herdr/worktrees/<repo>/<branch-slug>`, the same path on every
+machine: Herdr's default `worktrees.directory` and its New worktree dialog
+(`~/.config/herdr-app/AGENTS.md` § settings.json), the `<root>/<repo>/<branch>` layout Codex and Claude
+Code's WorktreeCreate hook example also use. A machine's older root takes no new work; its checkouts stay
+and retire as they merge.
+DO name ticket work flat, key first, lowercase, no username: branch = folder = space name =
+`<key>-<NNNN>-<short-slug>` (e.g. `abc-1234-paywall-copy`). Linear links an issue whose ID appears
+anywhere in the branch name; Conventional Branch requires lowercase. A repo hook that reads the key from
+the branch case-sensitively (`/ABC-[0-9]+/`) misses a lowercase key: fix that in the project by PR, never
+from this config.
+DO keep one branch on one machine: push before moving it, and keep iOS and simulator work on the Mac
+(`references/ios-simulator.md`). Each worktree still claims its own port lane (`bin/port-slot.sh --claim`)
+and heavy work holds a native-slot lease (`bin/native-slot.sh`); a second machine never shares a lane.
+DO put env files a new worktree needs in the project's `.worktreeinclude` through a project PR, never by
+hand-copying `.env` files.
+DO retire each worktree when its branch merges or closes, through `/sk:meta-cleanup-worktrees` on that root.
+Optional: a Claude Code `WorktreeCreate` hook that points `--worktree` at this root, only when Claude
+itself should create these worktrees; Claude's own cleanup then no longer covers them (it manages
+`.claude/worktrees` only), so the cleanup skill does.
+Rejected, with reasons: city or random names (say nothing about the task), in-repo `.claude/worktrees`
+for spaces (Herdr's dialog and the remote machine do not use it), Conductor as the only root (one app's
+folder, absent on the server), a cap on worktree count (port lanes and leases already bound the load),
+devcontainers (a second runtime per task for no isolation the lanes lack).
+Sources: git-scm `git worktree`; code.claude.com worktrees and hooks (WorktreeCreate); OpenAI Codex
+worktrees; conductor.build docs; Herdr configuration docs; worktrunk; Linear branch format; Conventional
+Branch (conventional-branch.github.io).
+TEST: `git worktree list` on each machine shows new checkouts only under `~/.herdr/worktrees/<repo>/`,
+each folder name equal to its branch and space name; no branch has a checkout on two machines.
+
 TEST: `herdr-app ls` shows one space per live task, each named for it, no two for the same task, none
-for finished work; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
+for finished work, no space name carrying a machine prefix; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
 a server audit first run over `ssh` and `claude -p`, a server space closed while still wanted, and
 config changes drafted from a project task's space instead of the config repo's own).
 
