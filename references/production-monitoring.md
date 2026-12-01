@@ -69,6 +69,11 @@ sessions active over 30s, per Supabase [Detecting issues](https://supabase.com/d
 disk, CPU and IOPS amber at 70% and red at 85%; memory (excluding cache) at 85% and 95%; cache hit
 amber under 99%; disk also amber when growth fills it to 85% within 21 days.
 
+DO split every payment-drop or recovery verdict by price tier (full price, discounted offer, trial) and
+by platform, each with its count and the same hours a week earlier, before calling it broken or recovered.
+TEST: a recovery verdict names each tier's count against baseline (the fix for an outage called
+recovered on 8 offer sales while full-price sales stayed at 0 of about 12 expected).
+
 ## Presentation
 
 **DO give every non-green row a cause.** The engine fills Likely cause from the top log signature
@@ -127,6 +132,7 @@ TEST: every metric returns a row in a `--only metrics` run before the block is s
 | Stripe charges above ledger payments | the payment webhook is failing or skipping | the webhook-delivery row; the webhook function's logs |
 | A sender with 30034 | US A2P 10DLC registration missing for that number | Twilio's error page linked in the row |
 | Trials or conversions down with no error rise | an experiment arm, offering or price changed | experiment arms in the data; recent merges |
+| A payment drop "recovered" by total sales count | one price tier still at zero, hidden by another tier's sales | sales split by price tier (full price, discounted offer, trial) and platform vs the same hours a week earlier; call it recovered only when each tier is back |
 | A "stuck" or "never sent" row with a click time | the table also stores click-only rows; not a send | the code that inserts that row |
 | Twilio 63024, 30005, 30006 | the recipient: not on WhatsApp, number gone, landline ([Twilio errors](https://www.twilio.com/docs/api/errors/63024)) | counted as undeliverable, never as our failure |
 | Failures from a sender outside the project's services | another app on a shared provider account | scope with `messagingServiceSids`; report it to that app's owner |
