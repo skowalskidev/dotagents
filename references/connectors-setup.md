@@ -105,6 +105,9 @@ reader was live). TEST: every live-root change follows a `validate` PASS from th
 
 ## Resolve, try, record
 
+A route in the registry carries Simon's standing authorization to use it (the fix for asking him to
+reconnect a chat connector while a recorded fallback route for it worked; moved from `rules/connectors.md`).
+
 ```
 python3 ~/.agents/bin/connector_registry.py resolve slack.send            # ordered routes for this repo
 python3 ~/.agents/bin/connector_registry.py record slack codex-app ok     # after a success

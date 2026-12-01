@@ -928,6 +928,10 @@ run every step of that PR's Deploy TLDR in its order** (migrations, function dep
 flag turn-ons, config edits, smokes), each with its `Check:` before and `Smoke:` after. This is his
 standing authorization for the production writes that Deploy TLDR lists, and the per-write yes of
 `rules/connectors.md` § Prod / live safety for them; use the provisioned write path, torn down after.
+**DO write a Deploy TLDR step as Simon's only when no registry route can run it** (a console click with
+no API, a login, a physical device). A gated write a route can do is Claude's step, run on his merge
+word or a "say yes and I run it" ask. TEST: every step labelled for Simon names why no route can run it
+(the fix for a secret-store write handed over as SQL-editor steps while a database API route worked).
 **DO stop and run a step's `Rollback:` only when its `Check:` or `Smoke:` fails,** then report it.
 **DO hold a step only when Simon said to keep it off** ("merge but keep it off", "don't turn it on"),
 or it needs a credential, device or app build only he has: name it in the hand-back with its exact
