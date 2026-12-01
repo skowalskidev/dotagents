@@ -174,6 +174,33 @@ A dormant or ended session cannot receive. Put what it needs where its resume re
 report store for learnings (`references/session-performance.md`), its plan's PR or ticket for work
 state. TEST: every message names one change and one action, and none is a status poll.
 
+## Herdr spaces: one named space per task, kept tidy
+
+Herdr is the window Simon watches his sessions in: `herdr-app ls` lists spaces, tabs and terminals,
+`herdr-app do <command>` changes them (`herdr-app commands` lists each), and `hc` reads, sends to and
+waits on a terminal. A space on another machine carries the machine prefix (`<machine>/t4`).
+
+- **DO run every agent task in its own Herdr space named for the task**, 2-6 words, the plan's title
+  ("SRE research job security audit"); add `(server)` for a remote machine. Local and remote alike.
+- **DO read `herdr-app ls` first and reuse the space already holding the task** (same name, folder or
+  branch): `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create
+  a new space only for a task with none. DON'T start a duplicate.
+- **DO run agent work on another machine in a space with `machine` set**
+  (`space.new {name, folder, machine, argv, focus:false}`, an absolute folder such as `/home/<user>/...`;
+  `~` fails to start). Bare `ssh` stays for one-off machine admin: installs, version and config checks.
+  DON'T run an audit, build or review through `ssh` or `claude -p`: Simon cannot see or steer it.
+  After `space.new` with an agent, read the screen: answer the folder-trust and MCP prompts, then
+  resend the task if it was swallowed.
+- **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
+  merged or closed, no agent working, no question to Simon open, and its learning recorded. Record the
+  space id and its disposition in the plan. DON'T close a space Simon may still use or that holds an
+  unread answer; name it in the hand-back instead.
+- **DO tell Simon which space holds each task** whenever he asks where work runs, by its exact name.
+
+TEST: `herdr-app ls` shows one space per live task, each named for it, no two for the same task, none
+for finished work; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
+a server audit first run over `ssh` and `claude -p`, and a server space closed while still wanted).
+
 ## Divisible headless work goes through the harness, never a bare `codex exec`
 
 **DO dispatch any parallelizable GPT/Codex work through `/sk:work-superspeed` (or the hand-run

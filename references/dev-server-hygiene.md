@@ -699,6 +699,10 @@ defines `pass_fds` and the default `close_fds` behavior (checked 2026-10-09).
 
 ## Track what you started
 
+**DO list everything you backgrounded before hand-back:** dev and preview servers, watchers,
+tunnels, `stripe listen`, a held `:3000`/`:3100` port. Kill each and verify it is gone. DO prefer
+on-demand and event-driven work over anything always-on.
+
 **DO keep a branch's build caches until the branch lands or is abandoned.** Stop its processes at
 hand-back unless an explicitly requested preview remains under its bounded owned lifecycle; leave
 the derived data and build output created for that branch; review fixes and the ship run reuse
