@@ -215,6 +215,11 @@ TEST: an attribution answer cites the copy key or string match that identified t
 the introducing and the reachability change, and labels its evidence (the fix for a regression
 blamed on a web component with a matching title, while the screen was a native one sharing its copy,
 made reachable on the reporter's device by a later change).
+DO list other people's open and recently merged PRs and tickets on the same symptom and window
+(`gh pr list --search "<symptom words> updated:>=<window start>"`, the incident channel) and read each
+one's stated evidence before giving a live incident's root-cause verdict; build on a better read, cite
+the PR. TEST: the verdict names each teammate PR found or says none (the fix for a verdict that missed
+a teammate's two revert PRs holding a better per-build read).
 DO name a change as a metric shift's cause only after a control shows the base code behaves
 differently: the old and new code run side by side in one repro or test. A before/after split in
 production data dates the shift; it never names its cause.
@@ -278,6 +283,16 @@ tier is compared against the p90 day, not the average.
 Scale the pass to the decision, not to the task. A one-line fix in familiar code needs a version check
 at most. Choosing a library, adopting a pattern, or touching an unfamiliar platform earns real digging.
 The pass is never skipped; it is sometimes two minutes.
+
+DO give every proposed change, unprompted, its practice source and a downgrade verdict: in an audit
+list, plan option or PR, each item names the primary source that recommends it and states whether it
+removes any protection, check or capability (`no downgrade`, or what it gives up and why). TEST: no
+proposal item lacks both (the fix for an audit Simon had to ask twice to verify).
+
+DO start a "does X need the same change?" check with the cheapest precondition test (does X have the
+feature, setting or path the change acts on) and stop with a one-line verdict when it does not. Measure
+X only once the precondition holds. TEST: a no-verdict on another repo or surface cites only the
+precondition read (the fix for measuring a sibling repo's CI that had no merge queue to optimise).
 
 ## Research before retrying — don't grind on a brick wall
 When something fails and the cause isn't obvious, **search online (WebSearch/WebFetch, official docs,

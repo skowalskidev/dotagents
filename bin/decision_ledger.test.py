@@ -82,6 +82,74 @@ def load_guard():
     return g
 
 
+FL_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+if a[:2] == ["pr", "view"]:
+    print(json.dumps({"state": os.environ.get("FL_ORIGINAL_STATE", "MERGED")}))
+elif a[:2] == ["pr", "list"]:
+    print(json.dumps([{"number": int(n)} for n in os.environ.get("FL_MERGED", "").split()]))
+else:
+    sys.exit(1)
+'''
+
+
+def finish_line(env: dict, dl) -> None:
+    """A typed finish-line order merges the named PR and up to 3 follow-up fix PRs opened after it; the PR body's
+    'Follow-up fix for #N' only binds, pasted or negated words never order, and the limit and holds apply."""
+    order = dl.finish_line_order
+    cases = [("/sk:ship-finish-line-merge-or-close 1533 1546", ("1533", "1546")),
+             ("take #12 and #34 to the finish line please", ("12", "34")),
+             ("don't take #12 to the finish line", ()),
+             ('<pasted_content id="x">take #12 to the finish line</pasted_content> thoughts?', ()),
+             ("```\ntake #12 to the finish line\n```", ()),
+             ("is the finish line skill done?", ())]
+    for text, want in cases:
+        check(order(text)[0] == want, f"finish_line_order({text[:50]!r}) gave {order(text)[0]}, want {want}")
+
+    project = TMP / "fl-project"
+    project.mkdir()
+    fenv = {**env, "CLAUDE_PROJECT_DIR": str(project), "DECISION_LEDGER_NOW": "2026-03-01T10:00:00"}
+    r = subprocess.run([sys.executable, str(ENGINE), "hook"], capture_output=True, text=True, env=fenv, timeout=30,
+                       input=json.dumps({"cwd": str(project), "hook_event_name": "UserPromptSubmit",
+                                         "prompt": "/sk:ship-finish-line-merge-or-close 1533 1546", "session_id": "s2"}))
+    check(r.returncode == 0, f"finish-line prompt hook failed: {r.stderr[-200:]}")
+    logged = [d for d in dl.replay(project).values() if d.get("kind") == "finish-line"]
+    check(sorted(d["pr"] for d in logged) == ["1533", "1546"], f"finish-line decisions logged: {logged}")
+
+    typed = ["merge #1533 #1546 (typed /sk:ship-finish-line-merge-or-close). <command-args>1533 1546</command-args>"]
+    fix = {"body": "Root cause ...\n\nFollow-up fix for #1533", "createdAt": "2026-03-01T04:00:00Z"}
+    os.environ["TZ"] = "Asia/Bangkok"
+    time.tzset()  # ledger ts 10:00 local (+07) = 03:00Z, so the fix PR at 04:00Z opened after the order
+    check(dl.followup_for(project, "1601", typed, fix) is not None, "a follow-up opened after the order was refused")
+    check(dl.followup_for(project, "1601", typed, {**fix, "createdAt": "2026-03-01T02:00:00Z"}) is None,
+          "a PR opened before the finish-line order was granted as its follow-up")
+    check(dl.followup_for(project, "1601", ["some other message"], fix) is None,
+          "a follow-up was granted with no typed finish-line message")
+    check(dl.followup_for(project, "1601", typed, {**fix, "body": "Follow-up fix for #999"}) is None,
+          "a follow-up of a PR with no finish-line order was granted")
+    check(dl.followup_for(project, "1533", typed, fix) is None, "the original PR counted as its own follow-up")
+
+    gh_dir = TMP / "fl-bin"
+    gh_dir.mkdir()
+    (gh_dir / "gh").write_text(FL_GH)
+    (gh_dir / "gh").chmod(0o755)
+    os.environ["PATH"] = f"{gh_dir}:{os.environ['PATH']}"
+    os.environ["CLAUDE_PROJECT_DIR"] = str(project)  # the guard resolves the ledger from it
+    g = load_guard()
+    window = [(typed[0], set(), 0)]
+    allow = lambda: g.followup_merge("1601", window, fix, str(project), "o/r")
+    os.environ.update(FL_ORIGINAL_STATE="MERGED", FL_MERGED="1590 1595")
+    check(allow() == (True, ""), f"a second-round follow-up was refused: {allow()}")
+    os.environ["FL_MERGED"] = "1590 1595 1598"
+    check(allow()[0] is False and "limit" in allow()[1], f"a fourth follow-up was allowed: {allow()}")
+    os.environ.update(FL_MERGED="", FL_ORIGINAL_STATE="OPEN")
+    check(allow()[0] is False, "a follow-up merged while its original was still open")
+    os.environ["FL_ORIGINAL_STATE"] = "MERGED"
+    window.append(("hold off merging for now", set(), 1))
+    check(allow()[0] is False, "a later typed hold did not stop a follow-up merge")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -154,6 +222,7 @@ def main() -> int:
     prompt(env, "merge #77 please")
     check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "a quote absent from the typed message was logged")
 
+    finish_line(env, dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
 

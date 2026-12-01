@@ -95,7 +95,8 @@ now_utc() { TZ=UTC date +%Y-%m-%dT%H:%M:%SZ; }
 
 # epoch_of ISO8601Z — seconds since epoch, or empty when unparseable (a hand-edited row).
 epoch_of() {
-  TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null
+  # BSD date (macOS) first, then GNU date (Linux); both read the stored UTC stamp.
+  TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null
 }
 
 age_minutes() {

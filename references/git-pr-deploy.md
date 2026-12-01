@@ -282,10 +282,27 @@ touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR 
 
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
 
-Outside the own-config exception (`/sk:agent-config-sync` lands a head verified by
-`bin/config-land-check.py` with no confirmation) and § Monitoring-only changes, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to the remote default
-branch.** A general "merge everything", "proceed", or "continue" authorizes the direction, never the
-specific irreversible merge.
+### Stated merges: say which PR you are merging and merge it
+
+Simon, 2026-12-02: "maybe instead of asking me, just state which ones you're merging and merge them, so
+I just see the thing you're doing and intervene only if I want".
+DO merge a PR the session itself shipped or finished once it is at its bar (ready, CI green on the head,
+the ship gate passed, no regression, recommended merge): write "Merging #N (title) now" in the message,
+then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`. No merge ask,
+no wait; Simon stops it by saying hold. The guard (`stated_merge`) checks the stated line, that the PR is
+the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested reviews and hold labels,
+that the command pins its head, and that Simon's newest word on it is no hold.
+DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
+changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
+Simon's word. The own-config exception (`bin/config-land-check.py`) and § Monitoring-only changes are
+unchanged. TEST: every merge without Simon's word has a "Merging #N" line in the message before it and
+passes `stated_merge`; a hold he types afterwards stops the next one.
+Outside those paths, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to
+the remote default branch.** A reply to a hand-back that asked merge words (a `merge #N` anywhere in it,
+asks since his previous message adding up) orders exactly those PRs: "merge both", "merge them", "I told
+you to merge the 2 PRs", and a bare "yes" right after the ask; a PR asked about before his previous
+message is not covered. A general "merge everything", "proceed", or "continue" authorizes the direction,
+never the specific irreversible merge.
 **A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. The guard allows a merge bound to `#N` before its words and judged rules run. When a hook says "Logged decision", act on it.
 **The guard (`hooks/git-commit-guard.py`, rebuilt 26 Nov on Simon's "bare-bones, not a bottleneck"):**
 it judges only commands the shell runs, so text that names a merge (a note, a heredoc body, a PR body,
@@ -522,7 +539,29 @@ removing their branches. Do not merge merely to empty the branch list.
 DO retain another session's active work, unique unreviewed changes, protected recovery and concrete
 blockers with an owner, evidence and next action in the plan. Resume ready owned work at the next
 task boundary. Never delete work to manufacture a main-only result or weaken required checks.
-No daemon or blind automatic merge.
+No daemon or blind automatic merge. Keep GitHub's `delete_branch_on_merge` enabled.
+TEST: only main or evidenced active/protected/blocked refs remain.
+
+### Blockers first: the live checkout is activatable at every session start
+
+Simon, 2026-12-02: "fix that so there are not blockages, and blockages get dealt with first to remove
+them, i.e. solve them". DO fix a blocker on activation or landing before any other config work, in the
+session that sees it: a dirty tracked file, a failed fast-forward, link drift, a stuck landing lock.
+The SessionStart hook (`hooks/config-status.sh`) runs `bin/settings_split.py session-start`: it moves
+keys a tool wrote into the tracked `settings.json` (keys the committed file lacks, e.g. Claude Code's
+`autoMode`) to the untracked per-machine file `~/.config/agents/claude-settings.local.json` (mode 600),
+restores the tracked file, fast-forwards live main and runs `agents-link.sh repair`. That file is the
+untracked user-level layer: Claude Code reads no user-level `settings.local.json`, allows `autoMode` only
+in user or managed settings ([settings](https://code.claude.com/docs/en/settings)), and
+`bin/claude-launch.py` passes the file with `--settings`. This is the dotfile managers' split of shared
+tracked files from per-machine values ([chezmoi](https://github.com/twpayne/chezmoi) keeps machine data
+in its own untracked config; the `~/.gitconfig.local` pattern). A changed committed key is ambiguous:
+the hook prints one `BLOCKER (fix first)` line with the exact fix and never moves or commits it.
+`bin/config-land-check.py` activates the live checkout after every landing (fast-forward plus link
+repair) and fails loudly when it cannot.
+TEST: no session ends with live main behind origin or a known blocker unreported;
+`bin/settings_split.test.py` moves an injected `autoMode` block and leaves live main 0 behind (the fix for
+live main 22 commits behind for hours behind a tool-written `autoMode` block, 2026-12-02).
 
 DO apply the task-owned ref-only closure below when a finished config workspace stays open.
 
@@ -898,10 +937,30 @@ Keep the same project-instruction policy active before consulting a deploy runbo
 
 1. Merge, push, and watch the pipeline to completion. A green pipeline is not proof; it means the
    artifact built.
-2. Exercise the actual change against the deployed environment. Hit the endpoint, load the page,
-   check the logs for the error rate after traffic arrives.
-3. When something is wrong or merely not as expected, diagnose the cause, fix it, and go back to 1.
-4. Stop when a full pass comes back clean with nothing outstanding.
+2. Exercise the actual change against the deployed environment (§ Prod check after every production
+   deploy). Hit the endpoint, load the page, check the logs for the error rate after traffic arrives.
+3. **Observe the intended outcome,** not only the smoke: write one row per merged PR in the plan's live
+   acceptance list (`references/planning-and-tracking.md` § Runtime asks), whether or not Simon's ask
+   named a runtime clause: the outcome the PR exists for, the next real production event that shows it
+   (a bot PR that should self-merge merges, a scheduled run posts, a metric moves) and its window. An
+   event more than 30 min away gets a timed resume (§ Timed resumes in the same reference), never a wait.
+4. **On a failed smoke or observation, act in this order, unprompted:** run the PR's `Rollback:` when the
+   failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
+   cause, a regression test that fails on the deployed code, and its own Deploy TLDR, and take it
+   through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A follow-up of a
+   finish-line PR carries `Follow-up fix for #N` and merges under that finish-line order, at most 3
+   (`/sk:ship-finish-line-merge-or-close` § Authority); any other fix PR asks `merge #<fix>` the moment
+   it is green, never later.
+5. Stop when every row reads `observed` with a production event after the last deploy.
+
+The order follows canary practice: judge a release on production evidence, roll back on a failed
+analysis, then fix forward ([Google SRE Workbook, Canarying Releases](https://sre.google/workbook/canarying-releases/);
+Flagger rolls back automatically on failed metric analysis, [Flagger, Metrics Analysis](https://docs.flagger.app/usage/metrics)).
+NUMBER: at most 3 fix rounds per intended outcome; the fourth failure is a FLAG to Simon naming the
+outcome, each round's PR and the failure it showed.
+TEST: every merged PR has an intended-outcome row; every failed row has a fix PR opened in the same
+turn the failure was seen (the fix for a bot whose self-merge ability merged, then a CI permission error
+no test met blocked every self-merge in production until Simon noticed and fixed it himself).
 
 ### A merge word runs the Deploy TLDR
 
@@ -910,6 +969,10 @@ run every step of that PR's Deploy TLDR in its order** (migrations, function dep
 flag turn-ons, config edits, smokes), each with its `Check:` before and `Smoke:` after. This is his
 standing authorization for the production writes that Deploy TLDR lists, and the per-write yes of
 `rules/connectors.md` § Prod / live safety for them; use the provisioned write path, torn down after.
+**DO write a Deploy TLDR step as Simon's only when no registry route can run it** (a console click with
+no API, a login, a physical device). A gated write a route can do is Claude's step, run on his merge
+word or a "say yes and I run it" ask. TEST: every step labelled for Simon names why no route can run it
+(the fix for a secret-store write handed over as SQL-editor steps while a database API route worked).
 **DO stop and run a step's `Rollback:` only when its `Check:` or `Smoke:` fails,** then report it.
 **DO hold a step only when Simon said to keep it off** ("merge but keep it off", "don't turn it on"),
 or it needs a credential, device or app build only he has: name it in the hand-back with its exact
@@ -919,6 +982,8 @@ active installs") runs when the condition holds.
 on Simon's word" or "not part of this merge" as a hold:** the PR text is ours, not his.
 **DON'T write to production outside the merged PR's Deploy TLDR on this authority;** every other write
 keeps its per-write yes, and a billable step its spend yes (`rules/spend-approval.md`).
+**DO run § Shipping is not done until the deploy is verified after the last step:** observe the
+intended outcome and loop on a failure.
 **DO report each step after the merge as ran or held, with its check result** (`references/planning-and-tracking.md`
 § Close the session), never as a new ask.
 TEST: after a merge word, every Deploy TLDR step shows ran with its smoke result, rolled back with the

@@ -112,6 +112,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/worktree-path-guard.py",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/memory-durability-guard.py",
+            "timeout": 15
           }
         ]
       }
@@ -350,5 +355,6 @@
   },
   "skipWorkflowUsageWarning": true,
   "agentPushNotifEnabled": true,
-  "cleanupPeriodDays": 90
+  "cleanupPeriodDays": 90,
+  "effortLevel": "high"
 }

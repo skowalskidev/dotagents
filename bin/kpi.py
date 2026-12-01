@@ -19,6 +19,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -323,6 +324,86 @@ def trend(days, now=None):
             windows[window].extend(reqs)
     return {**{name: with_slos(summarize(reqs)) for name, reqs in windows.items()}, "excludedSessions": excluded}
 
+STATE = Path(__file__).resolve().parent.parent / "state"
+
+
+def _jsonl(path):
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return rows
+
+
+def _gh_pr(repo, pr):
+    try:
+        p = subprocess.run(["gh", "pr", "view", str(pr), "-R", repo, "--json", "createdAt,mergedAt"],
+                           capture_output=True, text=True, timeout=20)
+        return json.loads(p.stdout) if p.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
+    """One view over every unit's own record, judged together (KPIS.md § Units): the finish-line verdicts and
+    post-deploy follow-ups, placement and rebalancing, heavy-step admission, split or whole. With --with-gh it
+    adds the whole-system SLI, PR opened to merged for finish-line merges, and the finish-line wrong count."""
+    now = now or time.time()
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * DAY))
+    out = {"windowDays": days}
+    verdicts = [r for r in _jsonl(state / "finish-line-verdicts.jsonl") if r.get("at", "") >= since]
+    fl = {"verdicts": len(verdicts), "merge": 0, "close": 0, "flag": 0,
+          "followUps": sum(1 for r in verdicts if str(r.get("reason", "")).lower().startswith("follow-up"))}
+    for r in verdicts:
+        key = str(r.get("verdict", "")).lower()
+        if key in fl:
+            fl[key] += 1
+    if with_gh:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import finish_line_ledger
+        fl["wrong"] = sum(1 for r in verdicts
+                          if finish_line_ledger.classify(r, finish_line_ledger.gh_facts(r["repo"], r["pr"]))[1] is False)
+        hours = []
+        for r in verdicts:
+            if r.get("verdict") != "MERGE":
+                continue
+            pr = gh_pr(r["repo"], r["pr"])
+            if pr.get("createdAt") and pr.get("mergedAt"):
+                hours.append((_parse_ts(pr["mergedAt"]) - _parse_ts(pr["createdAt"])) / 3600)
+        out["wholeSystem"] = {"prOpenToMergedHoursMedian": round(statistics.median(hours), 1) if hours else None,
+                              "merges": len(hours)}
+    out["finishLine"] = fl
+    rows = [r for r in _jsonl(state / "orchestrator-log.jsonl") if r.get("at", "") >= since]
+    per = {}
+    for r in rows:
+        m = per.setdefault(r.get("machine", "?"), {"working": 0, "idle": 0, "waits": 0})
+        if r.get("t") == "snap" and r.get("status") in ("working", "idle"):
+            m[r["status"]] += 1
+        elif r.get("t") == "wait":
+            m["waits"] += 1
+    idle = [name for name, m in per.items() if m["idle"] > m["working"]]
+    waiting = [name for name, m in per.items() if m["waits"]]
+    done = {r["space"]: r for r in rows if r.get("t") == "moved"}
+    moves = [r for r in rows if r.get("t") == "move" and r.get("space") in done]
+    out["placement"] = {"idleWhileAnotherWaited": len([n for n in idle if any(w != n for w in waiting)]),
+                        "movesFinished": len(moves),
+                        "movesThatLostTime": sum(1 for r in moves
+                                                 if r["handoff_s"] + done[r["space"]]["actual_s"] >= r["stay_s"])}
+    tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
+            if r.get("event") == "deferred" and r.get("time", 0) >= now - days * DAY]
+    out["admission"] = {"deferred": len(tele),
+                        "waitHours": round(sum(r.get("wait_seconds", 0) or 0 for r in tele) / 3600, 1),
+                        "handOffs": sum(1 for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
+                                        if str(r.get("event", "")).startswith("handoff") and r.get("time", 0) >= now - days * DAY)}
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -331,6 +412,9 @@ def main(argv=None):
     s.add_argument("--record", action="store_true")
     t = sub.add_parser("trend")
     t.add_argument("--days", type=int, default=14)
+    u = sub.add_parser("units", help="every unit's own SLIs in one view, plus the whole-system SLI with --with-gh")
+    u.add_argument("--days", type=int, default=7)
+    u.add_argument("--with-gh", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "session":
         path = transcript_for(a.target)
@@ -345,6 +429,9 @@ def main(argv=None):
             HISTORY.parent.mkdir(parents=True, exist_ok=True)
             with open(HISTORY, "a", encoding="utf-8") as f:
                 f.write(json.dumps(summary) + "\n")
+        return 0
+    if a.cmd == "units":
+        print(json.dumps(units(a.days, a.with_gh), indent=1))
         return 0
     print(json.dumps(trend(a.days), indent=1))
     return 0

@@ -196,6 +196,18 @@ SCENARIOS: list[dict] = [
     {"phrase": "check that these stacked PRs merge together onto master", "expect": "ship-check-merge-readiness"},
     {"phrase": "are these open PRs ready to ship to prod as-is", "expect": "ship-check-merge-readiness"},
     #
+    # meta-orchestrator-all-sessions-and-machines — the top-level role over every Herdr session; it dispatches
+    # and reports, never builds. Discriminator: the whole FLEET of sessions, not one task's plan.
+    {"phrase": "be the orchestrator", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    #
+    # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
+    # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
+    {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},
+    {"phrase": "verify and merge or cancel", "expect": "ship-finish-line-merge-or-close"},
+    {"phrase": "it deployed, smoke test it on production and fix whatever fails", "expect": "ship-finish-line-merge-or-close"},
+    #
     # ship-merge-batch — landing several already-approved PRs together: one CI run, one deploy.
     # Discriminator: MERGING to the default branch now, not assembling (ship-check-merge-readiness) or
     # superseding PRs with a new branch (work-consolidate-supersede-branches-prs).
@@ -299,6 +311,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "hyperspeed", "expect": "work-hyperspeed", "also_matches": ["work-warpspeed", "work-split-session-in-parallel-branch-offshoot"]},
     {"phrase": "paste the parts into separate sessions", "expect": "work-hyperspeed"},
     {"phrase": "hand-parallelise this", "expect": "work-hyperspeed"},
+    {"phrase": "spread this across my machines", "expect": "work-hyperspeed"},
+    {"phrase": "split this task up", "expect": "work-hyperspeed", "also_matches": ["work-split-session-in-parallel-branch-offshoot", "work-superspeed"]},
     {"phrase": "split this into paste-and-forget parts", "expect": "work-hyperspeed"},
     {"phrase": "warpspeed", "expect": "work-warpspeed", "also_matches": ["work-hyperspeed"]},
     # work-split-session-in-parallel-branch-offshoot's description names /sk:work-hyperspeed (it reuses its plumbing), so the
@@ -317,6 +331,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "what did we waste", "expect": "agent-config-self-optimize-analysis-after-run"},
     {"phrase": "why was that slow", "expect": "agent-config-self-optimize-analysis-after-run"},
     {"phrase": "analyse the run", "expect": "agent-config-self-optimize-analysis-after-run"},
+    {"phrase": "is this a one-off or a permanent learning", "expect": "agent-config-self-optimize-analysis-after-run"},
+    {"phrase": "don't make it into a learning", "expect": "agent-config-self-optimize-analysis-after-run"},
     {"phrase": "CPU contention", "expect": "agent-config-self-optimize-analysis-after-run"},
     {"phrase": "collect session reports", "expect": "agent-config-self-optimize-analysis-after-run"},
     {"phrase": "analyse all sessions", "expect": "agent-config-self-optimize-analysis-after-run"},
@@ -353,6 +369,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "connect Slack", "expect": "setup-connectors"},
     {"phrase": "message someone when work is done", "expect": "setup-connectors"},
     {"phrase": "send a Slack completion message", "expect": "setup-connectors"},
+    {"phrase": "set up the remote server", "expect": "setup-remote-machine-copilot"},
+    {"phrase": "set up a new machine for agents", "expect": "setup-remote-machine-copilot"},
 
     # --- Read-only before/after design viewer --------------------------------
     {"phrase": "show me the design options", "expect": "work-ask-reply-in-full-before-after-artifact"},
@@ -518,8 +536,8 @@ HOOK_ROUTING: list[dict] = [
     {"event": "PreToolUse", "tool": "Workflow", "expect": []},
     {"event": "PreToolUse", "tool": "Read", "expect": []},
     # The worktree-path guard still protects edits across checkouts.
-    {"event": "PreToolUse", "tool": "Edit", "expect": ["worktree-path-guard.py"]},
-    {"event": "PreToolUse", "tool": "Write", "expect": ["worktree-path-guard.py"]},
+    {"event": "PreToolUse", "tool": "Edit", "expect": ["memory-durability-guard.py", "worktree-path-guard.py"]},
+    {"event": "PreToolUse", "tool": "Write", "expect": ["memory-durability-guard.py", "worktree-path-guard.py"]},
     {"event": "PostToolUse", "tool": "AskUserQuestion", "expect": []},
     # No host-specific question callback is needed for authorization.
     {"event": "PostToolUse", "tool": "mcp__conductor__AskUserQuestion",

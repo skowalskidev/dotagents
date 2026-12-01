@@ -53,4 +53,51 @@ check "repair is silent with no drift" '[ -z "$out" ]'
 bash "$LINK" bogus >/dev/null 2>&1; check "unknown mode exits 2" '[ $? -eq 2 ]'
 AGENT_HOME="$T/nowhere" bash "$LINK" check >/dev/null 2>&1; check "refuses a non-repo AGENT_HOME" '[ $? -eq 1 ]'
 
+# Herdr: copies, never links; live edits are reported, never overwritten; capture copies them back.
+unset HERDR_APP_HOME
+HD="$HOME/.config/herdr-app"; HS="$A/dotfiles/herdr-app"
+mkdir -p "$HS/themes" "$HS/layouts" "$HS/mods/simon-spaces" "$HD/mods/simon-spaces" "$HD/mods/spaces"
+for f in themes/simon-dark.json layouts/simon.json settings.json keys.json AGENTS.local.md mods/simon-spaces/cloud.svg; do echo "repo $f" > "$HS/$f"; done
+printf 'a\nb\n' > "$HD/mods/spaces/main.js"; printf 'a\nB\n' > "$HD/mods/simon-spaces/main.js"
+(cd "$HD/mods" && diff -u spaces/main.js simon-spaces/main.js) | sed -e '1s|^--- .*|--- a/main.js|' -e '2s|^+++ .*|+++ b/main.js|' > "$HS/mods/simon-spaces.patch"
+bash "$LINK" repair >/dev/null 2>&1
+check "herdr files are copied, not linked" '[ -f "$HD/themes/simon-dark.json" ] && [ ! -L "$HD/themes/simon-dark.json" ] && [ "$(cat "$HD/settings.json")" = "repo settings.json" ]'
+bash "$LINK" check >/dev/null; check "check is clean with herdr in step" '[ $? -eq 0 ]'
+echo "live edit" > "$HD/themes/simon-dark.json"
+out="$(bash "$LINK" check)"; rc=$?
+check "check reports a live herdr edit" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "differs: .*simon-dark.json"'
+bash "$LINK" repair >/dev/null 2>&1
+check "repair never overwrites a live herdr edit" '[ "$(cat "$HD/themes/simon-dark.json")" = "live edit" ]'
+echo "herdr default" > "$HD/settings.json"; HERDR_APP_HOME="$HD" PATH="$T/nobin:/usr/bin:/bin" bash "$LINK" install >/dev/null 2>&1
+check "install sets a differing live file aside and copies the saved one" '[ "$(cat "$HD/settings.json")" = "repo settings.json" ] && ls "$HD"/settings.json.pre-agents-link.* >/dev/null 2>&1'
+echo "live edit" > "$HD/themes/simon-dark.json"
+printf 'a\nC\n' > "$HD/mods/simon-spaces/main.js"
+out="$(bash "$LINK" check)"; check "check reports a changed mod" 'printf "%s" "$out" | grep -q "differs: .*simon-spaces"'
+W="$T/wt"; mkdir -p "$W/dotfiles"
+bash "$LINK" herdr-capture "$W" >/dev/null
+check "capture copies live files and the mod patch back" '[ "$(cat "$W/dotfiles/herdr-app/themes/simon-dark.json")" = "live edit" ] && grep -q "^+C" "$W/dotfiles/herdr-app/mods/simon-spaces.patch"'
+check "capture writes top-level files as files" '[ -f "$W/dotfiles/herdr-app/settings.json" ] && [ -f "$W/dotfiles/herdr-app/AGENTS.local.md" ]'
+check "capture never takes Herdr runtime files" '[ ! -e "$W/dotfiles/herdr-app/AGENTS.md" ] && [ ! -e "$W/dotfiles/herdr-app/shared.json" ]'
+
+# A fresh install selects the layout and themes once (runtime state Herdr keeps outside these files);
+# a re-run leaves Simon's later pick alone. A stub herdr-app records the calls; no real window is touched.
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho "$*" >> "%s/herdr-calls"\n[ "$2" = mod.clone ] && mkdir -p "$HERDR_APP_HOME/mods/simon-spaces" && printf "a\\nb\\n" > "$HERDR_APP_HOME/mods/simon-spaces/main.js"\nexit 0\n' "$T" > "$T/bin/herdr-app"; chmod +x "$T/bin/herdr-app"
+export HERDR_APP_HOME="$T/fresh-herdr"; mkdir -p "$HERDR_APP_HOME"
+PATH="$T/bin:$PATH" bash "$LINK" install >/dev/null 2>&1
+check "fresh install copies the look and clones the mod" '[ -f "$HERDR_APP_HOME/layouts/simon.json" ] && grep -q "mod.clone" "$T/herdr-calls" && grep -q "^B$" "$HERDR_APP_HOME/mods/simon-spaces/main.js"'
+check "fresh install shows the simon layout, simon-dark and paper" 'grep -q "layout.switch {\"name\":\"simon\"}" "$T/herdr-calls" && grep -q "app.theme {\"name\":\"simon-dark\"}" "$T/herdr-calls" && grep -q "app.theme {\"name\":\"paper\"}" "$T/herdr-calls"'
+: > "$T/herdr-calls"; PATH="$T/bin:$PATH" bash "$LINK" install >/dev/null 2>&1
+check "a re-run selects nothing" '! grep -q "layout.switch\|app.theme" "$T/herdr-calls"'
+unset HERDR_APP_HOME
+
+# The saved look names one font everywhere: settings.json (every layout and remote pane) and the simon layout
+# agree on family, size, weight and line height (the fix for remote panes in Herdr's default font while
+# only the layout named JetBrains Mono).
+R="$HERE/../dotfiles/herdr-app"
+check "settings.json and the simon layout name the same font" 'python3 -c "
+import json,sys
+s=json.load(open(sys.argv[1])); l=json.load(open(sys.argv[2]))
+keys=(\"font\",\"font_size\",\"font_weight\",\"terminal_line_height\")
+sys.exit(0 if all(k in s and s.get(k)==l.get(k) for k in keys) else 1)" "$R/settings.json" "$R/layouts/simon.json"'
+
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

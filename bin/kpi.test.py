@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("kpi", Path(__file__).with_name("kpi.py"))
@@ -79,6 +80,32 @@ for mod in ("kpi.py", "session_learning.py"):
 src = Path(__file__).with_name("config-metrics.py").read_text()
 check(not re.search(r'os\.path\.join\(_CLAUDE,\s*"projects"\)', src) and '".claude", "projects"' in src,
       "config-metrics.py reads transcripts from ~/.claude/projects")
+
+# units: every unit's own record in one view (KPIS.md § Units), the whole-system SLI from merged PRs.
+with tempfile.TemporaryDirectory() as d:
+    st = Path(d)
+    (st / "local-capacity").mkdir()
+    now = 1_800_000_000.0
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 3600))
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 30 * 86400))
+    rows = [{"at": at, "repo": "o/r", "pr": "1", "verdict": "MERGE", "reason": "green"},
+            {"at": at, "repo": "o/r", "pr": "2", "verdict": "MERGE", "reason": "follow-up of #1, round 1"},
+            {"at": at, "repo": "o/r", "pr": "3", "verdict": "FLAG", "reason": "design call"},
+            {"at": old, "repo": "o/r", "pr": "4", "verdict": "CLOSE", "reason": "outside the window"}]
+    (st / "finish-line-verdicts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    log = [{"t": "snap", "at": at, "machine": "mac", "status": "idle"},
+           {"t": "snap", "at": at, "machine": "box", "status": "working"},
+           {"t": "wait", "at": at, "machine": "box", "space": "s", "seconds": 90, "reason": "busy"},
+           {"t": "move", "at": at, "machine": "box", "to": "mac", "space": "m1", "handoff_s": 300, "stay_s": 1000, "move_s": 700},
+           {"t": "moved", "at": at, "space": "m1", "actual_s": 900}]
+    (st / "orchestrator-log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log))
+    tele = [{"event": "deferred", "time": now - 100, "wait_seconds": 7200}, {"event": "handoff-sim", "time": now - 50}]
+    (st / "local-capacity" / "telemetry.jsonl").write_text("".join(json.dumps(r) + "\n" for r in tele))
+    u = kpi.units(7, state=st, now=now)
+    check(u["finishLine"] == {"verdicts": 3, "merge": 2, "close": 0, "flag": 1, "followUps": 1}, f"units finish line {u['finishLine']}")
+    check(u["placement"] == {"idleWhileAnotherWaited": 1, "movesFinished": 1, "movesThatLostTime": 1}, f"units placement {u['placement']}")
+    check(u["admission"] == {"deferred": 1, "waitHours": 2.0, "handOffs": 1}, f"units admission {u['admission']}")
+    check("wholeSystem" not in u, "units read GitHub without --with-gh")
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

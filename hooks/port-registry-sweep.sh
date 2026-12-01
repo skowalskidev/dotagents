@@ -56,8 +56,25 @@ has_native_project() {
 
 native_report() {
   [ -x "$NATIVE_SH" ] || return 0
-  local out
+  # No iOS simulator on this host (Linux): one line saying so and where iOS work goes, never the
+  # simulator lease protocol it cannot follow. bin/host_platform.py is the one platform probe.
+  local platform_note probe="${AGENT_HOME:-$HOME/.agents}/bin/host_platform.py"
+  if [ -x "$probe" ] && ! platform_note="$("$probe" has ios-simulator 2>&1)"; then
+    has_native_project || return 0
+    printf '%s\n' "NOTE: iOS simulator and Xcode builds ${platform_note}.
+Run web and server checks here; name each iOS check as a remaining step for a Mac host, never as passed.
+Protocol: ~/.agents/references/remote-machine-setup.md § Host platform"
+    return 0
+  fi
+  local out swept
+  # Session start is the event that stops idle stacks (no live session in the workspace, quiet 60 min,
+  # no keep marker): the Docker VM's Resource Saver pauses only once no container runs.
+  # Each docker call inside is bounded at 10 s (docker_json_lines), so no outer timeout is needed.
+  swept="$(python3"$(dirname "$NATIVE_SH")/local-capacity.py" stack-sweep --apply 2>/dev/null \
+    | grep -E '^(stopped idle stack|idle stack)' || true)"
   out="$("$NATIVE_SH" list 2>/dev/null)"
+  [ -n "$swept" ] && out="${out}
+${swept}"
   if [ -z "$out" ]; then
     has_native_project || return 0
     out="Capacity status unavailable; inspect before native work."

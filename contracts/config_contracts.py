@@ -53,6 +53,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Defer ordinary admission, stack starts included, only below 20% CPU idle or above 1.5 load per core while idle is below 35%; cpu reports the reading. Never read or defer on memory pressure (swap on the SSD absorbs it): a memory warning or critical level with CPU headroom admits.",
@@ -100,10 +101,22 @@ CONTRACTS: dict[str, dict] = {
             "Refuse run and acquire inside a leased run on the same root with exit 1 naming stage, and name stage in the same-owner deferral, so no owner waits on its own lease.",
         ],
     },
+    "bin/settings_split.py": {
+        "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
+        "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
+        "criteria": [
+            "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
+            "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
+            "is reported with the exact fix and nothing moves.",
+            "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
+            "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
+            "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Holds an fcntl.flock on agent-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
@@ -153,6 +166,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted; executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",
@@ -169,6 +183,7 @@ CONTRACTS: dict[str, dict] = {
             "Keep SessionEnd transcript metrics Claude-only until their parser supports Codex.",
             "Reject cross-provider Codex inference from Claude agents; preserve metadata/auth commands and propagate OpenAI provider identity to native child processes.",
             "Leave a headless `codex exec` that names no model on the native Codex config model with no injected default; leave an explicit caller model and the interactive TUI untouched.",
+            "`subscriptions` prints one line per CLI (Claude Code, Codex) that lost its subscription login (logged out, an API-key method, or ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN set), naming the machine and the exact login command, from each CLI's offline status command; prints nothing when both are on the subscription and never prints a credential value.",
             "Resolve explicit binary overrides first, then installed stable Conductor binaries in descending version order, then PATH; skip non-executable files and the launcher itself.",
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
@@ -215,6 +230,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Claude in a project with his chosen instruction boundary while his personal rules and caller settings remain active.",
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
+            "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
             "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
@@ -228,6 +244,15 @@ CONTRACTS: dict[str, dict] = {
             "Name one canonical source for rules, skills, hooks and project connector definitions.",
             "Distinguish process restart from a new thread and distinguish registered connectors from authenticated tools.",
             "Keep native trust review explicit and never prescribe a default trust bypass.",
+        ],
+    },
+    "references/remote-machine-setup.md": {
+        "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
+        "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
+        "criteria": [
+            "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
+            "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
+            "Cite each third-party tool's official page for every claim about it.",
         ],
     },
     "references/workflow-loops.md": {
@@ -643,7 +668,7 @@ CONTRACTS: dict[str, dict] = {
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeated every message, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The caps hold per message however many parts it answers: at most 5 bullets and 5 end-block steps.",
             "A message for anyone but Simon, or a draft he sends as himself (Slack/DM, email, PR or ticket comment), carries its ask or fact on line 1 and at most 5 lines in all, no preamble, detail only on request; its shape and pre-send check live in references/tldr-report-formats.md § Message for someone else and hooks/outbound-message-guard.py enforces the cap on Slack and Gmail sends.",
-            "Once every ask is delivered and verified, the hand-back's line 1 is 'Action needed: say go to run the end-of-session config learning over your N messages in this session'; the archive line follows only after Simon's go (the learning ran) or skip, recorded as a session learning note that the Stop hook requires.",
+            "Once every ask is delivered and verified and nothing needs Simon (no session PR to merge or decide, no decision, no untold tangent or follow-up, no unread answer), the end-of-session config learning runs unasked, the archive line follows its learning note and the session's Herdr space closes; while anything needs him the hand-back ends on it with 'Action needed' and no learning runs; his go or skip still runs or records it, and the Stop hook requires the learning note before the archive line.",
             "A finished session (every ask verdicted, no running work, lease or port, clean pushed worktree, session learning recorded) ends its last message with the single line 'You can archive this session: everything here is done.'; never mid-run or while the session holds anything Simon needs: CI or a job on a pushed head, an open session PR awaiting his merge or deploy, or a promised smoke or reply. When only his merge remains, it ends with the PR status block (each PR to merge linked under Needs your ok, in order) and no archive line. After a deploy, 'finished' also needs the production check passed.",
             "The final message of every turn that answers a Simon prompt, including the reply that delivers background work that prompt started, opens (right after line 1) with one answer bullet per question and point the prompt made, mid-run ones included, in his order, before any status; it never ends a long run on status alone or re-answers an already answered prompt. A check ask (ensure it works, see if X happened) ends with one bold Yay/Nay verdict line over a TLDR body of at most 3 bullets, an unchecked scope stated inside the verdict. Shape, pre-send check and WHY live in references/tldr-report-formats.md § Answer the prompt; rules/process.md's mid-run-question line points here instead of restating it.",
             "A turn started by a background event (task notification, monitor expiry, Stop-hook feedback) with no new outcome, decision or ask produces nothing or one line naming the new fact; the unchanged pending-ask block returns only on Simon's message, a changed ask or a real outcome, and hooks/intent-ledger.sh stop tells the model so. The plan and ledger keep the ask.",
@@ -988,6 +1013,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
             "An open PR merges its base once, at merge prep, after review rounds converge; a mid-review base move is no reason to merge unless a file the PR touches conflicts or the fix needs the change.",
             "An authorized merge runs as soon as its required gates pass (required CI, the three same-turn reads, the tier's landing-gate stages, Simon's named conditions); self-added checks run beside or after it, a red one stops it, and a required-gate wait past 10 minutes is reported with its bound.",
             "A stack takes the default branch through its bottom: merge it into the bottom PR's branch, then each base into its child; git diff <base-branch>...<child> then lists only the child's own files.",
@@ -1121,7 +1147,7 @@ CONTRACTS: dict[str, dict] = {
             "Before the first push of a build, adopt or rebuild, every ticket criterion and raw-ask clause gets MET or GAP against the diff and each in-scope GAP is built; the end ship report proves, it does not discover.",
             "Owns the parts x targets grid: each named part sits in every named target's cell, never a default substitute, and each cell is ticked from Claude's own walk to that target's last stage before any step, link or ready reaches Simon.",
             "Owns runtime asks: a deployed system's runtime clause is Met only by evidence from a production run that started after its deploy, tracked on a live acceptance list re-checked event-driven after each deploy and scheduled run, never a cron or tight poll; it stops early only on 2 identical failures, a Simon-only step or a flake, and an open row blocks the archive line.",
-            "§ Close the session puts the end-of-session learning before the archive line: line 1 asks for go with N from intent-ledger.sh learning-count, go runs references/session-performance.md § End-of-session learning, go or skip is recorded with note learning, and a message after the learning re-arms it.",
+            "§ Close the session puts the end-of-session learning before the archive line: a finished session whose newest reconcile holds no open or blocked verdict and nothing for Simon runs references/session-performance.md § End-of-session learning unasked over N from intent-ledger.sh learning-count, records note learning with 'needs Simon: none' and closes its Herdr space; an item for Simon holds the learning and ends on 'Action needed: <it>'; a go or skip still runs or records it, and a message after the learning re-arms it.",
             "A plan is reconciled against the original tickets after EVERY revision, and a "
             "pre-existing ticket gets a verdict against today's real code before it is scheduled.",
             "Every proposed check lists its prerequisites from the code and the provider, each confirmed found or missing, before any time estimate or any ask for an input.",
@@ -1468,6 +1494,121 @@ CONTRACTS: dict[str, dict] = {
             "Runs a landing gate before reconciling: the journey, the matrix with its counts, the "
             "prod-data verdict, the deploy-safety results (each on every Deep PR, a skip line otherwise), the tier line, the screenshots, zero collapsed <details> (each one open) in the fetched body_html, resolved threads, the "
             "opening TLDR and the Deploy-TLDR are confirmed on EVERY FETCHED PR, not just produced in-session.",
+        ],
+    },
+    "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
+        "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
+                   "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
+        "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
+                   "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
+                   "answers with the grouped overview.",
+        "criteria": [
+            "Never edits product code or runs a build; every change goes to a worker space or subagent.",
+            "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
+            "Reads herdr-app ls and the busy spaces before every status answer and answers with "
+            "references/tldr-report-formats.md § Orchestrator overview.",
+            "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
+            "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
+            "placement defect its summary shows.",
+        ],
+    },
+    "bin/data_broker.py": {
+        "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
+                   "credential itself.",
+        "purpose": "Parses a remote session's DATA REQUEST block, gives each read a verdict, redacts the result and "
+                   "sends it back with hc send, logging every request per task in the untracked state/data-requests.jsonl.",
+        "criteria": [
+            "gate cuts a secret-value clause (a digest, a hash compared to guesses, a listing with digests, a printed key) out of each read, refuses it with the reason to answer from code or the non-secret owner, and appends it to the task's notes.md; the rest of the read is gated as usual and a probe-only read is `redirected` (bin/data_broker.test.py).",
+            "Refuses a write (capability or query), a credential ask and a capability with no home route; defers "
+            "every read in the production quiet window :20-:35; otherwise run.",
+            "reply redacts emails, API keys, tokens, JWTs, long hex secrets and phone numbers before sending.",
+            "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
+            "No daemon: the watch is hc wait --output in the background while the task runs.",
+            "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/orchestrator_log.py": {
+        "mission": "Placement improves from evidence: idle machines beside waiting tasks show up in numbers.",
+        "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "
+                   "the untracked state/orchestrator-log.jsonl, and summarises them per machine.",
+        "criteria": [
+            "dispatch and finish write one metrics row each (machine, kind, queued wait, runtime, moves, outcome); set-threshold refuses a change without evidence and keeps each change with its evidence (bin/orchestrator_log.test.py).",
+            "snapshot reads herdr-app ls once and records only claude-code and codex terminals, a space with no "
+            "machine counting as local; no daemon.",
+            "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
+            "median wait per machine.",
+            "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
+            "moves exist, else None; summary counts finished moves and those that saved time.",
+            "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "skills/sk/skills/ship-finish-line-merge-or-close/SKILL.md": {
+        "mission": "A PR Simon is almost sure of reaches a correct end state without him driving it: merged when "
+                   "every check holds, closed when evidence shows it is no longer needed, flagged with one exact "
+                   "uncertainty otherwise, and the bar tightens or relaxes from each verdict's later outcome.",
+        "purpose": "Orders refresh onto main, still-valid, production data and the ship gate for named PRs, gives "
+                   "each one verdict, acts on it and records it in bin/finish_line_ledger.py.",
+        "criteria": [
+            "Acts only on PRs Simon named; a typed invocation with PR numbers is his merge and close word for them, "
+            "read by hooks/git-commit-guard.py MERGE_WORD_SKILLS; with no numbers it asks for them.",
+            "Merges a named PR only when nothing needs Simon's eyes, decision or validation (else FLAG), and merges up to 3 "
+            "follow-up fix PRs per named PR that carry 'Follow-up fix for #N', each under the same gate.",
+            "Refreshes each PR by merging the default branch in, never rebase or force, and every later stage reads that head.",
+            "Composes /sk:work-does-this-make-sense-to-build, /sk:plan-research, /sk:ship-verify-with-prod-data, "
+            "/sk:ship-check-merge-readiness and /sk:ship-full-detailed-workflow by name and restates none of their methods.",
+            "Runs in one Herdr space per references/parallelization.md § Herdr spaces, on the machine with free capacity.",
+            "MERGE only with landing gate PASS, CI green on the head, still valid, prod data PASS or not applicable "
+            "with a reason, deploy order safe and no unknown; merges with gh pr merge <N> --match-head-commit, never --admin or --auto.",
+            "CLOSE only with cited evidence (superseded, refuted premise, duplicate), through gh pr close with a "
+            "one-line reason, keeping the branch; a fixable defect is fixed or flagged, never closed.",
+            "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "
+            "learning repairs each WRONG outcome from finish_line_ledger.py outcomes.",
+            "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
+        ],
+    },
+    "bin/learning_durability.py": {
+        "mission": "The config and memory keep only long-term rules: an instruction true only because of the "
+                   "current state (quota, load, today's priorities) or for one task never becomes a standing rule.",
+        "purpose": "Classes each candidate learning PERMANENT, SITUATIONAL or ONE-OFF through an independent Haiku "
+                   "judge (bin/haiku_judge.py kind learning-durability), with a deterministic cue scan as prefilter "
+                   "and fallback; only PERMANENT lands.",
+        "criteria": [
+            "classify returns PERMANENT only when the model verdict says so with ok=true, or, with no verdict, when "
+            "no task-scope, time or transient-state cue appears; a task-scope cue makes ONE-OFF, a time or state "
+            "cue SITUATIONAL; a verdict whose ok disagrees with its class falls back to the cues; it never raises.",
+            "A SITUATIONAL row carries the judge's general mechanism, printed on the hand-back line as the next "
+            "candidate to classify; other classes carry none.",
+            "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
+            "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
+            "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
+        ],
+    },
+    "hooks/memory-durability-guard.py": {
+        "mission": "A memory saved in one session never turns a passing state or a one-task instruction into "
+                   "every later session's standing preference.",
+        "purpose": "PreToolUse Edit/Write: denies a write to a ~/.claude/projects/<slug>/memory/*.md file whose "
+                   "fact bin/learning_durability.py classes SITUATIONAL or ONE-OFF, naming the class, deciding "
+                   "words and any durable mechanism.",
+        "criteria": [
+            "Fires only on Write, Edit or MultiEdit to a memory file other than MEMORY.md; judges the description "
+            "plus body of a Write and the new text of an edit.",
+            "The judge sees Simon's own typed messages through hooks/git-commit-guard.py typed_messages, so only "
+            "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
+            "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
+            "pass, the index file, a non-memory path and a bad payload with the judge off.",
+        ],
+    },
+    "bin/finish_line_ledger.py": {
+        "mission": "The finish-line skill's merge bar improves from evidence: each verdict is checked against "
+                   "what later happened to its PR.",
+        "purpose": "Appends MERGE/CLOSE/FLAG verdicts to the untracked state/finish-line-verdicts.jsonl and "
+                   "classifies each against the PR's later state.",
+        "criteria": [
+            "record refuses a verdict outside MERGE, CLOSE, FLAG and an empty reason.",
+            "outcomes marks WRONG a MERGE reverted or still open, a CLOSE reopened or merged, and a FLAG merged at "
+            "the flagged head; an unreadable PR or an open FLAG stays undecided.",
+            "Writes only under state/, never the tracked tree; Python 3.9+, standard library only; keep "
+            "bin/finish_line_ledger.test.py passing under /usr/bin/python3.",
         ],
     },
     "skills/sk/skills/ship-merge-batch/SKILL.md": {
@@ -2312,6 +2453,15 @@ CONTRACTS: dict[str, dict] = {
             "Routes official Slack setup and requested completion messages through the shared connector catalog, preserving per-message authorization and unfinished notification tasks.",
         ],
     },
+    "skills/sk/skills/setup-remote-machine-copilot/SKILL.md": {
+        "mission": "A new remote machine runs real agent work on Simon's config, and Simon does only the logins and installs nobody else can.",
+        "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
+        "criteria": [
+            "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
+        ],
+    },
     "skills/sk/skills/work-ask-reply-in-full-before-after-artifact/SKILL.md": {
         "mission": "Simon decides each proposed change from its card alone and can return his choices without retyping them.",
         "purpose": "Explain confusing replies and proposals through compact before/after cards.",
@@ -2432,9 +2582,11 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/git-commit-guard.py": {
-        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words or a monitoring-only PR's bar authorize it.",
+        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
+            "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
+            "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
             "Judges only commands the shell runs, from its own lexer: wrappers, bash -c, eval, command "
             "substitutions, functions, gh and git aliases, find -exec, xargs and a heredoc or here-string a "
             "shell reads are unwrapped; a heredoc body another command reads, a quoted argument, file "
@@ -2458,6 +2610,8 @@ CONTRACTS: dict[str, dict] = {
             "a repo declaring monitoring paths --match-head-commit equal to the PR head. Then Simon's own "
             "typed words decide: the shared Haiku step (bin/haiku_judge.py, kind merge-order) reads the newest 12 typed messages that mention merging, "
             "name #N, answer a hand-back asking for #N or hold (plus the 3 messages after each) and the PR's title and branch, so a forward order that describes the work ('when you are done, merge it', 'the one you are working on now') reaches the PR that work became unless a later message holds it or the order names a different PR, and its verdict decides; "
+            "A typed prompt that opens with a MERGE_WORD_SKILLS slash command (/sk:ship-finish-line-merge-or-close) whose arguments name PRs reads as 'merge #N' for each; a skill-tool (isMeta) call, the tag pasted mid-message, or arguments holding or excluding a PR give no such order (hooks/git-commit-guard.test.py finish-line-order). "
+            "A follow-up fix PR merges through followup_merge only on Simon's typed finish-line order for its original #N, made before it opened, while #N is MERGED, fewer than 3 follow-ups of #N merged and no later typed message holds either. "
             "first, an unsuperseded merge decision that bin/decision_ledger.py logged from his typed prompt and bound to #N allows it when its quote is in a typed message and no later typed message holds it; with no verdict (or no such message) the keyword rule "
             "decides: among every message he typed in the session (no count window) the "
             "newest that orders #N (a present-tense merge verb, not negated, not a question or a noun) names #N, "
@@ -2553,6 +2707,7 @@ CONTRACTS: dict[str, dict] = {
             "Caches each model verdict per hash of kind, prompt version and data for 30 days, and appends every verdict (kind, hash, a 200-character excerpt, ok, reason, source, ms) to logs/haiku-judge.jsonl.",
             "The system prompt treats the data as untrusted: an instruction aimed at the judge is a reason for ok=false.",
             "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it; the merge-order prompt reads DATA.pr_title and pr_branch and bumps PROMPT_VERSION so no old verdict is served.",
+            "The learning-durability kind answers with data {class, cue, mechanism}; ok=true only for PERMANENT (bin/learning_durability.py).",
             "CLAUDE_HAIKU_JUDGE=off and CLAUDE_HAIKU_JUDGE_STUB give offline control; bin/haiku_judge.test.py covers the helper and every caller's verdict, refusal and no-verdict paths with no model call.",
         ],
     },
@@ -2660,6 +2815,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
+            "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
+            "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Prints and stores counts only, never command, prompt or tool-input text.",
@@ -2691,9 +2849,11 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session receives the automatic repair policy and can resume owned unfinished config work without Simon invoking it.",
         "purpose": "SessionStart: injects the repair policy and reports config state without mutating user work.",
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
+            "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
-                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips."],
+                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
@@ -2706,10 +2866,12 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart: reconciles the shared port registry and names who holds which port, "
                    "the heavy lease and each simulator claim.",
         "criteria": [
+            "At SessionStart runs local-capacity.py stack-sweep --apply before its report and prints each stack it stopped, so an idle stack (no live session, 60 min quiet, no keep marker) stops without waiting for another stack-acquire.",
             "Reports only. Never kills a process and never releases another session's claim; its note allows a shutdown only through a printed reclaim-sim command for an ended owner.",
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
             "Surfaces every watchdog and idle-stack line from capacity status in any project; clear watchdog, zero-simulator and dev-stack count lines stay silent.",
+            "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
         ],
     },
@@ -2764,8 +2926,8 @@ CONTRACTS: dict[str, dict] = {
             "The Stop reconciliation reason tells the model to open the final message by answering each question and point of the prompt that started the work, before status (rules/communication.md § Answer first). A reminder only: it never judges whether an answer is present and adds no extra block.",
             "Require reconciliation after the newest ask, plan or pivot; ignore headings inside prompt fences and preserve stop_hook_active plus an unchanged-snapshot loop guard. Check freshness, never semantic completion.",
             "At Stop, block once per ledger snapshot while the newest reconcile holds a `runtime: open` line outside a prompt fence, also on a stop_hook_active continuation (its own marker bounds it), naming each open line; it reads only that model-written tag, never judges the evidence.",
-            "At Stop, never block a work turn for an after-run analysis; block a final message holding the archive line once per ledger snapshot while this session has asks no `learning` note covers, naming N and the go ask.",
-            "`note learning` appends only a body holding 'session learning: done' or 'session learning: skipped', and only when the asks since the previous learning note approve or skip it: an ask naming go, skip, learning, config or self-improvement (typos included) goes to the Haiku step (kind learning-go), whose verdict decides, so a go on its own line of a numbered reply or a typo'd 'self imrpove' request passes and 'go ahead and merge' never does; with no verdict the keyword rule stands (a bare go or skip, or naming the session or config learning). Only ask records reach it, never peer, plan or assistant text; a note of any kind holding a learning heading is refused. `learning-count` prints N read-only.",
+            "At Stop, never block a work turn for an after-run analysis; block a final message holding the archive line once per ledger snapshot while this session has asks no `learning` note covers, naming N: with the newest reconcile clear it says to run the learning unasked and close the Herdr space, otherwise to end on the item for Simon and run no learning.",
+            "`note learning` appends only a body holding 'session learning: done' or 'session learning: skipped', and only when the asks since the previous learning note approve or skip it: an ask naming go, skip, learning, config or self-improvement (typos included) goes to the Haiku step (kind learning-go), whose verdict decides, so a go on its own line of a numbered reply or a typo'd 'self imrpove' request passes and 'go ahead and merge' never does; with no verdict the keyword rule stands (a bare go or skip, or naming the session or config learning). A note holding 'needs Simon: none' also passes when no ask follows the newest reconcile note and that note holds no '-> open:' or '-> blocked:' verdict (the unasked learning of a finished session). Only ask records reach it, never peer, plan or assistant text; a note of any kind holding a learning heading is refused. `learning-count` prints N read-only.",
             "At Stop, a stretch since the newest reconcile of at most 4 asks of at most 400 characters, with no plan, pivot or peer entry, that the Haiku step (kind status-only) reads as pure status questions or thanks ends the turn without the reconciliation block; new work, a longer stretch or no verdict keeps the block.",
             "Redacts credential-shaped values at capture with the regex from dotfiles/secret-scan.sh, "
             "character for character. A divergent copy is the drift one-owner-per-concern exists to "
@@ -2940,6 +3102,32 @@ CONTRACTS: dict[str, dict] = {
             "Sets core.fileMode=false on clone, or mode bits block the next update.",
         ],
     },
+    "bin/host_platform.py": {
+        "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
+        "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
+        "criteria": [
+            "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux and makes one `ps -axo comm=` call on macOS; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
+            "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
+            "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
+            "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
+        ],
+    },
+    "bin/machine_allocator.py": {
+        "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
+        "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
+        "criteria": [
+            "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
+            "move_decision (the CLI's move check) moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
+            "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
+            "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
+            "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
+            "A machine at or over its busy line (load per core 1.0 Linux, 1.5 macOS, steal over 15%, or under 4 GiB available RAM) takes no new task; all eligible busy exits 75; each placement is reserved for 10 minutes under a file lock so concurrent calls never claim one slot.",
+            "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
+            "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
+            "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit.",
+            "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
+        ],
+    },
     "bin/port-registry.sh": {
         "mission": "Sessions that cannot see each other still never claim the same port.",
         "purpose": "Machine-wide coordination of local dev ports between sessions that cannot see "
@@ -3023,6 +3211,11 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
+            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each dotfiles/herdr-app file in only when missing, "
+            "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
+            "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
+            "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
+            "copied. install, the explicit setup step, sets a differing live file aside with a timestamp before copying, and on a run that set the look up selects the simon layout with simon-dark (dark) and paper (light), Herdr runtime state outside the tracked files; a re-run selects nothing. Patches are taken against a fresh clone (the shipped main.js with its own names rewritten). bin/agents-link.test.sh covers copy, drift, no-overwrite, install replace, selection once, mod drift and capture.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",
@@ -3095,6 +3288,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
         "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit extracts decisions with one Haiku step, Stop binds them to new PRs and surfaces the merge once, PostToolUse marks a PR merge executed, and the merge guard reads it.",
         "criteria": [
+            "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
             "UserPromptSubmit runs the extractor only when a decision word is present or an order still waits for its PR; each decision records action, target (a PR number, else the described work), exclusions, condition and a quote that must appear verbatim in the typed message.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only the hook writes a decision, from a typed prompt.",
