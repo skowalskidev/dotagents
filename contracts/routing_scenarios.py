@@ -290,6 +290,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "hyperspeed", "expect": "work-hyperspeed", "also_matches": ["work-warpspeed", "work-split-session-in-parallel-branch-offshoot"]},
     {"phrase": "paste the parts into separate sessions", "expect": "work-hyperspeed"},
     {"phrase": "hand-parallelise this", "expect": "work-hyperspeed"},
+    {"phrase": "spread this across my machines", "expect": "work-hyperspeed"},
+    {"phrase": "split this task up", "expect": "work-hyperspeed", "also_matches": ["work-split-session-in-parallel-branch-offshoot", "work-superspeed"]},
     {"phrase": "split this into paste-and-forget parts", "expect": "work-hyperspeed"},
     {"phrase": "warpspeed", "expect": "work-warpspeed", "also_matches": ["work-hyperspeed"]},
     # work-split-session-in-parallel-branch-offshoot's description names /sk:work-hyperspeed (it reuses its plumbing), so the

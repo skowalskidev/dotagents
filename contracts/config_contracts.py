@@ -2954,9 +2954,22 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
         "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
         "criteria": [
-            "Probe with file and PATH lookups only, no subprocess and no network; AGENT_HOST_PLATFORM_FIXTURE replaces the probe for tests.",
+            "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux and makes one `ps -axo comm=` call on macOS; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
+            "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
             "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
             "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
+        ],
+    },
+    "bin/machine_allocator.py": {
+        "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
+        "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
+        "criteria": [
+            "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
+            "A machine at or over its busy line (load per core 1.0 Linux, 1.5 macOS, steal over 15%, or under 4 GiB available RAM) takes no new task; all eligible busy exits 75; each placement is reserved for 10 minutes under a file lock so concurrent calls never claim one slot.",
+            "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
+            "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
+            "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit.",
+            "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
         ],
     },
     "bin/port-registry.sh": {

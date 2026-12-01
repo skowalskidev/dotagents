@@ -52,5 +52,29 @@ class HostPlatformTests(unittest.TestCase):
         self.assertEqual(data['capabilities']['macos'], sys.platform == 'darwin')
 
 
+class HardwareAndLoadTests(unittest.TestCase):
+    def test_audit_json_adds_hardware_and_keeps_probe_keys(self):
+        out = subprocess.run([sys.executable, str(SOURCE), '--audit-json'], capture_output=True, text=True)
+        data = json.loads(out.stdout)
+        self.assertTrue({'os', 'machine', 'capabilities', 'hardware'} <= set(data))
+        self.assertTrue({'cores', 'ram_gib', 'disk_free_gib', 'gpu'} <= set(data['hardware']))
+        self.assertGreaterEqual(data['hardware']['cores'], 1)
+
+    def test_load_json_reports_live_load_with_null_for_unmeasured(self):
+        out = subprocess.run([sys.executable, str(SOURCE), '--load-json'], capture_output=True, text=True)
+        data = json.loads(out.stdout)
+        self.assertTrue({'load_per_core', 'mem_available_gib', 'steal_percent', 'agents', 'cores', 'ram_gib'} <= set(data))
+        if not Path('/proc/stat').exists():
+            self.assertIsNone(data['steal_percent'])
+
+    def test_load_fixture_replaces_the_probe(self):
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+            json.dump({'load_per_core': 9.9}, handle)
+        self.addCleanup(os.unlink, handle.name)
+        env = dict(os.environ, AGENT_HOST_LOAD_FIXTURE=handle.name)
+        out = subprocess.run([sys.executable, str(SOURCE), '--load-json'], capture_output=True, text=True, env=env)
+        self.assertEqual(json.loads(out.stdout)['load_per_core'], 9.9)
+
+
 if __name__ == '__main__':
     unittest.main()

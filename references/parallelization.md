@@ -174,6 +174,108 @@ A dormant or ended session cannot receive. Put what it needs where its resume re
 report store for learnings (`references/session-performance.md`), its plan's PR or ticket for work
 state. TEST: every message names one change and one action, and none is a status poll.
 
+## Place tasks across machines
+
+`bin/machine_allocator.py` decides which machine takes each task, then the task runs in its own named
+Herdr space there (§ Herdr spaces). Run it unasked before starting any task, a hyperspeed part, or a
+split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev-server-hygiene.md`
+§ Machine-wide capacity) still admits each heavy step on the machine that was picked.
+
+- **DO keep one machine registry per person, outside every repo:** `machineRegistry` in
+  identity.local.json, default `~/.config/agents/machines.json` (mode 600). Add a machine with
+  `machine_allocator.py register --name <n> --local|--ssh <alias> [--herdr <machine>] --boundary
+  work|personal|shared --sub claude:work --sub codex:personal`. Registering runs the capability audit
+  (`bin/host_platform.py --audit-json`: OS, iOS simulator, Android emulator, cores, RAM, free disk,
+  GPU). Every `status` or `place` compares the live core and RAM count to the audit and re-audits on a
+  change, so a resized VPS updates itself.
+- **DO run `machine_allocator.py place --boundary work|personal --kind general|ios|android --size
+  small|big [--count N]`** and start the task where it says. Exit 3 = refused (no machine may run it;
+  each machine's reason is printed); exit 75 = every eligible machine is busy (queue the task, or run
+  it locally under the local gate, and say so).
+- **Hard filters, never traded for speed:**
+  - Platform: an iOS task needs `ios-simulator` (a Mac with Xcode); an Android emulator task needs
+    `android-emulator` (VM-x, AMD-V or /dev/kvm). A Linux-only fleet refuses an iOS task, naming the
+    missing Mac.
+  - Boundary: a personal task runs on personal or shared machines; a work task runs on work, shared
+    or personal machines. A machine's `runs` list only narrows that default, never widens it.
+  - Subscription: the machine must hold a login of the task's agent (claude or codex) on the task's own
+    boundary. Work logins never run personal tasks and personal logins never run work tasks, because
+    billing stays separate even on a machine that runs both. Each placement names the login
+    (agent + boundary) to start the session with.
+- **Busy, so no new task:** Linux load at or over 1.0 per core, macOS at or over 1.5 per core (macOS counts
+  I/O-blocked threads, as `local-capacity.py` `LOAD_PER_CORE` notes), CPU steal over 15%, or available
+  RAM under 4 GiB. Read live at placement time over ssh (one `--load-json` call, about 1 s, no daemon).
+- **Score:** the smaller of the CPU free share (1 - load per core / busy line) and the RAM free share
+  (available / total; CPU only on macOS); the least relatively loaded machine wins, ties go to the
+  stronger one. Each placement adds 2 cores of expected load before the next, so `--count N`
+  spreads in proportion to capacity (a 16-core box takes about 4 of every 5 against a 4-core box).
+  Strength comes from the audited hardware (cores and RAM, equal weights), never from how slow a
+  machine runs today, so an overloaded Mac keeps its real capacity in the registry.
+- **Big or long tasks go to a strong machine** (at least half the strongest eligible machine's cores
+  and RAM score). A weak machine takes a big task only when every strong eligible machine is busy; the
+  answer then prints `fallback:` and the report says so.
+- **Every placement is reserved for 10 minutes** (`reservations.json` beside the registry, under a
+  file lock) until the new session shows in the 1-minute load average, so two `place` calls never
+  claim the same last slot. `--dry-run` answers without reserving.
+- **One session slot is 2 cores and 4 GiB, an initial estimate.** Evidence 2026-12-01: a 4-core 16 GiB Linux server ran 3
+  full web vitest suites at once with one 5 s test timeout, so 2 is its clean ceiling.
+
+Research behind the design (checked 2026-12-01):
+- Filter-then-score is the Kubernetes scheduler's shape; `NodeResourcesFit` with `LeastAllocated`
+  spreads, `MostAllocated` packs, and CPU and memory weigh equally by default:
+  https://kubernetes.io/docs/concepts/configuration/resource-bin-packing. Nomad defaults to bin-packing
+  and offers a `spread` algorithm for less contention:
+  https://developer.hashicorp.com/nomad/docs/job-scheduling. Spread (least-allocated) fits agent
+  sessions, which contend for CPU, better than packing.
+- Probes use the Python standard library (`os.cpu_count`, `os.getloadavg`, `shutil.disk_usage`,
+  `/proc/meminfo`, `/proc/stat` steal), which psutil itself lists as its stdlib equivalents:
+  https://psutil.readthedocs.io/latest/stdlib-equivalents.html. Rejected: psutil (mainstream, but a
+  compiled dependency on every machine for four numbers) and Prometheus node_exporter
+  (https://github.com/prometheus/node_exporter: an always-on HTTP daemon on port 9100, against the
+  config's no-daemon rule).
+- Rejected as schedulers: Kubernetes, Nomad and Slurm each need a control plane and agents on every
+  machine for a fleet of 2-5 personal machines; their placement rules are copied, not their software.
+- Independent judge (OpenAI via Codex, 2026-12-01) positions:
+  - Agreed: the event-driven ssh probe.
+  - Applied: `runs` narrows by intersection; each placement names its login; RAM joins the score;
+    a machine at its busy line is busy; reservations stop concurrent calls claiming one slot; samples
+    with high steal never count.
+  - Open, to measure: 2 cores and 4 GiB per task class; Linux load also counts I/O-blocked tasks
+    (https://man7.org/linux/man-pages/man5/proc_loadavg.5.html); probe usable `simctl` through the
+    selected Xcode and `emulator -accel-check` rather than file presence; rank strong machines by
+    measured completion time once runs exist.
+  - The Claude judge did not run: the author was a forked worker that cannot start subagents.
+
+### Split or whole: the self-learning default
+
+`machine_allocator.py recommend` answers whether a task runs whole on one machine or split into
+slices (`/sk:work-hyperspeed` split mode). It uses clean measured runs once 3 of each mode exist, and
+the seed below until then.
+- **DO record every whole or split run:** `machine_allocator.py record --mode whole|split --seconds S
+  --load-per-core L --os macos|linux` with the load read when the run started. Timings are stored
+  normalized (seconds / max(1, load per core)), and a run over its machine's busy line is kept but
+  never counts, so a busy-machine sample never sets the default.
+- **When split measures slower,** look for an evident cause in the splitter first (uneven slices,
+  per-slice setup, a shared lock); fix it in `/sk:work-hyperspeed` and measure again. With no cause,
+  the default stays whole: one task per machine.
+
+**The seed: whole (MEASURED 2026-12-01).** One 4-core 16 GiB Linux server, two web vitest shards
+(1/8 and 2/8 of the suite), run back to back (whole) or at once (split), arms interleaved, each start
+after a cooldown to under 0.5 load per core (150 s cap), load recorded at each start:
+
+| rep | whole | split |
+|---|---:|---:|
+| 1 | 79.6 s at 0.42/core | 90.1 s at 0.48/core |
+| 2 | 73.3 s at 0.47/core | 101.8 s at 1.37/core (busy: excluded) |
+| 3 | 134.5 s at 0.49/core | 153.8 s at 1.92/core (busy: excluded) |
+
+Clean pairs: whole was faster in rep 1 (79.6 vs 90.1 s), and no clean split beat any clean whole run.
+Split on ONE machine loses because the test runner already uses every core, so two copies only
+contend; another agent session on the same server raised the load mid-run, which is what the
+exclusion rule is for. Cross-machine split was not measured: the only other machine read 9 load per
+core at the time, over its busy line, so a sample there could not count. `SEED_DEFAULT = 'whole'`
+until 3 clean runs of each mode exist in the timing log; then the medians decide.
+
 ## Herdr spaces: one named space per task, kept tidy
 
 Herdr is the window Simon watches his sessions in: `herdr-app ls` lists spaces, tabs and terminals,

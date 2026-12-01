@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""machine_allocator.py: hard filters, busy machines, proportional spread, big-task fallback, learning."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SOURCE = Path(__file__).with_name('machine_allocator.py')
+spec = importlib.util.spec_from_file_location('machine_allocator', SOURCE)
+alloc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(alloc)
+
+MAC_CAPS = {'macos': True, 'ios-simulator': True, 'android-emulator': True}
+LINUX_CAPS = {'macos': False, 'ios-simulator': False, 'android-emulator': False, 'apt': True}
+
+
+def machine(name, os_name, caps, cores, ram, boundary, subs, runs=None, local=False):
+    full = {cap: False for cap in alloc.host_platform.REASONS}
+    full.update(caps)
+    return {'name': name, 'local': local, 'ssh': None if local else name, 'herdr': None if local else name,
+            'boundary': boundary, 'runs': runs, 'subscriptions': subs,
+            'audit': {'os': os_name, 'machine': 'x', 'capabilities': full,
+                      'hardware': {'cores': cores, 'ram_gib': ram, 'disk_free_gib': 100, 'gpu': None}}}
+
+
+WORK_CLAUDE = {'agent': 'claude', 'boundary': 'work'}
+PERSONAL_CLAUDE = {'agent': 'claude', 'boundary': 'personal'}
+MAC = machine('mac', 'macos', MAC_CAPS, 8, 24, 'personal', [WORK_CLAUDE, PERSONAL_CLAUDE], local=True)
+LINUX = machine('box', 'linux', LINUX_CAPS, 4, 16, 'work', [WORK_CLAUDE])
+IDLE_MAC = {'load_per_core': 0.2, 'mem_available_gib': None, 'steal_percent': None, 'agents': 1}
+BUSY_MAC = {'load_per_core': 3.3, 'mem_available_gib': None, 'steal_percent': None, 'agents': 20}
+IDLE_LINUX = {'load_per_core': 0.1, 'mem_available_gib': 13, 'steal_percent': 0.2, 'agents': 0}
+
+
+def task(boundary='work', kind='general', size='small', agent='claude'):
+    return {'boundary': boundary, 'kind': kind, 'size': size, 'agent': agent}
+
+
+class HardFilters(unittest.TestCase):
+    def test_ios_task_on_linux_only_fleet_is_refused_with_a_reason(self):
+        result = alloc.place([LINUX], {'box': IDLE_LINUX}, task(kind='ios'))
+        self.assertEqual(result['placements'], [])
+        self.assertIn('Mac host', result['refused']['box'])
+
+    def test_ios_task_goes_to_the_mac(self):
+        result = alloc.place([MAC, LINUX], {'mac': IDLE_MAC, 'box': IDLE_LINUX}, task(kind='ios'))
+        self.assertEqual([p['name'] for p in result['placements']], ['mac'])
+
+    def test_work_machine_never_runs_personal_tasks(self):
+        result = alloc.place([LINUX], {'box': IDLE_LINUX}, task(boundary='personal'))
+        self.assertIn('work machine does not run personal tasks', result['refused']['box'])
+
+    def test_personal_machine_runs_work_tasks_with_a_work_login(self):
+        result = alloc.place([MAC], {'mac': IDLE_MAC}, task(boundary='work'))
+        self.assertEqual([p['name'] for p in result['placements']], ['mac'])
+
+    def test_subscription_never_crosses_boundary(self):
+        personal_only = machine('p', 'linux', LINUX_CAPS, 8, 32, 'personal', [PERSONAL_CLAUDE])
+        result = alloc.place([personal_only], {'p': IDLE_LINUX}, task(boundary='work'))
+        self.assertIn('no work claude login', result['refused']['p'])
+
+    def test_shared_machine_runs_both_when_it_holds_both_logins(self):
+        shared = machine('s', 'linux', LINUX_CAPS, 8, 32, 'shared', [WORK_CLAUDE, PERSONAL_CLAUDE])
+        for boundary in ('work', 'personal'):
+            with self.subTest(boundary=boundary):
+                self.assertEqual(alloc.place([shared], {'s': IDLE_LINUX}, task(boundary))['placements'][0]['name'], 's')
+
+    def test_runs_narrows_the_default(self):
+        no_work = machine('n', 'linux', LINUX_CAPS, 8, 32, 'personal', [WORK_CLAUDE], runs=['personal'])
+        self.assertIn('does not run work', alloc.place([no_work], {'n': IDLE_LINUX}, task())['refused']['n'])
+
+    def test_runs_never_widens_a_work_machine_to_personal(self):
+        widened = machine('w', 'linux', LINUX_CAPS, 8, 32, 'work', [PERSONAL_CLAUDE], runs=['personal'])
+        self.assertIn('does not run personal', alloc.place([widened], {'w': IDLE_LINUX}, task('personal'))['refused']['w'])
+
+    def test_placement_names_the_login_to_start_with(self):
+        result = alloc.place([MAC], {'mac': IDLE_MAC}, task(boundary='work'))
+        self.assertEqual(result['placements'][0]['login'], {'agent': 'claude', 'boundary': 'work'})
+
+    def test_unreachable_machine_is_refused(self):
+        self.assertEqual(alloc.place([LINUX], {'box': None}, task())['refused']['box'], 'unreachable')
+
+
+class LoadAndCapacity(unittest.TestCase):
+    def test_overloaded_machine_takes_no_task(self):
+        result = alloc.place([MAC, LINUX], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, task())
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertIn('over 1.5', result['busy']['mac'])
+
+    def test_all_busy_means_no_placement(self):
+        busy_linux = dict(IDLE_LINUX, load_per_core=1.4)
+        result = alloc.place([MAC, LINUX], {'mac': BUSY_MAC, 'box': busy_linux}, task())
+        self.assertEqual(result['placements'], [])
+        self.assertEqual(set(result['busy']), {'mac', 'box'})
+
+    def test_steal_and_low_ram_mark_busy(self):
+        for load in (dict(IDLE_LINUX, steal_percent=20), dict(IDLE_LINUX, mem_available_gib=2)):
+            with self.subTest(load=load):
+                self.assertEqual(alloc.place([LINUX], {'box': load}, task())['placements'], [])
+
+    def test_count_spreads_in_proportion_to_capacity(self):
+        big = machine('big', 'linux', LINUX_CAPS, 16, 64, 'work', [WORK_CLAUDE])
+        small = machine('small', 'linux', LINUX_CAPS, 4, 16, 'work', [WORK_CLAUDE])
+        result = alloc.place([big, small], {'big': dict(IDLE_LINUX, mem_available_gib=60),
+                                            'small': dict(IDLE_LINUX)}, task(), count=5)
+        names = [p['name'] for p in result['placements']]
+        self.assertGreater(names.count('big'), names.count('small'))
+        self.assertGreaterEqual(names.count('small'), 1)
+
+    def test_big_task_prefers_strong_machine_and_falls_back_only_when_strong_busy(self):
+        big = machine('big', 'linux', LINUX_CAPS, 16, 64, 'work', [WORK_CLAUDE])
+        weak = machine('weak', 'linux', LINUX_CAPS, 2, 4, 'work', [WORK_CLAUDE])
+        idle_weak = dict(IDLE_LINUX, load_per_core=0.0, mem_available_gib=4)
+        ok = alloc.place([big, weak], {'big': dict(IDLE_LINUX, load_per_core=0.6, mem_available_gib=50),
+                                       'weak': idle_weak}, task(size='big'))
+        self.assertEqual(ok['placements'][0]['name'], 'big')
+        self.assertFalse(ok['fallback'])
+        fb = alloc.place([big, weak], {'big': dict(IDLE_LINUX, load_per_core=1.2), 'weak': idle_weak},
+                         task(size='big'))
+        self.assertEqual(fb['placements'][0]['name'], 'weak')
+        self.assertTrue(fb['fallback'])
+
+    def test_low_free_ram_share_lowers_the_score(self):
+        a = machine('a', 'linux', LINUX_CAPS, 8, 32, 'work', [WORK_CLAUDE])
+        b = machine('b', 'linux', LINUX_CAPS, 8, 32, 'work', [WORK_CLAUDE])
+        result = alloc.place([a, b], {'a': dict(IDLE_LINUX, mem_available_gib=6),
+                                      'b': dict(IDLE_LINUX, mem_available_gib=28)}, task())
+        self.assertEqual(result['placements'][0]['name'], 'b')
+
+    def test_exactly_at_the_busy_line_is_busy(self):
+        self.assertEqual(alloc.place([LINUX], {'box': dict(IDLE_LINUX, load_per_core=1.0)}, task())['placements'], [])
+
+    def test_strength_comes_from_hardware_not_current_speed(self):
+        # A loaded-but-not-busy Mac keeps its strength; only its free share drops.
+        result = alloc.place([MAC], {'mac': dict(IDLE_MAC, load_per_core=1.0)}, task(size='big'))
+        self.assertEqual(result['placements'][0]['strength'], 1.0)
+
+
+class Learning(unittest.TestCase):
+    def sample(self, mode, seconds, load=0.2, os_name='linux'):
+        return {'mode': mode, 'seconds': seconds, 'load_per_core': load, 'os': os_name, 'kind': 'general'}
+
+    def test_seed_until_three_clean_samples_each(self):
+        self.assertEqual(alloc.recommend([self.sample('split', 10)] * 2)['source'], 'seed')
+
+    def test_measured_faster_mode_wins(self):
+        samples = [self.sample('whole', 100)] * 3 + [self.sample('split', 60)] * 3
+        self.assertEqual(alloc.recommend(samples)['mode'], 'split')
+
+    def test_busy_samples_never_set_the_default(self):
+        samples = [self.sample('whole', 100)] * 3 + [self.sample('split', 300, load=0.5)] * 3 \
+            + [self.sample('whole', 900, load=3.0)] * 5
+        result = alloc.recommend(samples)
+        self.assertEqual((result['mode'], result['whole_n']), ('whole', 3))
+
+    def test_high_steal_sample_never_counts(self):
+        samples = [self.sample('whole', 100)] * 3 + [dict(self.sample('split', 10), steal_percent=40)] * 3
+        self.assertEqual(alloc.recommend(samples)['source'], 'seed')
+
+    def test_normalizes_by_load(self):
+        self.assertEqual(alloc.normalized(self.sample('whole', 100, load=2.0)), 50)
+
+
+class Cli(unittest.TestCase):
+    def test_place_refuses_ios_on_linux_fleet_with_exit_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [LINUX]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'box': {'load': dict(IDLE_LINUX, cores=4, ram_gib=16)}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
+            out = subprocess.run([sys.executable, str(SOURCE), 'place', '--boundary', 'work', '--kind', 'ios'],
+                                 capture_output=True, text=True, env=env)
+            self.assertEqual(out.returncode, 3, out.stderr)
+            self.assertIn('refused box', out.stdout)
+
+    def test_reservation_stops_two_calls_claiming_the_last_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [LINUX]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'box': {'load': dict(IDLE_LINUX, load_per_core=0.4, cores=4, ram_gib=16)}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
+            cmd = [sys.executable, str(SOURCE), 'place', '--boundary', 'work']
+            # 4 cores at 0.4 per core: each reserved session adds 0.5, so the second fits and the third does not.
+            dry = subprocess.run(cmd + ['--dry-run'], capture_output=True, text=True, env=env)
+            codes = [subprocess.run(cmd, capture_output=True, text=True, env=env).returncode for _ in range(3)]
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            self.assertEqual(codes, [0, 0, 75])
+
+    def test_record_flags_busy_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, AGENT_ALLOCATOR_TIMINGS=str(Path(tmp) / 't.jsonl'))
+            out = subprocess.run([sys.executable, str(SOURCE), 'record', '--mode', 'split', '--seconds', '9',
+                                  '--load-per-core', '3', '--os', 'macos'], capture_output=True, text=True, env=env)
+            self.assertIn('busy: excluded', out.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

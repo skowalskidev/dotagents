@@ -13,6 +13,14 @@ Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-
 launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy.
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
 Cost: file and PATH lookups only, no subprocess, no network.
+
+  host_platform.py --audit-json  probe() plus hardware(): cores, RAM, free disk, GPU (the capability audit)
+  host_platform.py --load-json   load(): 1-minute load per core, available RAM, CPU steal, agent count
+
+hardware() and load() are what bin/machine_allocator.py reads on each machine, locally or over ssh.
+load() samples /proc/stat for 0.5 s on Linux; on macOS it reads the load average and makes one
+`ps -axo comm=` call, and reports RAM and steal as null (macOS admission reads CPU only, as in
+bin/local-capacity.py). AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them in tests.
 """
 import json
 import os
@@ -90,9 +98,107 @@ def summary(data=None):
     return 'host: %s %s; %s' % (data['os'], data.get('machine', ''), caps)
 
 
+AGENT_NAMES = ('claude', 'codex')
+
+
+def _meminfo():
+    try:
+        rows = Path('/proc/meminfo').read_text().splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for row in rows:
+        key, _, rest = row.partition(':')
+        parts = rest.split()
+        if parts and parts[0].isdigit():
+            out[key] = int(parts[0]) * 1024
+    return out
+
+
+def _gib(value):
+    return None if value is None else round(value / 2 ** 30, 1)
+
+
+def hardware():
+    """Static capacity: what the machine can hold. Refreshed when it changes, never per task."""
+    fixture = os.environ.get('AGENT_HOST_HARDWARE_FIXTURE')
+    if fixture:
+        return json.loads(Path(fixture).read_text())
+    try:
+        ram = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (ValueError, OSError, AttributeError):
+        ram = _meminfo().get('MemTotal')
+    gpu = None
+    if Path('/proc/driver/nvidia').exists() or shutil.which('nvidia-smi'):
+        gpu = 'nvidia'
+    elif platform.system() == 'Darwin' and platform.machine() == 'arm64':
+        gpu = 'apple'
+    return {'cores': os.cpu_count() or 1, 'ram_gib': _gib(ram),
+            'disk_free_gib': _gib(shutil.disk_usage(str(Path.home())).free), 'gpu': gpu}
+
+
+def _cpu_times():
+    first = Path('/proc/stat').read_text().splitlines()[0].split()[1:]
+    return [int(x) for x in first]
+
+
+def _steal_percent(interval=0.5):
+    import time
+    try:
+        a = _cpu_times()
+        time.sleep(interval)
+        b = _cpu_times()
+    except (OSError, ValueError, IndexError):
+        return None
+    delta = [y - x for x, y in zip(a, b)]
+    total = sum(delta)
+    return round(100.0 * delta[7] / total, 1) if total > 0 and len(delta) > 7 else 0.0
+
+
+def _agent_count():
+    names = []
+    proc = Path('/proc')
+    if proc.is_dir() and any(proc.glob('[0-9]*/comm')):
+        for comm in proc.glob('[0-9]*/comm'):
+            try:
+                names.append(comm.read_text().strip())
+            except OSError:
+                continue
+    else:
+        import subprocess
+        try:
+            out = subprocess.run(['/bin/ps', '-axo', 'comm='], capture_output=True, text=True,
+                                 timeout=5, check=False).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        names = [line.strip().rsplit('/', 1)[-1] for line in out.splitlines()]
+    return sum(1 for name in names if name in AGENT_NAMES)
+
+
+def load():
+    """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
+    fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
+    if fixture:
+        return json.loads(Path(fixture).read_text())
+    cores = os.cpu_count() or 1
+    linux = Path('/proc/stat').exists()
+    info = _meminfo() if linux else {}
+    return {'load_per_core': round(os.getloadavg()[0] / cores, 2),
+            'mem_available_gib': _gib(info.get('MemAvailable')),
+            'steal_percent': _steal_percent() if linux else None,
+            'agents': _agent_count(), 'cores': cores,
+            'ram_gib': _gib(info.get('MemTotal')) if linux else hardware()['ram_gib']}
+
+
 def main(argv):
     if argv[:1] == ['--json']:
         print(json.dumps(probe(), sort_keys=True))
+        return 0
+    if argv[:1] == ['--audit-json']:
+        print(json.dumps(dict(probe(), hardware=hardware()), sort_keys=True))
+        return 0
+    if argv[:1] == ['--load-json']:
+        print(json.dumps(load(), sort_keys=True))
         return 0
     if argv[:1] == ['has'] and len(argv) == 2:
         try:
