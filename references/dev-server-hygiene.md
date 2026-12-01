@@ -493,7 +493,8 @@ shows no `priority:` line and another owner is admitted when a slot is free.
 DO run at most ONE simulator machine-wide, across every session (`MAX_BOOTED_SIMULATORS = 1` in
 `bin/local-capacity.py`). A device counts while it is claimed, leased or not Shutdown, including a
 booted device nobody leased. `claim-sim` and `run --simulator` exit 75 naming the holder while another
-counts, the same owner's second device included. A before/after on iOS stages ONE device and switches
+counts; for the same owner's second device `claim-sim` hands off instead (§ Close what is finished,
+keep warm only what is queued), and `run --simulator` still exits 75. A before/after on iOS stages ONE device and switches
 its backend between the two runs. WHY: one booted device's SpringBoard ran at 300-480% CPU, and two
 took about 790% of an 8-core machine. TEST: a second `claim-sim` or `run --simulator` for a different
 UDID exits 75 while the first is claimed or booted.
@@ -673,11 +674,22 @@ DEFAULT: close a simulator, emulator or stack when its owner's task step ends; r
 and an idle one blocks other sessions (1 simulator machine-wide) or keeps the Docker VM awake (Resource
 Saver pauses only "when no containers are running"). Keep one open only across consecutive steps of the
 same queued task, or under a `stack-keep` marker for Simon's walk-through.
-DON'T add a timer or watcher: the events are the step's end, session start (stack sweep) and the
-watchdog line that names an unleased booted simulator to its owner.
+DO hand off at acquire time, one heavy runtime per owner: moving from one runtime to the next (the iOS
+simulator to the Android emulator, one dev stack to another), shut the previous one down first. The
+engine does it on the event: `claim-sim` (and `native-slot.sh claim-sim`) shuts down and unclaims the
+same owner's other unleased simulator, `stack-acquire` stops the same owner's other leased stack without a
+keep marker (data volumes kept), and `native-slot.sh handoff` does both before an Android emulator boot,
+which the engine does not track; before the next simulator, quit your own emulator with
+`adb -s <serial> emu kill` (its Quick Boot snapshot saves). Pass `--keep-previous` only when you will
+return to the previous runtime within this task's next step (a before/after across two stacks).
+NUMBER: hand off by default, because reopening costs seconds (the table's reopen column) against minutes
+to hours of an idle runtime holding the 1 machine-wide simulator or keeping the Docker VM awake.
+DON'T add a timer or watcher: the events are the step's end, the next acquire, session start (stack
+sweep) and the watchdog line that names an unleased booted simulator to its owner.
 TEST: at hand-back, `local-capacity.py status` shows no simulator claimed by this session, no stack
-leased by it without a keep marker, and no `watchdog:` line naming it (the fix for the shared `agent`
-simulator left booted with no lease, which marked all 3 heavy slots unavailable for other sessions).
+leased by it without a keep marker, and no `watchdog:` line naming it; while it runs, it holds at most
+one simulator and one stack unless `--keep-previous` was passed (the fix for the shared `agent` simulator
+left booted with no lease, which marked all 3 heavy slots unavailable for other sessions).
 
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no

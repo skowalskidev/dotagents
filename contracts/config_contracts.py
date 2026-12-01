@@ -53,6 +53,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Defer ordinary admission, stack starts included, only below 20% CPU idle or above 1.5 load per core while idle is below 35%; cpu reports the reading. Never read or defer on memory pressure (swap on the SSD absorbs it): a memory warning or critical level with CPU headroom admits.",
