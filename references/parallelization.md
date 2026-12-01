@@ -189,7 +189,10 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   GPU). Every `status` or `place` compares the live core and RAM count to the audit and re-audits on a
   change, so a resized VPS updates itself.
 - **DO run `machine_allocator.py place --boundary work|personal --kind general|ios|android --size
-  small|big [--count N]`** and start the task where it says. Exit 3 = refused (no machine may run it;
+  small|big [--count N] --json`** and start the task where it says. This one call is the entry point
+  every orchestrator and skill uses: its JSON names each placement (machine, Herdr machine, login,
+  score, strength) and each refused or busy machine with its reason, so no caller re-implements a
+  filter or score. Workers placed this way still take their own `local-capacity.py` leases there. Exit 3 = refused (no machine may run it;
   each machine's reason is printed); exit 75 = every eligible machine is busy (queue the task, or run
   it locally under the local gate, and say so).
 - **Hard filters, never traded for speed:**

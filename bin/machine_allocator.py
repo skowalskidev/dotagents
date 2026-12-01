@@ -14,7 +14,9 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--size small|big] [--agent claude|codex]
-        [--count N] [--json]  which machine(s) take the task; exit 3 = refused, 75 = all busy
+        [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
+                              machine(s) take the task, with the reason for every refused or busy
+                              machine; exit 3 = refused, 75 = all busy
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
 
