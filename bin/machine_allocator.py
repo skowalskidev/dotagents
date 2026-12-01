@@ -25,10 +25,11 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    android-emulator); boundary (a personal task runs only on personal or shared machines, a work task
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
-2. Busy: load per core over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or available
-   RAM under SLOT_RAM_GIB. A busy machine takes no new task.
-3. Score = free share, 1 - load_per_core / busy threshold (Kubernetes LeastAllocated: the least
-   relatively loaded machine wins), ties to the stronger machine. Each placement adds its expected
+2. Busy: load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
+   available RAM under SLOT_RAM_GIB. A busy machine takes no new task.
+3. Score = the smaller of the CPU free share (1 - load_per_core / busy line) and the RAM free share
+   (available / total, CPU only on macOS) (Kubernetes LeastAllocated: the least relatively loaded
+   machine wins), ties to the stronger machine. Each placement adds its expected
    load (SLOT_CORES / cores), so a 16-core machine absorbs 4x the placements of a 4-core one before
    their free shares meet. Strength comes from HARDWARE (cores and RAM, equal weights, the
    NodeResourcesFit default), never from how slow the machine is right now.

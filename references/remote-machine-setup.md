@@ -47,7 +47,12 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
 - **DO read the new terminal's screen before sending the task** (`hc read <name>/t<N>`): a new
   folder shows the folder-trust prompt and a repo with project MCP servers shows the MCP prompt.
   Answer both, then `hc send` the task; resend it when the prompts swallowed it.
-TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt.
+- **DO register it with the allocator** so tasks get placed there: `~/.agents/bin/machine_allocator.py
+  register --name <name> --ssh <alias> --herdr <name> --boundary work|personal|shared --sub
+  claude:<boundary> --sub codex:<boundary>`, with Simon's answer for the boundary and each login
+  (`references/parallelization.md` § Place tasks across machines).
+TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
+machine with its live load.
 
 ## 3 · GitHub and git identity
 
