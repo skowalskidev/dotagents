@@ -2695,6 +2695,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart: reconciles the shared port registry and names who holds which port, "
                    "the heavy lease and each simulator claim.",
         "criteria": [
+            "At SessionStart runs local-capacity.py stack-sweep --apply before its report and prints each stack it stopped, so an idle stack (no live session, 60 min quiet, no keep marker) stops without waiting for another stack-acquire.",
             "Reports only. Never kills a process and never releases another session's claim; its note allows a shutdown only through a printed reclaim-sim command for an ended owner.",
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",

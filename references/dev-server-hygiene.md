@@ -652,12 +652,32 @@ stack: one whose workspace has no live Claude session (`bin/port-registry.sh ses
 index or changed file for 60 minutes (`STACK_IDLE_MIN`). It runs what `supabase stop` runs without
 `--no-backup`: stop the project's containers, then prune its containers and network by the
 `com.supabase.cli.project` label, keeping data volumes (supabase/cli `stop/SIDE_EFFECTS.md`, read
-2026-10-20). `stack-sweep` lists idle stacks and `stack-sweep --apply` stops them; the SessionStart
-report only lists them. A compose stack without that label is reported, never stopped. WHY: Docker
+2026-10-20). `stack-sweep` lists idle stacks and `stack-sweep --apply` stops them; every
+SessionStart applies it (`hooks/port-registry-sweep.sh`) and prints what it stopped. A compose stack without that label is reported, never stopped. WHY: Docker
 Desktop's Resource Saver stops the VM only "when no containers are running for a period of time". TEST: a stack with a
 live session or a change in the last 60 minutes is never stopped, and no data volume is removed.
 DO never sweep a stack whose lease is held by a live owner or carries a keep-until marker. A lease whose owner label appears in a live session's working directory protects its stack; set the marker with `stack-acquire --keep-hours <n>` or `local-capacity.py stack-keep --workspace <path> --hours <n>` (at most 24, `STACK_KEEP_MAX_HOURS`) whenever you leave a stack running for Simon's walk-through, because your own session's cwd may be elsewhere. Only an unleased stack, or a lease whose owner is gone and whose marker expired, is swept. WHY: a preview stack left for Simon was stopped by another session's `stack-acquire` sweep an hour before his walk. TEST: a leased stack with a live owner or a future `keep_until` is kept; an unleased idle stack with no live session is stopped.
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
+
+### Close what is finished, keep warm only what is queued
+
+Measured on this 8-core Mac, 2026-12-01, idle (no build, no walk):
+
+| Resource | Idle cost | Reopen cost | Policy |
+|---|---|---|---|
+| Booted iOS simulator (`agent`) | 0.4-3.7% CPU over 10 s `top` samples, about 296 processes, about 12.9 GB summed footprint (shared pages counted per process, so an upper bound); holds the machine's 1 simulator and, unleased, every heavy slot | one `simctl boot` + `bootstatus` (bounded 60 s + 120 s); the first-boot warm-up stays on disk in `agent` | shut down after the owner's last native step; stay booted only while that owner has its next native step queued in the same task |
+| Docker Desktop VM, 2 idle Supabase stacks | about 10% CPU, 3.3 GB VM footprint, containers 0-5% CPU and 1.6 GiB | VM resume 3-10 s on macOS ([Docker docs, Resource Saver mode](https://docs.docker.com/desktop/use-desktop/resource-saver)); a stack start needs a stack lease | keep Docker Desktop running with Resource Saver on (the default, 5 min); stop each stack at task end; SessionStart stops idle ones |
+| Android emulator | not measured (none running) | Quick Boot restores up to 10x faster than a cold boot ([Android docs, emulator snapshots](https://developer.android.com/studio/run/emulator-snapshots)) | quit at task end with the snapshot saved (no `-no-snapshot-save`), so reopening is cheap |
+
+DEFAULT: close a simulator, emulator or stack when its owner's task step ends; reopening costs seconds,
+and an idle one blocks other sessions (1 simulator machine-wide) or keeps the Docker VM awake (Resource
+Saver pauses only "when no containers are running"). Keep one open only across consecutive steps of the
+same queued task, or under a `stack-keep` marker for Simon's walk-through.
+DON'T add a timer or watcher: the events are the step's end, session start (stack sweep) and the
+watchdog line that names an unleased booted simulator to its owner.
+TEST: at hand-back, `local-capacity.py status` shows no simulator claimed by this session, no stack
+leased by it without a keep marker, and no `watchdog:` line naming it (the fix for the shared `agent`
+simulator left booted with no lease, which marked all 3 heavy slots unavailable for other sessions).
 
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no
