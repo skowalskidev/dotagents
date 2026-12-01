@@ -17,7 +17,10 @@ survives a compaction.
    `Other sessions working`.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
    --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
-   a brief holding the objective, the done test, the skills to run and where to report. Exit 75: queue
+   a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation on a `My reading:`
+   line, then the done test, the skills to run and where to report; check it with `bin/relay_scope.py`
+   and never widen his ask. Big or widening work goes to the worker as "plan it and wait for Simon's go"
+   (`references/planning-and-tracking.md` § Greenlight gate). Exit 75: queue
    it under `Not started` and record the wait with `orchestrator_log.py wait`.
 4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` in the background; on a hit, run `references/connectors-setup.md` § Remote
@@ -40,4 +43,5 @@ repair the placement defect it shows (idle machines beside waiting tasks) in `bi
 through `/sk:agent-config-update`, ranked by `KPIS.md`.
 
 TEST: zero product-code edits by this session; every live space appears in the overview; every
-dispatched task has a plan row with its machine, space and `place` answer.
+dispatched task has a plan row with its machine, space and `place` answer; every brief passes
+`relay_scope.py` (the fix for a logs-only ask relayed as "port every iOS native capability").
