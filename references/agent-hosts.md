@@ -108,6 +108,15 @@ Existing hook commands are read from `settings.json` on each event, and rule con
 For immediate instruction updates in an existing conversation, explicitly re-read the changed rules.
 TEST: change a fixture rule/hook/connector once; the next read/event/launch observes it with no copy step.
 
+## Reasoning effort: high by default on every machine
+
+DO keep `"effortLevel": "high"` in the tracked `settings.json`, which every machine links as
+`~/.claude/settings.json`, and `model_reasoning_effort = "high"` in `dotfiles/codex/config.toml`
+(Simon, 2026-12-02: "why is the effort low? The default should be high"). An explicit `--effort` still
+wins (the Haiku judge runs at low). DON'T set `CLAUDE_CODE_EFFORT_LEVEL` globally: it overrides
+`--effort` ([model config](https://code.claude.com/docs/en/model-config)). TEST: a fresh Claude session's
+header reads "with high effort" (checked 2026-12-02 on Opus 5.5, where the default is medium).
+
 ## Image generation
 
 DO generate images through the Codex ChatGPT subscription's built-in image tool, never a paid API:
