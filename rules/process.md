@@ -156,8 +156,8 @@ label change, PR edit/comment, or PR next-step talk, unless I ask or a `sk:ship-
 harness does PR ops; it ends each change task at a ready, green PR.
 **DO state "Merging #N (title) now" and merge your own PR at its bar, no ask;** another owner's PR, a
 teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
-push a remote default branch without my own 'push'. Detail: `references/git-pr-deploy.md` §§ Stated
-merges, Monitoring-only changes.
+push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,
+§ Monitoring-only changes.
 **DO run a merged PR's whole Deploy TLDR, switch turn-ons included, on Simon's merge or deploy word**
 unless he says keep it off: `references/git-pr-deploy.md` § A merge word runs the Deploy TLDR.
 
