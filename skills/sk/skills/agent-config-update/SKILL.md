@@ -210,6 +210,17 @@ For each correction prompt, reverse-engineer the failure, not just the words:
   fix is to *sharpen* the existing line (make it louder, add the failing case as an example), NOT to add
   a second copy. If it's genuinely new, it's an addition.
 
+### Gate each learning for durability before it is written
+
+**DO run every candidate through the durability gate before Step 4:** `python3 ~/.agents/bin/learning_durability.py classify "<learning>" ...`
+(`references/session-performance.md` § End-of-session learning step 2 owns the classes and what each one
+gets). Only PERMANENT goes on; SITUATIONAL is acted on in the session or replaced by the general
+mechanism the judge names, classified again; ONE-OFF is dropped. List each candidate's class line in the
+hand-back so Simon can overrule. Simon's explicit request to change the config is itself the standing
+rule, so a change he asks for through this skill passes; the gate catches the learnings an agent derives
+from his words. TEST: no rule, reference, skill or memory line lands from a candidate classed SITUATIONAL
+or ONE-OFF (the fix for "new tasks use Codex", saved from a one-night quota switch).
+
 ## Step 4 · Generalize — the core craft
 
 A learning from one task must leave the skill usable for **any** task. Generalize every learning:

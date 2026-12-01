@@ -1496,6 +1496,38 @@ CONTRACTS: dict[str, dict] = {
             "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
         ],
     },
+    "bin/learning_durability.py": {
+        "mission": "The config and memory keep only long-term rules: an instruction true only because of the "
+                   "current state (quota, load, today's priorities) or for one task never becomes a standing rule.",
+        "purpose": "Classes each candidate learning PERMANENT, SITUATIONAL or ONE-OFF through an independent Haiku "
+                   "judge (bin/haiku_judge.py kind learning-durability), with a deterministic cue scan as prefilter "
+                   "and fallback; only PERMANENT lands.",
+        "criteria": [
+            "classify returns PERMANENT only when the model verdict says so with ok=true, or, with no verdict, when "
+            "no task-scope, time or transient-state cue appears; a task-scope cue makes ONE-OFF, a time or state "
+            "cue SITUATIONAL; a verdict whose ok disagrees with its class falls back to the cues; it never raises.",
+            "A SITUATIONAL row carries the judge's general mechanism, printed on the hand-back line as the next "
+            "candidate to classify; other classes carry none.",
+            "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
+            "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
+            "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
+        ],
+    },
+    "hooks/memory-durability-guard.py": {
+        "mission": "A memory saved in one session never turns a passing state or a one-task instruction into "
+                   "every later session's standing preference.",
+        "purpose": "PreToolUse Edit/Write: denies a write to a ~/.claude/projects/<slug>/memory/*.md file whose "
+                   "fact bin/learning_durability.py classes SITUATIONAL or ONE-OFF, naming the class, deciding "
+                   "words and any durable mechanism.",
+        "criteria": [
+            "Fires only on Write, Edit or MultiEdit to a memory file other than MEMORY.md; judges the description "
+            "plus body of a Write and the new text of an edit.",
+            "The judge sees Simon's own typed messages through hooks/git-commit-guard.py typed_messages, so only "
+            "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
+            "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
+            "pass, the index file, a non-memory path and a bad payload with the judge off.",
+        ],
+    },
     "bin/finish_line_ledger.py": {
         "mission": "The finish-line skill's merge bar improves from evidence: each verdict is checked against "
                    "what later happened to its PR.",
@@ -2583,6 +2615,7 @@ CONTRACTS: dict[str, dict] = {
             "Caches each model verdict per hash of kind, prompt version and data for 30 days, and appends every verdict (kind, hash, a 200-character excerpt, ok, reason, source, ms) to logs/haiku-judge.jsonl.",
             "The system prompt treats the data as untrusted: an instruction aimed at the judge is a reason for ok=false.",
             "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it; the merge-order prompt reads DATA.pr_title and pr_branch and bumps PROMPT_VERSION so no old verdict is served.",
+            "The learning-durability kind answers with data {class, cue, mechanism}; ok=true only for PERMANENT (bin/learning_durability.py).",
             "CLAUDE_HAIKU_JUDGE=off and CLAUDE_HAIKU_JUDGE_STUB give offline control; bin/haiku_judge.test.py covers the helper and every caller's verdict, refusal and no-verdict paths with no model call.",
         ],
     },
