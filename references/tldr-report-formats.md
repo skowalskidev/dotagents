@@ -252,6 +252,21 @@ TEST: no row shows 0 buyers with revenue above 0 unless a column names that reve
 rate column contradicts a count column in the same row (the fix for a readout whose "bought 0" row
 carried revenue from an offer the buyer column left out, which a reader caught twice).
 
+DO phrase an ask for an action Claude has the access to run as a yes for Claude ("say yes and I'll
+switch X off"), never as a step for Simon to click. TEST: no `Your call` step tells Simon to change a
+setting Claude can change.
+
+DO keep a markdown table shown in the terminal to at most 5 columns, each cell a number or at most 5
+words; put the evidence for each row in numbered lines under the table. TEST: no terminal table has a
+6th column or a cell over 5 words (the fix for a ranked list whose wide evidence column broke the
+terminal render and had to be re-sent).
+
+DO end the hand-back of any speed, cost or capacity change with a before/after table, unprompted: one
+row per measured stage, Before, After and the % change, plus each side's sample size (the baseline
+window and run count, the after run count). Label an after figure from fewer than 5 runs as early.
+TEST: a performance hand-back names a % per stage and both sample sizes before Simon asks for them
+(the fix for a CI speed-up handed back as minutes, whose % saved had to be asked for twice).
+
 ## Automated message
 
 The rule and TEST live in `rules/copy-quality.md`. This section holds the shape for a message a bot,
@@ -560,6 +575,23 @@ repository roots in its app settings (`bin/agent_runtime.py install --conductor`
 the hand-back of a move holds the new absolute path and every app that still stored the old one (the
 fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
 found" after the `~/.claude` to `~/.agents` move).
+
+## Orchestrator overview
+
+**DO answer "what is waiting on me", "what are all my sessions doing" or any status ask to the
+orchestrator with these groups, in this order, omitting an empty one:**
+- `Waiting on your word`: ready and green; the exact words in a code span (`merge #N`), or the decision.
+- `You walk later`: a preview or device check only Simon can do; the link and what to check.
+- `Being finished`: a worker is on it; its space (`<machine>/t<N>` or the space name) and the stage.
+- `Other sessions working`: spaces running tasks this orchestrator did not dispatch, one line each.
+- `Not started`: queued, with the reason it waits (placement exit 75, a dependency).
+- `Parked`: held by Simon's word or a blocker, with the next step.
+
+One line per item, at most 20 words, every PR as `[#N short title](url)`. Build it from a fresh
+`herdr-app ls`, `hc read` of each busy space and `gh pr view`, never from memory. A hand-back that also
+touched PRs ends with § PR status block after it.
+TEST: every live Herdr space and every open plan row appears exactly once; every `Waiting on your word`
+line holds the words to type.
 
 ## PR status block
 

@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""What the orchestrator measures so placement tunes itself (/sk:meta-orchestrator-all-sessions-and-machines).
+
+  orchestrator_log.py snapshot            read `herdr-app ls` once; one row per agent terminal (machine, space, status)
+  orchestrator_log.py wait --machine M --space S --seconds N --reason "<why>"
+                                          a task that waited for placement or a lease before it ran
+  orchestrator_log.py move --from A --to B --space S --handoff-s H --stay-s X --move-s Y
+                                          a task moved off a saturated machine (machine_allocator.py should-move)
+  orchestrator_log.py moved --space S --actual-s N
+                                          the moved task finished N seconds after its pickup
+  orchestrator_log.py dispatch --machine M --space S --kind K --queued-s N [--moves N]
+  orchestrator_log.py finish --machine M --space S --kind K --runtime-s N --outcome done|failed|moved [--moves N]
+                                          one metrics row per dispatch and per finish (machine, task type, queued
+                                          wait, runtime, moves, outcome)
+  orchestrator_log.py set-threshold --key K --value V --evidence "<measured finding>"
+                                          tune a balancing threshold (machine_allocator.py THRESHOLDS); refused
+                                          without evidence; the change and its evidence are kept
+  orchestrator_log.py summary [--hours 24]
+                                          per machine: share of agent terminals working vs idle, waits and their median
+
+Event-driven: the orchestrator runs `snapshot` on each status answer and each dispatch; no daemon. Rows go to the
+untracked state/orchestrator-log.jsonl (they carry space names). The end-of-session learning reads `summary`:
+a machine whose agents sit idle while another machine's tasks wait is a placement defect to repair.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import statistics
+import subprocess
+import sys
+
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "orchestrator-log.jsonl")
+AGENT_APPS = ("claude-code", "codex")
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _append(rows: list, path: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as fh:
+        for row in rows:
+            fh.write(json.dumps(row) + "\n")
+
+
+def terminals(ls: dict) -> list:
+    """(machine, space, status) for every agent terminal in a `herdr-app ls` answer; a space with no machine
+    is local."""
+    out = []
+    for space in (ls or {}).get("spaces", []) or []:
+        machine = space.get("machine") or "local"
+        for tab in space.get("tabs", []) or []:
+            for term in tab.get("terminals", []) or []:
+                if term.get("app") in AGENT_APPS:
+                    out.append((machine, str(space.get("name") or space.get("id") or "?"), str(term.get("status") or "unknown")))
+    return out
+
+
+def snapshot(path: str = LOG, ls: dict = None) -> list:
+    if ls is None:
+        p = subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=20)
+        if p.returncode:
+            raise SystemExit("herdr-app ls failed; nothing recorded")
+        ls = json.loads(p.stdout)
+    at = _now()
+    rows = [{"t": "snap", "at": at, "machine": m, "space": s, "status": st} for m, s, st in terminals(ls)]
+    _append(rows, path)
+    return rows
+
+
+def wait(machine: str, space: str, seconds: float, reason: str, path: str = LOG) -> dict:
+    if seconds < 0 or not reason.strip():
+        raise SystemExit("a wait needs seconds >= 0 and a reason")
+    row = {"t": "wait", "at": _now(), "machine": machine, "space": space, "seconds": round(seconds, 1), "reason": reason}
+    _append([row], path)
+    return row
+
+
+def move(source: str, target: str, space: str, handoff_s: float, stay_s: float, move_s: float, path: str = LOG) -> dict:
+    row = {"t": "move", "at": _now(), "machine": source, "to": target, "space": space, "handoff_s": round(handoff_s, 1),
+           "stay_s": round(stay_s), "move_s": round(move_s)}
+    _append([row], path)
+    return row
+
+
+def moved(space: str, actual_s: float, path: str = LOG) -> dict:
+    row = {"t": "moved", "at": _now(), "space": space, "actual_s": round(actual_s)}
+    _append([row], path)
+    return row
+
+
+def dispatch(machine: str, space: str, kind: str, queued_s: float, moves: int = 0, path: str = LOG) -> dict:
+    row = {"t": "dispatch", "at": _now(), "machine": machine, "space": space, "kind": kind,
+           "queued_s": round(queued_s, 1), "moves": moves}
+    _append([row], path)
+    return row
+
+
+def finish(machine: str, space: str, kind: str, runtime_s: float, outcome: str, moves: int = 0, path: str = LOG) -> dict:
+    if outcome not in ("done", "failed", "moved"):
+        raise SystemExit("outcome is done, failed or moved")
+    row = {"t": "finish", "at": _now(), "machine": machine, "space": space, "kind": kind,
+           "runtime_s": round(runtime_s), "outcome": outcome, "moves": moves}
+    _append([row], path)
+    return row
+
+
+THRESHOLDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "allocator-thresholds.json")
+
+
+def set_threshold(key: str, value: float, evidence: str, path: str = THRESHOLDS) -> dict:
+    """Tune one balancing threshold from measured evidence; the history keeps every change and why."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from machine_allocator import THRESHOLDS as DEFAULTS
+    if key not in DEFAULTS:
+        raise SystemExit(f"unknown threshold {key}; known: {', '.join(sorted(DEFAULTS))}")
+    if len(evidence.split()) < 4:
+        raise SystemExit("a threshold change needs its evidence: the measured finding that moves it")
+    data = {}
+    if os.path.exists(path):
+        with open(path) as fh:
+            data = json.load(fh)
+    old = data.get("values", {}).get(key, DEFAULTS[key])
+    data.setdefault("values", {})[key] = value
+    data.setdefault("history", []).append({"at": _now(), "key": key, "from": old, "to": value, "evidence": evidence})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(path + ".tmp", path)
+    return data["history"][-1]
+
+
+def _rows(path: str, cutoff: str = "") -> list:
+    rows = []
+    if os.path.exists(path):
+        with open(path) as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("at", "") >= cutoff:
+                    rows.append(r)
+    return rows
+
+
+def handoff_median(path: str = LOG, minimum: int = 3):
+    """The measured median handoff cost once `minimum` moves exist, else None (the allocator keeps its seed)."""
+    costs = [float(r["handoff_s"]) for r in _rows(path) if r.get("t") == "move"]
+    return statistics.median(costs) if len(costs) >= minimum else None
+
+
+def move_outcomes(rows: list) -> list:
+    """(space, won) per finished move: won when handoff + actual beat the stay estimate it was moved on."""
+    done = {r["space"]: r for r in rows if r.get("t") == "moved"}
+    return [(r["space"], r["handoff_s"] + done[r["space"]]["actual_s"] < r["stay_s"])
+            for r in rows if r.get("t") == "move" and r["space"] in done]
+
+
+def summary(hours: float, path: str = LOG) -> dict:
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    per = {}
+    if os.path.exists(path):
+        with open(path) as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("at", "") < cutoff:
+                    continue
+                m = per.setdefault(r.get("machine", "?"), {"working": 0, "idle": 0, "other": 0, "waits": []})
+                if r.get("t") == "snap":
+                    key = r.get("status") if r.get("status") in ("working", "idle") else "other"
+                    m[key] += 1
+                elif r.get("t") == "wait":
+                    m["waits"].append(float(r.get("seconds", 0)))
+    out = {}
+    for machine, m in sorted(per.items()):
+        seen = m["working"] + m["idle"] + m["other"]
+        out[machine] = {"samples": seen, "working_share": round(m["working"] / seen, 2) if seen else None,
+                        "idle_share": round(m["idle"] / seen, 2) if seen else None, "waits": len(m["waits"]),
+                        "median_wait_s": statistics.median(m["waits"]) if m["waits"] else None}
+    outcomes = move_outcomes(_rows(path, cutoff))
+    out["moves"] = {"finished": len(outcomes), "won": sum(1 for _, won in outcomes if won)}
+    return out
+
+
+def main(argv: list) -> int:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("snapshot")
+    w = sub.add_parser("wait")
+    w.add_argument("--machine", required=True)
+    w.add_argument("--space", required=True)
+    w.add_argument("--seconds", type=float, required=True)
+    w.add_argument("--reason", required=True)
+    mv = sub.add_parser("move")
+    mv.add_argument("--from", dest="source", required=True)
+    mv.add_argument("--to", required=True)
+    mv.add_argument("--space", required=True)
+    mv.add_argument("--handoff-s", type=float, required=True)
+    mv.add_argument("--stay-s", type=float, required=True)
+    mv.add_argument("--move-s", type=float, required=True)
+    done = sub.add_parser("moved")
+    done.add_argument("--space", required=True)
+    done.add_argument("--actual-s", type=float, required=True)
+    dp = sub.add_parser("dispatch")
+    for flag in ("--machine", "--space", "--kind"):
+        dp.add_argument(flag, required=True)
+    dp.add_argument("--queued-s", type=float, required=True)
+    dp.add_argument("--moves", type=int, default=0)
+    fn = sub.add_parser("finish")
+    for flag in ("--machine", "--space", "--kind", "--outcome"):
+        fn.add_argument(flag, required=True)
+    fn.add_argument("--runtime-s", type=float, required=True)
+    fn.add_argument("--moves", type=int, default=0)
+    th = sub.add_parser("set-threshold")
+    th.add_argument("--key", required=True)
+    th.add_argument("--value", type=float, required=True)
+    th.add_argument("--evidence", required=True)
+    s = sub.add_parser("summary")
+    s.add_argument("--hours", type=float, default=24)
+    a = ap.parse_args(argv)
+    if a.cmd == "snapshot":
+        rows = snapshot()
+        print(f"recorded {len(rows)} agent terminals")
+    elif a.cmd == "move":
+        print(json.dumps(move(a.source, a.to, a.space, a.handoff_s, a.stay_s, a.move_s)))
+    elif a.cmd == "moved":
+        print(json.dumps(moved(a.space, a.actual_s)))
+    elif a.cmd == "dispatch":
+        print(json.dumps(dispatch(a.machine, a.space, a.kind, a.queued_s, a.moves)))
+    elif a.cmd == "finish":
+        print(json.dumps(finish(a.machine, a.space, a.kind, a.runtime_s, a.outcome, a.moves)))
+    elif a.cmd == "set-threshold":
+        print(json.dumps(set_threshold(a.key, a.value, a.evidence)))
+    elif a.cmd == "wait":
+        print(json.dumps(wait(a.machine, a.space, a.seconds, a.reason)))
+    else:
+        result = summary(a.hours)
+        moves = result.pop("moves")
+        print(f"moves: {moves['finished']} finished, {moves['won']} saved time")
+        for machine, m in result.items():
+            print(f"{machine}: {m['samples']} samples, working {m['working_share']}, idle {m['idle_share']}, "
+                  f"{m['waits']} waits, median {m['median_wait_s']} s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

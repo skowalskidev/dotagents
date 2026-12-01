@@ -187,6 +187,12 @@ SCENARIOS: list[dict] = [
     {"phrase": "check that these stacked PRs merge together onto master", "expect": "ship-check-merge-readiness"},
     {"phrase": "are these open PRs ready to ship to prod as-is", "expect": "ship-check-merge-readiness"},
     #
+    # meta-orchestrator-all-sessions-and-machines — the top-level role over every Herdr session; it dispatches
+    # and reports, never builds. Discriminator: the whole FLEET of sessions, not one task's plan.
+    {"phrase": "be the orchestrator", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
     {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},

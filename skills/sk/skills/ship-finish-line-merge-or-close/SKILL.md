@@ -58,7 +58,8 @@ Simon's "cancel" means close.
    - CLOSE: `gh pr close <N> --comment "<one-line reason> <evidence link>"`. Keep the branch.
    - FLAG: stop that PR; the others keep moving.
 8. **Record** every verdict: `python3 ~/.agents/bin/finish_line_ledger.py record --repo <owner/name> --pr <N>
-   --verdict MERGE|CLOSE|FLAG --head <sha> --reason "<one line>"`.
+   --verdict MERGE|CLOSE|FLAG --head <sha> --reason "<one line>"`. A post-deploy fix PR's reason starts
+   `follow-up of #N, round R`, so `kpi.py units` counts the rounds (`KPIS.md` § Units).
 9. **Hand back** one bullet per PR: verdict, the deciding evidence, and for a FLAG the exact ask
    (`merge #N` or `close #N`), then the PR status block.
 
