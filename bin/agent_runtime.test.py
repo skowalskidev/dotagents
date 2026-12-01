@@ -269,6 +269,42 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(config['model_providers'], {})
                 self.assertEqual(config['openai_base_url'], 'https://chatgpt.com/backend-api/codex')
 
+    def fake_cli(self, name, script):
+        path = self.base / 'fakebin' / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('#!/bin/sh\n' + script)
+        path.chmod(0o755)
+        return path
+
+    def subscription_env(self, codex_line, claude_json, extra=None):
+        codex = self.fake_cli('codex', f"echo '{codex_line}'\n")
+        self.fake_cli('claude', f"echo '{claude_json}'\n")
+        env = {'PATH': str(self.base / 'fakebin') + ':/usr/bin:/bin', 'AGENT_CODEX_BIN': str(codex)}
+        return env | (extra or {})
+
+    def test_subscription_check_quiet_when_both_signed_in(self):
+        env = self.subscription_env('Logged in using ChatGPT', '{"loggedIn": true, "authMethod": "claude.ai"}')
+        with patch.dict(os.environ, {'AGENT_CODEX_BIN': env['AGENT_CODEX_BIN']}):
+            self.assertEqual(runtime.subscription_alerts(env, 'box'), [])
+
+    def test_subscription_check_flags_each_lost_login(self):
+        cases = [
+            ('Not logged in', '{"loggedIn": false, "authMethod": "none"}', {}, ['Claude Code on box: logged out', 'Codex on box: logged out']),
+            ('Logged in using an API key', '{"loggedIn": true, "authMethod": "api_key"}', {}, ['signed in with api_key', 'Codex on box: signed in with an API key']),
+            ('Logged in using ChatGPT', '{"loggedIn": true, "authMethod": "claude.ai"}', {'ANTHROPIC_API_KEY': 'fixture-only'}, ['bills the API']),
+            ('Logged in using ChatGPT', 'not json', {}, ['no readable answer']),
+        ]
+        for codex_line, claude_json, extra, expected in cases:
+            with self.subTest(codex=codex_line, claude=claude_json, extra=extra):
+                env = self.subscription_env(codex_line, claude_json, extra)
+                with patch.dict(os.environ, {'AGENT_CODEX_BIN': env['AGENT_CODEX_BIN']}):
+                    alerts = runtime.subscription_alerts(env, 'box')
+                self.assertEqual(len(alerts), len(expected))
+                for alert, fragment in zip(alerts, expected):
+                    self.assertIn(fragment, alert)
+                    self.assertIn('Fix:', alert)
+                self.assertFalse(any('fixture-only' in alert for alert in alerts))
+
     def test_signin_and_help_remain_available_without_credentials(self):
         for args in (['login'], ['login', 'status'], ['app-server'], ['--help'], ['--version']):
             runtime.check_subscription_auth(args)

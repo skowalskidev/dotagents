@@ -169,6 +169,7 @@ CONTRACTS: dict[str, dict] = {
             "Keep SessionEnd transcript metrics Claude-only until their parser supports Codex.",
             "Reject cross-provider Codex inference from Claude agents; preserve metadata/auth commands and propagate OpenAI provider identity to native child processes.",
             "Leave a headless `codex exec` that names no model on the native Codex config model with no injected default; leave an explicit caller model and the interactive TUI untouched.",
+            "`subscriptions` prints one line per CLI (Claude Code, Codex) that lost its subscription login (logged out, an API-key method, or ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN set), naming the machine and the exact login command, from each CLI's offline status command; prints nothing when both are on the subscription and never prints a credential value.",
             "Resolve explicit binary overrides first, then installed stable Conductor binaries in descending version order, then PATH; skip non-executable files and the launcher itself.",
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
@@ -228,6 +229,15 @@ CONTRACTS: dict[str, dict] = {
             "Name one canonical source for rules, skills, hooks and project connector definitions.",
             "Distinguish process restart from a new thread and distinguish registered connectors from authenticated tools.",
             "Keep native trust review explicit and never prescribe a default trust bypass.",
+        ],
+    },
+    "references/remote-machine-setup.md": {
+        "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
+        "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
+        "criteria": [
+            "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
+            "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
+            "Cite each third-party tool's official page for every claim about it.",
         ],
     },
     "references/workflow-loops.md": {
@@ -2301,6 +2311,15 @@ CONTRACTS: dict[str, dict] = {
             "Routes official Slack setup and requested completion messages through the shared connector catalog, preserving per-message authorization and unfinished notification tasks.",
         ],
     },
+    "skills/sk/skills/setup-remote-machine-copilot/SKILL.md": {
+        "mission": "A new remote machine runs real agent work on Simon's config, and Simon does only the logins and installs nobody else can.",
+        "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
+        "criteria": [
+            "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
+        ],
+    },
     "skills/sk/skills/work-ask-reply-in-full-before-after-artifact/SKILL.md": {
         "mission": "Simon decides each proposed change from its card alone and can return his choices without retyping them.",
         "purpose": "Explain confusing replies and proposals through compact before/after cards.",
@@ -2682,7 +2701,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
-                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips."],
+                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
