@@ -356,6 +356,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every PR shows its before and after the same way, captions above the UI and callouts around the change, so a reviewer reads the delta at a glance.",
         "purpose": "Shared PR evidence template engine: composes before/after screenshot pairs, side-by-side before/after videos and banded verification run videos.",
         "criteria": [
+            "shots and video require --before-sha and refuse it unless it is the PR's merge-base with --base or a later base commit; a PR commit fails, and each output gets a <out>.json provenance (bin/pr-evidence.test.py test_before_comes_from_the_base).",
             "Stack the red BEFORE band (base) and green AFTER band (#PR) above each frame with vstack or paste; never overlay a caption on the UI.",
             "Lay portrait frames side by side at 780 px with a 40 px gap and 150 px bands; stack landscape frames at 1280 px with a 30 px gap and 130 px bands.",
             "Draw callouts as outline-only rounded rectangles (radius 28, 8 px) from source-pixel boxes; render all text with Pillow, never drawtext.",

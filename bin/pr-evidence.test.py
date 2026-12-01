@@ -39,7 +39,18 @@ def near(px, rgb, tol=40):
     return all(abs(a - b) <= tol for a, b in zip(px[:3], rgb))
 
 
+FIXTURE = {}  # the PR repo every shots/video call reads its merge-base from (set in main)
+
+
+def with_source(args):
+    """shots and video need the BEFORE capture's source commit; give the fixture's merge-base unless a test sets one."""
+    if args and args[0] in ("shots", "video") and "--before-sha" not in args:
+        return (*args, "--before-sha", FIXTURE["base"], "--repo", FIXTURE["repo"], "--base", "main")
+    return args
+
+
 def engine(*args):
+    args = with_source(args)
     r = subprocess.run([sys.executable, str(ENGINE), *args], capture_output=True, text=True, timeout=300)
     check(r.returncode == 0, f"engine {args[0]} failed: {r.stdout}{r.stderr}")
     return r
@@ -241,7 +252,38 @@ def blanking_clip(path: Path, size: str, seconds: float, colour: str, blank_from
 
 
 def raw_engine(*args):
-    return subprocess.run([sys.executable, str(ENGINE), *args], capture_output=True, text=True, timeout=300)
+    return subprocess.run([sys.executable, str(ENGINE), *with_source(args)], capture_output=True, text=True, timeout=300)
+
+
+def make_repo(root: Path) -> None:
+    """main with one commit (the merge-base), then a PR branch with one commit checked out."""
+    run = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+    root.mkdir()
+    run("init", "-q", "-b", "main")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+    run("checkout", "-q", "-b", "pr")
+    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first follow-up")
+    get = lambda ref: subprocess.run(["git", "-C", str(root), "rev-parse", ref], capture_output=True, text=True).stdout.strip()
+    FIXTURE.update(repo=str(root), base=get("main"), pr_commit=get("pr"))
+
+
+def test_before_comes_from_the_base(tmp: Path):
+    """The PR body's BEFORE is the base at the merge-base, never an earlier head of this PR (the fix for a PR whose
+    screenshots showed the previous follow-up as BEFORE instead of main)."""
+    b, a = tmp / "src-b.png", tmp / "src-a.png"
+    frame_png(b, 390, 844)
+    frame_png(a, 390, 844)
+    common = ("shots", "--before", str(b), "--after", str(a), "--pr", "7", "--before-caption", "the old card",
+              "--after-caption", "the new card")
+    out = tmp / "pair.png"
+    ok = raw_engine(*common, "--out", str(out))
+    check(ok.returncode == 0, f"a BEFORE from the merge-base was refused: {ok.stderr}")
+    record = json.loads(Path(str(out) + ".json").read_text()) if Path(str(out) + ".json").exists() else {}
+    check(record.get("before_sha") == FIXTURE["base"] == record.get("merge_base"), f"provenance {record}")
+    bad = raw_engine(*common, "--before-sha", FIXTURE["pr_commit"], "--repo", FIXTURE["repo"], "--base", "main",
+                     "--out", str(tmp / "bad.png"))
+    check(bad.returncode != 0 and "a PR commit" in bad.stderr, f"a BEFORE from a PR commit passed: {bad.stderr}")
+    check(not (tmp / "bad.png").exists(), "a refused pair was still written")
 
 
 def test_blank_gate(tmp: Path):
@@ -307,9 +349,8 @@ def test_blank_gate(tmp: Path):
 
 
 def test_fails_fast(tmp: Path):
-    r = subprocess.run([sys.executable, str(ENGINE), "shots", "--before", str(tmp / "nope.png"),
-                        "--after", str(tmp / "nope.png"), "--pr", "1", "--before-caption", "a",
-                        "--after-caption", "b", "--out", str(tmp / "x.png")], capture_output=True, text=True)
+    r = raw_engine("shots", "--before", str(tmp / "nope.png"), "--after", str(tmp / "nope.png"), "--pr", "1",
+                   "--before-caption", "a", "--after-caption", "b", "--out", str(tmp / "x.png"))
     check(r.returncode != 0 and "missing input image" in r.stderr, "missing input did not fail loudly")
     ok = tmp / "caption-ok.png"
     frame_png(ok, 390, 844)
@@ -360,6 +401,8 @@ def main() -> int:
             return 1
     with tempfile.TemporaryDirectory(prefix="pr-evidence-test-") as d:
         tmp = Path(d)
+        make_repo(tmp / "repo")
+        test_before_comes_from_the_base(tmp)
         test_run_band_look()
         test_size_images(tmp)
         test_fails_fast(tmp)
