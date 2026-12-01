@@ -268,6 +268,12 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
   its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`
   § Machine-wide capacity). That is the node level. The orchestrator never takes a worker's lease.
+- **DO choose queue or a parallel space from that live reading, and say it in one line per dispatch:**
+  a placement means a new space now, even beside a space of the same task that mostly waits on CI; exit
+  75 (every eligible machine at its busy line) means queue it under `Not started`. Write the machine, its
+  `load_per_core` from the answer (or the busy reason) and the choice, e.g. "server: 0.05 per core,
+  parallel: second space beside the CI wait" or "server: 5.5 per core over 1.0, queued".
+  TEST: every dispatch line in a hand-back names the machine, its live load and queue or parallel.
 - **DO brief each worker as the research post says:** objective, the done test, the files and skills,
   what is out of scope, and where to report (`hc` back to the orchestrator's terminal).
 - **DO keep every workstream in the one plan** (`rules/living-plan.md`): one row per task with its space
