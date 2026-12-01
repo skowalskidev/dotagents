@@ -1,6 +1,6 @@
 ---
 name: ship-finish-line-merge-or-close
-description: Take PRs Simon is almost sure of to the finish line on his behalf. Refreshes each onto main (merge, never rebase), re-checks it still makes sense, verifies it against production data and the full ship gate on green CI, then gives each PR exactly one verdict and acts on it. MERGE when every check holds, CLOSE when evidence shows it is no longer needed, FLAG with the exact uncertainty otherwise. Simon typing it with PR numbers is his merge word and close word for those PRs. Records every verdict and its later outcome (reverted, reopened, merged after a flag) so the bar tunes itself. Use for "take these to the finish line", "verify and merge or cancel", "I'm almost sure, finish it", "merge it if it still makes sense, else close it", or /sk:ship-finish-line-merge-or-close <PR numbers>.
+description: Take PRs Simon is almost sure of to the finish line on his behalf. Refreshes each onto main (merge, never rebase), re-checks it still makes sense, verifies it against production data and the full ship gate on green CI, then gives each PR exactly one verdict and acts on it. MERGE when every check holds, CLOSE when evidence shows it is no longer needed, FLAG with the exact uncertainty otherwise. Simon typing it with PR numbers is his merge word and close word for those PRs. Records every verdict and its later outcome (reverted, reopened, merged after a flag) so the bar tunes itself. After a merge it observes the intended outcome on production and loops fix PRs until it holds. Use for "take these to the finish line", "verify and merge or cancel", "I'm almost sure, finish it", "merge it if it still makes sense, else close it", "it deployed, smoke test it on production and fix whatever fails", or /sk:ship-finish-line-merge-or-close <PR numbers>.
 argument-hint: "<PR numbers or URLs>"
 ---
 
@@ -44,7 +44,9 @@ Simon's "cancel" means close.
 7. **Act.**
    - MERGE: `gh pr merge <N> --match-head-commit <head sha>`, one command per PR with a bare number. In a
      merge-queue repo the same command enqueues; never `--admin` or `--auto`. Then run its Deploy TLDR and
-     prove production live (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR).
+     prove production live (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR), then
+     observe the intended outcome and loop fix PRs until it holds (§ Shipping is not done until the deploy
+     is verified). A PR already merged runs this step alone.
    - CLOSE: `gh pr close <N> --comment "<one-line reason> <evidence link>"`. Keep the branch.
    - FLAG: stop that PR; the others keep moving.
 8. **Record** every verdict: `python3 ~/.agents/bin/finish_line_ledger.py record --repo <owner/name> --pr <N>

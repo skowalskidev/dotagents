@@ -988,6 +988,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
             "An open PR merges its base once, at merge prep, after review rounds converge; a mid-review base move is no reason to merge unless a file the PR touches conflicts or the fix needs the change.",
             "An authorized merge runs as soon as its required gates pass (required CI, the three same-turn reads, the tier's landing-gate stages, Simon's named conditions); self-added checks run beside or after it, a red one stops it, and a required-gate wait past 10 minutes is reported with its bound.",
             "A stack takes the default branch through its bottom: merge it into the bottom PR's branch, then each base into its child; git diff <base-branch>...<child> then lists only the child's own files.",
@@ -1489,6 +1490,7 @@ CONTRACTS: dict[str, dict] = {
             "one-line reason, keeping the branch; a fixable defect is fixed or flagged, never closed.",
             "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "
             "learning repairs each WRONG outcome from finish_line_ledger.py outcomes.",
+            "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
         ],
     },
     "bin/finish_line_ledger.py": {

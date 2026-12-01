@@ -191,6 +191,7 @@ SCENARIOS: list[dict] = [
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
     {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},
     {"phrase": "verify and merge or cancel", "expect": "ship-finish-line-merge-or-close"},
+    {"phrase": "it deployed, smoke test it on production and fix whatever fails", "expect": "ship-finish-line-merge-or-close"},
     #
     # ship-merge-batch — landing several already-approved PRs together: one CI run, one deploy.
     # Discriminator: MERGING to the default branch now, not assembling (ship-check-merge-readiness) or
