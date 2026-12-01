@@ -763,7 +763,36 @@ def write_claims(root, claims, workspaces=None):
         os.close(fd)
 
 
-def claim_sim(root, udid, owner):
+def handoff_sims(root, claims, states, owner, udid):
+    """Shut down and unclaim this owner's OTHER simulators that no lease holds, before it claims `udid`: one
+    runtime at a time per owner (references/dev-server-hygiene.md § Close what is finished). Returns lines."""
+    leased = {lease["simulator"] for lease in states if lease and lease.get("simulator")}
+    lines = []
+    for other, holder in sorted(claims.items()):
+        if holder != owner or other == udid or other in leased:
+            continue
+        if probe_devices().get(other) is not None:
+            shutdown_owned(other)
+        claims.pop(other)
+        lines.append("handed off: shut down simulator %s before claiming %s" % (other, udid))
+        telemetry(root, event="handoff-sim", udid=other, owner=owner, result=0)
+    return lines
+
+
+def handoff(root, owner, keep_workspace=None):
+    """Before this owner boots a runtime the engine does not track (an Android emulator): shut down its
+    unleased simulators and stop its other stacks. Returns lines."""
+    if not OWNER.fullmatch(owner):
+        raise GateError("owner must be 1-80 safe label characters")
+    with locked(root):
+        claims = read_claims(root)
+        lines = handoff_sims(root, claims, [read_state(root, slot=name) for name in SLOTS], owner, None)
+        write_claims(root, claims)
+    keep = canonical_workspace(keep_workspace) if keep_workspace else None
+    return lines + handoff_stacks(root, owner, keep)
+
+
+def claim_sim(root, udid, owner, keep_previous=False):
     if not UDID.fullmatch(udid) or not OWNER.fullmatch(owner):
         raise GateError("claim-sim needs a UUID simulator ID and a safe owner label")
     udid = udid.upper()
@@ -779,6 +808,10 @@ def claim_sim(root, udid, owner):
         if udid in claims and claims[udid] != owner:
             raise Busy("simulator %s is claimed by %s" % (udid, claims[udid]))
         states = [read_state(root, slot=name) for name in SLOTS]
+        if not keep_previous:
+            for line in handoff_sims(root, claims, states, owner, udid):
+                print(line, file=sys.stderr)
+            write_claims(root, claims)
         enforce_simulator_cap(root, states, observe_booted(), udid)
         if udid not in claims:
             # Record the invoking checkout, not a guessed path from its possibly shared label.
@@ -1367,14 +1400,37 @@ def stacks_in_use(leases, running):
     return use
 
 
-def stack_acquire(root, owner, workspace, keep_hours=None):
+def handoff_stacks(root, owner, workspace, now=None):
+    """Stop this owner's OTHER leased Supabase stacks that carry no future keep marker, before it starts
+    `workspace`, keeping data volumes. Returns lines."""
+    now = time.time() if now is None else now
+    running = {canonical_workspace(ws): stack for ws, stack in observe_stacks().items()}
+    lines = []
+    with locked(root):
+        leases = read_stack_leases(root)
+        for ws, lease in sorted(leases.items()):
+            if ws == workspace or lease.get("owner") != owner or lease.get("keep_until", 0) > now:
+                continue
+            stack = running.get(ws)
+            if stack and not stack.get("supabase"):
+                continue  # a compose stack without the Supabase label is reported, never stopped
+            if stack:
+                stop_stack(stack["project"])
+            leases.pop(ws)
+            lines.append("handed off: stopped stack %s before starting %s; data volumes kept" % (ws, workspace))
+        write_stack_leases(root, leases)
+    return lines
+
+
+def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
     if not OWNER.fullmatch(owner):
         raise GateError("owner must be 1-80 safe label characters")
     if not Path(workspace).is_absolute() or ".." in Path(workspace).parts:
         raise GateError("--workspace must be an absolute path without '..'")
     workspace = canonical_workspace(workspace)
     secure_root(root)
-    swept = stack_sweep(True, exclude=workspace, leases=read_stack_leases(root))
+    swept = [] if keep_previous else handoff_stacks(root, owner, workspace)
+    swept += stack_sweep(True, exclude=workspace, leases=read_stack_leases(root))
     running = observe_stacks()
     if workspace not in running:
         admission_guard("stack start")
@@ -2401,6 +2457,8 @@ def main(argv=None):
     stack_parser.add_argument("--workspace", required=True)
     stack_parser.add_argument("--keep-hours", type=float,
                               help="hand the stack to Simon: the idle sweep skips it for this many hours")
+    stack_parser.add_argument("--keep-previous", action="store_true",
+                              help="do not stop this owner's other stacks first (a quick back-and-forth)")
     keep_parser = sub.add_parser("stack-keep", help="keep a leased stack from the idle sweep for N hours")
     keep_parser.add_argument("--workspace", required=True)
     keep_parser.add_argument("--hours", required=True, type=float)
@@ -2430,9 +2488,15 @@ def main(argv=None):
     stage_parser = sub.add_parser("stage")
     stage_parser.add_argument("--timeout-seconds", type=float, required=True)
     stage_parser.add_argument("command", nargs=argparse.REMAINDER)
+    handoff_parser = sub.add_parser("handoff", help="before booting an untracked runtime (Android emulator): shut down "
+                                    "this owner's unleased simulators and stop its other stacks")
+    handoff_parser.add_argument("--owner", required=True)
+    handoff_parser.add_argument("--keep-workspace", help="the stack this owner still needs")
     claim_parser = sub.add_parser("claim-sim")
     claim_parser.add_argument("--udid", required=True)
     claim_parser.add_argument("--owner", required=True)
+    claim_parser.add_argument("--keep-previous", action="store_true",
+                              help="do not shut down this owner's other simulator first")
     unclaim_parser = sub.add_parser("release-sim")
     unclaim_parser.add_argument("--udid", required=True)
     unclaim_parser.add_argument("--owner", required=True)
@@ -2516,7 +2580,7 @@ def main(argv=None):
             for line in lines:
                 print(line)
         elif args.action == "stack-acquire":
-            for line in stack_acquire(root, args.owner, args.workspace, args.keep_hours):
+            for line in stack_acquire(root, args.owner, args.workspace, args.keep_hours, args.keep_previous):
                 print(line)
             print("stack lease held for %s" % args.workspace)
         elif args.action == "stack-keep":
@@ -2544,8 +2608,11 @@ def main(argv=None):
             if not math.isfinite(args.timeout_seconds):
                 raise GateError("--timeout-seconds must be finite")
             return stage_command(root, args.timeout_seconds, args.command)
+        elif args.action == "handoff":
+            for line in handoff(root, args.owner, args.keep_workspace) or ["nothing to hand off"]:
+                print(line)
         elif args.action == "claim-sim":
-            claim_sim(root, args.udid, args.owner)
+            claim_sim(root, args.udid, args.owner, args.keep_previous)
             print("simulator claimed")
         elif args.action == "reclaim-sim":
             print(reclaim_sim(root, args.udid))

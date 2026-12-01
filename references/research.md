@@ -215,6 +215,11 @@ TEST: an attribution answer cites the copy key or string match that identified t
 the introducing and the reachability change, and labels its evidence (the fix for a regression
 blamed on a web component with a matching title, while the screen was a native one sharing its copy,
 made reachable on the reporter's device by a later change).
+DO list other people's open and recently merged PRs and tickets on the same symptom and window
+(`gh pr list --search "<symptom words> updated:>=<window start>"`, the incident channel) and read each
+one's stated evidence before giving a live incident's root-cause verdict; build on a better read, cite
+the PR. TEST: the verdict names each teammate PR found or says none (the fix for a verdict that missed
+a teammate's two revert PRs holding a better per-build read).
 DO name a change as a metric shift's cause only after a control shows the base code behaves
 differently: the old and new code run side by side in one repro or test. A before/after split in
 production data dates the shift; it never names its cause.

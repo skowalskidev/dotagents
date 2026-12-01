@@ -27,6 +27,8 @@ repairs; only an excluded decision needs a new question. Never narrow a skill to
 is asked for DURING another task, dispatch this flow to a background/parallel agent and keep the main
 thread on its own deliverable; default config changes to non-blocking. e.g. a config-update requested
 mid-branch runs in a background agent while the main thread finishes the branch.
+DO run that work in the config repo's own Herdr space (`references/parallelization.md` § Herdr
+spaces), reused or created, so it never lands in a project task's space.
 
 **Scope: the user's OWN PRIVATE config only** — five families of target.
 

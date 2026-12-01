@@ -1,17 +1,19 @@
 # Session performance reports
 
 DO run the after-run analysis and config learning ONCE, at the session's end, as § End-of-session
-learning, after every task is delivered and verified and Simon says go. Never per task batch, so it
+learning, after every task is delivered and verified: unasked when nothing needs Simon, else on his go. Never per task batch, so it
 never slows the work; fix at once only an evidenced config defect that blocks the current task. Keep
 the dashboard's reserved `after-run-analysis` item through tangents and handoff; a resumed session
 continues an unfinished learning from its living plan. TEST: no Stop block or nudge for analysis fires
-on a work turn; every session's last hand-back before the archive line asks for the go with N.
+on a work turn; a finished session with nothing for Simon records the learning unasked, and one
+holding an item for him ends on that item with no learning note.
 
 ## End-of-session learning
 
 The harness holds it. `hooks/intent-ledger.sh stop` blocks an archive line while this session has asks
 no `learning` note covers, and `note learning` refuses unless an ask since the previous learning note
-is a bare go or skip (`references/planning-and-tracking.md` § Close the session).
+is a bare go or skip, or the newest reconcile note has no `open:`/`blocked:` verdict and the note says
+`needs Simon: none` (`references/planning-and-tracking.md` § Close the session).
 
 **Config lands only on the home machine.** `bin/config_home.py is-home` decides (identity
 `configHomeHost`, else the macOS machine); `bin/config-land-check.py` refuses anywhere else, so
@@ -45,7 +47,8 @@ machine" and origin/main unchanged; every remote session with typed asks has a l
 after a finished remote task its worktree, branch, containers and Herdr space are gone on the remote
 and its evidence is under `state/remote-evidence/<host>/` here.
 
-On go, invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
+On go, or unasked once the session is finished and nothing needs Simon (`references/planning-and-tracking.md`
+§ Close the session), invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
 
 1. **Read every message Simon typed this session:** the `ask` entries of `.context/intent-ledger.md`
    after its last `· learning` heading, and the transcript's user turns. Skip
@@ -68,7 +71,8 @@ On go, invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs th
    and the learnings applied.
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, then the
    landed sha. Record `intent-ledger.sh note learning <scratch.md>` holding `session learning: done
-   (<count> learnings, <sha>)`, then give the archive line.
+   (<count> learnings, <sha>)` (plus `needs Simon: none` on an unasked run), then give the archive
+   line and close the session's Herdr space.
 
 On skip, record `session learning: skipped` and give the archive line.
 

@@ -263,12 +263,31 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(gate.Busy) as refused:
                 gate.acquire(self.root, owner, os.getpid(), SIM2)
             self.assertIn("claimed by alpha", str(refused.exception))
-            with self.assertRaises(gate.Busy):
-                gate.claim_sim(self.root, SIM2, owner)
+        with self.assertRaises(gate.Busy):
+            gate.claim_sim(self.root, SIM2, "beta")
+        with self.assertRaises(gate.Busy):  # the owner kept its first device on purpose
+            gate.claim_sim(self.root, SIM2, "alpha", keep_previous=True)
         token = gate.acquire(self.root, "alpha", os.getpid(), SIM)
         gate.release(self.root, token)
         gate.release_sim(self.root, SIM, "alpha")
         gate.claim_sim(self.root, SIM2, "beta")
+
+    def test_an_owner_claiming_its_next_simulator_hands_off_the_previous_one(self):
+        """One runtime at a time per owner: claiming SIM2 shuts down and unclaims the owner's unleased SIM;
+        a leased one, or another owner's, is never touched."""
+        with mock.patch.object(gate, "probe_devices", return_value={SIM: "Booted"}), \
+             mock.patch.object(gate, "shutdown_owned") as shut:
+            gate.claim_sim(self.root, SIM, "alpha")
+            gate.claim_sim(self.root, SIM2, "alpha")
+            shut.assert_called_once_with(SIM)
+        self.assertEqual(gate.read_claims(self.root), {SIM2: "alpha"})
+        gate.release_sim(self.root, SIM2, "alpha")
+        gate.claim_sim(self.root, SIM, "alpha")
+        token = gate.acquire(self.root, "alpha", os.getpid(), SIM)
+        with mock.patch.object(gate, "shutdown_owned") as shut, self.assertRaises(gate.Busy):
+            gate.claim_sim(self.root, SIM2, "alpha")  # SIM is leased, so it stays and the cap refuses
+        shut.assert_not_called()
+        gate.release(self.root, token)
 
     def test_memory_pressure_never_defers_admission(self):
         """Swap on the SSD absorbs memory pressure: warning or critical with CPU headroom still admits."""
@@ -2481,6 +2500,33 @@ class StackTests(unittest.TestCase):
 
     def running(self, *workspaces, supabase=True):
         self.host["stacks"] = [{"project": Path(ws).name, "workdir": ws, "supabase": supabase} for ws in workspaces]
+
+    def test_an_owner_starting_its_next_stack_stops_the_previous_one(self):
+        """stack-acquire for a new workspace stops the same owner's other leased stack (volumes kept), unless it
+        carries a keep marker or --keep-previous; another owner's stack is never stopped."""
+        self.running("/w/a", "/w/b")
+        self.host["sessions"] = ["/w/b", "/w/d", "/w/e"]  # live, so only the hand-off can stop anything
+        gate.stack_acquire(self.root, "alpha", "/w/a")
+        gate.stack_acquire(self.root, "beta", "/w/b")
+
+        def stopped(project):  # the containers go, as docker stop + prune would leave them
+            self.host["stacks"] = [st for st in self.host["stacks"] if st["project"] != project]
+        with mock.patch.object(gate, "stop_stack", side_effect=stopped) as stop:
+            lines = gate.stack_acquire(self.root, "alpha", "/w/c")
+        stop.assert_called_once_with("a")
+        self.assertTrue(any("handed off" in line for line in lines))
+        self.assertEqual(sorted(gate.read_stack_leases(self.root)), ["/w/b", "/w/c"])
+        gate.stack_release(self.root, "/w/b")
+        self.running("/w/c")
+        gate.stack_keep(self.root, "/w/c", 2)
+        with mock.patch.object(gate, "stop_stack", side_effect=stopped) as stop:
+            gate.stack_acquire(self.root, "alpha", "/w/d")  # /w/c carries a keep marker
+            stop.assert_not_called()
+            gate.stack_release(self.root, "/w/c")
+            self.running("/w/d")  # released after its stop, as the protocol orders
+            gate.stack_acquire(self.root, "alpha", "/w/e", keep_previous=True)
+            stop.assert_not_called()
+        self.assertEqual(sorted(gate.read_stack_leases(self.root)), ["/w/d", "/w/e"])
 
     def test_cap_derives_from_the_docker_vm(self):
         self.assertEqual(gate.max_stacks(7.75), 2)
