@@ -517,8 +517,8 @@ HOOK_ROUTING: list[dict] = [
     {"event": "PreToolUse", "tool": "Workflow", "expect": []},
     {"event": "PreToolUse", "tool": "Read", "expect": []},
     # The worktree-path guard still protects edits across checkouts.
-    {"event": "PreToolUse", "tool": "Edit", "expect": ["worktree-path-guard.py"]},
-    {"event": "PreToolUse", "tool": "Write", "expect": ["worktree-path-guard.py"]},
+    {"event": "PreToolUse", "tool": "Edit", "expect": ["memory-durability-guard.py", "worktree-path-guard.py"]},
+    {"event": "PreToolUse", "tool": "Write", "expect": ["memory-durability-guard.py", "worktree-path-guard.py"]},
     {"event": "PostToolUse", "tool": "AskUserQuestion", "expect": []},
     # No host-specific question callback is needed for authorization.
     {"event": "PostToolUse", "tool": "mcp__conductor__AskUserQuestion",
