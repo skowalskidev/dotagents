@@ -323,6 +323,37 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   and closes. Session hand-back names each space this session opened with its disposition: kept (why)
   or closed.
 
+### Worktrees: one root per machine, one name per task
+
+DO create every task's worktree at `~/.herdr/worktrees/<repo>/<branch-slug>`, the same path on every
+machine: Herdr's default `worktrees.directory` and its New worktree dialog
+(`~/.config/herdr-app/AGENTS.md` § settings.json), the `<root>/<repo>/<branch>` layout Codex and Claude
+Code's WorktreeCreate hook example also use. A machine's older root takes no new work; its checkouts stay
+and retire as they merge.
+DO name ticket work flat, key first, lowercase, no username: branch = folder = space name =
+`<key>-<NNNN>-<short-slug>` (e.g. `abc-1234-paywall-copy`). Linear links an issue whose ID appears
+anywhere in the branch name; Conventional Branch requires lowercase. A repo hook that reads the key from
+the branch case-sensitively (`/ABC-[0-9]+/`) misses a lowercase key: fix that in the project by PR, never
+from this config.
+DO keep one branch on one machine: push before moving it, and keep iOS and simulator work on the Mac
+(`references/ios-simulator.md`). Each worktree still claims its own port lane (`bin/port-slot.sh --claim`)
+and heavy work holds a native-slot lease (`bin/native-slot.sh`); a second machine never shares a lane.
+DO put env files a new worktree needs in the project's `.worktreeinclude` through a project PR, never by
+hand-copying `.env` files.
+DO retire each worktree when its branch merges or closes, through `/sk:meta-cleanup-worktrees` on that root.
+Optional: a Claude Code `WorktreeCreate` hook that points `--worktree` at this root, only when Claude
+itself should create these worktrees; Claude's own cleanup then no longer covers them (it manages
+`.claude/worktrees` only), so the cleanup skill does.
+Rejected, with reasons: city or random names (say nothing about the task), in-repo `.claude/worktrees`
+for spaces (Herdr's dialog and the remote machine do not use it), Conductor as the only root (one app's
+folder, absent on the server), a cap on worktree count (port lanes and leases already bound the load),
+devcontainers (a second runtime per task for no isolation the lanes lack).
+Sources: git-scm `git worktree`; code.claude.com worktrees and hooks (WorktreeCreate); OpenAI Codex
+worktrees; conductor.build docs; Herdr configuration docs; worktrunk; Linear branch format; Conventional
+Branch (conventional-branch.github.io).
+TEST: `git worktree list` on each machine shows new checkouts only under `~/.herdr/worktrees/<repo>/`,
+each folder name equal to its branch and space name; no branch has a checkout on two machines.
+
 TEST: `herdr-app ls` shows one space per live task, each named for it, no two for the same task, none
 for finished work, no space name carrying a machine prefix; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
 a server audit first run over `ssh` and `claude -p`, a server space closed while still wanted, and
