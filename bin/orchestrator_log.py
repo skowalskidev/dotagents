@@ -4,6 +4,10 @@
   orchestrator_log.py snapshot            read `herdr-app ls` once; one row per agent terminal (machine, space, status)
   orchestrator_log.py wait --machine M --space S --seconds N --reason "<why>"
                                           a task that waited for placement or a lease before it ran
+  orchestrator_log.py move --from A --to B --space S --handoff-s H --stay-s X --move-s Y
+                                          a task moved off a saturated machine (machine_allocator.py should-move)
+  orchestrator_log.py moved --space S --actual-s N
+                                          the moved task finished N seconds after its pickup
   orchestrator_log.py summary [--hours 24]
                                           per machine: share of agent terminals working vs idle, waits and their median
 
@@ -67,6 +71,46 @@ def wait(machine: str, space: str, seconds: float, reason: str, path: str = LOG)
     return row
 
 
+def move(source: str, target: str, space: str, handoff_s: float, stay_s: float, move_s: float, path: str = LOG) -> dict:
+    row = {"t": "move", "at": _now(), "machine": source, "to": target, "space": space, "handoff_s": round(handoff_s, 1),
+           "stay_s": round(stay_s), "move_s": round(move_s)}
+    _append([row], path)
+    return row
+
+
+def moved(space: str, actual_s: float, path: str = LOG) -> dict:
+    row = {"t": "moved", "at": _now(), "space": space, "actual_s": round(actual_s)}
+    _append([row], path)
+    return row
+
+
+def _rows(path: str, cutoff: str = "") -> list:
+    rows = []
+    if os.path.exists(path):
+        with open(path) as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("at", "") >= cutoff:
+                    rows.append(r)
+    return rows
+
+
+def handoff_median(path: str = LOG, minimum: int = 3):
+    """The measured median handoff cost once `minimum` moves exist, else None (the allocator keeps its seed)."""
+    costs = [float(r["handoff_s"]) for r in _rows(path) if r.get("t") == "move"]
+    return statistics.median(costs) if len(costs) >= minimum else None
+
+
+def move_outcomes(rows: list) -> list:
+    """(space, won) per finished move: won when handoff + actual beat the stay estimate it was moved on."""
+    done = {r["space"]: r for r in rows if r.get("t") == "moved"}
+    return [(r["space"], r["handoff_s"] + done[r["space"]]["actual_s"] < r["stay_s"])
+            for r in rows if r.get("t") == "move" and r["space"] in done]
+
+
 def summary(hours: float, path: str = LOG) -> dict:
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     per = {}
@@ -91,6 +135,8 @@ def summary(hours: float, path: str = LOG) -> dict:
         out[machine] = {"samples": seen, "working_share": round(m["working"] / seen, 2) if seen else None,
                         "idle_share": round(m["idle"] / seen, 2) if seen else None, "waits": len(m["waits"]),
                         "median_wait_s": statistics.median(m["waits"]) if m["waits"] else None}
+    outcomes = move_outcomes(_rows(path, cutoff))
+    out["moves"] = {"finished": len(outcomes), "won": sum(1 for _, won in outcomes if won)}
     return out
 
 
@@ -103,16 +149,33 @@ def main(argv: list) -> int:
     w.add_argument("--space", required=True)
     w.add_argument("--seconds", type=float, required=True)
     w.add_argument("--reason", required=True)
+    mv = sub.add_parser("move")
+    mv.add_argument("--from", dest="source", required=True)
+    mv.add_argument("--to", required=True)
+    mv.add_argument("--space", required=True)
+    mv.add_argument("--handoff-s", type=float, required=True)
+    mv.add_argument("--stay-s", type=float, required=True)
+    mv.add_argument("--move-s", type=float, required=True)
+    done = sub.add_parser("moved")
+    done.add_argument("--space", required=True)
+    done.add_argument("--actual-s", type=float, required=True)
     s = sub.add_parser("summary")
     s.add_argument("--hours", type=float, default=24)
     a = ap.parse_args(argv)
     if a.cmd == "snapshot":
         rows = snapshot()
         print(f"recorded {len(rows)} agent terminals")
+    elif a.cmd == "move":
+        print(json.dumps(move(a.source, a.to, a.space, a.handoff_s, a.stay_s, a.move_s)))
+    elif a.cmd == "moved":
+        print(json.dumps(moved(a.space, a.actual_s)))
     elif a.cmd == "wait":
         print(json.dumps(wait(a.machine, a.space, a.seconds, a.reason)))
     else:
-        for machine, m in summary(a.hours).items():
+        result = summary(a.hours)
+        moves = result.pop("moves")
+        print(f"moves: {moves['finished']} finished, {moves['won']} saved time")
+        for machine, m in result.items():
             print(f"{machine}: {m['samples']} samples, working {m['working_share']}, idle {m['idle_share']}, "
                   f"{m['waits']} waits, median {m['median_wait_s']} s")
     return 0

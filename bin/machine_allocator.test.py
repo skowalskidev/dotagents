@@ -81,6 +81,22 @@ class HardFilters(unittest.TestCase):
         result = alloc.place([MAC], {'mac': IDLE_MAC}, task(boundary='work'))
         self.assertEqual(result['placements'][0]['login'], {'agent': 'claude', 'boundary': 'work'})
 
+    def test_a_saturated_machine_moves_an_eligible_task_when_it_saves_time(self):
+        hot = {'load_per_core': 6.0, 'load5_per_core': 5.0, 'mem_available_gib': None, 'steal_percent': None, 'agents': 9}
+        loads = {'mac': hot, 'box': dict(IDLE_LINUX, load5_per_core=0.1)}
+        moved = alloc.move_decision([MAC, LINUX], loads, task(), 'mac', remaining_s=1800, handoff_s=300)
+        self.assertTrue(moved['move'])
+        self.assertEqual(moved['to'], 'box')
+        self.assertLess(moved['move_s'], moved['stay_s'])
+        short = alloc.move_decision([MAC, LINUX], loads, task(), 'mac', remaining_s=60, handoff_s=300)
+        self.assertFalse(short['move'])  # the handoff costs more than the squeeze
+        burst = dict(hot, load5_per_core=0.4)
+        self.assertFalse(alloc.move_decision([MAC, LINUX], dict(loads, mac=burst), task(), 'mac', 1800)['move'])
+        self.assertIn('pinned', alloc.move_decision([MAC, LINUX], loads, task(), 'mac', 1800, pinned='holds a simulator')['reason'])
+        ios = alloc.move_decision([MAC, LINUX], loads, task(kind='ios'), 'mac', 1800)
+        self.assertFalse(ios['move'])  # the Linux box cannot run the iOS simulator
+        self.assertIn('no other eligible machine', ios['reason'])
+
     def test_placement_reports_the_live_load_it_was_picked_at(self):
         result = alloc.place([MAC], {'mac': IDLE_MAC}, task(), count=2)
         self.assertEqual(result['placements'][0]['load_per_core'], IDLE_MAC['load_per_core'])

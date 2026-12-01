@@ -252,6 +252,49 @@ def busy_reason(machine, load):
     return None
 
 
+HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
+
+
+def saturated(machine, load):
+    """The busy line crossed on BOTH the 1-minute and the 5-minute average: a sustained squeeze, not a burst."""
+    limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+    five = load.get('load5_per_core')
+    return five is not None and load['load_per_core'] >= limit and five >= limit
+
+
+def stretch(machine, load):
+    """How much longer work takes there than on an unsaturated machine: 1 under the busy line, load / line over it."""
+    limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+    return max(1.0, load['load_per_core'] / limit)
+
+
+def move_decision(machines, loads, task, source, remaining_s, pinned=None, handoff_s=HANDOFF_SEED_S):
+    """Should a task on `source` move? Move only when handoff + remaining at the target's pace beats remaining at
+    the source's pace, the source is saturated, and nothing pins the task (Kubernetes descheduler
+    LowNodeUtilization: evict from over-used nodes so the scheduler re-places on under-used ones)."""
+    by_name = {m['name']: m for m in machines}
+    here, load = by_name.get(source), loads.get(source)
+    out = {'move': False, 'from': source, 'to': None, 'handoff_s': handoff_s}
+    if pinned:
+        return dict(out, reason='pinned: %s' % pinned)
+    if not here or not load or not here.get('audit'):
+        return dict(out, reason='source %s unreadable' % source)
+    if not saturated(here, load):
+        return dict(out, reason='%s not saturated (1-min %.2f, 5-min %s per core)' % (
+            source, load['load_per_core'], load.get('load5_per_core')))
+    others = [m for m in machines if m['name'] != source]
+    picked = place(others, {m['name']: loads.get(m['name']) for m in others}, task)['placements']
+    if not picked:
+        return dict(out, reason='no other eligible machine has headroom')
+    target = by_name[picked[0]['name']]
+    stay_s = remaining_s * stretch(here, load)
+    move_s = handoff_s + remaining_s * stretch(target, dict(loads[target['name']], load_per_core=picked[0]['load_per_core']))
+    out.update(to=target['name'], stay_s=round(stay_s), move_s=round(move_s), move=move_s < stay_s)
+    out['reason'] = '%s %s: stay %d s vs move %d s' % ('move to' if out['move'] else 'stay; would move to',
+                                                       target['name'], stay_s, move_s)
+    return out
+
+
 def place(machines, loads, task, count=1):
     """machines: registry entries; loads: name -> load dict or None (unreachable).
 
@@ -456,6 +499,19 @@ def cmd_recommend(args):
     return 0
 
 
+def cmd_should_move(args):
+    data = read_registry()
+    loads, _ = live_loads(data)
+    task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent}
+    handoff = args.handoff_s
+    if handoff is None:
+        import orchestrator_log
+        handoff = orchestrator_log.handoff_median() or HANDOFF_SEED_S
+    result = move_decision(data['machines'], loads, task, args.source, args.remaining_s, args.pinned, handoff)
+    print(json.dumps(result, indent=2))
+    return 0 if result['move'] else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -483,6 +539,17 @@ def main(argv=None):
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
     p.set_defaults(fn=cmd_place)
+    p = sub.add_parser('should-move', help='exit 0 and name the target when moving a task off a saturated machine '
+                       'beats staying; exit 1 to stay')
+    p.add_argument('--from', dest='source', required=True)
+    p.add_argument('--boundary', required=True, choices=('work', 'personal'))
+    p.add_argument('--kind', default='general', choices=sorted(KINDS))
+    p.add_argument('--size', default='small', choices=('small', 'big'))
+    p.add_argument('--agent', default='claude', choices=('claude', 'codex'))
+    p.add_argument('--remaining-s', type=float, required=True, help='estimated seconds of work left')
+    p.add_argument('--pinned', help='why it may not move: a held lease or simulator, mid-push, mid-merge')
+    p.add_argument('--handoff-s', type=float, help='default: the measured median, else %d' % HANDOFF_SEED_S)
+    p.set_defaults(fn=cmd_should_move)
     p = sub.add_parser('record')
     p.add_argument('--mode', required=True, choices=('whole', 'split'))
     p.add_argument('--kind', default='general')

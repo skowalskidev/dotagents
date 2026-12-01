@@ -1,4 +1,6 @@
-"""What every part of this config is FOR, and what must stay true about it.
+            "should-move moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
+            "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
+            "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",\n"""What every part of this config is FOR, and what must stay true about it.
 
 Why this exists
 ---------------
@@ -1505,6 +1507,8 @@ CONTRACTS: dict[str, dict] = {
             "machine counting as local; no daemon.",
             "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
             "median wait per machine.",
+            "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
+            "moves exist, else None; summary counts finished moves and those that saved time.",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
         ],
     },

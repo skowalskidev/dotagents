@@ -274,6 +274,21 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   `load_per_core` from the answer (or the busy reason) and the choice, e.g. "server: 0.05 per core,
   parallel: second space beside the CI wait" or "server: 5.5 per core over 1.0, queued".
   TEST: every dispatch line in a hand-back names the machine, its live load and queue or parallel.
+- **DO rebalance a saturated machine at task boundaries and status checks, never from a watcher:** for
+  each waiting or early-stage task on it, run `machine_allocator.py should-move --from <machine>
+  --boundary <b> --kind <k> --remaining-s <estimate> [--pinned "<why>"] `. It moves only when the
+  machine is over its busy line on both the 1- and 5-minute averages and handoff cost plus the
+  remaining work at the target's pace beats the remaining work where it is (seed handoff 300 s until 3
+  moves are measured, then their median). Exit 0: hand it off with `/sk:work-handoff-prepare-and-pickup`
+  (commit and push a clean START, pick up in a space on the target), then record
+  `orchestrator_log.py move ...` and, when it finishes, `orchestrator_log.py moved --space <s> --actual-s
+  <n>`. Pass `--pinned` for a task holding a lease or simulator, mid-push or mid-merge; the hard filters
+  keep iOS on a Mac and each task inside its boundary and subscription. This is the Kubernetes
+  descheduler's LowNodeUtilization move: evict from an over-used node so the scheduler re-places on an
+  under-used one ([descheduler](https://github.com/kubernetes-sigs/descheduler)); an idle machine pulling
+  waiting work is work stealing ([Blumofe and Leiserson, JACM 1999](https://doi.org/10.1145/324133.324234)).
+  TEST: every move names its `should-move` answer, and the learning compares `moves: N finished, M saved
+  time` against the threshold; a move that lost time raises the seed or the handoff median it used.
 - **DO brief each worker as the research post says:** objective, the done test, the files and skills,
   what is out of scope, and where to report (`hc` back to the orchestrator's terminal).
 - **DO keep every workstream in the one plan** (`rules/living-plan.md`): one row per task with its space

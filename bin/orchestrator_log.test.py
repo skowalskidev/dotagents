@@ -47,6 +47,16 @@ with tempfile.TemporaryDirectory() as d:
           f"box summary {s.get('box')}")
     check(s["local"]["idle_share"] == 0.5 and s["local"]["waits"] == 0, f"local summary {s.get('local')}")
 
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "log.jsonl")
+    check(olog.handoff_median(path) is None, "a median came from no moves")
+    for i, (cost, actual) in enumerate(((200, 600), (300, 2000), (400, 700))):
+        olog.move("mac", "box", f"task{i}", cost, 1500, cost + 500, path)
+        olog.moved(f"task{i}", actual, path)
+    check(olog.handoff_median(path) == 300, f"handoff median {olog.handoff_median(path)}")
+    moves = olog.summary(24, path)["moves"]
+    check(moves == {"finished": 3, "won": 2}, f"moves {moves}")  # 300 + 2000 lost against a 1500 s stay
+
 for f in failures:
     print("FAIL", f)
 print(f"orchestrator_log: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")
