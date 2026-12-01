@@ -2735,6 +2735,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
+            "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
+            "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Prints and stores counts only, never command, prompt or tool-input text.",
