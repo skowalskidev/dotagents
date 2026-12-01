@@ -3106,7 +3106,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
-            "should-move moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
+            "move_decision (the CLI's move check) moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
             "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
             "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
             "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
