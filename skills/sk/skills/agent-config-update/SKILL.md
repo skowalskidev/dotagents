@@ -372,6 +372,21 @@ they grow with the config, so this is part of applying the edit, not a follow-up
 /usr/bin/python3 <worktree>/bin/<part>.test.py                                   # and the touched part's own test file
 ```
 
+**DO run the static criteria for each file type the change touches before queuing the land** (each
+takes seconds; a miss costs a whole land-check cycle):
+
+| Touched | `--only` criterion |
+|---|---|
+| a skill `description:` | `skills-frontmatter-is-portable` (at most 1024 characters), `routing-every-skill-is-reachable-in-simons-words` |
+| `README.md` | `repro-readme-counts-are-live` (every named path exists from the repo root) |
+| `contracts/config_contracts.py` | `contracts-no-vague-language-in-contracts` (a command name such as `should-move` counts) |
+| a `settings.json` hook matcher | `routing-hooks-fire-for-the-tools-they-target` |
+| `rules/*.md` | the rules budget (`wc -c rules/*.md` at most 70,000) and any criterion naming the edited section |
+
+TEST: no land check fails on one of these criteria (the fix for six land cycles lost on a description
+over 1024 characters twice, a README path, a vague word, a section pointer and a hook routing row,
+2026-12-02).
+
 DEFAULT: the full suite runs once per change, inside `bin/config-land-check.py`, on the head it
 merges with `origin/main`; DON'T run it by hand before landing (main moves, so that pass is rarely the
 landed tree's). The suite re-execs itself at the macOS utility QoS clamp (`taskpolicy -c utility`, below task work), so it takes
