@@ -249,6 +249,43 @@ Research behind the design (checked 2026-12-01):
     measured completion time once runs exist.
   - The Claude judge did not run: the author was a forked worker that cannot start subagents.
 
+## Orchestrate from the top: dispatch, track, place
+
+One session can hold the orchestrator role (`/sk:meta-orchestrator-all-sessions-and-machines`): it sees
+every Herdr space, local and remote, dispatches tasks to them and tracks each to done. Workers below it
+build. This is the orchestrator-workers shape ([Anthropic, Building effective agents](https://www.anthropic.com/engineering/building-effective-agents);
+the lead agent of [Anthropic's multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
+delegates with an objective, an output format, tools and boundaries), and the manager pattern that keeps
+the reply with the manager ([OpenAI, Orchestration and handoffs](https://developers.openai.com/api/docs/guides/agents/orchestration)).
+Placement is two-level, as in Kubernetes: the scheduler picks a node, the node's kubelet admits or
+rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/)).
+
+- **DO keep the orchestrator at the top: it never edits product code.** It reads (`herdr-app ls`,
+  `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
+  to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
+  repair still runs through `/sk:agent-config-update`.
+- **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
+  machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
+  its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`
+  § Machine-wide capacity). That is the node level. The orchestrator never takes a worker's lease.
+- **DO brief each worker as the research post says:** objective, the done test, the files and skills,
+  what is out of scope, and where to report (`hc` back to the orchestrator's terminal).
+- **DO keep every workstream in the one plan** (`rules/living-plan.md`): one row per task with its space
+  (`<machine>/t<N>`), PR, state and next step. Re-read the spaces before every status answer; never
+  answer from memory.
+- **DO answer "what is waiting on me" and "what are all my sessions doing" with the orchestrator
+  overview** (`references/tldr-report-formats.md` § Orchestrator overview).
+- **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each
+  dispatch, and `orchestrator_log.py wait --machine <m> --space <s> --seconds <n> --reason "<why>"`
+  whenever a task waited for placement (exit 75) or a lease. In the end-of-session learning, read
+  `orchestrator_log.py summary` against `KPIS.md` speed: a machine whose agents sit idle over half the
+  samples while another machine's tasks wait is a placement defect; repair the allocator's busy line,
+  slot size or score in `bin/machine_allocator.py`, never by hand-placing.
+
+TEST: an orchestrator session shows zero Edit or Write calls on product code; every dispatched task has a
+plan row naming its space and machine and a `place` answer; every status answer follows a fresh
+`herdr-app ls` (the fix for an overview Simon liked being something he had to ask for by hand).
+
 ### Split or whole: the self-learning default
 
 `machine_allocator.py recommend` answers whether a task runs whole on one machine or split into

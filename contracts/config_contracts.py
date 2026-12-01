@@ -1480,6 +1480,34 @@ CONTRACTS: dict[str, dict] = {
             "opening TLDR and the Deploy-TLDR are confirmed on EVERY FETCHED PR, not just produced in-session.",
         ],
     },
+    "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
+        "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
+                   "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
+        "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
+                   "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
+                   "answers with the grouped overview.",
+        "criteria": [
+            "Never edits product code or runs a build; every change goes to a worker space or subagent.",
+            "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
+            "Reads herdr-app ls and the busy spaces before every status answer and answers with "
+            "references/tldr-report-formats.md § Orchestrator overview.",
+            "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
+            "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
+            "placement defect its summary shows.",
+        ],
+    },
+    "bin/orchestrator_log.py": {
+        "mission": "Placement improves from evidence: idle machines beside waiting tasks show up in numbers.",
+        "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "
+                   "the untracked state/orchestrator-log.jsonl, and summarises them per machine.",
+        "criteria": [
+            "snapshot reads herdr-app ls once and records only claude-code and codex terminals, a space with no "
+            "machine counting as local; no daemon.",
+            "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
+            "median wait per machine.",
+            "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "skills/sk/skills/ship-merge-batch/SKILL.md": {
         "mission": "Several approved PRs reach production after one CI run and one deploy instead of N "
                    "serial update-and-deploy rounds, and no PR merges without Simon naming it.",

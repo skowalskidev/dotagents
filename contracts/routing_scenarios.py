@@ -187,6 +187,12 @@ SCENARIOS: list[dict] = [
     {"phrase": "check that these stacked PRs merge together onto master", "expect": "ship-check-merge-readiness"},
     {"phrase": "are these open PRs ready to ship to prod as-is", "expect": "ship-check-merge-readiness"},
     #
+    # meta-orchestrator-all-sessions-and-machines — the top-level role over every Herdr session; it dispatches
+    # and reports, never builds. Discriminator: the whole FLEET of sessions, not one task's plan.
+    {"phrase": "be the orchestrator", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    #
     # ship-merge-batch — landing several already-approved PRs together: one CI run, one deploy.
     # Discriminator: MERGING to the default branch now, not assembling (ship-check-merge-readiness) or
     # superseding PRs with a new branch (work-consolidate-supersede-branches-prs).

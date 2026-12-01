@@ -299,6 +299,7 @@ def place(machines, loads, task, count=1):
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
                                      'strength': round(strength, 3),
+                                     'load_per_core': load['load_per_core'],  # the live reading it was picked at
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
         hw = machine['audit']['hardware']
         load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)

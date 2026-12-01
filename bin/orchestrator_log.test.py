@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Tests for bin/orchestrator_log.py: agent terminals are read per machine, waits are recorded, and the summary
+shows idle and waiting machines side by side."""
+import importlib.util
+import os
+import sys
+import tempfile
+
+spec = importlib.util.spec_from_file_location(
+    "olog", os.path.join(os.path.dirname(os.path.abspath(__file__)), "orchestrator_log.py"))
+olog = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(olog)
+failures = []
+
+
+def check(cond, msg):
+    if not cond:
+        failures.append(msg)
+
+
+LS = {"spaces": [
+    {"name": "Finish 12 + 34 (server)", "machine": "box", "tabs": [{"terminals": [
+        {"terminal": "box/t6", "status": "working", "app": "claude-code"},
+        {"terminal": "box/t7", "status": "idle", "app": "zsh"}]}]},
+    {"name": "Config learning", "tabs": [{"terminals": [
+        {"terminal": "t1", "status": "idle", "app": "claude-code"},
+        {"terminal": "t2", "status": "working", "app": "codex"}]}]},
+]}
+
+got = olog.terminals(LS)
+check(got == [("box", "Finish 12 + 34 (server)", "working"), ("local", "Config learning", "idle"),
+              ("local", "Config learning", "working")], f"terminals read {got}")
+
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "log.jsonl")
+    check(len(olog.snapshot(path, LS)) == 3, "snapshot wrote the wrong number of rows")
+    olog.wait("box", "Finish 12 + 34 (server)", 40, "every eligible machine busy", path)
+    olog.wait("box", "Other", 80, "heavy slot busy", path)
+    for bad in ((-1, "x"), (5, " ")):
+        try:
+            olog.wait("box", "s", bad[0], bad[1], path)
+            failures.append(f"wait accepted {bad}")
+        except SystemExit:
+            pass
+    s = olog.summary(24, path)
+    check(s["box"]["working_share"] == 1.0 and s["box"]["waits"] == 2 and s["box"]["median_wait_s"] == 60,
+          f"box summary {s.get('box')}")
+    check(s["local"]["idle_share"] == 0.5 and s["local"]["waits"] == 0, f"local summary {s.get('local')}")
+
+for f in failures:
+    print("FAIL", f)
+print(f"orchestrator_log: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")
+sys.exit(1 if failures else 0)

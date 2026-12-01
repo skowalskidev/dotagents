@@ -81,6 +81,11 @@ class HardFilters(unittest.TestCase):
         result = alloc.place([MAC], {'mac': IDLE_MAC}, task(boundary='work'))
         self.assertEqual(result['placements'][0]['login'], {'agent': 'claude', 'boundary': 'work'})
 
+    def test_placement_reports_the_live_load_it_was_picked_at(self):
+        result = alloc.place([MAC], {'mac': IDLE_MAC}, task(), count=2)
+        self.assertEqual(result['placements'][0]['load_per_core'], IDLE_MAC['load_per_core'])
+        self.assertGreater(result['placements'][1]['load_per_core'], IDLE_MAC['load_per_core'])  # after the reserve
+
     def test_unreachable_machine_is_refused(self):
         self.assertEqual(alloc.place([LINUX], {'box': None}, task())['refused']['box'], 'unreachable')
 

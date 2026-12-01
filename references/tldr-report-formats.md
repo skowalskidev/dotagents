@@ -558,6 +558,23 @@ the hand-back of a move holds the new absolute path and every app that still sto
 fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
 found" after the `~/.claude` to `~/.agents` move).
 
+## Orchestrator overview
+
+**DO answer "what is waiting on me", "what are all my sessions doing" or any status ask to the
+orchestrator with these groups, in this order, omitting an empty one:**
+- `Waiting on your word`: ready and green; the exact words in a code span (`merge #N`), or the decision.
+- `You walk later`: a preview or device check only Simon can do; the link and what to check.
+- `Being finished`: a worker is on it; its space (`<machine>/t<N>` or the space name) and the stage.
+- `Other sessions working`: spaces running tasks this orchestrator did not dispatch, one line each.
+- `Not started`: queued, with the reason it waits (placement exit 75, a dependency).
+- `Parked`: held by Simon's word or a blocker, with the next step.
+
+One line per item, at most 20 words, every PR as `[#N short title](url)`. Build it from a fresh
+`herdr-app ls`, `hc read` of each busy space and `gh pr view`, never from memory. A hand-back that also
+touched PRs ends with § PR status block after it.
+TEST: every live Herdr space and every open plan row appears exactly once; every `Waiting on your word`
+line holds the words to type.
+
 ## PR status block
 
 The pointer lives in `rules/communication.md` § Five rules. This section holds the rule, shape and TEST.
