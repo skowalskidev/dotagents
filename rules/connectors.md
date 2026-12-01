@@ -19,8 +19,7 @@ or boot recipe (it produces a bogus auth gate).
 without asking. A BLOCKED route (another Claude login, an on-demand write path) and an open
 circuit (failed within 24 h) come last, after every other route failed.
 **DON'T ask Simon to reconnect, log in or pick a host while an unblocked route is untried.** A route in
-the registry carries his standing authorization to use it (the fix for asking to reconnect Slack while a
-recorded OpenAI Slack route worked). `serves` only ranks a route: a route declared for another project
+the registry carries his standing authorization to use it. `serves` only ranks a route: a route declared for another project
 of the same boundary is still tried, after the ones that serve this project.
 **Delegating it? Put the resolver output, route record and reference IN the subagent's prompt**
 (catalog § Resolve, try, record).
@@ -80,7 +79,7 @@ resources. The resolver returns only the session boundary's root; a fallback nev
 Prod is READ-ONLY by default, whatever a route's key could do (catalog § Prod-write pathway). Never
 attempt a prod/live write unless I explicitly ask for that exact change; my merge word asks for its
 PR's Deploy TLDR writes (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR).
-When a task needs one, surface it up front: the write pathway is SEPARATE — enabled on demand,
+When a task needs one, ask up front "say yes and I run it" (no manual steps a route can run): the write pathway is SEPARATE — enabled on demand,
 confirmed per write, torn down after. No prod data is touched until both happen. A fallback route inherits the same gate: a gated send or
 write still needs its per-message or per-write yes on every route.
 

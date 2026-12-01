@@ -1,6 +1,6 @@
 ---
 name: ship-finish-line-merge-or-close
-description: Take PRs Simon is almost sure of to the finish line on his behalf. Refreshes each onto main (merge, never rebase), re-checks it still makes sense, verifies it against production data and the full ship gate on green CI, then gives each PR exactly one verdict and acts on it. MERGE when every check holds, CLOSE when evidence shows it is no longer needed, FLAG with the exact uncertainty otherwise. Simon typing it with PR numbers is his merge word and close word for those PRs. Records every verdict and its later outcome (reverted, reopened, merged after a flag) so the bar tunes itself. After a merge it observes the intended outcome on production and loops fix PRs until it holds. Use for "take these to the finish line", "verify and merge or cancel", "I'm almost sure, finish it", "merge it if it still makes sense, else close it", "it deployed, smoke test it on production and fix whatever fails", or /sk:ship-finish-line-merge-or-close <PR numbers>.
+description: Take PRs to the finish line for when Simon is about 80% sure and wants them merged unless something needs his attention. Refreshes each onto main (merge, never rebase), re-checks it still makes sense, verifies it against production data and the full ship gate on green CI, then gives each PR exactly one verdict and acts on it. MERGE when every check holds, CLOSE when evidence shows it is no longer needed, FLAG with the exact uncertainty otherwise. Simon typing it with PR numbers is his merge word and close word for those PRs. Records every verdict and its later outcome (reverted, reopened, merged after a flag) so the bar tunes itself. After a merge it observes the intended outcome on production and loops fix PRs until it holds. Use for "take these to the finish line", "verify and merge or cancel", "I'm almost sure, finish it", "merge it if it still makes sense, else close it", "it deployed, smoke test it on production and fix whatever fails", or /sk:ship-finish-line-merge-or-close <PR numbers>.
 argument-hint: "<PR numbers or URLs>"
 ---
 
@@ -15,8 +15,15 @@ Simon's "cancel" means close.
 
 - **The set is the PRs Simon named.** A typed `/sk:ship-finish-line-merge-or-close <numbers>` is his merge
   word AND close word for exactly those PRs: `hooks/git-commit-guard.py` reads it as "merge #N" for each
-  (MERGE_WORD_SKILLS). The same ask in words ("take #12 and #34 to the finish line") goes through the
-  guard's merge-order judge. No PR numbers in the ask → ask for them; never infer the set.
+  (MERGE_WORD_SKILLS). The same ask in his own words ("take #12 and #34 to the finish line", outside any
+  pasted text) is logged by `bin/decision_ledger.py` from his typed prompt, with no model step. No PR
+  numbers in the ask → ask for them; never infer the set.
+- **It also covers the follow-up fix PRs the post-deploy loop opens for a named PR, at most 3.** Put
+  `Follow-up fix for #N` in the fix PR's body: that line only binds it to #N. The guard grants the merge
+  from Simon's logged, typed finish-line order for #N made before the fix PR opened, while #N is merged
+  and fewer than 3 follow-ups of #N have merged (`followup_merge`). The fourth is a FLAG.
+- **Merge only when nothing needs Simon.** Anything that needs his eyes, a decision or his validation
+  (a design call, a product trade-off, an unknown) is a FLAG; that PR stops unmerged.
 - A later hold ("wait", "hold #N", "don't merge") stops that PR. A delegated worker never merges or closes:
   it returns its verdict to the session Simon typed in.
 - Production writes beyond the merged PR's own Deploy TLDR, and any paid call, keep their own approvals

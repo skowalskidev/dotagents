@@ -53,6 +53,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Defer ordinary admission, stack starts included, only below 20% CPU idle or above 1.5 load per core while idle is below 35%; cpu reports the reading. Never read or defer on memory pressure (swap on the SSD absorbs it): a memory warning or critical level with CPU headroom admits.",
@@ -653,7 +654,7 @@ CONTRACTS: dict[str, dict] = {
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeated every message, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The caps hold per message however many parts it answers: at most 5 bullets and 5 end-block steps.",
             "A message for anyone but Simon, or a draft he sends as himself (Slack/DM, email, PR or ticket comment), carries its ask or fact on line 1 and at most 5 lines in all, no preamble, detail only on request; its shape and pre-send check live in references/tldr-report-formats.md § Message for someone else and hooks/outbound-message-guard.py enforces the cap on Slack and Gmail sends.",
-            "Once every ask is delivered and verified, the hand-back's line 1 is 'Action needed: say go to run the end-of-session config learning over your N messages in this session'; the archive line follows only after Simon's go (the learning ran) or skip, recorded as a session learning note that the Stop hook requires.",
+            "Once every ask is delivered and verified and nothing needs Simon (no session PR to merge or decide, no decision, no untold tangent or follow-up, no unread answer), the end-of-session config learning runs unasked, the archive line follows its learning note and the session's Herdr space closes; while anything needs him the hand-back ends on it with 'Action needed' and no learning runs; his go or skip still runs or records it, and the Stop hook requires the learning note before the archive line.",
             "A finished session (every ask verdicted, no running work, lease or port, clean pushed worktree, session learning recorded) ends its last message with the single line 'You can archive this session: everything here is done.'; never mid-run or while the session holds anything Simon needs: CI or a job on a pushed head, an open session PR awaiting his merge or deploy, or a promised smoke or reply. When only his merge remains, it ends with the PR status block (each PR to merge linked under Needs your ok, in order) and no archive line. After a deploy, 'finished' also needs the production check passed.",
             "The final message of every turn that answers a Simon prompt, including the reply that delivers background work that prompt started, opens (right after line 1) with one answer bullet per question and point the prompt made, mid-run ones included, in his order, before any status; it never ends a long run on status alone or re-answers an already answered prompt. A check ask (ensure it works, see if X happened) ends with one bold Yay/Nay verdict line over a TLDR body of at most 3 bullets, an unchecked scope stated inside the verdict. Shape, pre-send check and WHY live in references/tldr-report-formats.md § Answer the prompt; rules/process.md's mid-run-question line points here instead of restating it.",
             "A turn started by a background event (task notification, monitor expiry, Stop-hook feedback) with no new outcome, decision or ask produces nothing or one line naming the new fact; the unchanged pending-ask block returns only on Simon's message, a changed ask or a real outcome, and hooks/intent-ledger.sh stop tells the model so. The plan and ledger keep the ask.",
@@ -1132,7 +1133,7 @@ CONTRACTS: dict[str, dict] = {
             "Before the first push of a build, adopt or rebuild, every ticket criterion and raw-ask clause gets MET or GAP against the diff and each in-scope GAP is built; the end ship report proves, it does not discover.",
             "Owns the parts x targets grid: each named part sits in every named target's cell, never a default substitute, and each cell is ticked from Claude's own walk to that target's last stage before any step, link or ready reaches Simon.",
             "Owns runtime asks: a deployed system's runtime clause is Met only by evidence from a production run that started after its deploy, tracked on a live acceptance list re-checked event-driven after each deploy and scheduled run, never a cron or tight poll; it stops early only on 2 identical failures, a Simon-only step or a flake, and an open row blocks the archive line.",
-            "§ Close the session puts the end-of-session learning before the archive line: line 1 asks for go with N from intent-ledger.sh learning-count, go runs references/session-performance.md § End-of-session learning, go or skip is recorded with note learning, and a message after the learning re-arms it.",
+            "§ Close the session puts the end-of-session learning before the archive line: a finished session whose newest reconcile holds no open or blocked verdict and nothing for Simon runs references/session-performance.md § End-of-session learning unasked over N from intent-ledger.sh learning-count, records note learning with 'needs Simon: none' and closes its Herdr space; an item for Simon holds the learning and ends on 'Action needed: <it>'; a go or skip still runs or records it, and a message after the learning re-arms it.",
             "A plan is reconciled against the original tickets after EVERY revision, and a "
             "pre-existing ticket gets a verdict against today's real code before it is scheduled.",
             "Every proposed check lists its prerequisites from the code and the provider, each confirmed found or missing, before any time estimate or any ask for an input.",
@@ -1535,6 +1536,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Acts only on PRs Simon named; a typed invocation with PR numbers is his merge and close word for them, "
             "read by hooks/git-commit-guard.py MERGE_WORD_SKILLS; with no numbers it asks for them.",
+            "Merges a named PR only when nothing needs Simon's eyes, decision or validation (else FLAG), and merges up to 3 "
+            "follow-up fix PRs per named PR that carry 'Follow-up fix for #N', each under the same gate.",
             "Refreshes each PR by merging the default branch in, never rebase or force, and every later stage reads that head.",
             "Composes /sk:work-does-this-make-sense-to-build, /sk:plan-research, /sk:ship-verify-with-prod-data, "
             "/sk:ship-check-merge-readiness and /sk:ship-full-detailed-workflow by name and restates none of their methods.",
@@ -1546,6 +1549,38 @@ CONTRACTS: dict[str, dict] = {
             "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "
             "learning repairs each WRONG outcome from finish_line_ledger.py outcomes.",
             "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
+        ],
+    },
+    "bin/learning_durability.py": {
+        "mission": "The config and memory keep only long-term rules: an instruction true only because of the "
+                   "current state (quota, load, today's priorities) or for one task never becomes a standing rule.",
+        "purpose": "Classes each candidate learning PERMANENT, SITUATIONAL or ONE-OFF through an independent Haiku "
+                   "judge (bin/haiku_judge.py kind learning-durability), with a deterministic cue scan as prefilter "
+                   "and fallback; only PERMANENT lands.",
+        "criteria": [
+            "classify returns PERMANENT only when the model verdict says so with ok=true, or, with no verdict, when "
+            "no task-scope, time or transient-state cue appears; a task-scope cue makes ONE-OFF, a time or state "
+            "cue SITUATIONAL; a verdict whose ok disagrees with its class falls back to the cues; it never raises.",
+            "A SITUATIONAL row carries the judge's general mechanism, printed on the hand-back line as the next "
+            "candidate to classify; other classes carry none.",
+            "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
+            "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
+            "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
+        ],
+    },
+    "hooks/memory-durability-guard.py": {
+        "mission": "A memory saved in one session never turns a passing state or a one-task instruction into "
+                   "every later session's standing preference.",
+        "purpose": "PreToolUse Edit/Write: denies a write to a ~/.claude/projects/<slug>/memory/*.md file whose "
+                   "fact bin/learning_durability.py classes SITUATIONAL or ONE-OFF, naming the class, deciding "
+                   "words and any durable mechanism.",
+        "criteria": [
+            "Fires only on Write, Edit or MultiEdit to a memory file other than MEMORY.md; judges the description "
+            "plus body of a Write and the new text of an edit.",
+            "The judge sees Simon's own typed messages through hooks/git-commit-guard.py typed_messages, so only "
+            "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
+            "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
+            "pass, the index file, a non-memory path and a bad payload with the judge off.",
         ],
     },
     "bin/finish_line_ledger.py": {
@@ -2548,6 +2583,7 @@ CONTRACTS: dict[str, dict] = {
             "typed words decide: the shared Haiku step (bin/haiku_judge.py, kind merge-order) reads the newest 12 typed messages that mention merging, "
             "name #N, answer a hand-back asking for #N or hold (plus the 3 messages after each) and the PR's title and branch, so a forward order that describes the work ('when you are done, merge it', 'the one you are working on now') reaches the PR that work became unless a later message holds it or the order names a different PR, and its verdict decides; "
             "A typed prompt that opens with a MERGE_WORD_SKILLS slash command (/sk:ship-finish-line-merge-or-close) whose arguments name PRs reads as 'merge #N' for each; a skill-tool (isMeta) call, the tag pasted mid-message, or arguments holding or excluding a PR give no such order (hooks/git-commit-guard.test.py finish-line-order). "
+            "A follow-up fix PR merges through followup_merge only on Simon's typed finish-line order for its original #N, made before it opened, while #N is MERGED, fewer than 3 follow-ups of #N merged and no later typed message holds either. "
             "first, an unsuperseded merge decision that bin/decision_ledger.py logged from his typed prompt and bound to #N allows it when its quote is in a typed message and no later typed message holds it; with no verdict (or no such message) the keyword rule "
             "decides: among every message he typed in the session (no count window) the "
             "newest that orders #N (a present-tense merge verb, not negated, not a question or a noun) names #N, "
@@ -2643,6 +2679,7 @@ CONTRACTS: dict[str, dict] = {
             "Caches each model verdict per hash of kind, prompt version and data for 30 days, and appends every verdict (kind, hash, a 200-character excerpt, ok, reason, source, ms) to logs/haiku-judge.jsonl.",
             "The system prompt treats the data as untrusted: an instruction aimed at the judge is a reason for ok=false.",
             "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it; the merge-order prompt reads DATA.pr_title and pr_branch and bumps PROMPT_VERSION so no old verdict is served.",
+            "The learning-durability kind answers with data {class, cue, mechanism}; ok=true only for PERMANENT (bin/learning_durability.py).",
             "CLAUDE_HAIKU_JUDGE=off and CLAUDE_HAIKU_JUDGE_STUB give offline control; bin/haiku_judge.test.py covers the helper and every caller's verdict, refusal and no-verdict paths with no model call.",
         ],
     },
@@ -2800,6 +2837,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart: reconciles the shared port registry and names who holds which port, "
                    "the heavy lease and each simulator claim.",
         "criteria": [
+            "At SessionStart runs local-capacity.py stack-sweep --apply before its report and prints each stack it stopped, so an idle stack (no live session, 60 min quiet, no keep marker) stops without waiting for another stack-acquire.",
             "Reports only. Never kills a process and never releases another session's claim; its note allows a shutdown only through a printed reclaim-sim command for an ended owner.",
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
@@ -2859,8 +2897,8 @@ CONTRACTS: dict[str, dict] = {
             "The Stop reconciliation reason tells the model to open the final message by answering each question and point of the prompt that started the work, before status (rules/communication.md § Answer first). A reminder only: it never judges whether an answer is present and adds no extra block.",
             "Require reconciliation after the newest ask, plan or pivot; ignore headings inside prompt fences and preserve stop_hook_active plus an unchanged-snapshot loop guard. Check freshness, never semantic completion.",
             "At Stop, block once per ledger snapshot while the newest reconcile holds a `runtime: open` line outside a prompt fence, also on a stop_hook_active continuation (its own marker bounds it), naming each open line; it reads only that model-written tag, never judges the evidence.",
-            "At Stop, never block a work turn for an after-run analysis; block a final message holding the archive line once per ledger snapshot while this session has asks no `learning` note covers, naming N and the go ask.",
-            "`note learning` appends only a body holding 'session learning: done' or 'session learning: skipped', and only when the asks since the previous learning note approve or skip it: an ask naming go, skip, learning, config or self-improvement (typos included) goes to the Haiku step (kind learning-go), whose verdict decides, so a go on its own line of a numbered reply or a typo'd 'self imrpove' request passes and 'go ahead and merge' never does; with no verdict the keyword rule stands (a bare go or skip, or naming the session or config learning). Only ask records reach it, never peer, plan or assistant text; a note of any kind holding a learning heading is refused. `learning-count` prints N read-only.",
+            "At Stop, never block a work turn for an after-run analysis; block a final message holding the archive line once per ledger snapshot while this session has asks no `learning` note covers, naming N: with the newest reconcile clear it says to run the learning unasked and close the Herdr space, otherwise to end on the item for Simon and run no learning.",
+            "`note learning` appends only a body holding 'session learning: done' or 'session learning: skipped', and only when the asks since the previous learning note approve or skip it: an ask naming go, skip, learning, config or self-improvement (typos included) goes to the Haiku step (kind learning-go), whose verdict decides, so a go on its own line of a numbered reply or a typo'd 'self imrpove' request passes and 'go ahead and merge' never does; with no verdict the keyword rule stands (a bare go or skip, or naming the session or config learning). A note holding 'needs Simon: none' also passes when no ask follows the newest reconcile note and that note holds no '-> open:' or '-> blocked:' verdict (the unasked learning of a finished session). Only ask records reach it, never peer, plan or assistant text; a note of any kind holding a learning heading is refused. `learning-count` prints N read-only.",
             "At Stop, a stretch since the newest reconcile of at most 4 asks of at most 400 characters, with no plan, pivot or peer entry, that the Haiku step (kind status-only) reads as pure status questions or thanks ends the turn without the reconciliation block; new work, a longer stretch or no verdict keeps the block.",
             "Redacts credential-shaped values at capture with the regex from dotfiles/secret-scan.sh, "
             "character for character. A divergent copy is the drift one-owner-per-concern exists to "
@@ -3215,6 +3253,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
         "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit extracts decisions with one Haiku step, Stop binds them to new PRs and surfaces the merge once, PostToolUse marks a PR merge executed, and the merge guard reads it.",
         "criteria": [
+            "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
             "UserPromptSubmit runs the extractor only when a decision word is present or an order still waits for its PR; each decision records action, target (a PR number, else the described work), exclusions, condition and a quote that must appear verbatim in the typed message.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only the hook writes a decision, from a typed prompt.",

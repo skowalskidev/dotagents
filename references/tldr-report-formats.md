@@ -47,7 +47,10 @@ WHY, one per rule:
 - The caps hold per message, not per part: a reply answering three questions that gives each part its
   own bullets and step block reaches 9 bullets, which is how replies kept growing.
 - State the expected result: "Run X" with no outcome can only be obeyed, never checked, so neither
-  of you can tell it went wrong.
+  of you can tell it went wrong. Put each command alone in its own fenced block and the expected
+  result as text on the next line: a copied line that also holds "Expect `other cmd`" passes the extra
+  words as arguments (the fix for a secret-set command that failed with "received 5 args").
+  TEST: no fenced command block holds prose or a second command.
 - Close the session without invented checks: a time-only "the next X will confirm" item blocks
   archiving for nothing.
 - The five writing rules live in `rules/communication.md`; `copilot-testing` and `parallelization.md`

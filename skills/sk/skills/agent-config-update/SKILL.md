@@ -27,6 +27,8 @@ repairs; only an excluded decision needs a new question. Never narrow a skill to
 is asked for DURING another task, dispatch this flow to a background/parallel agent and keep the main
 thread on its own deliverable; default config changes to non-blocking. e.g. a config-update requested
 mid-branch runs in a background agent while the main thread finishes the branch.
+DO run that work in the config repo's own Herdr space (`references/parallelization.md` § Herdr
+spaces), reused or created, so it never lands in a project task's space.
 
 **Scope: the user's OWN PRIVATE config only** — five families of target.
 
@@ -207,6 +209,17 @@ For each correction prompt, reverse-engineer the failure, not just the words:
 - **Check it against the skill first.** If the skill already states this rule and Claude ignored it, the
   fix is to *sharpen* the existing line (make it louder, add the failing case as an example), NOT to add
   a second copy. If it's genuinely new, it's an addition.
+
+### Gate each learning for durability before it is written
+
+**DO run every candidate through the durability gate before Step 4:** `python3 ~/.agents/bin/learning_durability.py classify "<learning>" ...`
+(`references/session-performance.md` § End-of-session learning step 2 owns the classes and what each one
+gets). Only PERMANENT goes on; SITUATIONAL is acted on in the session or replaced by the general
+mechanism the judge names, classified again; ONE-OFF is dropped. List each candidate's class line in the
+hand-back so Simon can overrule. Simon's explicit request to change the config is itself the standing
+rule, so a change he asks for through this skill passes; the gate catches the learnings an agent derives
+from his words. TEST: no rule, reference, skill or memory line lands from a candidate classed SITUATIONAL
+or ONE-OFF (the fix for "new tasks use Codex", saved from a one-night quota switch).
 
 ## Step 4 · Generalize — the core craft
 
