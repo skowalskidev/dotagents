@@ -32,6 +32,17 @@ unchanged-point reuse proof, and no AFTER capture started before the last fix co
 capture dispatched beside review and matrix agents, retaken in full after their fixes moved a card
 and changed its copy).
 
+DO compare the base with the current head in the PR body, on every refresh: BEFORE is the base branch
+at the PR's merge-base (what production shows today), AFTER is the PR's current head. Recapture BEFORE
+from a worktree at `git merge-base origin/<base> HEAD` (or production, when that is the base state);
+pass that commit as `pr-evidence.py --before-sha`, which refuses a PR commit.
+DON'T reuse a previous AFTER as the new BEFORE, and DON'T let a follow-up's own delta (old head vs new
+head) replace the body's base-vs-head pair: show that delta to Simon in chat, or in a PR comment
+labelled `Follow-up: <what changed>`.
+TEST: every BEFORE in the PR body has a `<out>.json` provenance whose `before_sha` is the merge-base or
+a later base commit (the fix for a PR whose screenshots showed the previous follow-up as BEFORE instead
+of main).
+
 DO reopen that pending refresh if another follow-up arrives before hand-back, or a fix changes the
 captured UI after publication. Finish the new work, then replace stale points once. Carry forward
 unchanged points only with recorded source/fixture equivalence and their original provenance; never
@@ -439,10 +450,12 @@ every run reuses, so evidence looks the same on every PR:
 
 ```sh
 python3 ~/.agents/bin/pr-evidence.py shots --before B.png --after A.png --pr <n> \
+  --before-sha "$(git merge-base origin/main HEAD)" \
   --before-caption "<what happens on the base>" --after-caption "<the result on this PR>" \
   [--context "<shared action>"] [--before-callout x0,y0,x1,y1] [--after-callout x0,y0,x1,y1] \
   --out .context/pr-evidence/<point>-<platform>.png
 python3 ~/.agents/bin/pr-evidence.py video --before B.mp4 --after A.mp4 --pr <n> \
+  --before-sha "$(git merge-base origin/main HEAD)" \
   --before-caption "<what happens>" --after-caption "<the result>" --out .context/pr-evidence/<journey>.mp4
 ```
 

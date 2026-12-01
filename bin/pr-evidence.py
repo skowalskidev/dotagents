@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PR evidence template: one look for every before/after screenshot and video posted to a PR.
 
-  pr-evidence.py shots --before B.png --after A.png --before-caption TEXT --after-caption TEXT
+  pr-evidence.py shots --before B.png --after A.png --before-sha <merge-base> --before-caption TEXT --after-caption TEXT
                        --pr N [--base main] [--context TEXT] [--before-callout x0,y0,x1,y1 ...]
                        [--after-callout x0,y0,x1,y1 ...] [--layout auto|side|stack] --out OUT.png
   pr-evidence.py video --before B.mp4 --after A.mp4 --before-caption TEXT --after-caption TEXT
@@ -446,8 +446,42 @@ def cmd_size_images(args) -> int:
     return 0
 
 
+def _git(repo: str, *args: str) -> str:
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=30)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _ancestor(repo: str, a: str, b: str) -> bool:
+    return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+
+
+def before_source(repo: str, base: str, remote: str, sha: str) -> tuple:
+    """(problem or "", provenance). The PR body's BEFORE shows the base, never an earlier head of this PR: the
+    capture's source must be the PR's merge-base with its base branch, or a later base commit (production ahead)."""
+    full = _git(repo, "rev-parse", "--verify", "--quiet", sha + "^{commit}")
+    base_ref = next((r for r in (f"{remote}/{base}", base) if _git(repo, "rev-parse", "--verify", "--quiet", r)), "")
+    head = _git(repo, "rev-parse", "HEAD")
+    if not full:
+        return f"--before-sha {sha} is not a commit in {repo}", {}
+    if not base_ref or not head:
+        return f"cannot read the base branch {base} or HEAD in {repo}", {}
+    mb = _git(repo, "merge-base", base_ref, "HEAD")
+    record = {"before_sha": full, "merge_base": mb, "base": base_ref, "after_head": head}
+    if full == mb or (_ancestor(repo, mb, full) and _ancestor(repo, full, base_ref)):
+        return "", record
+    if _ancestor(repo, full, "HEAD") and not _ancestor(repo, full, base_ref):
+        return (f"BEFORE was captured from {full[:12]}, a PR commit; capture BEFORE from the base "
+                f"({base_ref} at the merge-base {mb[:12]}), never an earlier head of this PR "
+                "(references/screenshot-review.md § Refresh after the follow-up batch)"), record
+    return f"BEFORE source {full[:12]} is not on {base_ref} at or after the merge-base {mb[:12]}", record
+
+
 def common(p) -> None:
     p.add_argument("--before", required=True)
+    p.add_argument("--before-sha", required=True,
+                   help="the commit the BEFORE capture was built from: the PR's merge-base with --base")
+    p.add_argument("--repo", default=".", help="the PR's checkout, where the merge-base is read")
+    p.add_argument("--remote", default="origin")
     p.add_argument("--after", required=True)
     p.add_argument("--before-caption", required=True, help="one line: what happens on the base")
     p.add_argument("--after-caption", required=True, help="one line: the result on this PR")
@@ -501,6 +535,12 @@ def main(argv=None) -> int:
         if before.casefold() == after.casefold():
             die("--before-caption and --after-caption are identical, so the pair shows no change; "
                 "state what differs (references/tldr-report-formats.md § Before/after unit)")
+        problem, record = before_source(args.repo, args.base, args.remote, args.before_sha)
+        if problem:
+            die(problem)
+        code = cmd_shots(args) if args.cmd == "shots" else cmd_video(args)
+        Path(str(args.out) + ".json").write_text(json.dumps(record, indent=2) + "\n")  # provenance of the pair
+        return code
     if args.cmd == "run":
         if args.still <= 0:
             die("--still must be above 0 s")

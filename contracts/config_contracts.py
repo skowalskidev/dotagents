@@ -396,6 +396,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every PR shows its before and after the same way, captions above the UI and callouts around the change, so a reviewer reads the delta at a glance.",
         "purpose": "Shared PR evidence template engine: composes before/after screenshot pairs, side-by-side before/after videos and banded verification run videos.",
         "criteria": [
+            "shots and video require --before-sha and refuse it unless it is the PR's merge-base with --base or a later base commit; a PR commit fails, and each output gets a <out>.json provenance (bin/pr-evidence.test.py test_before_comes_from_the_base).",
             "Stack the red BEFORE band (base) and green AFTER band (#PR) above each frame with vstack or paste; never overlay a caption on the UI.",
             "Lay portrait frames side by side at 780 px with a 40 px gap and 150 px bands; stack landscape frames at 1280 px with a 30 px gap and 130 px bands.",
             "Draw callouts as outline-only rounded rectangles (radius 28, 8 px) from source-pixel boxes; render all text with Pillow, never drawtext.",
@@ -2011,6 +2012,17 @@ CONTRACTS: dict[str, dict] = {
             "tell one story.",
             "Owns the body rewrite: when a PR's behaviour or base moves after its body was written, a base merge that changes what any captured surface shows included, every SECTIONS section is re-derived from the current diff and every capture re-shot in the same push batch, unprompted; the Test matrix heading names the head it describes and the landing gate fails a stale one.",
             "The rewrite fetches first, stops on an empty or short fetch, keeps every reviewer-added line and non-SECTIONS section, replaces ours in place by heading, then re-fetches and reruns pr-landing-gate.py.",
+        ],
+    },
+    "skills/sk/skills/ship-update-pr/SKILL.md": {
+        "mission": "A reviewer opening a refreshed PR sees only current evidence and a current description for the whole diff, with no media or claims left from an older head.",
+        "purpose": "Thin orchestrator that brings one open PR current: base, evidence, old-media removal, description, feedback and landing gate.",
+        "criteria": [
+            "Composes ship-check-merge-readiness, ship-screenshot-changes, ship-pr and ship-resolve-pr-comments by section name, never by step number, and restates none of their methods.",
+            "Merges the base in when the PR is behind or conflicting, never rebases or force-pushes, keeps the base's own rules, and runs the gates before capturing.",
+            "Every changed surface in the PR's whole diff against the current base has a before/after pair or a reason line; AFTER captures record the pushed head.",
+            "The fetched description holds zero media from an older head and zero workflow-owned media comments remain; another author's comment is never touched.",
+            "Records the landing gate on the pushed head at the PR's tier after pr-landing-gate.py and the body_html render check.",
         ],
     },
     "skills/sk/skills/ship-review/SKILL.md": {

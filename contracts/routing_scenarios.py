@@ -89,6 +89,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "does this add up across accounts", "expect": "ship-verify-with-prod-data"},
     {"phrase": "refresh screenshots after all ticket follow-ups", "expect": "ship-screenshot-changes"},
     {"phrase": "screenshot the changes", "expect": "ship-screenshot-changes"},
+    {"phrase": "before and after of the whole PR, not the last follow-up", "expect": "ship-screenshot-changes"},
     {"phrase": "doc the new UI", "expect": "ship-screenshot-changes"},
     {"phrase": "grab screenshots of what changed", "expect": "ship-screenshot-changes"},
     {"phrase": "capture the new screens", "expect": "ship-screenshot-changes"},
@@ -156,6 +157,15 @@ SCENARIOS: list[dict] = [
     # --- Shipping ------------------------------------------------------------------
     {"phrase": "creating a PR", "expect": "ship-pr"},
     {"phrase": "code review", "expect": "ship-review"},
+
+    # --- Refreshing an existing PR end to end ---------------------------------------
+    # Composes ship-screenshot-changes and ship-pr; its phrases name the whole PR ("update the PR"),
+    # which neither of those descriptions advertises.
+    {"phrase": "update the PR", "expect": "ship-update-pr"},
+    {"phrase": "refresh the PR", "expect": "ship-update-pr"},
+    {"phrase": "update the screenshots and description", "expect": "ship-update-pr"},
+    {"phrase": "bring the PR up to date", "expect": "ship-update-pr"},
+    {"phrase": "remove old media from the PR", "expect": "ship-update-pr"},
 
     # --- Handling review feedback on an existing PR --------------------------------
     # Downstream of ship-review: that one PRODUCES the comments, this one CLEARS them. Distinct verb

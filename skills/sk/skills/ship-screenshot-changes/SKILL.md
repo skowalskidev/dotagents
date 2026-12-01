@@ -1,6 +1,6 @@
 ---
 name: ship-screenshot-changes
-description: "Screenshot every changed visible surface (app screens, server-rendered replies and messages, team-facing bot posts, admin pages) and journey: empty and full states, all conditional screenshot scenarios, one posted viewport per state (mobile 390x844 by default), a BEFORE/AFTER pair per changed surface, before/after journey videos, and a verification video per happy path re-recorded until clean. Seeds the state, drives each surface in a real debug browser, composes images through bin/pr-evidence.py, and refreshes the open PR's description by default. Use for \"refresh screenshots after all ticket follow-ups\", \"screenshot the changes\", \"grab screenshots of what changed\", \"doc the new UI\", \"capture the new screens\", \"circle the changes\", \"before and after screenshots\", \"post the screenshots to the PR\", \"advanced screenshot review\", \"screenshot coverage matrix\", \"record the happy paths\", \"verification run videos\", or \"screenshot the user flow\" (JOURNEY mode). Reused by /sk:test-eyeball."
+description: "Screenshot every changed visible surface (app screens, server-rendered replies and messages, team-facing bot posts, admin pages) and journey: empty and full states, all conditional screenshot scenarios, one posted viewport per state (mobile 390x844 by default), a BEFORE/AFTER pair per changed surface, before/after journey videos, and a verification video per happy path re-recorded until clean. Composes images through bin/pr-evidence.py and refreshes the open PR's description by default. Use for \"refresh screenshots after all ticket follow-ups\", \"screenshot the changes\", \"grab screenshots of what changed\", \"doc the new UI\", \"capture the new screens\", \"circle the changes\", \"before and after screenshots\", \"before and after of the whole PR, not the last follow-up\", \"post the screenshots to the PR\", \"advanced screenshot review\", \"screenshot coverage matrix\", \"record the happy paths\", \"verification run videos\", or \"screenshot the user flow\" (JOURNEY mode). Reused by /sk:test-eyeball."
 argument-hint: "[changed routes or journeys; whole app only when requested]"
 ---
 
@@ -97,8 +97,10 @@ The default and the `new, no before` case are in `~/.agents/references/screensho
   background image/gradient), and target the EXACT element carrying the changed style — an ancestor can
   match the computed value by coincidence, so confirm with `getComputedStyle` that it actually changed
   before shooting.
-- A structural/DOM change: render BEFORE from the pre-change code in its own tree (`git worktree add
-  <dir> <base>`), screenshot, then remove that tree. Never `git stash` or a checkout in the working tree:
+- A structural/DOM change: render BEFORE from the base in its own tree (`git worktree add <dir>
+  $(git merge-base origin/<base> HEAD)`), screenshot, then remove that tree. BEFORE is always the base,
+  never the PR's previous head, on every refresh (`references/screenshot-review.md` § Refresh after the
+  follow-up batch); `pr-evidence.py --before-sha` refuses a PR commit. Never `git stash` or a checkout in the working tree:
   the stash stack is shared by every worktree of the repo.
 - Name each pair `ba-<n>-<surface>-BEFORE.png` / `-AFTER.png`, then compose it with
   `pr-evidence.py shots` into `ba-<n>-<surface>-<platform>.png`. If the app has themes (light/dark) and
