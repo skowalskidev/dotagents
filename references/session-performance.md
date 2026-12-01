@@ -13,6 +13,25 @@ The harness holds it. `hooks/intent-ledger.sh stop` blocks an archive line while
 no `learning` note covers, and `note learning` refuses unless an ask since the previous learning note
 is a bare go or skip (`references/planning-and-tracking.md` § Close the session).
 
+**Config lands only on the home machine.** `bin/config_home.py is-home` decides (identity
+`configHomeHost`, else the macOS machine); `bin/config-land-check.py` refuses anywhere else, so
+`/sk:agent-config-update` and `/sk:agent-config-sync` cannot land there either. A remote agent machine
+keeps a read-only pull of the public repo: run `config_home.py lockdown` once when setting it up (push
+URL `no_push`), and give it a GitHub token scoped to the work repos only, never this one
+([GitHub, fine-grained personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-secure/managing-your-personal-access-tokens)).
+DO end a session on a non-home machine by recording its learning as queued and stopping: `note learning`
+holding `session learning: queued for the home machine`, then `session_learning.py record <sid> --verdict
+skipped --source "queued for the home machine"`. DON'T draft a config change there.
+DO pull every remote machine's evidence at the home machine's learning, before step 1: `python3
+~/.agents/bin/config_home.py pull --host <ssh alias>` per machine in the allocator registry. It copies
+session-learning records, intent ledgers, state ledgers and transcripts newer than 7 days into
+`state/remote-evidence/<host>/` over the existing SSH or Tailscale route, read-only on the remote, with
+no push and no daemon. That is the single-writer, pull-based shape of OpenGitOps ([principles](https://opengitops.dev/):
+state is pulled, never pushed in) and of Prometheus ([FAQ, why pull](https://prometheus.io/docs/introduction/faq/)).
+Steps 1-3 then read local and pulled evidence alike, and the repair lands here.
+TEST: a landing attempt on a non-home machine exits non-zero with "config lands only on the home
+machine" and origin/main unchanged; every remote session with typed asks has a learning line here.
+
 On go, invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
 
 1. **Read every message Simon typed this session:** the `ask` entries of `.context/intent-ledger.md`

@@ -83,6 +83,8 @@ behavioral → `rules/`; deep how-to → `references/`; executable enforcement �
 `references/project-instructions.md`); deterministic wiring → `settings.json`. **Top-level `~/.agents/CLAUDE.md` stays a
 thin index** (one line per rule/reference), never the detail.
 
+**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+
 ## Step 1 · Resolve the target (INFER + PROPOSE — don't ask upfront)
 
 The usual input is just the correction-prompts Simon pastes (the messages he sent Claude in the past to

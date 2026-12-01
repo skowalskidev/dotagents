@@ -345,6 +345,11 @@ def main():
         print(f"\ndiff-sha256: {review_digest(root, base)}")
         return 0
 
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import config_home
+    home, why = config_home.is_home()
+    if not home:
+        fail(f"{config_home.REFUSAL} ({why}); this machine's session learning is queued there")
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
     owner = {"root": root, "branch": git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)}

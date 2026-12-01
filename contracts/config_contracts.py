@@ -100,10 +100,24 @@ CONTRACTS: dict[str, dict] = {
             "Refuse run and acquire inside a leased run on the same root with exit 1 naming stage, and name stage in the same-owner deferral, so no owner waits on its own lease.",
         ],
     },
+    "bin/config_home.py": {
+        "mission": "Simon's config has one writer, his home machine, while every remote session's learning still "
+                   "reaches it.",
+        "purpose": "Decides the home machine, disables pushing ~/.agents elsewhere, and pulls remote sessions' "
+                   "learning evidence read-only over SSH into state/remote-evidence/<host>/.",
+        "criteria": [
+            "is-home: identity configHomeHost equals the short hostname; with no key only macOS is home.",
+            "lockdown refuses on the home machine and elsewhere sets the ~/.agents push URL to no_push.",
+            "pull refuses off the home machine, copies only the listed evidence (session-learning, intent ledgers, "
+            "state ledgers, transcripts newer than --days) and never writes to the remote; no daemon.",
+            "Python 3.9+, standard library plus ssh and rsync; keep bin/config_home.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
+            "Refuses to land on any machine but the home one (bin/config_home.py is-home), before the lock, with 'config lands only on the home machine'; --diff still works there.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Holds an fcntl.flock on agent-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",

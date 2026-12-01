@@ -84,7 +84,12 @@ class Repo:
 
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(HOME=str(self.home), **extra)
+        home_id = self.home / "identity-home.json"  # this machine is the home lander unless a test says otherwise
+        if not home_id.exists():
+            import socket
+            home_id.write_text(json.dumps({"configHomeHost": socket.gethostname().split(".")[0]}))
+        env.update(HOME=str(self.home), AGENT_IDENTITY_FILE=str(home_id))
+        env.update(extra)
         return env
 
     def worktree(self, name, filename):
@@ -299,6 +304,22 @@ def test_a_landing_without_a_kpi_line_is_refused():
         check(repo.origin_main() == before, "kpi: a refused landing still pushed")
 
 
+def test_a_non_home_machine_refuses_to_land():
+    """Config has one writer: on any machine whose host is not configHomeHost the landing stops before the lock,
+    and origin/main does not move; --diff still works there (it only reads)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("remote", "r.txt")
+        away = Path(tmp) / "identity-remote.json"
+        away.write_text(json.dumps({"configHomeHost": "the-home-mac"}))
+        before = repo.origin_main()
+        digest = repo.digest(wt)
+        result = repo.run(wt, "--reviewed", digest, AGENT_IDENTITY_FILE=str(away))
+        check(result.returncode != 0 and "config lands only on the home machine" in result.stderr,
+              f"home: a non-home machine was not refused: {result.stderr!r}")
+        check(repo.origin_main() == before, "home: a refused remote landing still pushed")
+
+
 def test_a_recorded_pass_on_the_same_tree_is_reused():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -383,7 +404,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_landing_without_a_kpi_line_is_refused, test_two_landers_serialize_and_both_land, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_serialize_and_both_land, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
