@@ -58,8 +58,8 @@ native_report() {
   [ -x "$NATIVE_SH" ] || return 0
   # No iOS simulator on this host (Linux): one line saying so and where iOS work goes, never the
   # simulator lease protocol it cannot follow. bin/host_platform.py is the one platform probe.
-  local platform_note
-  if ! platform_note="$("${AGENT_HOME:-$HOME/.agents}/bin/host_platform.py" has ios-simulator 2>&1)"; then
+  local platform_note probe="${AGENT_HOME:-$HOME/.agents}/bin/host_platform.py"
+  if [ -x "$probe" ] && ! platform_note="$("$probe" has ios-simulator 2>&1)"; then
     has_native_project || return 0
     printf '%s\n' "NOTE: iOS simulator and Xcode builds ${platform_note}.
 Run web and server checks here; name each iOS check as a remaining step for a Mac host, never as passed.

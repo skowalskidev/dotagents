@@ -3805,7 +3805,7 @@ def check_host_platform_gates_native_only_work() -> None:
         check(cid in CRITERION_IDS, f"REQUIRES names {cid}, which is no criterion")
         check(cap in probe.REASONS, f"REQUIRES gives {cid} the unknown capability {cap}")
     sweep = (ROOT / "hooks/port-registry-sweep.sh").read_text()
-    check("host_platform.py\" has ios-simulator" in sweep and "Mac host" in sweep,
+    check("bin/host_platform.py" in sweep and "has ios-simulator" in sweep and "Mac host" in sweep,
           "The SessionStart capacity note must read bin/host_platform.py and send iOS work to a Mac host")
 
 
