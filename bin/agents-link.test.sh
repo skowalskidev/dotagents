@@ -90,4 +90,14 @@ check "fresh install shows the simon layout, simon-dark and paper" 'grep -q "lay
 check "a re-run selects nothing" '! grep -q "layout.switch\|app.theme" "$T/herdr-calls"'
 unset HERDR_APP_HOME
 
+# The saved look names one font everywhere: settings.json (every layout and remote pane) and the simon layout
+# agree on family, size, weight and line height (the fix for remote panes in Herdr's default font while
+# only the layout named JetBrains Mono).
+R="$HERE/../dotfiles/herdr-app"
+check "settings.json and the simon layout name the same font" 'python3 -c "
+import json,sys
+s=json.load(open(sys.argv[1])); l=json.load(open(sys.argv[2]))
+keys=(\"font\",\"font_size\",\"font_weight\",\"terminal_line_height\")
+sys.exit(0 if all(k in s and s.get(k)==l.get(k) for k in keys) else 1)" "$R/settings.json" "$R/layouts/simon.json"'
+
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
