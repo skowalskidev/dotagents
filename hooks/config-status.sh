@@ -64,6 +64,13 @@ ${adopt}
 In the end-of-session learning of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
   fi
 fi
+# Subscription logins: one line per CLI that lost its subscription (logged out, expired or API-key
+# billing). Offline status reads, bin/agent_runtime.py subscriptions; silent when both are signed in.
+subs="$("$REPO/bin/agent_runtime.py" subscriptions 2>/dev/null)"
+[ -n "$subs" ] && msg="${msg}
+
+SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):
+${subs}"
 [ -n "$linkfix" ] && msg="${msg}
 
 LINKS REPAIRED (bin/agents-link.sh):

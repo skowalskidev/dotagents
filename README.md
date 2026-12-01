@@ -383,6 +383,7 @@ no dependency or credential. Start a new session if its name is absent from the 
 
 ### Secrets to recreate (ask the user — never fabricate)
 These live **outside** this repo and are **not** committed. Prompt the user for each; never invent one.
+- Subscription logins: `~/.agents/bin/agent_runtime.py subscriptions` prints one fix line per CLI (Claude Code, Codex) that lost its subscription login, and `hooks/config-status.sh` runs it at every session start on every machine.
 - `~/.codex/` contains the Codex ChatGPT login. Check `~/.agents/bin/codex-launch.py login status`; if missing, run `~/.agents/bin/codex-launch.py login` and complete ChatGPT sign-in. Never recreate API-key auth for workers or reviews.
 - `~/.claude.json` — Claude Code's main config (MCP servers, OAuth). Reconfigure MCP servers with `claude mcp`.
 - The connector registry roots (`connectorRoots` in `identity.local.json`): local data, never in this repo. Restore them from your own backup or rebuild them with `/sk:setup-connectors`; the `connectors/*.example` templates show the shape.
