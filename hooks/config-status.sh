@@ -19,6 +19,10 @@ if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +240 2>/dev/null)" ]; then
   ( git -C "$REPO" fetch -q origin >/dev/null 2>&1 & ) >/dev/null 2>&1
 fi
 
+# Blockers first: move tool-written settings keys to the untracked machine file, then fast-forward live
+# main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
+blockers="$(python3 "$REPO/bin/settings_split.py" session-start --repo "$REPO" 2>&1)"
+
 status="$(git -C "$REPO" status --porcelain 2>/dev/null)"
 ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
 behind="$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)"
@@ -75,6 +79,11 @@ ${subs}"
 
 LINKS REPAIRED (bin/agents-link.sh):
 ${linkfix}"
+[ -n "$blockers" ] && msg="${msg}
+
+CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line is fixed first, before any other config work,
+by this session: rules/config-repo.md):
+${blockers}"
 
 if command -v jq >/dev/null 2>&1; then
   jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'

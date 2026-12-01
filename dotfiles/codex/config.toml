@@ -1,0 +1,19 @@
+# Base Codex config: the settings every Codex session starts from, on every machine.
+# bin/codex-launch.py passes each key unless the caller chose its own, and
+# `bin/agent_runtime.py codex-defaults` (run by bin/agents-link.sh install|repair) writes any key
+# missing from ~/.codex/config.toml, so a direct `codex` start gets the same base.
+# Why (Simon, 2026-12-02): "The config should default to granting auto mode or equivalent, so it
+# doesn't have to keep clicking accept" and "why is the effort low? The default should be high".
+# Auto mode = Codex's "Approve for me" (/permissions option 2, the --approve-for-me preset): requests
+# go to the automatic reviewer inside the workspace-write sandbox; network on so gh and git fetch run.
+
+model_reasoning_effort = "high"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = true
+# This config's own state, which its hooks ask every session to write (the intent ledger, state, logs);
+# "~" is expanded per machine. Without these, a worktree session's ledger note goes to the reviewer.
+writable_roots = ["~/.agents/.intent-ledger", "~/.agents/state", "~/.agents/logs"]

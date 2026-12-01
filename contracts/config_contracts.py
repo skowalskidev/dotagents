@@ -101,10 +101,22 @@ CONTRACTS: dict[str, dict] = {
             "Refuse run and acquire inside a leased run on the same root with exit 1 naming stage, and name stage in the same-owner deferral, so no owner waits on its own lease.",
         ],
     },
+    "bin/settings_split.py": {
+        "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
+        "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
+        "criteria": [
+            "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
+            "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
+            "is reported with the exact fix and nothing moves.",
+            "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
+            "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
+            "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Holds an fcntl.flock on agent-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
@@ -154,6 +166,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted; executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",
@@ -217,6 +230,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Claude in a project with his chosen instruction boundary while his personal rules and caller settings remain active.",
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
+            "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
             "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
@@ -2511,9 +2525,11 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/git-commit-guard.py": {
-        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words or a monitoring-only PR's bar authorize it.",
+        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
+            "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
+            "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
             "Judges only commands the shell runs, from its own lexer: wrappers, bash -c, eval, command "
             "substitutions, functions, gh and git aliases, find -exec, xargs and a heredoc or here-string a "
             "shell reads are unwrapped; a heredoc body another command reads, a quoted argument, file "
@@ -2773,6 +2789,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session receives the automatic repair policy and can resume owned unfinished config work without Simon invoking it.",
         "purpose": "SessionStart: injects the repair policy and reports config state without mutating user work.",
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
+            "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",

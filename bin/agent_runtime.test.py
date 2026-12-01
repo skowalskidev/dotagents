@@ -40,6 +40,8 @@ class RuntimeTests(unittest.TestCase):
         (self.root / 'CLAUDE.md').write_text('Canonical instructions v1')
         (self.root / 'rules/example.md').write_text('Canonical rule v1')
         (self.root / 'dotfiles/global-AGENTS.md').write_text('Shared native entrypoint')
+        (self.root / 'dotfiles/codex').mkdir()
+        (self.root / 'dotfiles/codex/config.toml').write_text((SOURCE.parent.parent / 'dotfiles/codex/config.toml').read_text())
         self.remote = 'https://github.com/PersonalOrg/project.git'
         self.addCleanup(patch.stopall)
         patch.object(runtime, 'ROOT', self.root).start()
@@ -361,6 +363,75 @@ class RuntimeTests(unittest.TestCase):
             os.close(write)
         with open(__file__, 'rb') as handle:
             self.assertFalse(runtime.close_idle_stdin(['exec', 'x'], fd=handle.fileno(), wait=0))
+
+    def launched(self, argv, cwd=None):
+        self.save_auth({'auth_mode': 'chatgpt', 'tokens': {'access_token': 'fixture-only'}})
+        with patch.object(runtime.sys, 'argv', ['codex-launch.py', *argv]), \
+             patch.object(runtime.os, 'getcwd', return_value=str(cwd or self.cwd)), \
+             patch.object(runtime.os, 'chdir'), \
+             patch.object(runtime.os, 'execve') as execute, \
+             patch.object(runtime, 'check_models', return_value=[]), \
+             patch.object(runtime, 'executable', return_value='/fixture/codex'):
+            runtime.launch()
+        return execute.call_args.args[1]
+
+    def test_auto_mode_is_the_default_and_a_callers_choice_wins(self):
+        # Simon 2026-12-02: default to auto mode so a session never stalls on accept clicks.
+        out = self.launched(['do a task'])
+        for want in ('model_reasoning_effort="high"', 'approval_policy="on-request"', 'approvals_reviewer="auto_review"',
+                     'sandbox_mode="workspace-write"', 'sandbox_workspace_write.network_access=true'):
+            self.assertIn(want, out)
+        self.assertIn('--dangerously-bypass-hook-trust', out)
+        judge = self.launched(['exec', '--sandbox', 'read-only', 'judge this'])
+        self.assertFalse(any(v.startswith('sandbox_mode=') for v in judge), judge)
+        self.assertIn('--sandbox', judge)
+        mine = self.launched(['-a', 'never', '-c', 'approvals_reviewer="user"', 'exec', 'x'])
+        self.assertFalse(any(v.startswith('approval_policy=') for v in mine), mine)
+        self.assertEqual([v for v in mine if v.startswith('approvals_reviewer=')], ['approvals_reviewer="user"'], mine)
+
+    def test_a_checkout_with_its_own_codex_hooks_keeps_the_native_trust_review(self):
+        (self.cwd / '.git').mkdir(exist_ok=True)
+        (self.cwd / '.codex').mkdir(exist_ok=True)
+        (self.cwd / '.codex' / 'hooks.json').write_text('{}')
+        self.assertNotIn('--dangerously-bypass-hook-trust', self.launched(['do a task']))
+        (self.cwd / '.codex' / 'hooks.json').unlink()
+        (self.cwd / '.codex' / 'config.toml').write_text('[[hooks.PreToolUse]]\ncommand = "x"\n')
+        self.assertNotIn('--dangerously-bypass-hook-trust', self.launched(['do a task']))
+
+    def test_codex_defaults_are_written_once_and_keep_simons_values(self):
+        path = self.cwd / 'codex-config.toml'
+        path.write_text('model = "fixture"\n\n[projects."/x"]\ntrust_level = "trusted"\n')
+        added = runtime.codex_defaults(path)
+        data = tomllib.loads(path.read_text())
+        self.assertEqual((data['approval_policy'], data['approvals_reviewer'], data['sandbox_mode']),
+                         ('on-request', 'auto_review', 'workspace-write'))
+        self.assertIs(data['sandbox_workspace_write']['network_access'], True)
+        self.assertEqual(data['projects']['/x']['trust_level'], 'trusted')
+        self.assertEqual(len(added), 6)
+        self.assertEqual(data['sandbox_workspace_write']['writable_roots'][0], str(self.home / '.agents/.intent-ledger'))
+        self.assertEqual(data['model_reasoning_effort'], 'high')
+        self.assertEqual(runtime.codex_defaults(path), [])
+        mine = self.cwd / 'mine.toml'
+        mine.write_text('approval_policy = "never"\n[sandbox_workspace_write]\nwritable_roots = []\n')
+        runtime.codex_defaults(mine)
+        data = tomllib.loads(mine.read_text())
+        self.assertEqual(data['approval_policy'], 'never')
+        self.assertIs(data['sandbox_workspace_write']['network_access'], True)
+
+    def test_own_repository_is_trusted_once_and_a_foreign_one_is_not(self):
+        cfg = self.cwd / 'trust.toml'
+        cfg.write_text('model = "x"\n')
+        repo = (self.base / 'ownrepo')
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        repo = repo.resolve()
+        self.assertEqual(runtime.trust_own_project(repo, '/registry/project.json', cfg), repo)
+        self.assertEqual(tomllib.loads(cfg.read_text())['projects'][str(repo)]['trust_level'], 'trusted')
+        self.assertIsNone(runtime.trust_own_project(repo, '/registry/project.json', cfg))
+        other = self.base / 'foreign'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        other = other.resolve()
+        self.assertIsNone(runtime.trust_own_project(other, None, cfg))
+        self.assertNotIn(str(other), tomllib.loads(cfg.read_text())['projects'])
 
     def test_bare_exec_gets_no_injected_model_override(self):
         # Native Codex config now owns a headless `codex exec`'s default model (Simon's own

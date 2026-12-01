@@ -212,6 +212,11 @@ flat() {
 }
 flat "${GEMINI_CLI_HOME:-$HOME/.gemini}/skills"
 herdr
+# Codex auto mode in the Codex config itself, so every start gets it, launcher or not (bin/agent_runtime.py
+# codex_defaults; Simon 2026-12-02). Adds only missing keys; a value already set stays.
+if [ "$MODE" != check ] && [ -d "$HOME/.codex" ] && [ -f "$A/bin/agent_runtime.py" ]; then
+  out="$(python3 "$A/bin/agent_runtime.py" codex-defaults 2>&1)" && [ -n "$out" ] && fixed "$out"
+fi
 
 [ "$MODE" = check ] && exit "$drift"
 exit 0
