@@ -154,10 +154,10 @@ includes their merge, push and cleanup. The following default still governs proj
 or raise them unprompted.** After the local commit, STOP: no PR open/close/flip/draft/merge, reviewer or
 label change, PR edit/comment, or PR next-step talk, unless I ask or a `sk:ship-*` flow or the work
 harness does PR ops; it ends each change task at a ready, green PR.
-Merge needs an explicit ask; **'merge to main' is a LOCAL merge. Never push or `gh pr merge` a remote
-default branch (origin `main`/`master`) without my own unprompted 'push'** (a yes to an option YOU
-authored is not it). Exception: a monitoring-only PR at its bar merges unasked,
-`references/git-pr-deploy.md` § Monitoring-only changes.
+**DO state "Merging #N (title) now" and merge your own PR at its bar, no ask;** another owner's PR, a
+teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
+push a remote default branch without my own 'push'. Detail: `references/git-pr-deploy.md` §§ Stated
+merges, Monitoring-only changes.
 **DO run a merged PR's whole Deploy TLDR, switch turn-ons included, on Simon's merge or deploy word**
 unless he says keep it off: `references/git-pr-deploy.md` § A merge word runs the Deploy TLDR.
 

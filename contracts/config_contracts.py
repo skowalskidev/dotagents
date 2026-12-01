@@ -2511,9 +2511,11 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/git-commit-guard.py": {
-        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words or a monitoring-only PR's bar authorize it.",
+        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
+            "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
+            "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
             "Judges only commands the shell runs, from its own lexer: wrappers, bash -c, eval, command "
             "substitutions, functions, gh and git aliases, find -exec, xargs and a heredoc or here-string a "
             "shell reads are unwrapped; a heredoc body another command reads, a quoted argument, file "

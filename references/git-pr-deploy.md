@@ -282,10 +282,27 @@ touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR 
 
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
 
-Outside the own-config exception (`/sk:agent-config-sync` lands a head verified by
-`bin/config-land-check.py` with no confirmation) and § Monitoring-only changes, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to the remote default
-branch.** A general "merge everything", "proceed", or "continue" authorizes the direction, never the
-specific irreversible merge.
+### Stated merges: say which PR you are merging and merge it
+
+Simon, 2026-12-02: "maybe instead of asking me, just state which ones you're merging and merge them, so
+I just see the thing you're doing and intervene only if I want".
+DO merge a PR the session itself shipped or finished once it is at its bar (ready, CI green on the head,
+the ship gate passed, no regression, recommended merge): write "Merging #N (title) now" in the message,
+then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`. No merge ask,
+no wait; Simon stops it by saying hold. The guard (`stated_merge`) checks the stated line, that the PR is
+the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested reviews and hold labels,
+that the command pins its head, and that Simon's newest word on it is no hold.
+DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
+changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
+Simon's word. The own-config exception (`bin/config-land-check.py`) and § Monitoring-only changes are
+unchanged. TEST: every merge without Simon's word has a "Merging #N" line in the message before it and
+passes `stated_merge`; a hold he types afterwards stops the next one.
+Outside those paths, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to
+the remote default branch.** A reply to a hand-back that asked merge words (a `merge #N` anywhere in it,
+asks since his previous message adding up) orders exactly those PRs: "merge both", "merge them", "I told
+you to merge the 2 PRs", and a bare "yes" right after the ask; a PR asked about before his previous
+message is not covered. A general "merge everything", "proceed", or "continue" authorizes the direction,
+never the specific irreversible merge.
 **A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. The guard allows a merge bound to `#N` before its words and judged rules run. When a hook says "Logged decision", act on it.
 **The guard (`hooks/git-commit-guard.py`, rebuilt 26 Nov on Simon's "bare-bones, not a bottleneck"):**
 it judges only commands the shell runs, so text that names a merge (a note, a heredoc body, a PR body,
