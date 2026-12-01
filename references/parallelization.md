@@ -192,7 +192,12 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   After `space.new` with an agent, read the screen: answer the folder-trust and MCP prompts, then
   resend the task if it was swallowed.
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
-  merged or closed, no agent working, no question to Simon open, and its learning recorded. Record the
+  merged or closed, its post-deploy observation done (`references/git-pr-deploy.md` § Shipping is not
+  done until the deploy is verified), no agent working, no question to Simon open, and its learning
+  recorded; on a remote machine, also after `config_home.py has-evidence` exits 0
+  (`references/session-performance.md` § End-of-session learning). Close each such space, local and
+  remote, without being asked, and list each one's disposition (closed, or kept with its reason) in the
+  hand-back. Record the
   space id and its disposition in the plan. DON'T close a space Simon may still use or that holds an
   unread answer; name it in the hand-back instead.
 - **DO tell Simon which space holds each task** whenever he asks where work runs, by its exact name.

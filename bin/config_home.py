@@ -8,6 +8,9 @@ and the home machine pulls each remote session's learning evidence back over SSH
                                  home only: copy the remote's learning evidence (session-learning records, intent ledgers,
                                  state ledgers, transcripts newer than --days) into state/remote-evidence/<host>/; read-only
                                  on the remote, no push from it, no daemon
+  config_home.py has-evidence --host <alias> --session <sid>
+                                 exit 0 once that remote session's evidence is on this machine; nothing of the
+                                 session (worktree, branch, Herdr space) is removed on the remote before it
 
 Home: identity.local.json `configHomeHost` equals this machine's short hostname; with no such key, the one
 macOS machine is home (remote agent machines are Linux). Why one writer and pull: OpenGitOps (state is pulled by
@@ -94,6 +97,13 @@ def pull(host: str, days: float = 7, remote_agents: str = "~/.agents", remote_cl
     return {"host": host, "dest": str(dest_root), "files": copied}
 
 
+def has_evidence(host: str, session: str, dest_root: Path = None) -> bool:
+    """True when the pulled evidence for `session` is here: its learning record or its transcript."""
+    dest_root = dest_root or AGENT_HOME / "state" / "remote-evidence" / host
+    record = dest_root / "agents" / "state" / "session-learning" / f"{session}.json"
+    return record.exists() or any((dest_root / "claude" / "projects").glob(f"*/{session}.jsonl"))
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -104,7 +114,15 @@ def main(argv: list) -> int:
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--remote-agents", default="~/.agents")
     p.add_argument("--remote-claude", default="~/.claude")
+    e = sub.add_parser("has-evidence")
+    e.add_argument("--host", required=True)
+    e.add_argument("--session", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "has-evidence":
+        ok = has_evidence(a.host, a.session)
+        print(("evidence here for " if ok else "NO evidence here yet for ") + a.session + "; "
+              + ("cleanup may proceed" if ok else "pull first, clean up after"))
+        return 0 if ok else 1
     if a.cmd == "is-home":
         home, why = is_home()
         print(("home: " if home else "not home: ") + why)

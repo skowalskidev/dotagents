@@ -110,6 +110,8 @@ CONTRACTS: dict[str, dict] = {
             "lockdown refuses on the home machine and elsewhere sets the ~/.agents push URL to no_push.",
             "pull refuses off the home machine, copies only the listed evidence (session-learning, intent ledgers, "
             "state ledgers, transcripts newer than --days) and never writes to the remote; no daemon.",
+            "has-evidence exits 0 only once a remote session's learning record or transcript is pulled here; a remote "
+            "worktree, branch or Herdr space is never removed before it.",
             "Python 3.9+, standard library plus ssh and rsync; keep bin/config_home.test.py passing under /usr/bin/python3.",
         ],
     },

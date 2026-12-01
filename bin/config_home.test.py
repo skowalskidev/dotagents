@@ -46,6 +46,8 @@ with tempfile.TemporaryDirectory() as tmp:
           and (dest / "claude" / "projects" / "p" / "s1.jsonl").exists(), "evidence did not land")
     check(not (dest / "agents" / "state" / "secret-key").exists(), "a file outside the evidence list was pulled")
     check((remote_agents / ".intent-ledger" / "task.md").read_text() == "ask", "the pull changed the remote")
+    check(ch.has_evidence("local", "s1", dest), "pulled evidence for s1 was not found")
+    check(not ch.has_evidence("local", "s2", dest), "a session never pulled counted as having evidence")
 
     try:
         ch.lockdown(tmp)
