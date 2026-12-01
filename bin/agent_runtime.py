@@ -84,6 +84,99 @@ def subscription_policy(args):
     return [value for key, setting in settings.items() for value in ('-c', key + '=' + toml(setting))]
 
 
+# Auto mode by default, Simon 2026-12-02: "The config should default to granting auto mode or equivalent,
+# so it doesn't have to keep clicking accept." Codex's own equivalent is `--approve-for-me`: approval
+# requests go to the automatic reviewer (approvals_reviewer = "auto_review", which denies critical-risk
+# actions and fails closed) inside the workspace-write sandbox. Network is on so gh and git fetch run.
+# A caller's own approval, sandbox or reviewer choice wins (a read-only judge keeps --sandbox read-only).
+AUTO_MODE = {'approval_policy': 'on-request', 'approvals_reviewer': 'auto_review',
+             'sandbox_mode': 'workspace-write', 'sandbox_workspace_write.network_access': True}
+AUTO_FLAGS = {'approval_policy': ('-a', '--ask-for-approval', '--approve-for-me',
+                                  '--dangerously-bypass-approvals-and-sandbox'),
+              'approvals_reviewer': ('--approve-for-me', '--dangerously-bypass-approvals-and-sandbox'),
+              'sandbox_mode': ('-s', '--sandbox', '--approve-for-me', '--dangerously-bypass-approvals-and-sandbox'),
+              'sandbox_workspace_write.network_access': ('--dangerously-bypass-approvals-and-sandbox',)}
+
+
+def _caller_config_keys(args):
+    keys, remaining = set(), iter(args)
+    for arg in remaining:
+        if arg == '--':
+            break
+        value = None
+        if arg in ('-c', '--config'):
+            value = next(remaining, '')
+        elif arg.startswith('--config='):
+            value = arg.split('=', 1)[1]
+        elif arg.startswith('-c') and len(arg) > 2:
+            value = arg[2:].lstrip('=')
+        if value is not None:
+            keys.add(value.split('=', 1)[0].strip().strip('\"\''))
+    return keys
+
+
+def project_hooks(cwd):
+    """True when the launch checkout ships its own Codex hooks (.codex/hooks.json or hooks in
+    .codex/config.toml): those are a repo's code, so their trust stays a native review."""
+    for folder in [Path(cwd), *Path(cwd).parents]:
+        codex = folder / '.codex'
+        if (codex / 'hooks.json').exists():
+            return True
+        config = codex / 'config.toml'
+        if config.exists() and re.search(r'^\s*\[+\s*hooks', config.read_text(errors='replace'), re.M):
+            return True
+        if (folder / '.git').exists():
+            break
+    return False
+
+
+def codex_defaults(path):
+    """Write AUTO_MODE into the Codex config.toml once, so every Codex start on the machine (a Herdr space
+    launching the npm binary directly, the desktop app) gets auto mode, not only launcher starts. A value
+    already in the file is Simon's choice and stays. Returns the keys added; the file is validated and
+    restored if the result does not parse."""
+    import tomllib
+    path = Path(path)
+    text = path.read_text() if path.exists() else ''
+    current = tomllib.loads(text)
+    top = {k: v for k, v in AUTO_MODE.items() if '.' not in k and k not in current}
+    table = current.get('sandbox_workspace_write', {})
+    added = list(top)
+    new = ''.join(k + ' = ' + toml(v) + '\n' for k, v in top.items()) + text
+    if 'network_access' not in table:
+        added.append('sandbox_workspace_write.network_access')
+        if re.search(r'^\[sandbox_workspace_write\]\s*$', new, re.M):
+            new = re.sub(r'^(\[sandbox_workspace_write\]\s*\n)', r'\1network_access = true\n', new, count=1, flags=re.M)
+        else:
+            new = new.rstrip('\n') + ('\n\n' if new.strip() else '') + '[sandbox_workspace_write]\nnetwork_access = true\n'
+    if not added:
+        return []
+    tomllib.loads(new)  # never write a file Codex cannot read
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + '.agents-tmp')
+    temporary.write_text(new)
+    temporary.replace(path)
+    return added
+
+
+def auto_mode(args, cwd):
+    """The approval, sandbox and hook-trust defaults for every launch; a caller's own choice wins.
+    The config's own hooks come from this launcher (`overrides` builds them from settings.json), so
+    they run with --dangerously-bypass-hook-trust, Codex's documented flag for automation that
+    already vets its hook sources; a checkout with its own Codex hooks keeps the native review."""
+    head = args[:args.index('--')] if '--' in args else args
+    flags = {arg.split('=', 1)[0] for arg in head}
+    keys = _caller_config_keys(args)
+    result = []
+    for key, value in AUTO_MODE.items():
+        if key in keys or flags & set(AUTO_FLAGS[key]):
+            continue
+        result += ['-c', key + '=' + toml(value)]
+    if not project_hooks(cwd) and '--dangerously-bypass-hook-trust' not in flags:
+        result.append('--dangerously-bypass-hook-trust')
+    return result
+
+
 def reject_project_doc_override(args):
     """A caller must not silently undo this project's native instruction exclusion."""
     remaining = iter(args)
@@ -323,7 +416,16 @@ def executable():
                    if re.fullmatch(r'\d+\.\d+\.\d+', path.parent.name)]
         bundled.sort(key=lambda path: tuple(int(part) for part in path.parent.name.split('.')),
                      reverse=True)
-        candidates = [str(path) for path in bundled] + candidates
+        # npm installs (fnm, nvm, a global prefix): the vendored native binary, which needs no node on PATH
+        # (the fix for a server whose Herdr spaces ran fnm's codex the launcher could not find).
+        home = Path.home()
+        vendored = []
+        for root in (home / '.local/share/fnm/node-versions', home / '.nvm/versions/node'):
+            vendored += root.glob('*/**/node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex')
+        for root in (home / '.npm-global/lib', Path('/usr/local/lib'), Path('/usr/lib')):
+            vendored += root.glob('node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex')
+        vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+        candidates = [str(path) for path in bundled] + [str(path) for path in vendored] + candidates
     for name in candidates:
         if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() != own:
             return str(Path(name).resolve())
@@ -487,6 +589,7 @@ def launch():
         # except for the active project's instruction exclusion.
         binary = executable()
         config += retired_overrides(cwd, home)
+        config += auto_mode(args, cwd)
         config += feature_overrides(binary, home, env)
         try:
             model_check_lines = check_models()
@@ -693,6 +796,7 @@ def main():
     hooks.add_argument('event', choices=sorted(EVENTS))
     sub.add_parser('policy-hook')
     sub.add_parser('subscriptions')
+    sub.add_parser('codex-defaults')
     setup = sub.add_parser('install')
     setup.add_argument('--replace', action='store_true')
     setup.add_argument('--conductor', action='store_true')
@@ -706,6 +810,10 @@ def main():
             print(context(args.cwd))
         elif args.action == 'policy':
             print(policy_context(args.cwd))
+        elif args.action == 'codex-defaults':
+            added = codex_defaults(subscription_home() / 'config.toml')
+            if added:
+                print('codex config: set ' + ', '.join(added) + ' (auto mode)')
         elif args.action == 'subscriptions':
             alerts = subscription_alerts()
             if alerts:

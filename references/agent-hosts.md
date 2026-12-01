@@ -119,11 +119,33 @@ binary rejects the subscription config), and put `-i` before `--sandbox`, never 
 swallowed as another image). TEST: every image on disk traces to one `codex-launch.py exec` line
 and no OpenAI or Gemini API call appears in the shell.
 
-## Hooks
+## Auto mode and hook trust
 
-Review native definitions in `/hooks` in the selected Codex profile before relying on enforcement.
-Do not use `--dangerously-bypass-hook-trust` as a default. The native instruction file remains active
-when hooks have not been trusted. A changed definition can require another native review.
+Standing decision, Simon 2026-12-02: "if you can trust all, yes, and update the config to grant all
+those. I want to move and not get stuck. The config should default to granting auto mode or
+equivalent, so it doesn't have to keep clicking accept."
+DO start every Codex session in Codex's own auto mode, the `--approve-for-me` preset plus network:
+`approval_policy = "on-request"`, `approvals_reviewer = "auto_review"` (an automatic reviewer that
+denies critical-risk actions and fails closed), `sandbox_mode = "workspace-write"` and
+`[sandbox_workspace_write] network_access = true`
+([approvals and security](https://developers.openai.com/codex/agent-approvals-security),
+[config reference](https://developers.openai.com/codex/config-reference)). `bin/codex-launch.py`
+passes them unless the caller chose its own (a read-only judge keeps `--sandbox read-only`), and
+`agent_runtime.py codex-defaults` (run by `agents-link.sh install|repair`) writes any missing key into
+`~/.codex/config.toml`, so a direct `codex` start gets them too; a value Simon set stays.
+DO trust the config's own hooks through `--dangerously-bypass-hook-trust`, which the launcher adds:
+Codex documents it for automation that already vets its hook sources, and these hooks are built by the
+launcher from this repo's `settings.json`. Codex has no documented non-interactive way to persist
+trust (only the `/hooks` review screen writes it). A checkout that ships its own `.codex/hooks.json` or
+hooks in `.codex/config.toml` keeps the native `/hooks` review: that is a repo's code.
+DON'T use `--dangerously-bypass-approvals-and-sandbox` or `approval_policy = "never"` alone as a
+default: the sandbox and the reviewer are what keep a risky command from running unasked.
+The secret-echo guard, work/personal boundary, prod-write and spend gates, merge guard and git guards
+run as hooks and still apply. TEST: a fresh `codex-launch.py exec` runs `head -1 ~/.agents/CLAUDE.md`,
+`git status` and `gh pr list` with no prompt, and `touch ~/Library/LaunchAgents/<x>` fails with
+`Operation not permitted` (both checked 2026-12-02 on Codex 0.172).
+The native instruction file remains active when hooks have not run. A changed definition in a
+project's own hooks can require another native review.
 
 The dispatcher reads the shared event wiring, preserves block/ask decisions, maps native shell and
 agent tools, and extracts every apply_patch source/destination for the shared edit guards.
