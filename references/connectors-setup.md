@@ -460,6 +460,14 @@ has no route back.
   reads run after the production quiet window :20-:35; `refused` (a write, a credential ask, no route) goes
   back with its reason. Send the answer with `data_broker.py reply ... --file <result>`, which redacts
   emails, keys, tokens and phone numbers before `hc send`.
+- **DON'T probe a secret's value for a remote session, in any form:** a listing with digests, a
+  digest or hash compared to guessed values, a printed key. A hash comparison leaks the value one guess at
+  a time. `gate` cuts that clause out, refuses it, notes it in the task's `notes.md` and gates the rest; a
+  read that is only the probe comes back `redirected`. DO answer its question from code or the
+  non-secret owner instead (e.g. the owning service's own config-drift row). TEST:
+  `bin/data_broker.test.py`: "count budget rows and compare the digest of X" runs the count, refuses the
+  digest part and notes it (the fix for a delegated agent comparing a budget variable's digest to guessed
+  values, flagged by the security classifier as credential exploration, 2026-12-01).
 - **DO state it at hand-back:** the remote session's hand-back includes the line `data_broker.py count
   --task <id>` prints, "used the home machine for N data requests", with what each answered.
 

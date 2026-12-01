@@ -1503,6 +1503,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Parses a remote session's DATA REQUEST block, gives each read a verdict, redacts the result and "
                    "sends it back with hc send, logging every request per task in the untracked state/data-requests.jsonl.",
         "criteria": [
+            "gate cuts a secret-value clause (a digest, a hash compared to guesses, a listing with digests, a printed key) out of each read, refuses it with the reason to answer from code or the non-secret owner, and appends it to the task's notes.md; the rest of the read is gated as usual and a probe-only read is `redirected` (bin/data_broker.test.py).",
             "Refuses a write (capability or query), a credential ask and a capability with no home route; defers "
             "every read in the production quiet window :20-:35; otherwise run.",
             "reply redacts emails, API keys, tokens, JWTs, long hex secrets and phone numbers before sending.",

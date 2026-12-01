@@ -13,7 +13,10 @@ A remote session that needs a connector it lacks ends its turn with:
   data_broker.py count --task <id>                                       the hand-back line for that task
 
 Verdicts: `run` (the orchestrator runs it through connector_registry.py on this machine), `refused` (a write, an
-unknown capability, a credential ask) or `deferred` (the production quiet window :20-:35). Every existing gate
+unknown capability, a credential ask), `deferred` (the production quiet window :20-:35) or `redirected` (a read
+that only probed a secret's value: answered from code or the non-secret owner). A secret-value clause inside a
+read (a digest, a hash compared to guesses, a listing with digests, a printed key) is cut out, refused and
+noted in the task's notes.md (--notes); the rest of the read is gated as usual. Every existing gate
 stays: read-only, spend approval for a billable read, a secret never echoed. Watch the remote space with
 `hc wait <terminal> --output "DATA REQUEST:"` in the background while the task runs: no daemon.
 """
@@ -31,6 +34,17 @@ QUIET = (20, 35)  # production quiet window, minutes past each hour
 WRITE_CAP = re.compile(r"\b(write|send|post|deploy|delete|admin|mutate)\b|\.write\b", re.I)
 WRITE_QUERY = re.compile(r"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|upsert|merge\s+into"
                          r"|put|patch|post|send|publish|deploy)\b", re.I)
+# A probe of a secret's VALUE: its digest, hash or checksum, a comparison against guessed values, a listing
+# with digests, or printing a key. Even a hash comparison leaks the value one guess at a time, and the
+# security classifier flags it as credential exploration (the fix for a delegated agent comparing a
+# budget variable's digest to guessed values, 2026-12-01).
+SECRET_VALUE = re.compile(
+    r"\b(digest|hash(es|ed)?|sha-?\d*|md5|checksum|fingerprint)\b"
+    r"|\bcompare\b[^.;]{0,60}\b(value|digest|hash)\b"
+    r"|\b(print|show|echo|cat|reveal|dump)\b[^.;]{0,30}\b(key|secret|token|env(ironment)? var(iable)?s?|value of)\b"
+    r"|\blist\b[^.;]{0,30}\bsecrets?\b", re.I)
+REDIRECT = ("a secret's value, digest or hash is never read, compared or listed; the home machine answers the "
+            "question from code or the non-secret owner instead (e.g. the owning service's own config-drift row)")
 CREDENTIAL_ASK = re.compile(r"\b(token|api[ _-]?key|password|secret|credential|private key|\.env)\b", re.I)
 REDACT = [
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
@@ -65,6 +79,14 @@ def parse(text: str) -> list:
             fields[key.strip().lower()] = value.strip()
         reqs.append({k: fields.get(k, "") for k in ("capability", "query", "answers", "why")})
     return reqs
+
+
+def split_secret(query: str) -> tuple:
+    """(the query without its secret-value clauses, [the refused clauses]). Clauses split on ';' and ' and '."""
+    parts = [p.strip() for p in re.split(r";|\band\b", query or "") if p.strip()]
+    probe = [p for p in parts if SECRET_VALUE.search(p)]
+    keep = [p for p in parts if not SECRET_VALUE.search(p)]
+    return (" and ".join(keep) if probe else (query or "")), probe
 
 
 def verdict(req: dict, known=lambda cap: True, now=None) -> tuple:
@@ -102,12 +124,35 @@ def _log(rows: list, path: str) -> None:
             fh.write(json.dumps(r) + "\n")
 
 
-def gate(text: str, task: str, terminal: str, path: str = LOG, known=registry_knows, now=None) -> list:
+def note(notes: str, at: str, task: str, terminal: str, refused: list) -> None:
+    """One line per refused secret-value clause in the task's notes.md: what was refused and why."""
+    if not notes or not refused:
+        return
+    with open(notes, "a") as fh:
+        for part in refused:
+            fh.write("- %s data request from %s (%s): refused \"%s\": %s\n" % (at, terminal, task, part, REDIRECT))
+
+
+def gate(text: str, task: str, terminal: str, path: str = LOG, known=registry_knows, now=None,
+         notes: str = "notes.md") -> list:
+    """Each read with its verdict. A secret-value clause is cut out and refused (noted in notes.md); the rest
+    of the read is gated as usual, and a read that was nothing but the probe becomes `redirected`: its
+    question is answered from code or the non-secret owner."""
     at = (now or _now()).strftime("%Y-%m-%dT%H:%M:%SZ")
     out = []
     for req in parse(text):
-        v, why = verdict(req, known, now)
-        out.append(dict(req, verdict=v, reason=why))
+        rest, refused = split_secret(req.get("query", ""))
+        if refused and not rest:
+            row = dict(req, verdict="redirected", reason=REDIRECT)
+        else:
+            v, why = verdict(dict(req, query=rest), known, now)
+            row = dict(req, query=rest, verdict=v, reason=why)
+            if refused:
+                row["reason"] = why + "; refused the secret-value part: " + REDIRECT
+        if refused:
+            row["refused"] = refused
+        note(notes, at, task, terminal, refused)
+        out.append(row)
     _log([dict(r, t="request", at=at, task=task, terminal=terminal) for r in out], path)
     return out
 
@@ -140,6 +185,7 @@ def main(argv: list) -> int:
     g.add_argument("--task", required=True)
     g.add_argument("--terminal", required=True)
     g.add_argument("--file")
+    g.add_argument("--notes", default="notes.md", help="the task's notes file; each refused secret-value part is noted")
     r = sub.add_parser("reply")
     r.add_argument("--task", required=True)
     r.add_argument("--terminal", required=True)
@@ -149,7 +195,7 @@ def main(argv: list) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "gate":
         text = open(a.file).read() if a.file else sys.stdin.read()
-        print(json.dumps(gate(text, a.task, a.terminal), indent=2))
+        print(json.dumps(gate(text, a.task, a.terminal, notes=a.notes), indent=2))
     elif a.cmd == "reply":
         reply(a.task, a.terminal, open(a.file).read())
         print("sent to %s" % a.terminal)

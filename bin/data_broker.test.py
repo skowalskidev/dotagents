@@ -54,6 +54,28 @@ with tempfile.TemporaryDirectory() as d:
     check(db.count("nothing", log) == "used the home machine for 0 data requests", "a task with no reads counted some")
     check(db.parse("no block here") == [], "text with no block parsed as requests")
 
+# A secret's value is never probed: the digest clause is refused and noted, the rest of the read still runs,
+# and a read that is only a probe is redirected to code or the non-secret owner.
+PROBE = """DATA REQUEST:
+- capability: supabase.read | query: count budget rows this month and compare the digest of CASH_MONTH_BUDGET to sha256 of 500 | answers: is the monthly budget set | why: sizes the cap
+- capability: supabase.read | query: list secrets with their digests | answers: which keys are set | why: drift
+- capability: supabase.read | query: print the value of CASH_MONTH_BUDGET | answers: the budget | why: cap
+
+"""
+with tempfile.TemporaryDirectory() as d:
+    notes = os.path.join(d, "notes.md")
+    got = db.gate(PROBE, "sre-7", "box/t3", os.path.join(d, "r.jsonl"), known, AT, notes=notes)
+    check(got[0]["verdict"] == "run" and got[0]["query"] == "count budget rows this month"
+          and any("digest" in p for p in got[0].get("refused", [])), f"the probe was not cut from the read: {got[0]}")
+    check("non-secret owner" in got[0]["reason"], f"the refused part's reason: {got[0]['reason']}")
+    check([r["verdict"] for r in got[1:]] == ["redirected", "redirected"], f"probe-only reads gave {[r['verdict'] for r in got[1:]]}")
+    written = open(notes).read() if os.path.exists(notes) else ""
+    check(written.count("refused") == 3 and "compare the digest of CASH_MONTH_BUDGET" in written,
+          f"notes.md did not record each refusal: {written!r}")
+    plain = db.gate(SCREEN, "x", "box/t9", os.path.join(d, "r.jsonl"), known, AT, notes=notes)
+    check(all("refused" not in r for r in plain) and open(notes).read() == written,
+          "a read with no secret probe was cut or noted")
+
 for f in failures:
     print("FAIL", f)
 print(f"data_broker: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")
