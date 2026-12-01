@@ -193,6 +193,12 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
     #
+    # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
+    # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
+    {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},
+    {"phrase": "verify and merge or cancel", "expect": "ship-finish-line-merge-or-close"},
+    {"phrase": "it deployed, smoke test it on production and fix whatever fails", "expect": "ship-finish-line-merge-or-close"},
+    #
     # ship-merge-batch — landing several already-approved PRs together: one CI run, one deploy.
     # Discriminator: MERGING to the default branch now, not assembling (ship-check-merge-readiness) or
     # superseding PRs with a new branch (work-consolidate-supersede-branches-prs).

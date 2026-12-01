@@ -1,6 +1,4 @@
-            "should-move moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
-            "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
-            "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",\n"""What every part of this config is FOR, and what must stay true about it.
+"""What every part of this config is FOR, and what must stay true about it.
 
 Why this exists
 ---------------
@@ -1000,6 +998,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
             "An open PR merges its base once, at merge prep, after review rounds converge; a mid-review base move is no reason to merge unless a file the PR touches conflicts or the fix needs the change.",
             "An authorized merge runs as soon as its required gates pass (required CI, the three same-turn reads, the tier's landing-gate stages, Simon's named conditions); self-added checks run beside or after it, a red one stops it, and a required-gate wait past 10 minutes is reported with its bound.",
             "A stack takes the default branch through its bottom: merge it into the bottom PR's branch, then each base into its child; git diff <base-branch>...<child> then lists only the child's own files.",
@@ -1510,6 +1509,41 @@ CONTRACTS: dict[str, dict] = {
             "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
             "moves exist, else None; summary counts finished moves and those that saved time.",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "skills/sk/skills/ship-finish-line-merge-or-close/SKILL.md": {
+        "mission": "A PR Simon is almost sure of reaches a correct end state without him driving it: merged when "
+                   "every check holds, closed when evidence shows it is no longer needed, flagged with one exact "
+                   "uncertainty otherwise, and the bar tightens or relaxes from each verdict's later outcome.",
+        "purpose": "Orders refresh onto main, still-valid, production data and the ship gate for named PRs, gives "
+                   "each one verdict, acts on it and records it in bin/finish_line_ledger.py.",
+        "criteria": [
+            "Acts only on PRs Simon named; a typed invocation with PR numbers is his merge and close word for them, "
+            "read by hooks/git-commit-guard.py MERGE_WORD_SKILLS; with no numbers it asks for them.",
+            "Refreshes each PR by merging the default branch in, never rebase or force, and every later stage reads that head.",
+            "Composes /sk:work-does-this-make-sense-to-build, /sk:plan-research, /sk:ship-verify-with-prod-data, "
+            "/sk:ship-check-merge-readiness and /sk:ship-full-detailed-workflow by name and restates none of their methods.",
+            "Runs in one Herdr space per references/parallelization.md § Herdr spaces, on the machine with free capacity.",
+            "MERGE only with landing gate PASS, CI green on the head, still valid, prod data PASS or not applicable "
+            "with a reason, deploy order safe and no unknown; merges with gh pr merge <N> --match-head-commit, never --admin or --auto.",
+            "CLOSE only with cited evidence (superseded, refuted premise, duplicate), through gh pr close with a "
+            "one-line reason, keeping the branch; a fixable defect is fixed or flagged, never closed.",
+            "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "
+            "learning repairs each WRONG outcome from finish_line_ledger.py outcomes.",
+            "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
+        ],
+    },
+    "bin/finish_line_ledger.py": {
+        "mission": "The finish-line skill's merge bar improves from evidence: each verdict is checked against "
+                   "what later happened to its PR.",
+        "purpose": "Appends MERGE/CLOSE/FLAG verdicts to the untracked state/finish-line-verdicts.jsonl and "
+                   "classifies each against the PR's later state.",
+        "criteria": [
+            "record refuses a verdict outside MERGE, CLOSE, FLAG and an empty reason.",
+            "outcomes marks WRONG a MERGE reverted or still open, a CLOSE reopened or merged, and a FLAG merged at "
+            "the flagged head; an unreadable PR or an open FLAG stays undecided.",
+            "Writes only under state/, never the tracked tree; Python 3.9+, standard library only; keep "
+            "bin/finish_line_ledger.test.py passing under /usr/bin/python3.",
         ],
     },
     "skills/sk/skills/ship-merge-batch/SKILL.md": {
@@ -2498,6 +2532,7 @@ CONTRACTS: dict[str, dict] = {
             "a repo declaring monitoring paths --match-head-commit equal to the PR head. Then Simon's own "
             "typed words decide: the shared Haiku step (bin/haiku_judge.py, kind merge-order) reads the newest 12 typed messages that mention merging, "
             "name #N, answer a hand-back asking for #N or hold (plus the 3 messages after each) and the PR's title and branch, so a forward order that describes the work ('when you are done, merge it', 'the one you are working on now') reaches the PR that work became unless a later message holds it or the order names a different PR, and its verdict decides; "
+            "A typed prompt that opens with a MERGE_WORD_SKILLS slash command (/sk:ship-finish-line-merge-or-close) whose arguments name PRs reads as 'merge #N' for each; a skill-tool (isMeta) call, the tag pasted mid-message, or arguments holding or excluding a PR give no such order (hooks/git-commit-guard.test.py finish-line-order). "
             "first, an unsuperseded merge decision that bin/decision_ledger.py logged from his typed prompt and bound to #N allows it when its quote is in a typed message and no later typed message holds it; with no verdict (or no such message) the keyword rule "
             "decides: among every message he typed in the session (no count window) the "
             "newest that orders #N (a present-tense merge verb, not negated, not a question or a noun) names #N, "
@@ -2996,6 +3031,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "should-move moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
+            "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
+            "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
             "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
             "A machine at or over its busy line (load per core 1.0 Linux, 1.5 macOS, steal over 15%, or under 4 GiB available RAM) takes no new task; all eligible busy exits 75; each placement is reserved for 10 minutes under a file lock so concurrent calls never claim one slot.",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
