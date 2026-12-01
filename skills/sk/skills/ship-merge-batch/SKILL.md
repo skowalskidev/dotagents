@@ -23,9 +23,9 @@ The method, the mechanism order and the settings options live in
    through `/sk:ship-pr`. Run the merge-prep local gate list on the batch head before enqueueing or
    merging: `references/testing-strategy.md` § Defects first.
 6. **Merge once,** after step 1's yes covers every PR in the batch and the batch run is green.
-   `hooks/git-commit-guard.py` runs `gh pr merge <n>` on Simon's own typed words
-   (`references/git-pr-deploy.md` § Merging to the default branch), so ask him to type "merge #<n>"
-   for the batch PR (or each PR enqueued).
+   When the batch PR is this session's own and at its bar, state "Merging #<n> (title) now" and merge
+   it (`references/git-pr-deploy.md` § Stated merges); otherwise `hooks/git-commit-guard.py` needs
+   Simon's own typed "merge #<n>" for it.
 7. **Watch the one deploy** to completion and run each PR's post-deploy smoke from its Deploy TLDR.
 8. **Report**: the batch PR, the merge sha, the one deploy run and its duration, the migrations it
    applied, each original PR's state, each smoke result, and any PR dropped from the set.

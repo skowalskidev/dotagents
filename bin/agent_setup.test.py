@@ -710,6 +710,8 @@ print(json.dumps(sys.argv[1:]))
 
     def test_work_worker_uses_subscription_despite_old_api_home_and_environment(self):
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=self.env)
         subprocess.run(['git', '-C', str(self.repo), 'remote', 'add', 'origin',
@@ -736,6 +738,8 @@ print(json.dumps(sys.argv[1:]))
 
     def test_worker_with_api_auth_never_starts_native_inference(self):
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         (self.home / '.codex/auth.json').write_text(json.dumps({
             'auth_mode': 'apikey', 'OPENAI_API_KEY': 'fixture-only'}))
@@ -746,6 +750,8 @@ print(json.dumps(sys.argv[1:]))
 
     def test_review_uses_real_subscription_launcher_without_api_exception(self):
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         (self.bin / 'codex-native').write_text('''#!/usr/bin/env python3
 import json, os, sys
@@ -874,6 +880,8 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
 
     def test_dispatch_workers_use_real_subscription_launcher(self):
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=self.env)
         subprocess.run(['git', '-C', str(self.repo), 'remote', 'add', 'origin',
@@ -921,6 +929,8 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
 
     def test_claude_chat_cannot_launch_codex_print_or_native_review(self):
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         self.env['CLAUDECODE'] = '1'
         for args in (('-p', 'review'), ('review', '--base', 'master')):
@@ -934,6 +944,8 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         # The fix for a judge allowed by require_provider whose Codex child inherited CLAUDECODE=1 and
         # failed with "Conflicting native provider signals".
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         self.env.update(CLAUDECODE='1', AGENT_ROLE='judge')
         result = self.astra_command('-p', 'judge this', '--sandbox', 'read-only')
@@ -943,6 +955,8 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
 
     def test_claude_chat_can_use_codex_metadata_without_inference(self):
         shutil.copy2(SOURCE / 'agent_runtime.py', self.bin / 'agent_runtime.py')
+        (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         self.env['CLAUDECODE'] = '1'
         result = self.astra_command('--version')

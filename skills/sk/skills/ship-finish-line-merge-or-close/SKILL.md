@@ -17,7 +17,8 @@ Simon's "cancel" means close.
   word AND close word for exactly those PRs: `hooks/git-commit-guard.py` reads it as "merge #N" for each
   (MERGE_WORD_SKILLS). The same ask in his own words ("take #12 and #34 to the finish line", outside any
   pasted text) is logged by `bin/decision_ledger.py` from his typed prompt, with no model step. No PR
-  numbers in the ask → ask for them; never infer the set.
+  numbers in the ask → ask for them; never infer the set. A PR this session shipped itself needs no
+  named set: at its bar it is stated and merged (`references/git-pr-deploy.md` § Stated merges).
 - **It also covers the follow-up fix PRs the post-deploy loop opens for a named PR, at most 3.** Put
   `Follow-up fix for #N` in the fix PR's body: that line only binds it to #N. The guard grants the merge
   from Simon's logged, typed finish-line order for #N made before the fix PR opened, while #N is merged

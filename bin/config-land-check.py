@@ -319,6 +319,20 @@ def land(root, remote, reviewed, base):
     if git(root, "rev-parse", base) != head:
         fail(f"{remote}/main does not point at {head[:12]} after the push")
     print(f"landed {head} on {remote}/main")
+    activate_live(root)
+
+
+def activate_live(root):
+    """Fast-forward the live checkout (the main worktree) to the landed main and repair its host links,
+    so a landing is live at once; fail loudly when it cannot (bin/settings_split.py activate)."""
+    live = os.path.dirname(os.path.abspath(common_dir(root)))
+    git(live, "fetch", "--quiet", "origin", "main")
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings_split.py"), "activate", "--repo", live],
+                       capture_output=True, text=True)
+    if r.returncode:
+        fail(f"landed, but the live checkout {live} was not activated: {r.stderr.strip()}. Fix that first: "
+             "rules/config-repo.md")
+    print(f"activated {live} at {git(live, 'rev-parse', '--short', 'HEAD')}")
 
 
 def main():

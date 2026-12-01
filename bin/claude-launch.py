@@ -164,6 +164,17 @@ def launch():
             # stays unmarked.
             os.environ['AGENT_DELEGATED_WORKER'] = '1'
         binary = executable()
+        # This machine's untracked settings (tool-written keys such as autoMode, moved out of the tracked
+        # settings.json by bin/settings_split.py): the one untracked user-level layer Claude Code reads.
+        machine = Path(os.environ.get('AGENT_MACHINE_SETTINGS',
+                                      Path.home() / '.config/agents/claude-settings.local.json'))
+        if machine.is_file():
+            args = ['--settings', str(machine), *args]
+        caller_settings = sum(1 for arg in args if arg == '--settings' or arg.startswith('--settings='))
+        if caller_settings > 1 and not manifest.get('ignoreProjectInstructions', False):
+            settings, args = merged_settings(args, cwd, [])
+            status = run_with_settings(binary, args, settings, cwd)
+            raise SystemExit(128 - status if status < 0 else status)
         if manifest.get('ignoreProjectInstructions', False):
             settings, args = merged_settings(args, cwd, exclusion_patterns(cwd))
             status = run_with_settings(binary, args, settings, cwd)
