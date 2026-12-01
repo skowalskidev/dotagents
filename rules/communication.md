@@ -31,14 +31,14 @@ TEST: `references/tldr-report-formats.md` § Answer-first TEST.
 
 ## Close the session: finish it, learn from it, say it can be archived
 
-**DO finish everything the ask needs yourself, checks included; once verified, line 1 is
-`Action needed: say go to run the end-of-session config learning over your N messages in this session`.
-His go stands for the session: learn later asks unasked. After go or skip, end with one line: "You can archive this session: everything here is done."**
-N, the Stop-hook gate and detail: `references/planning-and-tracking.md` § Close the session.
+**DO finish everything the ask needs yourself, checks included. Once verified with nothing for Simon
+(detail: `references/planning-and-tracking.md` § Close the session), run the end-of-session config
+learning unasked, end with one line: "You can archive this session: everything here is done.", then
+close its Herdr space.**
 **DO offer a follow-up ONLY to change a decision or fix an evidenced problem** (at most 2).
 **DO list each unresolved item before the line**, fields per the Close-session TEST below.
 **DON'T say the line while the session holds anything Simon needs** (CI, an unmerged PR, an unpushed
-commit, a promised smoke: § Close the session); end with `Action needed`. After merge and deploy, stop only once production is proven live.
+commit, a promised smoke: § Close the session); end with `Action needed`, run no learning. After merge and deploy, stop only once production is proven live.
 TEST: `references/tldr-report-formats.md` § Close-session TEST.
 
 ## Five rules for anything you write
@@ -47,7 +47,7 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 full URL, every mention, and end a hand-back in a session that touched a PR with the PR status block.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
-**DO state the expected result.** "Run X, expect Y."
+**DO state the expected result:** each command alone in a code block, "Expect Y" below.
 **DON'T** write an instruction with no stated outcome.
 
 **DO name the real thing:** the URL, the button label, the command, the flag, the file.
