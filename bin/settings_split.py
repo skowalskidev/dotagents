@@ -132,10 +132,20 @@ def fetch_if_due(repo=REPO, every_s=FETCH_EVERY_S, timeout_s=FETCH_TIMEOUT_S, no
     return r.returncode == 0
 
 
+def role():
+    """This machine's role from the machine registry (bin/machine_allocator.py this_role), or 'unregistered'."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import machine_allocator
+        return machine_allocator.this_role() or "unregistered"
+    except Exception:
+        return "unregistered"
+
+
 def version(repo=REPO):
     sha = git(repo, "rev-parse", "--short", "HEAD").stdout.strip() or "?"
     behind = git(repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() or "?"
-    return f"config {sha} ({behind} behind origin/main)"
+    return f"config {sha} ({behind} behind origin/main) · role {role()}"
 
 
 def remotes(run=subprocess.run):

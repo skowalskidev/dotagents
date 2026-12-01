@@ -49,8 +49,10 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   Answer both, then `hc send` the task; resend it when the prompts swallowed it.
 - **DO register it with the allocator** so tasks get placed there: `~/.agents/bin/machine_allocator.py
   register --name <name> --ssh <alias> --herdr <name> --boundary work|personal|shared --sub
-  claude:<boundary> --sub codex:<boundary>`, with Simon's answer for the boundary and each login
-  (`references/parallelization.md` § Place tasks across machines).
+  claude:<boundary> --sub codex:<boundary> --role worker|orchestrator`, with Simon's answer for the
+  boundary, each login and the role (a new remote machine is a `worker` unless he names it the
+  orchestrator), on both the home machine's registry and the machine's own (`--local` there)
+  (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
 TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
 

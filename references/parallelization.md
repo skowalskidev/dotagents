@@ -335,6 +335,27 @@ TEST: an orchestrator session shows zero Edit or Write calls on product code; ev
 plan row naming its space and machine and a `place` answer; every status answer follows a fresh
 `herdr-app ls` (the fix for an overview Simon liked being something he had to ask for by hand).
 
+### Machine roles: one orchestrator, the rest workers
+
+Each machine's role lives in the existing machine registry (`machineRegistry`, default
+`~/.config/agents/machines.json`, untracked, mode 0600): a `role` field per machine, `orchestrator` or
+`worker`, with exactly one `orchestrator`. The role is a single label; the behaviour lives in
+`bin/machine_allocator.py` and the skills, never in the registry: Puppet's roles and profiles method
+gives each node exactly one role, a thin label over profiles
+([Puppet](https://www.puppet.com/docs/puppet/8/the_roles_and_profiles_method)); Ansible groups hosts by
+role in its inventory ([Ansible inventory](https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html));
+chezmoi keeps per-machine data in one untracked file
+([chezmoi](https://chezmoi.io/user-guide/manage-machine-to-machine-differences)); and Kubernetes replaced
+"master" with "control-plane" (KEP 2067), so the names are orchestrator and worker, never master or slave.
+- **DO read and set roles with the allocator:** `machine_allocator.py show` (every machine and its role;
+  exit 1 unless exactly one is the orchestrator), `role` (this machine's, from its `local` entry),
+  `set-role --name <m> --role orchestrator|worker` (a new orchestrator turns the old one into a worker),
+  `register ... --role`. Each machine's registry lists itself `--local`.
+- **DO run `/sk:meta-orchestrator-all-sessions-and-machines` only where `role` says `orchestrator`;** a
+  worker takes dispatch. The session-start version line names this machine's role.
+TEST: `bin/machine_allocator.test.py`: a registry with zero or two orchestrators fails validation and
+`show` prints each role; every session start shows `role orchestrator` or `role worker`.
+
 ### Split or whole: the self-learning default
 
 `machine_allocator.py recommend` answers whether a task runs whole on one machine or split into

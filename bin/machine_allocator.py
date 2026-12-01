@@ -151,6 +151,33 @@ def write_registry(data):
     tmp.replace(path)
 
 
+# Each machine's role lives in this registry (one untracked 0600 file per machine, like chezmoi's machine data):
+# exactly one `orchestrator` (the machine the orchestrator skill runs on and dispatches from) and any number of
+# `worker`s that take dispatch. Ansible keeps roles as inventory groups; Kubernetes renamed master to
+# control-plane (KEP 2067), so the names here are orchestrator and worker, never master or slave.
+ROLES = ('orchestrator', 'worker')
+
+
+def validate_roles(data):
+    """'' when every machine has a known role and exactly one is the orchestrator, else the problem."""
+    machines = data.get('machines', [])
+    if not machines:
+        return ''
+    unknown = [m['name'] for m in machines if m.get('role') not in ROLES]
+    if unknown:
+        return 'no role (orchestrator or worker) for: ' + ', '.join(unknown)
+    leads = [m['name'] for m in machines if m.get('role') == 'orchestrator']
+    if len(leads) != 1:
+        return 'exactly one orchestrator is allowed; found %d (%s)' % (len(leads), ', '.join(leads) or 'none')
+    return ''
+
+
+def this_role(data=None):
+    """This machine's role: its `local` registry entry's, or '' when it is not registered here."""
+    data = data or read_registry()
+    return next((m.get('role', '') for m in data.get('machines', []) if m.get('local')), '')
+
+
 def find(data, name):
     for machine in data['machines']:
         if machine['name'] == name:
@@ -470,7 +497,7 @@ def cmd_register(args):
         subs.append({'agent': agent, 'boundary': boundary})
     machine = {'name': args.name, 'local': args.local, 'ssh': args.ssh, 'herdr': args.herdr,
                'boundary': args.boundary, 'subscriptions': subs,
-               'runs': args.runs.split(',') if args.runs else None}
+               'runs': args.runs.split(',') if args.runs else None, 'role': args.role}
     audit(machine)
     data['machines'].append(machine)
     write_registry(data)
@@ -488,6 +515,41 @@ def cmd_audit(args):
         print('%s: %s' % (machine['name'], 'audited' if ok else 'unreachable'))
     write_registry(data)
     return rc
+
+
+def cmd_show(args):
+    data = read_registry()
+    for m in data['machines']:
+        print('%-16s %-12s %-9s %s' % (m['name'], m.get('role') or '-', m.get('boundary'), 'this machine' if m.get('local') else m.get('ssh') or ''))
+    problem = validate_roles(data)
+    if problem:
+        print('roles: ' + problem, file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_role(args):
+    role = this_role()
+    print(role or 'unregistered')
+    return 0 if role else 1
+
+
+def cmd_set_role(args):
+    data = read_registry()
+    machine = find(data, args.name)
+    if not machine:
+        raise SystemExit('no machine named %s; register it first' % args.name)
+    if args.role == 'orchestrator':
+        for m in data['machines']:
+            if m is not machine and m.get('role') == 'orchestrator':
+                m['role'] = 'worker'
+    machine['role'] = args.role
+    problem = validate_roles(data)
+    if problem:
+        raise SystemExit('roles: ' + problem)
+    write_registry(data)
+    print('%s is now %s' % (args.name, args.role))
+    return 0
 
 
 def cmd_status(args):
@@ -585,10 +647,19 @@ def main(argv=None):
     p.add_argument('--boundary', required=True, choices=('work', 'personal', 'shared'))
     p.add_argument('--sub', action='append')
     p.add_argument('--runs')
+    p.add_argument('--role', choices=ROLES, default='worker', help='orchestrator (one per fleet) or worker')
     p.set_defaults(fn=cmd_register)
     p = sub.add_parser('audit')
     p.add_argument('--name')
     p.set_defaults(fn=cmd_audit)
+    p = sub.add_parser('show', help='every machine with its role; exit 1 unless exactly one is the orchestrator')
+    p.set_defaults(fn=cmd_show)
+    p = sub.add_parser('role', help="this machine's role (orchestrator or worker)")
+    p.set_defaults(fn=cmd_role)
+    p = sub.add_parser('set-role', help='set a machine\'s role; setting a new orchestrator makes the old one a worker')
+    p.add_argument('--name', required=True)
+    p.add_argument('--role', required=True, choices=ROLES)
+    p.set_defaults(fn=cmd_set_role)
     p = sub.add_parser('status')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_status)

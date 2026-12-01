@@ -9,6 +9,11 @@ The method lives in `references/parallelization.md` § Orchestrate from the top:
 Read it first; this skill orders the run. Record `role: orchestrator` in the session plan so the role
 survives a compaction.
 
+DO hold the role only on the machine whose registry role is `orchestrator`: run
+`python3 ~/.agents/bin/machine_allocator.py role` first; any answer but `orchestrator` means this
+machine is a worker, which takes dispatch and does not orchestrate (`references/parallelization.md`
+§ Machine roles). TEST: an orchestrator session's plan records the `role` command's answer.
+
 ## Every turn
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,

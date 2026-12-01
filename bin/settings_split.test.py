@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as d:
     check(ss.fetch_if_due(live, every_s=600, now=1000.0) is True, "the first fetch did not run")
     check(ss.fetch_if_due(live, every_s=600, now=1300.0) is False, "a second fetch inside 10 minutes ran")
     check(ss.fetch_if_due(live, every_s=600, now=1700.0) is True, "a fetch after 10 minutes did not run")
-    check(ss.version(live).endswith("(0 behind origin/main)"), f"version line {ss.version(live)!r}")
+    check("(0 behind origin/main) · role " in ss.version(live), f"version line {ss.version(live)!r}")
 
 calls = []
 def fake_run(argv, **kw):

@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import contextlib
+import io
 
 SOURCE = Path(__file__).with_name('machine_allocator.py')
 spec = importlib.util.spec_from_file_location('machine_allocator', SOURCE)
@@ -125,6 +128,22 @@ class HardFilters(unittest.TestCase):
         self.assertIn('share files', alloc.split_decision(shared)['reason'])
         short = [dict(long_[0]), dict(long_[1], est_s=300)]
         self.assertFalse(alloc.split_decision(short)['split'])
+
+    def test_roles_need_exactly_one_orchestrator_and_show_prints_them(self):
+        one = {'machines': [dict(MAC, role='orchestrator', local=True), dict(LINUX, role='worker')]}
+        self.assertEqual(alloc.validate_roles(one), '')
+        self.assertEqual(alloc.this_role(one), 'orchestrator')
+        none = {'machines': [dict(MAC, role='worker'), dict(LINUX, role='worker')]}
+        self.assertIn('found 0', alloc.validate_roles(none))
+        two = {'machines': [dict(MAC, role='orchestrator'), dict(LINUX, role='orchestrator')]}
+        self.assertIn('found 2', alloc.validate_roles(two))
+        self.assertIn('no role', alloc.validate_roles({'machines': [dict(MAC)]}))
+        with mock.patch.object(alloc, 'read_registry', return_value=one):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(alloc.cmd_show(None), 0)
+        self.assertRegex(out.getvalue(), r'orchestrator')
+        self.assertRegex(out.getvalue(), r'worker')
 
     def test_placement_reports_the_live_load_it_was_picked_at(self):
         result = alloc.place([MAC], {'mac': IDLE_MAC}, task(), count=2)
