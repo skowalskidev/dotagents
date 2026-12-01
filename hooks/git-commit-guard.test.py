@@ -612,10 +612,44 @@ def human_origin_failures(only: str) -> tuple:
     return ([] if ok else [f"human-origin: typed_messages read {texts!r}"]), 1
 
 
+def skill_order_failures(only: str) -> tuple:
+    """A typed /sk:ship-finish-line-merge-or-close naming PRs is Simon's merge word for them; the same text from the
+    skill tool (isMeta), pasted mid-message, holding a PR, or another skill's call is not."""
+    if only and only not in "finish-line-order":
+        return [], 0
+    g = _guard_module()
+    call = ("<command-message>sk:ship-finish-line-merge-or-close</command-message>\n"
+            "<command-name>/sk:ship-finish-line-merge-or-close</command-name>\n<command-args>{}</command-args>")
+    failures = []
+    cases = [  # (prompt text, PR, expect an order)
+        (call.format("1533 1546"), "1533", True),
+        (call.format("#1533, https://github.com/o/r/pull/1546"), "1546", True),
+        (call.format("1533 but not 1546"), "1546", False),
+        (call.format(""), "1533", False),
+        ("see this: " + call.format("1533"), "1533", False),
+        (call.format("1533").replace("ship-finish-line-merge-or-close", "ship-review"), "1533", False),
+    ]
+    for text, number, expect in cases:
+        path = transcript("finish-line", [("handback", "Done."), ("open-human", text)])
+        msgs = g.typed_messages(str(path))[0]
+        got = g.words_allow(number, msgs)[0]
+        if got != expect:
+            failures.append(f"finish-line-order: {text[-60:]!r} #{number} allowed={got}")
+    meta = TMP / "transcripts" / "finish-line-meta.jsonl"
+    meta.write_text(json.dumps({"type": "user", "isMeta": True, "message": {"role": "user",
+                                                                         "content": call.format("1533")}}) + "\n")
+    if g.words_allow("1533", g.typed_messages(str(meta))[0])[0]:
+        failures.append("finish-line-order: a skill-tool (isMeta) invocation counted as a merge word")
+    return failures, len(cases) + 1
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
     more, n = human_origin_failures(only)
+    failures += more
+    ran += n
+    more, n = skill_order_failures(only)
     failures += more
     ran += n
     for label, kw, denied, expect in CASES:

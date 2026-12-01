@@ -87,7 +87,7 @@ KINDS = {
         "DATA.messages are the developer's own typed messages, oldest first; each has 'text' and "
         "'answers_merge_ask' (true when the message replied to a hand-back that asked for a merge word for this "
         "PR). ok=true only when the developer ordered this PR merged and no LATER message holds, pauses or "
-        "cancels it: an imperative like 'merge #N', 'land it', 'ship both', 'yes merge', 'go ahead and merge', 'merge when ready and there are no regressions' (a readiness condition still makes it an order), "
+        "cancels it: an imperative like 'merge #N', 'land it', 'ship both', 'yes merge', 'go ahead and merge', 'merge when ready and there are no regressions' (a readiness condition still makes it an order), 'take #N to the finish line', 'verify and merge or close #N' or a message opening 'merge #N (typed /sk:ship-finish-line-merge-or-close)' (an order to merge once the agent's verification says so), "
         "a referent ('merge it', 'both', 'yes') in a message that answers_merge_ask or names the PR, or a "
         "forward order for work the message describes ('when you're done, merge it', 'auto merge', 'merge the "
         "one you're working on now', 'merge the new rule') when the PR title or branch matches that work "
