@@ -158,6 +158,15 @@ SCENARIOS: list[dict] = [
     {"phrase": "creating a PR", "expect": "ship-pr"},
     {"phrase": "code review", "expect": "ship-review"},
 
+    # --- Refreshing an existing PR end to end ---------------------------------------
+    # Composes ship-screenshot-changes and ship-pr; its phrases name the whole PR ("update the PR"),
+    # which neither of those descriptions advertises.
+    {"phrase": "update the PR", "expect": "ship-update-pr"},
+    {"phrase": "refresh the PR", "expect": "ship-update-pr"},
+    {"phrase": "update the screenshots and description", "expect": "ship-update-pr"},
+    {"phrase": "bring the PR up to date", "expect": "ship-update-pr"},
+    {"phrase": "remove old media from the PR", "expect": "ship-update-pr"},
+
     # --- Handling review feedback on an existing PR --------------------------------
     # Downstream of ship-review: that one PRODUCES the comments, this one CLEARS them. Distinct verb
     # ("resolve"/"address") and always on an existing PR, so it never collides with opening one.
