@@ -2699,6 +2699,7 @@ CONTRACTS: dict[str, dict] = {
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
             "Surfaces every watchdog and idle-stack line from capacity status in any project; clear watchdog, zero-simulator and dev-stack count lines stay silent.",
+            "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
         ],
     },
@@ -2927,6 +2928,15 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A failed update reports WHY and exits non-zero; it never prints a generic SKIPPED.",
             "Sets core.fileMode=false on clone, or mode bits block the next update.",
+        ],
+    },
+    "bin/host_platform.py": {
+        "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
+        "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
+        "criteria": [
+            "Probe with file and PATH lookups only, no subprocess and no network; AGENT_HOST_PLATFORM_FIXTURE replaces the probe for tests.",
+            "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
+            "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
         ],
     },
     "bin/port-registry.sh": {

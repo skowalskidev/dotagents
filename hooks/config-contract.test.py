@@ -405,7 +405,21 @@ CRITERIA: list[tuple[str, str]] = [
      "The metrics aggregator derives its parts list from config_contracts.py, never a hardcoded "
      "copy, so a part added via /sk:agent-config-update is scored automatically. Parity with the "
      "contract coverage set is asserted, so the inventory can never silently drift."),
+    ("host-platform-gates-native-only-work",
+     "One probe, bin/host_platform.py, says which OS this host is and which native capabilities it "
+     "has (iOS simulator, lockf, launchd, zsh, Android emulator). On a host without one, a criterion "
+     "needing it is reported SKIP with the reason, the SessionStart capacity note says iOS work goes to "
+     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),
 ]
+
+# Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
+# SKIP with the probe's reason instead of failing; every other criterion runs everywhere.
+REQUIRES: dict[str, str] = {
+    "native-slot-serializes-native-work-across-sessions": "lockf",     # BSD lockf holder + simctl probe
+    "session-performance-and-capacity": "macos",                       # xcrun simctl, lsof lock holders
+    "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
+    "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
+}
 
 CRITERION_IDS = [cid for cid, _ in CRITERIA]
 
@@ -3774,6 +3788,27 @@ def record_clean_pass(tree_before: str) -> None:
         print(f"note: could not record the pass for tree {tree_before[:12]}: {e}", file=sys.stderr)
 
 
+def host_platform():
+    """The one host probe, bin/host_platform.py, loaded as a module."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("host_platform", ROOT / "bin/host_platform.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_host_platform_gates_native_only_work() -> None:
+    result = run([sys.executable, str(ROOT / "bin/host_platform.test.py")])
+    check(result.returncode == 0, "bin/host_platform.test.py failed:\n" + result.stdout[-1500:] + result.stderr[-1500:])
+    probe = host_platform()
+    for cid, cap in REQUIRES.items():
+        check(cid in CRITERION_IDS, f"REQUIRES names {cid}, which is no criterion")
+        check(cap in probe.REASONS, f"REQUIRES gives {cid} the unknown capability {cap}")
+    sweep = (ROOT / "hooks/port-registry-sweep.sh").read_text()
+    check("host_platform.py\" has ios-simulator" in sweep and "Mac host" in sweep,
+          "The SessionStart capacity note must read bin/host_platform.py and send iOS work to a Mac host")
+
+
 def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[list, str]:
     """The criteria to run and a one-line note on why: --last-failed (all when none are recorded),
     narrowed by any --only substrings."""
@@ -3828,7 +3863,13 @@ def main() -> int:
         print(f"{why}: {len(selected)} of {len(CRITERIA)} criteria")
     failed_ids: list[str] = []
     load_timeouts: set[str] = set()
+    host = host_platform()
+    skipped: list[str] = []
     for cid, statement in selected:
+        if cid in REQUIRES and not host.has(REQUIRES[cid]):
+            skipped.append(cid)
+            print(f"SKIP  {cid}: {host.reason(REQUIRES[cid])}")
+            continue
         before = len(FAILURES)
         try:
             checks[cid.replace("-", "_")]()
@@ -3851,9 +3892,11 @@ def main() -> int:
     else:
         kept = [cid for cid in read_last_failed(cache) if cid not in ran]
         write_last_failed(cache, kept + failed_ids)
-    print(f"\n{len(selected) - len(failed_ids)} pass / {len(failed_ids)} fail "
+    skip_note = f", {len(skipped)} skipped on this host" if skipped else ""
+    print(f"\n{len(selected) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
           f"({len(selected)} of {len(CRITERIA)} criteria)" if not full else
-          f"\n{len(CRITERIA) - len(failed_ids)} pass / {len(failed_ids)} fail ({len(CRITERIA)} criteria)")
+          f"\n{len(CRITERIA) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
+          f"({len(CRITERIA)} criteria)")
     if not failed_ids:
         if full:
             record_clean_pass(tree_before)
