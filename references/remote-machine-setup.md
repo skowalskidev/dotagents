@@ -104,6 +104,26 @@ TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C 
 TEST: `ssh <alias> 'node --version; deno --version; gitleaks version'` prints the pinned versions
 non-interactively.
 
+## Host platform: what a Linux box skips, and what it must install
+
+**DO read `~/.agents/bin/host_platform.py` (one summary line) before planning work on a host, and
+`host_platform.py has <cap>` before a native step.** It is the one probe; never write your own
+`uname` or `xcrun` check. A missing capability is "not available on this host": skip the step with
+the printed reason and hand iOS work to a Mac host as a named remaining step, never as passed.
+- **Mac-only, skipped on Linux with a reason** (config-contract `REQUIRES`): the iOS simulator walks
+  and captures, `bin/native-slot.sh` heavy leases (BSD `lockf`, `xcrun simctl`), the capacity tests
+  of `session-performance-and-capacity`, launchd jobs, Homebrew and the `dotfiles/Brewfile`, and the
+  zsh snippets (`node24-shell-runtime`, `agent-setups-preserve-provider-choice`; `apt install zsh`
+  makes them run). The Android emulator needs `android-emulator` (VM-x/AMD-V or `/dev/kvm`).
+- **Dependencies the box must install** (each failed a criterion until present):
+  `ruby` (bin/ci-gate-list.py parses workflow YAML with it: `ci-gate-list-counts-every-pr-run-step`),
+  Pillow for the system `python3` (`apt install python3-pil`: `pr-evidence-template-stacks-bands-above-ui`,
+  `design-type-match-names-weight-from-strokes`), Node Playwright with Chromium
+  (`npm install -g playwright && npx playwright install --with-deps chromium`:
+  `test-browser-tabs-stay-labelled-and-swept`), `ffmpeg` (videos), `uv` (the Python Playwright tests).
+TEST: on the box, `python3 ~/.agents/hooks/config-contract.test.py` ends with 0 fail and each SKIP
+line names a capability above.
+
 ## 7 · Verify before calling it ready
 
 Run each, and hand back one pass table, one row per check:
@@ -114,9 +134,11 @@ Run each, and hand back one pass table, one row per check:
 3. **Online research proof**, in an interactive Herdr session: one WebSearch result URL and one
    WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
+4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
+   § Host platform.
 5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
 6. **Load benchmark:** run three full test suites at once with `vmstat 5` logging; keep the box
    when average CPU steal is under 10%, ask for a refund over 15% sustained. Stop `vmstat` after.
-7. **Capabilities it lacks:** `grep -c -E 'vmx|svm' /proc/cpuinfo` of 0 means no nested
-   virtualisation, so no Android emulator; iOS needs a Mac. Say which task kinds stay local.
+7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
+   nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".

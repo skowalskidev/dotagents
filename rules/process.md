@@ -18,13 +18,14 @@ OpenAI or API fallback. Verify every delegated result on disk.
 DO start each heavy check (builds, full suites, typecheck, device walks, captures, judges, stages,
 CI) ONCE, after every build item and review/fix round lands on one head; a plan or handoff order never
 moves one earlier. Between edits only the affected test file and analyze on touched files; allow a
-concrete diagnostic or Simon's ask. Keep hooks/CI. Detail: `references/testing-strategy.md` § Verify once, at convergence.
+concrete diagnostic or Simon's ask. Keep hooks/CI: `references/testing-strategy.md` § Verify once, at convergence.
 DO double-tap a suite: settle the design and expected outcomes, run it once collecting every failure,
 fix all, rerun once (same file, § Double tap).
 DO default to draft mode while Simon gives feedback: `references/workflow-loops.md` § Draft mode.
 DO size each check to the change's tier, then walk each changed journey e2e on a local stack, iOS
 Simulator included, before PR-ready: `references/testing-strategy.md` §§ Size the checks to the
 change, Defects first, Pre-merge end-to-end on a local stack and Native simulator suites.
+DO skip Mac-only work with `bin/host_platform.py`'s reason: `references/remote-machine-setup.md` § Host platform.
 DO keep a work PR draft until merge prep: `references/git-pr-deploy.md` § CI runs once, at merge prep.
 DO push a finished fix rather than wait on a local slot, name the real blocker in every status and
 launch every ready stage at once on a priority ask: `references/parallelization.md` §§ Parallelize
@@ -171,14 +172,13 @@ it, and several done → one commit each. Subject/body format + the never-`-m`-a
 green tree.
 
 ### Phased execution — only when I ask for it
-Run-to-completion stays the default. When I ask for phases, spacing or a stop after each stage, apply
-`references/planning-and-tracking.md` § Phased execution for that task.
+On an ask for phases, spacing or a stop after each stage: `references/planning-and-tracking.md` § Phased execution.
 
 ### Check whether the project declares expected outcomes, before changing a unit
 DO treat a project's contract registry or acceptance criteria as authoritative: its criteria stay true across
 your change though a suite is green. Why: `references/contracts-and-outcomes.md`.
 
-### Checkpoint before a risky change, so undo does not mean re-deriving it
+### Checkpoint before a risky change
 Before a change touching more than about three files, commit the good state or branch first. Detail:
 `references/planning-and-tracking.md` § Checkpoint before a risky change.
 
@@ -197,7 +197,7 @@ TEST: a visual hand-off with no pass table over every switchable state of the fi
 visible overlap/overflow/cutoff, or a design build with no PASS report broke the rule.
 
 **Seed the backend, hand me the frontend.** For new UI, seed only what the UI can't create and walk me
-through entering the data myself; never report verified past a new input. Detail:
+through entering the data myself; never report verified past a new input:
 `references/screenshot-review.md` § Seed the backend, hand me the frontend.
 **DO open any preview Simon asks to try in the test browser yourself, unprompted; a URL is never the
 hand-over:** `references/browser-debugging.md` § The test browser. TEST: each preview mention, repeats
@@ -250,4 +250,4 @@ keep a project's `CLAUDE.md` and `ABOUT.md` accurate together (§ Keep CLAUDE.md
 
 DO keep test-account credentials and machine-local secrets only in a gitignored `CLAUDE.local.md`
 (committed `CLAUDE.local.md.example`, named in `CLAUDE.md` by name only); never type a test password into
-a login form or commit one. Detail: `references/browser-debugging.md` § Test/QA account login and scaffolding.
+a login form or commit one: `references/browser-debugging.md` § Test/QA account login and scaffolding.
