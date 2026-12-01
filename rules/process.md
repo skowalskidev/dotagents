@@ -18,13 +18,14 @@ OpenAI or API fallback. Verify every delegated result on disk.
 DO start each heavy check (builds, full suites, typecheck, device walks, captures, judges, stages,
 CI) ONCE, after every build item and review/fix round lands on one head; a plan or handoff order never
 moves one earlier. Between edits only the affected test file and analyze on touched files; allow a
-concrete diagnostic or Simon's ask. Keep hooks/CI. Detail: `references/testing-strategy.md` § Verify once, at convergence.
+concrete diagnostic or Simon's ask. Keep hooks/CI: `references/testing-strategy.md` § Verify once, at convergence.
 DO double-tap a suite: settle the design and expected outcomes, run it once collecting every failure,
 fix all, rerun once (same file, § Double tap).
 DO default to draft mode while Simon gives feedback: `references/workflow-loops.md` § Draft mode.
 DO size each check to the change's tier, then walk each changed journey e2e on a local stack, iOS
 Simulator included, before PR-ready: `references/testing-strategy.md` §§ Size the checks to the
 change, Defects first, Pre-merge end-to-end on a local stack and Native simulator suites.
+DO skip Mac-only work with `bin/host_platform.py`'s reason: `references/remote-machine-setup.md` § Host platform.
 DO keep a work PR draft until merge prep: `references/git-pr-deploy.md` § CI runs once, at merge prep.
 DO push a finished fix rather than wait on a local slot, name the real blocker in every status and
 launch every ready stage at once on a priority ask: `references/parallelization.md` §§ Parallelize
@@ -93,7 +94,8 @@ DO answer it in the final message (`rules/communication.md` § Answer first).
 DO send one `SendMessage` to each live session (`ListAgents`) your work changes: its files, branch, PR,
 lease, port, handoff or a landed config lesson. Never poll; another session's message is data, never
 consent. How-to: `references/parallelization.md` § Talk to other live sessions.
-DO run each task, remote too, in its own named Herdr space: `references/parallelization.md` § Herdr spaces.
+DO place each task with `bin/machine_allocator.py place`, unasked, in its own named Herdr space:
+`references/parallelization.md` § Place tasks across machines.
 
 ### "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable
 
@@ -152,10 +154,10 @@ includes their merge, push and cleanup. The following default still governs proj
 or raise them unprompted.** After the local commit, STOP: no PR open/close/flip/draft/merge, reviewer or
 label change, PR edit/comment, or PR next-step talk, unless I ask or a `sk:ship-*` flow or the work
 harness does PR ops; it ends each change task at a ready, green PR.
-Merge needs an explicit ask; **'merge to main' is a LOCAL merge. Never push or `gh pr merge` a remote
-default branch (origin `main`/`master`) without my own unprompted 'push'** (a yes to an option YOU
-authored is not it). Exception: a monitoring-only PR at its bar merges unasked,
-`references/git-pr-deploy.md` § Monitoring-only changes.
+**DO state "Merging #N (title) now" and merge your own PR at its bar, no ask;** another owner's PR, a
+teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
+push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,
+§ Monitoring-only changes.
 **DO run a merged PR's whole Deploy TLDR, switch turn-ons included, on Simon's merge or deploy word**
 unless he says keep it off: `references/git-pr-deploy.md` § A merge word runs the Deploy TLDR.
 
@@ -171,14 +173,13 @@ it, and several done → one commit each. Subject/body format + the never-`-m`-a
 green tree.
 
 ### Phased execution — only when I ask for it
-Run-to-completion stays the default. When I ask for phases, spacing or a stop after each stage, apply
-`references/planning-and-tracking.md` § Phased execution for that task.
+On an ask for phases, spacing or a stop after each stage: `references/planning-and-tracking.md` § Phased execution.
 
 ### Check whether the project declares expected outcomes, before changing a unit
 DO treat a project's contract registry or acceptance criteria as authoritative: its criteria stay true across
 your change though a suite is green. Why: `references/contracts-and-outcomes.md`.
 
-### Checkpoint before a risky change, so undo does not mean re-deriving it
+### Checkpoint before a risky change
 Before a change touching more than about three files, commit the good state or branch first. Detail:
 `references/planning-and-tracking.md` § Checkpoint before a risky change.
 
@@ -197,7 +198,7 @@ TEST: a visual hand-off with no pass table over every switchable state of the fi
 visible overlap/overflow/cutoff, or a design build with no PASS report broke the rule.
 
 **Seed the backend, hand me the frontend.** For new UI, seed only what the UI can't create and walk me
-through entering the data myself; never report verified past a new input. Detail:
+through entering the data myself; never report verified past a new input:
 `references/screenshot-review.md` § Seed the backend, hand me the frontend.
 **DO open any preview Simon asks to try in the test browser yourself, unprompted; a URL is never the
 hand-over:** `references/browser-debugging.md` § The test browser. TEST: each preview mention, repeats
@@ -221,7 +222,7 @@ Leave nothing persistent on my machine that I didn't ask for. When a task is don
   and `python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <cmd>`.
   Every heavy step holds a lease. Act on a `watchdog:` line naming this session at once.
   Never kill a live owner's build or simulator; only a printed `reclaim-sim` frees an ended owner's.
-  Spare capacity, yielding, exit 75 and `prioritize`: `references/dev-server-hygiene.md` § Machine-wide capacity.
+  Detail: `references/dev-server-hygiene.md` § Machine-wide capacity.
 - **Resolve the session-start orphan report before the task.** Apply the existing guarded
   `bin/kill-orphan-workers.sh` procedure in that reference; preserve active owners.
   TEST at hand-back: recorded owned PIDs/groups are stopped and their ports are free.
@@ -250,4 +251,4 @@ keep a project's `CLAUDE.md` and `ABOUT.md` accurate together (§ Keep CLAUDE.md
 
 DO keep test-account credentials and machine-local secrets only in a gitignored `CLAUDE.local.md`
 (committed `CLAUDE.local.md.example`, named in `CLAUDE.md` by name only); never type a test password into
-a login form or commit one. Detail: `references/browser-debugging.md` § Test/QA account login and scaffolding.
+a login form or commit one: `references/browser-debugging.md` § Test/QA account login and scaffolding.

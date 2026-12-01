@@ -19,6 +19,10 @@ if [ ! -f "$stamp" ] || [ -n "$(find "$stamp" -mmin +240 2>/dev/null)" ]; then
   ( git -C "$REPO" fetch -q origin >/dev/null 2>&1 & ) >/dev/null 2>&1
 fi
 
+# Blockers first: move tool-written settings keys to the untracked machine file, then fast-forward live
+# main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
+blockers="$(python3 "$REPO/bin/settings_split.py" session-start --repo "$REPO" 2>&1)"
+
 status="$(git -C "$REPO" status --porcelain 2>/dev/null)"
 ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
 behind="$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)"
@@ -64,10 +68,22 @@ ${adopt}
 In the end-of-session learning of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
   fi
 fi
+# Subscription logins: one line per CLI that lost its subscription (logged out, expired or API-key
+# billing). Offline status reads, bin/agent_runtime.py subscriptions; silent when both are signed in.
+subs="$("$REPO/bin/agent_runtime.py" subscriptions 2>/dev/null)"
+[ -n "$subs" ] && msg="${msg}
+
+SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):
+${subs}"
 [ -n "$linkfix" ] && msg="${msg}
 
 LINKS REPAIRED (bin/agents-link.sh):
 ${linkfix}"
+[ -n "$blockers" ] && msg="${msg}
+
+CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line is fixed first, before any other config work,
+by this session: rules/config-repo.md):
+${blockers}"
 
 if command -v jq >/dev/null 2>&1; then
   jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'

@@ -643,6 +643,73 @@ def skill_order_failures(only: str) -> tuple:
     return failures, len(cases) + 1
 
 
+def referent_failures(only: str) -> tuple:
+    """A reply to the assistant's merge ask is the order for exactly the PRs it named (2026-12-02: "merge both"
+    after a status line, "i told you to merge 2 prs from before"); a bare yes counts only right after the ask;
+    a PR asked about before Simon's previous message is not covered."""
+    if only and only not in "merge-referent":
+        return [], 0
+    g = _guard_module()
+    cases = [  # (entries, PR, expect)
+        ([("handback", "Action needed: say `merge #1539` and `merge #1339`."), ("handback", "Still waiting on CI."),
+          ("open-human", "merge both")], "1539", True),
+        ([("handback", "Action needed: say `merge #1539` and `merge #1339`."), ("handback", "Still waiting on CI."),
+          ("open-human", "merge both")], "1339", True),
+        ([("handback", "Action needed: say `merge #1539` and `merge #1339`."),
+          ("open-human", "i told you to merge 2 prs from before")], "1339", True),
+        ([("handback", "Your call:\n1. Say `merge #77` to land the fix."), ("open-human", "yes")], "77", True),
+        ([("handback", "Your call:\n1. Say `merge #77` to land the fix."), ("handback", "Status: CI green."),
+          ("open-human", "yes")], "77", False),
+        ([("handback", "Action needed: say `merge #50`."), ("open-human", "what changed in it?"),
+          ("handback", "Action needed: say `merge #60`."), ("open-human", "merge it")], "50", False),
+        ([("handback", "Action needed: say `merge #50`."), ("open-human", "what changed in it?"),
+          ("handback", "Action needed: say `merge #60`."), ("open-human", "merge it")], "60", True),
+        ([("handback", "Action needed: say `merge #1539` and `merge #1339`."), ("open-human", "merge both"),
+          ("open-human", "wait")], "1539", False),
+    ]
+    failures = []
+    for i, (entries, number, expect) in enumerate(cases):
+        msgs = g.typed_messages(str(transcript(f"referent-{i}", entries)))[0]
+        got = g.words_allow(number, msgs)[0]
+        if got != expect:
+            failures.append(f"merge-referent case {i} #{number}: allowed={got}, expected {expect}")
+    return failures, len(cases)
+
+
+def stated_failures(only: str) -> tuple:
+    """A merge the session states ("Merging #N (title) now") passes when the PR is its own and at its bar; another
+    owner's PR, a hold label, a non-CLEAN state, an unpinned head or Simon's later hold blocks it."""
+    if only and only not in "stated-merge":
+        return [], 0
+    g = _guard_module()
+    head = "a" * 40
+    base = {"state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN", "reviewDecision": "APPROVED",
+            "labels": [], "author": {"login": "me"}, "headRefOid": head, "url": "https://github.com/o/r/pull/12"}
+    cases = [  # (pr overrides, words, last assistant text, typed, expect)
+        ({}, ["--match-head-commit", head], "Merging #12 (fix the timer) now.", "build it", True),
+        ({}, ["--match-head-commit", head], "Ready for your word on #12.", "build it", False),
+        ({"author": {"login": "teammate"}}, ["--match-head-commit", head], "Merging #12 now.", "build it", False),
+        ({"labels": [{"name": "on hold"}]}, ["--match-head-commit", head], "Merging #12 now.", "build it", False),
+        ({"mergeStateStatus": "BLOCKED"}, ["--match-head-commit", head], "Merging #12 now.", "build it", False),
+        ({}, [], "Merging #12 now.", "build it", False),
+        ({}, ["--match-head-commit", head], "Merging #12 now.", "hold #12", False),
+    ]
+    failures = []
+    real = g._gh_json
+    try:
+        for i, (over, words, said, typed, expect) in enumerate(cases):
+            pr = dict(base, **over)
+            g._gh_json = lambda args, where, slug, pr=pr: {"login": "me"} if args[:2] == ["api", "user"] else pr
+            path = transcript(f"stated-{i}", [("open-human", typed), ("handback", said)])
+            msgs = g.typed_messages(str(path))[0]
+            got = g.stated_merge("12", msgs, str(path), words, "o/r", None)[0]
+            if got != expect:
+                failures.append(f"stated-merge case {i}: allowed={got}, expected {expect}")
+    finally:
+        g._gh_json = real
+    return failures, len(cases)
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -652,6 +719,10 @@ def main() -> int:
     more, n = skill_order_failures(only)
     failures += more
     ran += n
+    for group in (referent_failures, stated_failures):
+        more, n = group(only)
+        failures += more
+        ran += n
     for label, kw, denied, expect in CASES:
         if only and only not in label:
             continue

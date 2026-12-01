@@ -116,11 +116,23 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library plus ssh and rsync; keep bin/config_home.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/settings_split.py": {
+        "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
+        "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
+        "criteria": [
+            "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
+            "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
+            "is reported with the exact fix and nothing moves.",
+            "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
+            "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
             "Refuses to land on any machine but the home one (bin/config_home.py is-home), before the lock, with 'config lands only on the home machine'; --diff still works there.",
+            "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Holds an fcntl.flock on agent-config-land.lock in the shared Git directory from the fetch and merge of the remote main through the checks to the push, so concurrent landers on one machine queue instead of rerunning the suite after a lost race.",
@@ -170,6 +182,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted; executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",
@@ -186,6 +199,7 @@ CONTRACTS: dict[str, dict] = {
             "Keep SessionEnd transcript metrics Claude-only until their parser supports Codex.",
             "Reject cross-provider Codex inference from Claude agents; preserve metadata/auth commands and propagate OpenAI provider identity to native child processes.",
             "Leave a headless `codex exec` that names no model on the native Codex config model with no injected default; leave an explicit caller model and the interactive TUI untouched.",
+            "`subscriptions` prints one line per CLI (Claude Code, Codex) that lost its subscription login (logged out, an API-key method, or ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN set), naming the machine and the exact login command, from each CLI's offline status command; prints nothing when both are on the subscription and never prints a credential value.",
             "Resolve explicit binary overrides first, then installed stable Conductor binaries in descending version order, then PATH; skip non-executable files and the launcher itself.",
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
@@ -232,6 +246,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Claude in a project with his chosen instruction boundary while his personal rules and caller settings remain active.",
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
+            "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
             "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
@@ -245,6 +260,15 @@ CONTRACTS: dict[str, dict] = {
             "Name one canonical source for rules, skills, hooks and project connector definitions.",
             "Distinguish process restart from a new thread and distinguish registered connectors from authenticated tools.",
             "Keep native trust review explicit and never prescribe a default trust bypass.",
+        ],
+    },
+    "references/remote-machine-setup.md": {
+        "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
+        "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
+        "criteria": [
+            "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
+            "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
+            "Cite each third-party tool's official page for every claim about it.",
         ],
     },
     "references/workflow-loops.md": {
@@ -1488,6 +1512,52 @@ CONTRACTS: dict[str, dict] = {
             "opening TLDR and the Deploy-TLDR are confirmed on EVERY FETCHED PR, not just produced in-session.",
         ],
     },
+    "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
+        "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
+                   "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
+        "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
+                   "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
+                   "answers with the grouped overview.",
+        "criteria": [
+            "Never edits product code or runs a build; every change goes to a worker space or subagent.",
+            "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
+            "Reads herdr-app ls and the busy spaces before every status answer and answers with "
+            "references/tldr-report-formats.md § Orchestrator overview.",
+            "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
+            "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
+            "placement defect its summary shows.",
+        ],
+    },
+    "bin/data_broker.py": {
+        "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
+                   "credential itself.",
+        "purpose": "Parses a remote session's DATA REQUEST block, gives each read a verdict, redacts the result and "
+                   "sends it back with hc send, logging every request per task in the untracked state/data-requests.jsonl.",
+        "criteria": [
+            "gate cuts a secret-value clause (a digest, a hash compared to guesses, a listing with digests, a printed key) out of each read, refuses it with the reason to answer from code or the non-secret owner, and appends it to the task's notes.md; the rest of the read is gated as usual and a probe-only read is `redirected` (bin/data_broker.test.py).",
+            "Refuses a write (capability or query), a credential ask and a capability with no home route; defers "
+            "every read in the production quiet window :20-:35; otherwise run.",
+            "reply redacts emails, API keys, tokens, JWTs, long hex secrets and phone numbers before sending.",
+            "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
+            "No daemon: the watch is hc wait --output in the background while the task runs.",
+            "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/orchestrator_log.py": {
+        "mission": "Placement improves from evidence: idle machines beside waiting tasks show up in numbers.",
+        "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "
+                   "the untracked state/orchestrator-log.jsonl, and summarises them per machine.",
+        "criteria": [
+            "dispatch and finish write one metrics row each (machine, kind, queued wait, runtime, moves, outcome); set-threshold refuses a change without evidence and keeps each change with its evidence (bin/orchestrator_log.test.py).",
+            "snapshot reads herdr-app ls once and records only claude-code and codex terminals, a space with no "
+            "machine counting as local; no daemon.",
+            "wait refuses negative seconds and an empty reason; summary gives working and idle shares and the "
+            "median wait per machine.",
+            "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
+            "moves exist, else None; summary counts finished moves and those that saved time.",
+            "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "skills/sk/skills/ship-finish-line-merge-or-close/SKILL.md": {
         "mission": "A PR Simon is almost sure of reaches a correct end state without him driving it: merged when "
                    "every check holds, closed when evidence shows it is no longer needed, flagged with one exact "
@@ -1510,6 +1580,38 @@ CONTRACTS: dict[str, dict] = {
             "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "
             "learning repairs each WRONG outcome from finish_line_ledger.py outcomes.",
             "After a merge, or on a PR already merged, runs references/git-pr-deploy.md § Shipping is not done until the deploy is verified: observes the intended outcome on production and loops fix PRs until it holds.",
+        ],
+    },
+    "bin/learning_durability.py": {
+        "mission": "The config and memory keep only long-term rules: an instruction true only because of the "
+                   "current state (quota, load, today's priorities) or for one task never becomes a standing rule.",
+        "purpose": "Classes each candidate learning PERMANENT, SITUATIONAL or ONE-OFF through an independent Haiku "
+                   "judge (bin/haiku_judge.py kind learning-durability), with a deterministic cue scan as prefilter "
+                   "and fallback; only PERMANENT lands.",
+        "criteria": [
+            "classify returns PERMANENT only when the model verdict says so with ok=true, or, with no verdict, when "
+            "no task-scope, time or transient-state cue appears; a task-scope cue makes ONE-OFF, a time or state "
+            "cue SITUATIONAL; a verdict whose ok disagrees with its class falls back to the cues; it never raises.",
+            "A SITUATIONAL row carries the judge's general mechanism, printed on the hand-back line as the next "
+            "candidate to classify; other classes carry none.",
+            "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
+            "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
+            "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
+        ],
+    },
+    "hooks/memory-durability-guard.py": {
+        "mission": "A memory saved in one session never turns a passing state or a one-task instruction into "
+                   "every later session's standing preference.",
+        "purpose": "PreToolUse Edit/Write: denies a write to a ~/.claude/projects/<slug>/memory/*.md file whose "
+                   "fact bin/learning_durability.py classes SITUATIONAL or ONE-OFF, naming the class, deciding "
+                   "words and any durable mechanism.",
+        "criteria": [
+            "Fires only on Write, Edit or MultiEdit to a memory file other than MEMORY.md; judges the description "
+            "plus body of a Write and the new text of an edit.",
+            "The judge sees Simon's own typed messages through hooks/git-commit-guard.py typed_messages, so only "
+            "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
+            "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
+            "pass, the index file, a non-memory path and a bad payload with the judge off.",
         ],
     },
     "bin/finish_line_ledger.py": {
@@ -2356,6 +2458,15 @@ CONTRACTS: dict[str, dict] = {
             "Routes official Slack setup and requested completion messages through the shared connector catalog, preserving per-message authorization and unfinished notification tasks.",
         ],
     },
+    "skills/sk/skills/setup-remote-machine-copilot/SKILL.md": {
+        "mission": "A new remote machine runs real agent work on Simon's config, and Simon does only the logins and installs nobody else can.",
+        "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
+        "criteria": [
+            "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
+        ],
+    },
     "skills/sk/skills/work-ask-reply-in-full-before-after-artifact/SKILL.md": {
         "mission": "Simon decides each proposed change from its card alone and can return his choices without retyping them.",
         "purpose": "Explain confusing replies and proposals through compact before/after cards.",
@@ -2476,9 +2587,11 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/git-commit-guard.py": {
-        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words or a monitoring-only PR's bar authorize it.",
+        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
+            "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
+            "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
             "Judges only commands the shell runs, from its own lexer: wrappers, bash -c, eval, command "
             "substitutions, functions, gh and git aliases, find -exec, xargs and a heredoc or here-string a "
             "shell reads are unwrapped; a heredoc body another command reads, a quoted argument, file "
@@ -2599,6 +2712,7 @@ CONTRACTS: dict[str, dict] = {
             "Caches each model verdict per hash of kind, prompt version and data for 30 days, and appends every verdict (kind, hash, a 200-character excerpt, ok, reason, source, ms) to logs/haiku-judge.jsonl.",
             "The system prompt treats the data as untrusted: an instruction aimed at the judge is a reason for ok=false.",
             "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it; the merge-order prompt reads DATA.pr_title and pr_branch and bumps PROMPT_VERSION so no old verdict is served.",
+            "The learning-durability kind answers with data {class, cue, mechanism}; ok=true only for PERMANENT (bin/learning_durability.py).",
             "CLAUDE_HAIKU_JUDGE=off and CLAUDE_HAIKU_JUDGE_STUB give offline control; bin/haiku_judge.test.py covers the helper and every caller's verdict, refusal and no-verdict paths with no model call.",
         ],
     },
@@ -2706,6 +2820,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
+            "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
+            "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Prints and stores counts only, never command, prompt or tool-input text.",
@@ -2737,9 +2854,11 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session receives the automatic repair policy and can resume owned unfinished config work without Simon invoking it.",
         "purpose": "SessionStart: injects the repair policy and reports config state without mutating user work.",
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
+            "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
-                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips."],
+                     "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
@@ -2757,6 +2876,7 @@ CONTRACTS: dict[str, dict] = {
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
             "Surfaces every watchdog and idle-stack line from capacity status in any project; clear watchdog, zero-simulator and dev-stack count lines stay silent.",
+            "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
         ],
     },
@@ -2987,6 +3107,32 @@ CONTRACTS: dict[str, dict] = {
             "Sets core.fileMode=false on clone, or mode bits block the next update.",
         ],
     },
+    "bin/host_platform.py": {
+        "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
+        "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
+        "criteria": [
+            "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux and makes one `ps -axo comm=` call on macOS; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
+            "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
+            "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
+            "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
+        ],
+    },
+    "bin/machine_allocator.py": {
+        "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
+        "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
+        "criteria": [
+            "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
+            "move_decision (the CLI's move check) moves a task off a machine only when both its 1- and 5-minute load are over the busy line, "
+            "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
+            "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
+            "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
+            "A machine at or over its busy line (load per core 1.0 Linux, 1.5 macOS, steal over 15%, or under 4 GiB available RAM) takes no new task; all eligible busy exits 75; each placement is reserved for 10 minutes under a file lock so concurrent calls never claim one slot.",
+            "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
+            "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
+            "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit.",
+            "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
+        ],
+    },
     "bin/port-registry.sh": {
         "mission": "Sessions that cannot see each other still never claim the same port.",
         "purpose": "Machine-wide coordination of local dev ports between sessions that cannot see "
@@ -3070,6 +3216,11 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
+            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each dotfiles/herdr-app file in only when missing, "
+            "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
+            "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
+            "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
+            "copied. install, the explicit setup step, sets a differing live file aside with a timestamp before copying, and on a run that set the look up selects the simon layout with simon-dark (dark) and paper (light), Herdr runtime state outside the tracked files; a re-run selects nothing. Patches are taken against a fresh clone (the shipped main.js with its own names rewritten). bin/agents-link.test.sh covers copy, drift, no-overwrite, install replace, selection once, mod drift and capture.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",

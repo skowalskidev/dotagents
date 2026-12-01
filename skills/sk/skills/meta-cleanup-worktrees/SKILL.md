@@ -28,7 +28,9 @@ DO list exact candidates before deleting, reuse recorded authorization and confi
 Default branch/worktree cleanup to this repo only: every worktree `git worktree list` reports for it,
 wherever it lives. Don't hardcode a root: this machine keeps worktrees under `<repo>/.claude/worktrees/`, other setups under
 `~/conductor/workspaces/<project>/*`, and filtering to one prefix silently no-ops the whole run on the
-other layout. The safety is the EXCLUSIONS plus the gate, never a path prefix: never the main checkout,
+other layout. New task worktrees live at `~/.herdr/worktrees/<repo>/<branch-slug>` on every machine
+(`references/parallelization.md` § Worktrees: one root per machine); older roots keep their checkouts
+and retire them here as each branch merges, never by a bulk move. The safety is the EXCLUSIONS plus the gate, never a path prefix: never the main checkout,
 never the current worktree, never a detached-HEAD worktree. Expand to other repositories only on an
 explicit cross-repository request; an explicit whole-root disk cleanup covers all projects beneath that
 root. Read the bundled Conductor skill at

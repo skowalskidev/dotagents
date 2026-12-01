@@ -33,7 +33,6 @@ Keep this single source of truth synced; verify both working-tree state and bran
 
 ## Return to main after completed work
 
-DO finish config work with clean, synced main and zero finished local/origin branches.
-Keep GitHub's `delete_branch_on_merge` enabled. Apply `references/git-pr-deploy.md` § Config
-repository completion at session start and hand-back.
-TEST: only main or evidenced active/protected/blocked refs remain.
+DO fix an activation or landing blocker FIRST, as the session that sees it (dirty tracked file, failed
+fast-forward, link drift, stuck lock), then finish on clean, synced main with zero finished branches:
+`references/git-pr-deploy.md` § Config repository completion. TEST: live main 0 behind at hand-back.

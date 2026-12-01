@@ -125,6 +125,23 @@ KINDS = {
         "clearly matches or the match is an excluded number. Prefer a candidate opened_after for 'the one "
         "you're working on now'."
     ),
+    "learning-durability": (
+        "DATA.candidate is one learning an agent wants to write into its long-term config or memory, drawn "
+        "from the developer's words. DATA.hints are words a keyword scan flagged as maybe transient. "
+        "DATA.asked (may be empty) are the developer's newest typed messages. Classify the candidate: "
+        "PERMANENT = a standing rule that should still hold next month in a different task; SITUATIONAL = "
+        "true now because of current state (quota, usage or rate limits nearing, machine load, today's "
+        "priorities, a temporary outage, a deadline, one PR), signalled by words like 'right now', 'tonight', "
+        "'at this point', 'for now' or a reason tied to that state; ONE-OFF = a single instruction for this "
+        "task. A preference stated only because of a passing state is SITUATIONAL even when it sounds "
+        "general ('use provider X for new tasks because Y's limits are closing in'). PERMANENT also when "
+        "DATA.asked shows the developer explicitly asking to keep exactly this as a standing rule. ok=true "
+        "only for PERMANENT. Reply also with data: {\"class\": \"PERMANENT\"|\"SITUATIONAL\"|\"ONE-OFF\", "
+        "\"cue\": \"<the exact words that decide it, empty for PERMANENT with none>\", \"mechanism\": \"<for "
+        "SITUATIONAL only: the general rule behind it that holds in any state, naming no provider or tool "
+        "preference, e.g. 'when one subscription nears its usage limit, start new tasks on the one with "
+        "headroom after reading both meters'; empty when none>\"}."
+    ),
     "push-order": (
         "DATA.messages are the developer's own typed messages in the current turn. ok=true only when they "
         "order a git push of the work to the default branch (main/master): 'push', 'push to main', 'push "
