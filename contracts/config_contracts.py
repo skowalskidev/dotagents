@@ -1497,6 +1497,20 @@ CONTRACTS: dict[str, dict] = {
             "placement defect its summary shows.",
         ],
     },
+    "bin/data_broker.py": {
+        "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
+                   "credential itself.",
+        "purpose": "Parses a remote session's DATA REQUEST block, gives each read a verdict, redacts the result and "
+                   "sends it back with hc send, logging every request per task in the untracked state/data-requests.jsonl.",
+        "criteria": [
+            "Refuses a write (capability or query), a credential ask and a capability with no home route; defers "
+            "every read in the production quiet window :20-:35; otherwise run.",
+            "reply redacts emails, API keys, tokens, JWTs, long hex secrets and phone numbers before sending.",
+            "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
+            "No daemon: the watch is hc wait --output in the background while the task runs.",
+            "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/orchestrator_log.py": {
         "mission": "Placement improves from evidence: idle machines beside waiting tasks show up in numbers.",
         "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "

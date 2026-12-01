@@ -19,7 +19,10 @@ survives a compaction.
    --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
    a brief holding the objective, the done test, the skills to run and where to report. Exit 75: queue
    it under `Not started` and record the wait with `orchestrator_log.py wait`.
-4. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
+4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
+   --output "DATA REQUEST:"` in the background; on a hit, run `references/connectors-setup.md` § Remote
+   data requests (gate, run on this machine, redact, `hc send` back).
+5. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.
 
 ## Boundaries

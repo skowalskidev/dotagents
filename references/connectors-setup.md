@@ -436,6 +436,37 @@ never see. DO keep them uncommitted, not just ignored: `~/.gitignore_global` ign
 pre-commit scans content on commit (the `~/.agents` repo gates with gitleaks; team repos rely on their
 own CI). DON'T commit or force-add a personal or secret file past `.gitignore`; git commands themselves stay unblocked.
 
+## Remote data requests: the home machine reads, the remote stays credential-free
+
+A remote agent machine holds no production keys and no personal connectors; the home machine does. When
+a remote session needs a read only a home connector can answer, the home machine runs it and sends back
+the result. This is the gatekeeper pattern (a dedicated broker validates each request so the worker
+never touches the data store, [Microsoft, Gatekeeper pattern](https://learn.microsoft.com/azure/architecture/patterns/gatekeeper))
+with least-privilege identities ([Google Cloud, service account best practices](https://docs.cloud.google.com/iam/docs/best-practices-service-accounts):
+narrowest scope, no keys where another option exists). It follows the pull model of
+`references/session-performance.md` § End-of-session learning: the home machine reaches out; the remote
+has no route back.
+
+- **Remote side: DO stop and ask, never guess.** When `connector_registry.py resolve <capability>` shows
+  no route on the remote host and the read would change a decision, end the turn with a block starting
+  exactly `DATA REQUEST:`, one line per read:
+  `- capability: <cap> | query: <the read> | answers: <the question it settles> | why: <the decision>`.
+  DON'T ask for a credential, a key or a token, and DON'T continue on an assumed answer.
+- **Home side: DO watch each remote space you dispatched while its task runs:** `hc wait
+  <machine>/<tN> --output "DATA REQUEST:"` as a background wait, ended with the task. No daemon.
+- **DO gate, run, redact, reply:** `hc read` the screen into `bin/data_broker.py gate --task <id>
+  --terminal <machine>/<tN>`. `run` reads go through `connector_registry.py` on the home machine with
+  every existing gate (prod read-only, spend approval for a billable read, never echo a secret); `deferred`
+  reads run after the production quiet window :20-:35; `refused` (a write, a credential ask, no route) goes
+  back with its reason. Send the answer with `data_broker.py reply ... --file <result>`, which redacts
+  emails, keys, tokens and phone numbers before `hc send`.
+- **DO state it at hand-back:** the remote session's hand-back includes the line `data_broker.py count
+  --task <id>` prints, "used the home machine for N data requests", with what each answered.
+
+TEST: a remote hand-back that used a home connector carries that line; no remote machine's registry or
+environment holds a production key; every logged request in `state/data-requests.jsonl` has a verdict
+and a task. (First live use: a server task finishing a PR that needed production wait counts.)
+
 ## Scope: shared-account vs per-project
 
 - **shared-account** — one account every project of the boundary can use (one Twilio account, one
