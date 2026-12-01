@@ -86,21 +86,29 @@ plugin() {
 # or runtime files (AGENTS.md, *.d.ts, icons/, data/, telemetry/, frame/, shared.json, installed.json,
 # seen.json, view.json, window.json, layouts/.state/, herdr-app.sock).
 HERDR_FILES="themes/simon-dark.json layouts/simon.json settings.json keys.json AGENTS.local.md mods/simon-spaces/cloud.svg"
-# <shipped mod>:<Simon's clone>, each tracked as dotfiles/herdr-app/mods/<clone>.patch over the shipped main.js.
+# <shipped mod>:<Simon's clone>, each tracked as dotfiles/herdr-app/mods/<clone>.patch over a fresh clone's main.js:
+# the shipped file with its own names rewritten (mods/<shipped>/ and mod: "<shipped>"), as mod.clone does.
 HERDR_MODS="spaces:simon-spaces agents:simon-agents"
 HD="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 HSRC="$A/dotfiles/herdr-app"
+herdr_fresh=0
 
-# copyin <src> <dst>: copy a missing file in; report a differing one, never overwrite it.
+# copyin <src> <dst>: copy a missing file in. A differing live file: check and repair report it and never
+# overwrite it (it may hold newer edits); install, the explicit setup step, sets it aside with a timestamp
+# and copies the saved one in (a fresh Herdr writes its own default settings.json before install runs).
 copyin() {
   local src="$1" dst="$2"
   [ -e "$dst" ] && cmp -s "$src" "$dst" && return
   drift=1
+  if [ -e "$dst" ] && [ "$MODE" = install ]; then
+    mv "$dst" "$dst.pre-agents-link.$(date +%Y%m%d%H%M%S)"; cp "$src" "$dst"; herdr_fresh=1
+    fixed "set the live $dst aside and copied the saved one in"; return
+  fi
   if [ -e "$dst" ]; then
     say "differs: $dst (live edits? agents-link.sh herdr-capture <config-update worktree>)"; return
   fi
   if [ "$MODE" = check ]; then say "missing: $dst"; return; fi
-  mkdir -p "${dst%/*}"; cp "$src" "$dst"; fixed "copied $dst"
+  mkdir -p "${dst%/*}"; cp "$src" "$dst"; fixed "copied $dst"; herdr_fresh=1
 }
 
 # clonemod <shipped> <clone>: install clones the shipped mod (Herdr must run) and applies the patch;
@@ -113,7 +121,7 @@ clonemod() {
     drift=1
     if [ "$MODE" != install ]; then say "missing: $mod (agents-link.sh install clones it)"; return 0; fi
     herdr-app do mod.clone "{\"name\":\"$from\",\"as\":\"$2\"}" >/dev/null 2>&1 \
-      && patch -s -p1 -d "$mod" < "$patch" && fixed "cloned $from as $mod and applied its patch" \
+      && patch -s -p1 -d "$mod" < "$patch" && fixed "cloned $from as $mod and applied its patch" && herdr_fresh=1 \
       || fixed "could not clone the $from mod (is Herdr running?); rerun agents-link.sh install"
   elif ! patch --dry-run -R -s -f -p1 -d "$mod" < "$patch" >/dev/null 2>&1; then
     drift=1; say "differs: $mod (live edits? agents-link.sh herdr-capture <config-update worktree>)"
@@ -125,6 +133,16 @@ herdr() {
   local f pair
   for pair in $HERDR_MODS; do clonemod "${pair%%:*}" "${pair#*:}"; done
   for f in $HERDR_FILES; do [ -e "$HSRC/$f" ] && copyin "$HSRC/$f" "$HD/$f"; done
+  # Which layout and theme are shown is Herdr's runtime state (layouts/.state/, never tracked), so a fresh
+  # install selects them: the simon layout, simon-dark for dark mode and paper for light (AGENTS.local.md).
+  # Only after this run set the look up, so a re-run never overrides a pick Simon made since.
+  if [ "$MODE" = install ] && [ "$herdr_fresh" = 1 ]; then
+    herdr-app do layout.switch '{"name":"simon"}' >/dev/null 2>&1 \
+      && herdr-app do app.theme '{"name":"simon-dark"}' >/dev/null 2>&1 \
+      && herdr-app do app.theme '{"name":"paper"}' >/dev/null 2>&1 \
+      && fixed "showed the simon layout with simon-dark (dark) and paper (light)" \
+      || fixed "could not select the simon layout and theme (is Herdr running?); rerun agents-link.sh install"
+  fi
   return 0
 }
 
@@ -141,7 +159,8 @@ capture() {
   mkdir -p "$out/mods"
   for pair in $HERDR_MODS; do
     [ -d "$HD/mods/${pair#*:}" ] || continue
-    (cd "$HD/mods" && diff -u "${pair%%:*}/main.js" "${pair#*:}/main.js") \
+    sed -e "s#mods/${pair%%:*}/#mods/${pair#*:}/#g" -e "s#mod: \"${pair%%:*}\"#mod: \"${pair#*:}\"#g" \
+      "$HD/mods/${pair%%:*}/main.js" | diff -u - "$HD/mods/${pair#*:}/main.js" \
       | sed -e '1s|^--- .*|--- a/main.js|' -e '2s|^+++ .*|+++ b/main.js|' > "$out/mods/${pair#*:}.patch"
   done
   echo "captured $HD into $out; read the diff before landing"

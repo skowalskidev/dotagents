@@ -68,6 +68,9 @@ out="$(bash "$LINK" check)"; rc=$?
 check "check reports a live herdr edit" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "differs: .*simon-dark.json"'
 bash "$LINK" repair >/dev/null 2>&1
 check "repair never overwrites a live herdr edit" '[ "$(cat "$HD/themes/simon-dark.json")" = "live edit" ]'
+echo "herdr default" > "$HD/settings.json"; HERDR_APP_HOME="$HD" PATH="$T/nobin:/usr/bin:/bin" bash "$LINK" install >/dev/null 2>&1
+check "install sets a differing live file aside and copies the saved one" '[ "$(cat "$HD/settings.json")" = "repo settings.json" ] && ls "$HD"/settings.json.pre-agents-link.* >/dev/null 2>&1'
+echo "live edit" > "$HD/themes/simon-dark.json"
 printf 'a\nC\n' > "$HD/mods/simon-spaces/main.js"
 out="$(bash "$LINK" check)"; check "check reports a changed mod" 'printf "%s" "$out" | grep -q "differs: .*simon-spaces"'
 W="$T/wt"; mkdir -p "$W/dotfiles"
@@ -75,5 +78,16 @@ bash "$LINK" herdr-capture "$W" >/dev/null
 check "capture copies live files and the mod patch back" '[ "$(cat "$W/dotfiles/herdr-app/themes/simon-dark.json")" = "live edit" ] && grep -q "^+C" "$W/dotfiles/herdr-app/mods/simon-spaces.patch"'
 check "capture writes top-level files as files" '[ -f "$W/dotfiles/herdr-app/settings.json" ] && [ -f "$W/dotfiles/herdr-app/AGENTS.local.md" ]'
 check "capture never takes Herdr runtime files" '[ ! -e "$W/dotfiles/herdr-app/AGENTS.md" ] && [ ! -e "$W/dotfiles/herdr-app/shared.json" ]'
+
+# A fresh install selects the layout and themes once (runtime state Herdr keeps outside these files);
+# a re-run leaves Simon's later pick alone. A stub herdr-app records the calls; no real window is touched.
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho "$*" >> "%s/herdr-calls"\n[ "$2" = mod.clone ] && mkdir -p "$HERDR_APP_HOME/mods/simon-spaces" && printf "a\\nb\\n" > "$HERDR_APP_HOME/mods/simon-spaces/main.js"\nexit 0\n' "$T" > "$T/bin/herdr-app"; chmod +x "$T/bin/herdr-app"
+export HERDR_APP_HOME="$T/fresh-herdr"; mkdir -p "$HERDR_APP_HOME"
+PATH="$T/bin:$PATH" bash "$LINK" install >/dev/null 2>&1
+check "fresh install copies the look and clones the mod" '[ -f "$HERDR_APP_HOME/layouts/simon.json" ] && grep -q "mod.clone" "$T/herdr-calls" && grep -q "^B$" "$HERDR_APP_HOME/mods/simon-spaces/main.js"'
+check "fresh install shows the simon layout, simon-dark and paper" 'grep -q "layout.switch {\"name\":\"simon\"}" "$T/herdr-calls" && grep -q "app.theme {\"name\":\"simon-dark\"}" "$T/herdr-calls" && grep -q "app.theme {\"name\":\"paper\"}" "$T/herdr-calls"'
+: > "$T/herdr-calls"; PATH="$T/bin:$PATH" bash "$LINK" install >/dev/null 2>&1
+check "a re-run selects nothing" '! grep -q "layout.switch\|app.theme" "$T/herdr-calls"'
+unset HERDR_APP_HOME
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

@@ -10,12 +10,3 @@
          .when(subs.length > 0, el => el.child(fold(a, subs)))
          .when(this.hovered === a.address, el => el.child(pin))
          .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
-@@ -443,7 +444,7 @@
-                 .text_size(11)
-                 .text_color(t.dim)
-                 .hover((s) => s.text_color(t.foreground))
--                .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-+                .on_click(() => openOverlay({ mod: "simon-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-                 .tooltip(`Sort agents: ${sort.label}`)
-                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
-             ),

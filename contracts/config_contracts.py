@@ -3058,7 +3058,7 @@ CONTRACTS: dict[str, dict] = {
             "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
             "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
             "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
-            "copied. bin/agents-link.test.sh covers copy, drift, no-overwrite, mod drift and capture.",
+            "copied. install, the explicit setup step, sets a differing live file aside with a timestamp before copying, and on a run that set the look up selects the simon layout with simon-dark (dark) and paper (light), Herdr runtime state outside the tracked files; a re-run selects nothing. Patches are taken against a fresh clone (the shipped main.js with its own names rewritten). bin/agents-link.test.sh covers copy, drift, no-overwrite, install replace, selection once, mod drift and capture.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",
