@@ -898,9 +898,33 @@ def handback_merge_list(text: str) -> set:
     return {n for line in asks if MERGE_VERB_RE.search(line) for n in re.findall(r"#(\d+)\b", line)}
 
 
+# Skills whose typed invocation IS Simon's merge word for the PRs its arguments name (the skill itself decides
+# MERGE, CLOSE or FLAG after verifying). Only a prompt that OPENS with the slash command counts: the skill tool
+# Claude calls writes an isMeta entry, which typed_messages never reads, and a tag pasted mid-message is not his.
+MERGE_WORD_SKILLS = ("sk:ship-finish-line-merge-or-close",)
+TYPED_SKILL_RE = re.compile(r"\A\s*<command-message>[^<]*</command-message>\s*<command-name>/?([\w:.-]+)</command-name>"
+                            r"\s*(?:<command-args>([\s\S]*?)</command-args>)?", re.I)
+
+
+def skill_merge_order(text: str) -> str:
+    """'merge #N #M' for a typed merge-word skill invocation whose arguments name PRs, else ""."""
+    m = TYPED_SKILL_RE.match(text or "")
+    if not m or m.group(1).lower() not in MERGE_WORD_SKILLS:
+        return ""
+    args = m.group(2) or ""
+    if HOLD_MERGE_RE.search(args) or re.search(r"\bnot\b", args, re.I):
+        return ""  # a hold or exclusion inside the arguments: the plain words and the judge decide
+    bare = [t.lstrip("#") for t in re.split(r"[\s,]+", args) if re.fullmatch(r"#?\d+", t)]  # "1533 1546"
+    numbers = list(dict.fromkeys(PR_REF_RE.findall(args) + bare))
+    return f"merge {' '.join('#' + n for n in numbers)} (typed /{m.group(1)})" if numbers else ""
+
+
 def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed; "" for a relayed note."""
+    order = skill_merge_order(text or "")
     text = PASTED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or "")).strip()
+    if order:
+        return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) else text
 
 
