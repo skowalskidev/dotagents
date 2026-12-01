@@ -349,6 +349,14 @@ whole matching tree, including `node_modules`, build caches and listed dashboard
 verify owned aliases are absent as links and stopped viewer PIDs remain gone. Verify removed local
 refs with `git show-ref --verify --quiet refs/heads/<branch>` returning nonzero.
 
+## Step 5b — close the Herdr spaces of removed workspaces
+
+For each worktree or workspace removed in Step 5, read `herdr-app ls` (and each remote machine's
+spaces) and close the space whose folder was that path: `herdr-app do space.close {id, confirmed:true}`,
+only once no agent in it is working. List a space whose folder no longer exists as residue and close
+it the same way. Report each space id with its disposition. Rules: `references/parallelization.md`
+§ Herdr spaces.
+
 ## Step 6 — report verified disk cleanup and pending archives
 
 DO reconcile the before/after inventory of local refs, their remote counterparts and worktrees with

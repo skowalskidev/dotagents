@@ -192,14 +192,26 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   After `space.new` with an agent, read the screen: answer the folder-trust and MCP prompts, then
   resend the task if it was swallowed.
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
-  merged or closed, no agent working, no question to Simon open, and its learning recorded. Record the
-  space id and its disposition in the plan. DON'T close a space Simon may still use or that holds an
+  merged or closed, no agent working, no question to Simon open, and its learning recorded. A session
+  that finishes with nothing for Simon closes its own space as its last step, right after the learning
+  note (`references/planning-and-tracking.md` § Close the session): find it in `herdr-app ls` by the
+  session's worktree folder. Record the space id and its disposition in the plan. DON'T close a space Simon may still use or that holds an
   unread answer; name it in the hand-back instead.
 - **DO tell Simon which space holds each task** whenever he asks where work runs, by its exact name.
+- **DO give each repo its own home space and run its work there, config included.** Work on another
+  repo (the `~/.agents` config, a teammate repo) asked mid-task goes to that repo's space, reused from
+  `herdr-app ls` or created with its folder and the repo's name ("Agent config (dotagents)"), or to a
+  background agent whose result you report. DON'T edit a second repo from the current task's space.
+  Running agents stay where they are; the next task on that repo starts in its space.
+- **DO treat Herdr spaces as workspaces in every cleanup.** `/sk:meta-cleanup-worktrees` closes the
+  space of each worktree it removes, and a space whose folder no longer exists is residue it lists
+  and closes. Session hand-back names each space this session opened with its disposition: kept (why)
+  or closed.
 
 TEST: `herdr-app ls` shows one space per live task, each named for it, no two for the same task, none
 for finished work; every remote agent task in the plan names its `<machine>/t<N>` terminal (the fix for
-a server audit first run over `ssh` and `claude -p`, and a server space closed while still wanted).
+a server audit first run over `ssh` and `claude -p`, a server space closed while still wanted, and
+config changes drafted from a project task's space instead of the config repo's own).
 
 ## Divisible headless work goes through the harness, never a bare `codex exec`
 
