@@ -166,6 +166,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted; executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",

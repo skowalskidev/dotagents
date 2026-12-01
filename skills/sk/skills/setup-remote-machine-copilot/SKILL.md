@@ -14,7 +14,8 @@ first; this file only orders the run.
 - Apply `rules/living-plan.md`: one plan item per section of the reference, each with its TEST.
 - Read the current state before changing anything: `hc machine ls`, `herdr-app ls`, and over
   `ssh <alias>`: OS, `~/.agents` HEAD and status, `~/.claude` links, `claude`/`codex`/`gh` versions,
-  `gh auth status`, `agent_runtime.py subscriptions`, runtime versions. Mark each section done,
+  `gh auth status`, `agent_runtime.py subscriptions`, `codex sandbox -- /bin/echo ok` (needs `bubblewrap`
+  on Ubuntu 24.04+, reference § 4), runtime versions. Mark each section done,
   partial or missing.
 - With no argument, run this survey on every machine Herdr knows and report it as the pass table.
 
