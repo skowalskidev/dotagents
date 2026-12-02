@@ -76,7 +76,7 @@ Apply rules/living-plan.md: initialize the task in this record or reconcile new 
 # never a watcher (references/git-pr-deploy.md § Monitoring-only changes).
 # bash's SECONDS counts from the hook's start: with under 6 s of the 10 s hook left, the listing waits for
 # the next prompt rather than risk the whole routing context.
-if [ -f "$CFG_ROOT/bin/monitoring_only.py" ] && [ "${SECONDS:-0}" -le 3 ]; then
+if [ -f "$CFG_ROOT/bin/monitoring_only.py" ] && [ "${SECONDS:-0}" -le "${AGENT_INTAKE_BUDGET_S:-3}" ]; then
   MONITORING_LINE="$(/usr/bin/python3 "$CFG_ROOT/bin/monitoring_only.py" pending --cwd "$TASK_CWD" --session "$SESSION_ID" 2>/dev/null)"
   [ -n "$MONITORING_LINE" ] && CONTEXT="$CONTEXT
 $MONITORING_LINE"
