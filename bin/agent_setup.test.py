@@ -564,6 +564,8 @@ class CommandTests(unittest.TestCase):
 from pathlib import Path
 def project(cwd):
     return None, {}, 'personal'
+def trust_own_claude_project(cwd, manifest_path, path=None):
+    return None
 def launch():
     binary = str(Path(__file__).with_name('codex-native'))
     os.execv(binary, [binary, *sys.argv[1:]])

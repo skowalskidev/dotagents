@@ -382,6 +382,10 @@ CRITERIA: list[tuple[str, str]] = [
      "KPIS.md names ask coverage, quality of results and speed of delivery with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+    ("agent-roles-have-one-source-and-mark-only-role-spaces",
+     "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
+     "Agent roles table names the same roles and spaces; dotfiles/herdr-app/mods/roles.test.mjs passes under node: "
+     "only a role's exact space is marked (workers such as 'SRE walk fix' never are) and a removed file clears every mark."),
     ("check-cache-guard-refuses-polls-and-identical-reruns",
      "hooks/check-cache-guard.py is wired on Bash PreToolUse and its suite passes both ways: a loop polling "
      "a background task's output and a check rerun on identical inputs are refused; an edit, a new file, "
@@ -410,7 +414,12 @@ CRITERIA: list[tuple[str, str]] = [
      "One probe, bin/host_platform.py, says which OS this host is and which native capabilities it "
      "has (iOS simulator, lockf, launchd, zsh, Android emulator). On a host without one, a criterion "
      "needing it is reported SKIP with the reason, the SessionStart capacity note says iOS work goes to "
-     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),
+     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),    ("asks-resurface-and-roles-route",
+     "A delegated or deferred ask resurfaces when its trigger fires, when it has no owner or when it is "
+     "overdue (bin/obligations.test.py replays the Reviewer not started after its skill landed), and a "
+     "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
+     "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
+     "addresses Simon (bin/agent_roles.test.py)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -1153,6 +1162,12 @@ def check_intake_reuses_mid_run_plan() -> None:
     check(len(list((root / ".context").glob("*-plan.md"))) == 1 and
           "Retain the unfinished original request." in plan.read_text(), "Mid-run intake replaced the active work.")
     check(not (INTAKE_TEST_DIR / "contract-midrun.approved").exists(), "Intake still creates approval state.")
+
+
+def check_asks_resurface_and_roles_route() -> None:
+    for test in ("obligations.test.py", "agent_roles.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
+        check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
 
 def check_session_cleanup_learns_first() -> None:
@@ -3691,6 +3706,20 @@ def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
         check("KPIS.md" in read(rel), f"{rel} no longer steers by KPIS.md.")
     result = run(["python3", str(ROOT / "bin/kpi.test.py")])
     check(result.returncode == 0, f"bin/kpi.test.py failed:\n{result.stdout[-1500:]}")
+
+
+def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
+    import re
+    roles = json.loads(read("contracts/agent_roles.json"))["roles"]
+    from_json = {(r["role"], r["space"]) for r in roles if r.get("space")}   # the worker row has no space
+    section = read("references/parallelization.md").split("### Agent roles", 1)[1].split("\n### ", 1)[0]
+    from_table = {(m.group(1).lower(), m.group(2)) for m in re.finditer(r"^\| (\w+) \| `([^`]+)` \|", section, re.M)}
+    check(from_json == from_table, f"agent_roles.json {sorted(from_json)} differs from the Agent roles table {sorted(from_table)}")
+    node = shutil.which("node")
+    check(node is not None, "node is needed for dotfiles/herdr-app/mods/roles.test.mjs")
+    if node:
+        result = run([node, str(ROOT / "dotfiles/herdr-app/mods/roles.test.mjs")])
+        check(result.returncode == 0, f"roles.test.mjs failed:\n{(result.stdout + result.stderr)[-1500:]}")
 
 
 def check_check_cache_guard_refuses_polls_and_identical_reruns() -> None:

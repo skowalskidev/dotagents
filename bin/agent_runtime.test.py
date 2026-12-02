@@ -433,6 +433,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(runtime.trust_own_project(other, None, cfg))
         self.assertNotIn(str(other), tomllib.loads(cfg.read_text())['projects'])
 
+    def test_own_repository_is_trusted_for_claude_and_a_foreign_one_is_not(self):
+        state = self.cwd / 'claude.json'
+        state.write_text(json.dumps({'numStartups': 3, 'projects': {'/x': {'allowedTools': []}}}))
+        repo = (self.base / 'ownrepo-claude')
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        repo = repo.resolve()
+        self.assertEqual(runtime.trust_own_claude_project(repo, '/registry/project.json', state), repo)
+        data = json.loads(state.read_text())
+        self.assertIs(data['projects'][str(repo)]['hasTrustDialogAccepted'], True)
+        self.assertEqual(data['numStartups'], 3)  # every other key kept
+        self.assertEqual(data['projects']['/x'], {'allowedTools': []})
+        self.assertIsNone(runtime.trust_own_claude_project(repo, '/registry/project.json', state))
+        other = self.base / 'foreign-claude'
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        self.assertIsNone(runtime.trust_own_claude_project(other.resolve(), None, state))
+        self.assertNotIn(str(other.resolve()), json.loads(state.read_text())['projects'])
+
     def test_bare_exec_gets_no_injected_model_override(self):
         # Native Codex config now owns a headless `codex exec`'s default model (Simon's own
         # config.toml `model = "..."`), so the launcher must inject no `-c model=...` override of

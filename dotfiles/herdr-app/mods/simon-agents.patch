@@ -1,8 +1,113 @@
 --- a/main.js
 +++ b/main.js
-@@ -371,7 +371,8 @@
+@@ -2,8 +2,16 @@
+ 
+ import { View, div, image, svg } from "gpui-kit";
+ import { v_flex, h_flex } from "gpui-base";
+-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
++import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, watchFolder, readTextFile, home, playSound } from "herdr";
++import { roleFor, followRoles, pings, pingFor } from "./roles.js";
+ 
++// Agent roles get the remote cloud's treatment (see simon-spaces): role colour + icon, from the config's one source.
++let roles = [];   // set by followRoles from init
++const roleOf = name => roleFor(roles, name);
++// Herdr's own attention sounds (herdr-app assets/sounds, Apache-2.0); settings.json silences the built-in
++// ones so workers stay quiet.
++const PING_SOUND = { done: "sounds/herdr-done.mp3", blocked: "sounds/herdr-blocked.mp3" };
++
+ function find(node, id) {
+   if (node?.id === id) return node;
+   for (const child of node?.children ?? []) {
+@@ -64,6 +72,7 @@
+   { id: "grouped", label: "Grouped by space", icon: "layers" },
+ ];
+ const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
++const TEAM_LABEL = "Team";   // the role agents' section (name from research: Claude Code agent teams, AutoGen teams)
+ const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
+ const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+ 
+@@ -84,6 +93,8 @@
+ export default class Agents extends View {
+   init(_props, cx) {
+     if (props()?.sortMenu) return;
++    cx.spawn(async (cx) => followRoles({ home, readTextFile, watchFolder }, (r) => { roles = r; cx.notify(); }));
++    this.pinged = null;   // address -> last status, for role-agent pings (see ping())
+     this.folded = new Set();
+     // Each agent's last state and when it changed (ms), kept across restarts.
+     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
+@@ -97,6 +108,23 @@
+ 
+   // Stamps agents whose state changed. Done and idle count as one: looking at a
+   // finished agent turns done into idle, and looking isn't the agent doing anything.
++  // Sound a role agent (Orchestrator, Reviewer; not their sub-agents) as Herdr sounds any agent: when it
++  // finishes while Simon isn't looking or needs him. Workers never sound; their toasts are hidden by
++  // simon-toast and Herdr's built-in sounds are silent (settings.json).
++  ping(list) {
++    if (props()?.sortMenu) return;
++    const first = this.pinged === null;
++    const before = this.pinged ?? {};
++    this.pinged = Object.fromEntries(list.map((a) => [a.address, a.status]));
++    if (first) return;
++    const children = new Set(terminals().filter((t) => t.parent).map((t) => t.address));
++    for (const a of list) {
++      const kind = pingFor(before[a.address], a.status);
++      if (!kind || !pings(roles, a, children)) continue;
++      playSound(PING_SOUND[kind]);
++    }
++  }
++
+   track(list, now) {
+     let dirty = false;
+     for (const a of list) {
+@@ -231,6 +259,7 @@
+     const shown = focused()?.agent;
+     const now = Date.now();
+     this.track(list, now);
++    this.ping(list);
+     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
+     // it, it gets no row of its own, unless it's pinned.
+     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+@@ -243,9 +272,13 @@
+     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
+     const rankOf = (a) => urgency.get(a.address);
+     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+-    const pinned = list.filter((a) => a.pinned);
+-    const rest = list.filter((a) => !a.pinned);
+-    list = [...pinned, ...rest];
++    // Team: the role agents (contracts/agent_roles.json, in its order) sit in their own section at the top,
++    // whatever their status, so they never jump between Working and Done.
++    const roleRank = (a) => roles.findIndex((r) => r.space === a.space_name);
++    const team = list.filter((a) => roleRank(a) >= 0).sort((x, y) => roleRank(x) - roleRank(y));
++    const pinned = list.filter((a) => a.pinned && roleRank(a) < 0);
++    const rest = list.filter((a) => !a.pinned && roleRank(a) < 0);
++    list = [...team, ...pinned, ...rest];
+     setAgentOrder(list.map((a) => a.address));
+ 
+     const withKids = (a, i) => {
+@@ -305,6 +338,7 @@
+       const more = detail.get(a.address);
+       // An agent on another machine (`vps/t7`) says which.
+       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
++      const role = roleOf(a.space_name);
+       if (collapsed) {
+         return h_flex()
+           .id(`ag-${a.address}`)
+@@ -343,7 +377,7 @@
+         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
+       // Under a space header the space goes without saying; an automatic tab number says nothing.
+       // Without a space header above (priority, pinned) the row names its space.
+-      const full = byPriority || isPinned;
++      const full = byPriority || isPinned || Boolean(role);
+       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+       return h_flex()
+         .id(`ag-${a.address}`)
+@@ -369,9 +403,11 @@
+             cx.notify();
+           })).child(pic)))
          .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+-          .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
++          .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(full && role ? t[role] ?? t.accent : idle ? t.muted : t.foreground).child(name))
++          .when(full && Boolean(role), el => el.child(svg(`mods/simon-spaces/${role}.svg`).size(11).flex_none().text_color(t[role] ?? t.accent)))
            .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
 -        .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
 +        .when(Boolean(machine), el => el.child(h_flex().flex_none().gap(3).items_center().text_size(10).text_color(t.remote ?? t.accent)
@@ -10,3 +115,33 @@
          .when(subs.length > 0, el => el.child(fold(a, subs)))
          .when(this.hovered === a.address, el => el.child(pin))
          .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
+@@ -380,7 +416,10 @@
+ 
+     // Groups in list order: spaces (grouped) or priority sections. Agents of a
+     // space are next to each other in agents(), so neighbours make a group.
+-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
++    const groups = [
++      ...(team.length ? [{ id: "team", label: TEAM_LABEL, status: null, members: team }] : []),
++      ...(pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : []),
++    ];
+     for (const a of rest) {
+       const r = rankOf(a) || RANK.idle;
+       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+@@ -391,6 +430,7 @@
+     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
+     const header = (g) => {
+       const open = !this.folded.has(g.id);
++      const role = g.id.startsWith("sp-") ? roleOf(g.label) : null;
+       const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+       return h_flex()
+         .id(g.id)
+@@ -408,7 +448,8 @@
+           open ? this.folded.add(g.id) : this.folded.delete(g.id);
+           cx.notify();
+         })
+-        .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
++        .child(div().truncate().text_color(t[g.status] ?? (role ? t[role] ?? t.accent : t.dim)).child(g.label))
++        .when(Boolean(role), (el) => el.child(svg(`mods/simon-spaces/${role}.svg`).size(11).flex_none().text_color(t[role] ?? t.accent)))
+         .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
+         .child(div().flex_1())
+         .when(!open, (el) => el
