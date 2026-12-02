@@ -59,6 +59,9 @@ REDACT = [
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
     (re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA)[A-Za-z0-9_-]{8,}\b"), "[secret]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[secret]"),
+    # a secret-named field's value in JSON, YAML, env or key=value form, whatever its shape
+    (re.compile(r"(?i)([\"']?\b[\w.-]*(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)s?[\w.-]*[\"']?"
+                r"\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,}]+)"), r"\1[secret]"),
     (re.compile(r"\b[0-9a-f]{40,}\b", re.I), "[secret]"),
     (re.compile(r"(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])"), "[secret]"),  # AWS secret access key shape
     (re.compile(r"(?<![\w.])\+?\d[\d\s().-]{8,}\d\b"), "[phone]"),
@@ -121,10 +124,22 @@ BROWSER_ACTION = re.compile(r"\b(click|submit|buy|purchase|pay|checkout|sign[ -]
                             r"|accept|confirm|subscribe)\b", re.I)
 CLI_READ = re.compile(r"^cli\.([a-z0-9-]+)\.read$")
 # A CLI read is allowed only as a known read subcommand (an allowlist: write verbs are too many to block).
-CLI_READ_VERB = re.compile(r"\b(list|ls|view|show|status|get|describe|diff|checks|logs?|search|info|whoami)\b", re.I)
-CLI_WRITE_VERB = re.compile(r"\b(merge|close|reopen|create|delete|remove|rm|edit|set|push|approve|comment|review|"
-                            r"export|configure|login|logout|deploy|apply|run|rerun|cancel|lock|unlock|transfer|sync|"
-                            r"upload|put|patch|post)\b|-X\s*(?!GET)\w+|--method\s+(?!GET)\w+", re.I)
+# A CLI read is judged by its COMMAND words, never words anywhere in the query: the first read verb among the first
+# three non-flag tokens (after the tool name) decides, so `gh run view 123` reads and `gh issue edit 5 --title status`
+# does not. `gh api` reads only as a GET with no fields.
+CLI_READ_VERBS = {"list", "ls", "view", "show", "status", "get", "describe", "diff", "checks", "log", "logs", "search",
+                  "info", "whoami"}
+CLI_WRITE_FLAG = re.compile(r"(^|\s)(-X|--method)\s*=?\s*(?!GET\b)\w+|(^|\s)(-f|-F|--field|--raw-field|--input)(\s|=)", re.I)
+
+
+def cli_is_read(tool: str, query: str) -> bool:
+    words = [w for w in (query or "").split() if not w.startswith("-")]
+    if words and words[0] == tool:
+        words = words[1:]
+    if words[:1] == ["api"]:
+        return not CLI_WRITE_FLAG.search(query)
+    head = [w.lower() for w in words[:3]]
+    return any(w in CLI_READ_VERBS for w in head) and not CLI_WRITE_FLAG.search(query)
 
 
 def kind_reason(req: dict):
@@ -132,7 +147,8 @@ def kind_reason(req: dict):
     cap, query = req.get("capability", ""), req.get("query", "")
     if cap == "browser.read" and BROWSER_ACTION.search(query):
         return "browser.read only looks at a signed-in page; an action (click, submit, pay, sign in) needs Simon's own ask"
-    if CLI_READ.match(cap) and (CLI_WRITE_VERB.search(query) or not CLI_READ_VERB.search(query)):
+    m = CLI_READ.match(cap)
+    if m and not cli_is_read(m.group(1), query):
         return "cli reads run only a read subcommand (list, view, status, get, diff, logs ...); anything else needs Simon's own ask"
     return None
 

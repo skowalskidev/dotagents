@@ -110,6 +110,16 @@ check(v == "run", f"a plain gh pr list was {v}")
 aws_shape = "A" * 20 + "/" + "b" * 19  # built at runtime: a 40-char AWS secret key shape
 check("[secret]" in db.redact("key " + aws_shape), "an AWS secret key shape was not redacted")
 
+# Codex judge findings 2026-12-03: command words decide a CLI read; secret-named fields are redacted by name.
+for query, want in (("gh run view 123", "run"), ("gh issue edit 5 --title status", "refused"),
+                    ("gh api repos/o/r/pulls", "run"), ("gh api repos/o/r/issues -f title=x", "refused"),
+                    ("aws s3 ls s3://bucket", "run")):
+    v, why = db.verdict({"capability": "cli." + query.split()[0] + ".read", "query": query, "answers": "x"},
+                        lambda cap: True, AT)
+    check(v == want, f"{query!r} was {v}, want {want}: {why}")
+red = db.redact('{"password":"fixture-pass", "db_token": abc123, "name": "ok"}' + "\nAPI_KEY=xyz")
+check("fixture-pass" not in red and "abc123" not in red and "xyz" not in red and '"ok"' in red, f"field redaction: {red}")
+
 for f in failures:
     print("FAIL", f)
 print(f"data_broker: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")
