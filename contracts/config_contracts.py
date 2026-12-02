@@ -237,6 +237,15 @@ CONTRACTS: dict[str, dict] = {
             "Mark every worker AGENT_DELEGATED_WORKER=1 so shared hooks leave the supervisor's plan and ledger alone.",
         ],
     },
+    "bin/worker_launch.py": {
+        "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
+        "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
+        "criteria": [
+            "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
+            "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
+            "With no workerProviderOrder, start workers on the chat's own provider.",
+        ],
+    },
     "bin/codex-launch.py": {
         "mission": "Simon's terminal and Conductor start Codex through the same current project configuration.",
         "purpose": "Thin executable entrypoint for the native Codex adapter.",
