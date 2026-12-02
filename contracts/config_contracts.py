@@ -57,7 +57,8 @@ CONTRACTS: dict[str, dict] = {
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Defer ordinary admission, stack starts included, only below 20% CPU idle, above 1.5 load per core while idle is below 35%, or at swap paging of host_platform.SWAP_THRASH_MIB_S (4 MiB/s) or more; cpu reports the reading, and a run waiting under that pressure proceeds when it clears. Never defer on the memory pressure level, free RAM or swap in use: a memory warning or critical level with CPU headroom and no paging admits.",
-            "The first pressure deferral of a run stops every abandoned stack (the stack_sweep rules) once and prints each stop.",
+            "The first pressure deferral of a run stops every abandoned stack (the stack_sweep rules) once and prints each stop, and a memory (swap paging) deferral also runs session_park.py auto once.",
+            "Admission reads min(CPU idle now, its EWMA over recent probes) from host_platform.smoothed_idle, so one high sample never admits into a choked host; Linux reads /proc/stat, macOS iostat; leased commands start at nice HEAVY_NICE; jobs prints host_platform.build_jobs from that reading.",
             "Admit one supervised priority command under CPU contention for its own --max-min, including simulator stages. Ordinary non-priority work still defers.",
             "Check allowance priority every ten seconds; stop only the owned group on expiry or replacement. Preserve lease cleanup and all simulator, stack and ownership boundaries.",
             "Sample the host before taking a legacy bridge lock, poll a held lock for at most 3 seconds, then refuse naming each live holder's PID and command name, never its arguments.",
@@ -3340,6 +3341,16 @@ CONTRACTS: dict[str, dict] = {
             "SessionStart (startup or resume) unarms every pending task and lists OVERDUE tasks with their prompt and PENDING tasks to re-arm after a CronList check; UserPromptSubmit repeats both until done or re-armed.",
             "Catch-up is one run for the most recent missed time within 7 days (anacron, systemd Persistent=true, Desktop scheduled tasks); an older one-shot and a recurring task past 7 days expire quietly.",
             "Skips AGENT_DELEGATED_WORKER=1 and fails open: malformed input prints nothing and exits 0. bin/scheduled_tasks.test.py replays the 27 Nov 2026 missed 7am resume and covers restart-before-time, firing, delete, recurring catch-up, expiry and fail-open.",
+        ],
+    },
+    "bin/session_park.py": {
+        "mission": "Simon's machine keeps the memory for live work: finished or idle sessions step aside under pressure and come back on demand.",
+        "purpose": "Under memory pressure, park done or idle agent sessions oldest idle first, record their resume commands, measure the effect and tune the policy.",
+        "criteria": [
+            "Parks only a local claude-code or codex terminal whose status is done or idle for at least park_idle_min; never the Orchestrator, Reviewer, this session or one holding a heavy lease, simulator claim or stack lease; unreadable capacity state parks nothing (bin/session_park.test.py).",
+            "auto acts only at swap paging over busy_swap_mib_s or Linux PSI memory over busy_psi_memory, parks at most park_batch, records each resume command before reporting, measures after park_settle_s and records the experiment row.",
+            "A park that frees under park_min_gain_gib per session without halving paging doubles park_idle_min through orchestrator_log.set_threshold with its evidence; parked sessions stay resumable with resume <terminal>.",
+            "Runs only from a local-capacity memory deferral or an explicit call; no daemon, cron or LaunchAgent.",
         ],
     },
     "bin/session-reaper.py": {

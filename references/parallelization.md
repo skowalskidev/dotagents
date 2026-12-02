@@ -207,6 +207,21 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   one is a no. TEST: a queued head starts without a human message once its machine's headroom returns.
   TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
   at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
+- **Park idle sessions under memory pressure, automatically:** `session_park.py auto` (run by every
+  `local-capacity.py` memory deferral; the Orchestrator also runs it when `place` reports a local memory
+  reason) parks up to `park_batch` done or idle sessions idle at least `park_idle_min`, oldest first, never
+  the Orchestrator, Reviewer or a session holding a lease, simulator or stack, and records each resume
+  command (`session_park.py list`). Resume one on demand (the belt reaching its item, Simon opening it) with
+  `session_park.py resume <terminal>` and run what it prints. It measures memory after `park_settle_s`: kept
+  when it freed `park_min_gain_gib` per session or halved paging, else it doubles `park_idle_min`.
+  TEST: no parked row lacks a resume command; every park batch has an experiment row with its verdict.
+- **Act, measure, then keep or go back (the self-tuning loop):** for a balancing action whose effect is
+  measurable (park, move, split, a threshold), take the best option now, measure the same signal after,
+  and record before, after and verdict (`orchestrator_log.py` rows, `state/parked-sessions.jsonl`). Better:
+  keep it and record the threshold with `orchestrator_log.py set-threshold <key> <value> "<evidence>"`.
+  Worse or no gain: undo it where undoing is cheaper than keeping it, and move the threshold the other
+  way with its evidence. TEST: each threshold change in `state/allocator-thresholds.json` cites a measured
+  before and after.
 - **DO place an iOS or Android task in two stages:** `place --kind ios --stage code` for edits, unit and
   web tests, review, CI waits and PR work, which run on any machine (usually the server), and
   `place --kind ios --stage native` only for the simulator, emulator or Xcode step, which runs on the Mac

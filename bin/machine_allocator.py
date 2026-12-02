@@ -355,8 +355,13 @@ def stretch(machine, load):
 # busy; the 1-minute load average lags (a 4-core server at 2x cores for 30 s read 1.45 per core while idle was
 # already 0%). busy_psi_memory: Linux PSI memory "some" avg10 at or over this is memory stall
 # (https://docs.kernel.org/accounting/psi.html); a 9.5 GiB hog on the 15 GiB server read 41.
+# park_*: bin/session_park.py under memory pressure parks up to park_batch done/idle sessions idle at least
+# park_idle_min, measures after park_settle_s and keeps the policy when it freed park_min_gain_gib per session or
+# halved swap paging (2026-12-02: 12 parked sessions freed 2.5 GB free+inactive and 2.2 GB swap in 20 s);
+# otherwise it doubles park_idle_min.
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
-              'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15, 'busy_psi_memory': 20}
+              'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
+              'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20}
 
 
 def thresholds():

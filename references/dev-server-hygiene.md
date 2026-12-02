@@ -303,6 +303,10 @@ TEST: no leased step's exit 75 is followed by a step that reads its output. Ordi
 CPU idle is also below 35% (`LOAD_CONFIRM_IDLE_PERCENT`), or swap paging (pages in + out over the
 same iostat interval: `vm_stat` on macOS, `/proc/vmstat` on Linux) is at or over 4 MiB/s
 (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too); the exit-75 reason carries the reading.
+CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s
+window): a waiting run re-probes every 10 s, so sampling runs only while work is asking, and one high sample
+never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`. A memory deferral also runs
+`session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle sessions).
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
 that memory back without a human. DON'T gate on the memory pressure level, compressor share, free RAM or
 swap IN USE: macOS keeps little RAM free, swap files persist after a squeeze, and
@@ -570,9 +574,10 @@ above. A mid-run message to a worker says "let it finish" or names the process t
 not rerun". TEST: after a stop, `status` shows no running command group; inspect the recorded group
 with `pgrep -g <pgid> -l` and verify its owned members stopped, preserving other live runs.
 
-DO cap native runner parallelism inside the lease: `xcodebuild -jobs 4
--parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1` on hosts with at
-least 8 logical cores, or at most half the cores (minimum 1) on smaller hosts. Cap compiler threads
+DO cap native runner parallelism inside the lease by measured headroom: `J=$(native-slot.sh jobs)` (half
+the idle cores from the smoothed CPU reading, 1 to 4), then `xcodebuild -jobs "$J"
+-parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1`. Leased commands start at
+nice 10 (`HEAVY_NICE`), so the Orchestrator and Simon's apps stay responsive on a busy host. Cap compiler threads
 separately from build jobs: for Swift whole-module optimization, pass
 `SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO` to the local build invocation. Verify the installed
 `Swift.xcspec` supports it and inspect the emitted compiler/frontend arguments for `-num-threads 1`.
@@ -583,7 +588,7 @@ TEST: a WMO invocation carries no later thread-count override above 1; a mismatc
 never permission to bypass capacity or the watchdog. Apply explicit worker limits to Gradle and other
 runners. Apply `rules/process.md` § Fan out verification to scheduling;
 use `test-without-building` only for matching artifacts. For
-web suites, start at two workers (`vitest --maxWorkers=2`, `node --test --test-concurrency=2` or
+web suites, start at `min(2, J)` workers (`vitest --maxWorkers=2`, `node --test --test-concurrency=2` or
 `playwright test --workers=2`) after confirming the installed CLI accepts that flag. Playwright's
 `workers` defaults to "half of the number of logical CPU cores" (TestConfig docs), so pass
 `--workers=2` explicitly.
