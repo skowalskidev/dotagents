@@ -1560,6 +1560,15 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/obligations.py": {
+        "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
+        "purpose": "Reads the intent ledger's newest reconcile for open clauses with owner, when and within tags, and an event log of landings, READY reports and merges; lists what is due and the delegated-ask SLIs.",
+        "criteria": [
+            "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
+            "hooks/intent-ledger.sh shows due on every prompt and blocks Stop once per ledger snapshot while any is due; bin/config-land-check.py writes a landed event after each landing.",
+            "stats reports delegatedUnowned, firedUnactioned, openDelegated, openAgeHoursP90 and delegatedDoneLast24h for KPIS.md; kpi.py units reads it; no second ask store (the ledger is the record).",
+        ],
+    },
     "bin/orchestrator_log.py": {
         "mission": "Placement improves from evidence: idle machines beside waiting tasks show up in numbers.",
         "purpose": "Records agent-terminal status per Herdr space and machine, and placement or lease waits, in "

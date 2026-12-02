@@ -401,6 +401,10 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                         "waitHours": round(sum(r.get("wait_seconds", 0) or 0 for r in tele) / 3600, 1),
                         "handOffs": sum(1 for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
                                         if str(r.get("event", "")).startswith("handoff") and r.get("time", 0) >= now - days * DAY)}
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import obligations
+    out["obligations"] = obligations.stats([Path(p).read_text(encoding="utf-8") for p in obligations.registered()],
+                                           obligations.events())
     return out
 
 

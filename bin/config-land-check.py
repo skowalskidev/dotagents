@@ -310,6 +310,7 @@ def land(root, remote, reviewed, base):
     os.replace(tmp, path)
     print(f"verified {head}")
 
+    paths = git(root, "diff", "--name-only", base, head, check=False).replace("\n", " ")  # before main moves
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:
@@ -319,6 +320,10 @@ def land(root, remote, reviewed, base):
     if git(root, "rev-parse", base) != head:
         fail(f"{remote}/main does not point at {head[:12]} after the push")
     print(f"landed {head} on {remote}/main")
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "obligations.py"),
+                    "event", "landed", "--text",
+                    f"{git(root, 'rev-parse', '--abbrev-ref', 'HEAD', check=False)} {head[:12]} {paths}"],
+                   capture_output=True, text=True)  # an open "once X lands" ask resurfaces (bin/obligations.py)
     activate_live(root)
 
 

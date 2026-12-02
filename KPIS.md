@@ -32,6 +32,10 @@ which is why benchmarking tools prefer counted work to timers.
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | the intent-ledger Stop gate refuses the archive line until each is met, blocked on Simon or dropped by him |
+| Ask coverage | Delegated (owned) clauses: open with no owner | = 0 | `bin/obligations.py`; the intent-ledger submit hook lists them, Stop blocks on them |
+| Ask coverage | Delegated clauses whose trigger fired (`when: landed\|ready\|merged`) still open at turn end | = 0 | same; the lander writes `landed` events |
+| Ask coverage | Open delegated clause age, p90 hours (each overdue past its `within:`, default 4 h, is surfaced) | ≤ 8 | `obligations.py stats`, read by `kpi.py units` → `obligations` |
+| Ask coverage | Delegated clauses closed with the owner's evidence (sha, #PR, link), per day | measured | same |
 | Quality | Rework rate (keyword proxy, read beside the transcript): requests followed by a correction ("no", "you didn't", "still", "fix that") | ≤ 0.05 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Quality | Contract criteria failing on main | = 0 | `bin/config-land-check.py` |
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |
