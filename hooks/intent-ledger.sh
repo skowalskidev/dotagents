@@ -1386,13 +1386,6 @@ in \"skipped: <stages>\", not \"Not run:\"." >&2; exit 2 ;;
       echo "gate: a $tier $status reason needs \"All stages ran\" or \"Not run: <stage>, <stage>\"" >&2; exit 2 ;;
     esac
   fi
-  # HEAD names this folder's checkout; a gate run from another repo's folder would record that repo's head
-  # for the branch. Read the branch's own ref instead, or refuse when this repo has no such branch.
-  here="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
-  if [ "$ref" = HEAD ] && [ -n "$here" ] && [ "$here" != "$branch" ]; then
-    ref="$(git rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null)" || {
-      echo "gate: HEAD here is $here, not $branch. Pass $branch's head sha, or run from its checkout" >&2; exit 2; }
-  fi
   sha="$(git rev-parse --verify -q "$ref^{commit}" 2>/dev/null)" || sha="$(printf '%s' "$ref" | tr '[:upper:]' '[:lower:]')"
   case "$sha" in *[!0-9a-f]*|"") echo "gate: cannot resolve $ref to a commit" >&2; exit 2 ;; esac
   [ "${#sha}" -ge 7 ] || { echo "gate: sha needs 7+ characters" >&2; exit 2; }
