@@ -542,6 +542,27 @@ task boundary. Never delete work to manufacture a main-only result or weaken req
 No daemon or blind automatic merge. Keep GitHub's `delete_branch_on_merge` enabled.
 TEST: only main or evidenced active/protected/blocked refs remain.
 
+### Land each finished unit on its own (trunk-based)
+
+Simon, 2026-12-03: "i feel like the config is getting a waterfall update not an agile one ie once one
+config part is landed it should merge so fix that". DO land each finished, tested unit (one logical
+commit, or a few for one concern) the moment it passes, on its own branch. DON'T hold a done unit for
+another, fold units into a combined landing to save suite time, or queue behind unrelated work.
+The practice is trunk-based development: small batches merged to trunk as each is done
+([trunkbaseddevelopment.com](https://trunkbaseddevelopment.com/), [DORA, working in small batches](https://dora.dev/capabilities/working-in-small-batches/)).
+The gate before the merge runs only the tests the change affects, and the full suite runs on trunk after
+it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-testing/),
+[Nx affected](https://nx.dev/ci/features/affected)).
+- **Before landing:** `bin/config-land-check.py` runs `config-contract.test.py --affected <changed files>`:
+  each criterion whose check names a changed file, plus the cross-file ones. A change to the suite runs
+  them all.
+- **After landing:** the full suite runs once on the landed sha, detached, one at a time, at background
+  QoS. On a failure it reverts that landing on main through the same lander and reports, in
+  `<git-common-dir>/agent-config-postmerge.jsonl` and to the lander's terminal. Re-land the fix as a new
+  unit.
+TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
+failure leaves a revert on main plus a report (`bin/config-land-check.test.py`).
+
 ### Blockers first: the live checkout is activatable at every session start
 
 Simon, 2026-12-02: "fix that so there are not blockages, and blockages get dealt with first to remove

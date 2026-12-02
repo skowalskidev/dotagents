@@ -88,7 +88,10 @@ class Repo:
         if not home_id.exists():
             import socket
             home_id.write_text(json.dumps({"configHomeHost": socket.gethostname().split(".")[0]}))
-        env.update(HOME=str(self.home), AGENT_IDENTITY_FILE=str(home_id), AGENT_LAND_SKIP_REMOTES="1")
+        env.update(HOME=str(self.home), AGENT_IDENTITY_FILE=str(home_id), AGENT_LAND_SKIP_REMOTES="1",
+                   AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off",
+                   AGENT_LAND_PRELAND="full")
+        env.pop("HC_TERMINAL_ID", None)
         env.update(extra)
         return env
 
@@ -199,6 +202,49 @@ def test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock():
               f"overlap: no lander re-ran the full suite after main touched its file: {errs}")
         final = git(repo.origin, "show", "main:doc.md")
         check("psi line" in final and "rho line" in final, "overlap: a landing's line is missing from main")
+
+
+def test_finished_units_land_on_affected_criteria_only():
+    """Trunk-based: each finished unit lands on its own pre-land run of only the criteria its files can break;
+    the full suite is left for after the landing."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        calls = Path(tmp) / "calls"
+        for name in ("unit-one", "unit-two"):
+            wt = repo.worktree(name, f"{name}.txt")
+            r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="")
+            check(r.returncode == 0, f"affected: {name} did not land: {r.stderr!r}")
+            check(git(repo.origin, "merge-base", "--is-ancestor", git(wt, "rev-parse", "HEAD"), "main") == "",
+                  f"affected: {name} is not on main")
+        ran = calls_of(calls)
+        check(len(ran) == 2 and all(c.startswith("--affected") for c in ran),
+              f"affected: each landing must run only its affected criteria once, got {ran}")
+
+
+def test_a_post_merge_failure_reverts_the_landing_and_reports():
+    """The full suite runs on main after the landing; when it fails, the landing is reverted on main and the
+    result is reported, so main stays green without holding units back."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("breaks-main", "z.txt")
+        calls = Path(tmp) / "calls"
+        r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="",
+                     AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1")
+        landed = git(wt, "rev-parse", "HEAD")
+        out = r.stdout + r.stderr
+        check(r.returncode == 0, f"revert: the landing itself must succeed: {out!r}")
+        ran = calls_of(calls)
+        check(len(ran) == 2 and ran[0].startswith("--affected") and ran[1] == "",
+              f"revert: expected an affected pre-land run then one full post-merge run, got {ran}")
+        tip = repo.origin_main()
+        check(tip != landed and git(repo.origin, "merge-base", "--is-ancestor", landed, tip) == "",
+              "revert: no revert commit on top of the landing")
+        check("z.txt" not in git(repo.origin, "ls-tree", "--name-only", "main"), "revert: the landing's file is still on main")
+        check("auto-revert" in git(repo.origin, "log", "-1", "--format=%s", "main"), "revert: the tip is not the auto-revert")
+        check("post-merge suite FAILED" in out and "auto-reverted as" in out, f"revert: no report: {out!r}")
+        common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        rows = [json.loads(x) for x in (common / "agent-config-postmerge.jsonl").read_text().splitlines()]
+        check(rows and rows[-1]["result"] == "fail" and rows[-1]["revert"], f"revert: no fail row: {rows}")
 
 
 def test_timeout_ends_non_zero_and_names_holder():
@@ -434,7 +480,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,

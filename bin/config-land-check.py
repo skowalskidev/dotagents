@@ -30,7 +30,10 @@ Checks, all on the exact HEAD that will be pushed:
   - the reviewed hash matches the diff after that merge, so a later edit, or a main change that
     touches the reviewed lines, invalidates the review (the hash covers file headers and +/- lines,
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
-  - the contract suite passes: /usr/bin/python3 hooks/config-contract.test.py. A clean full pass
+  - the contract criteria the diff affects pass (hooks/config-contract.test.py --affected <files>);
+    the full suite runs after the landing on the landed sha (--post-merge, detached, background QoS)
+    and reverts the landing on main when it fails (trunk-based: each unit lands on its own).
+    AGENT_LAND_PRELAND=full runs the full suite before landing instead. A clean full pass
     already recorded for this exact tree (`git rev-parse HEAD^{tree}`, in <git-common-dir>/
     agent-config-suite-pass.json, written by the suite itself or an earlier landing) within
     SUITE_PASS_MAX_AGE_S is reused instead of run a second time. The run's timeout scales with host
@@ -216,10 +219,21 @@ def record_suite_pass(root, tree, by):
     os.replace(tmp, path)
 
 
+def qos_prefix():
+    """Background QoS for every suite run, so a landing never competes with Simon's foreground work:
+    macOS `taskpolicy -b` (background clamp), Linux `nice -n 10`. AGENT_LAND_QOS=off disables it."""
+    import shutil
+    if os.environ.get("AGENT_LAND_QOS") == "off":
+        return []
+    if shutil.which("taskpolicy"):
+        return ["taskpolicy", "-b"]
+    return ["nice", "-n", "10"] if shutil.which("nice") else []
+
+
 def run_suite(root, *extra, timeout):
     """Run the suite in its own process group, so a timeout kills its child suites too and returns at
     once instead of waiting on a grandchild that still holds the output pipes."""
-    cmd = ["/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
+    cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -232,38 +246,47 @@ def run_suite(root, *extra, timeout):
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
-def contract_suite(root, tree):
-    """Pass the contract suite on tree: reuse a recorded pass, else run it with one retry under load."""
-    seen = recorded_suite_pass(root, tree)
-    if seen:
-        note(f"contract suite already passed on tree {tree[:12]} ({seen.get('by', 'unknown')} at "
-             f"{seen.get('at', 'an unknown time')}); not run again")
-        return
+def contract_suite(root, tree, affected=None):
+    """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
+    the criteria those files can break run: the pre-land run; the full suite then runs after the landing
+    (post_merge). AGENT_LAND_PRELAND=full makes the pre-land run the full suite. A full run reuses, and
+    records, a clean pass on the same tree."""
+    if os.environ.get("AGENT_LAND_PRELAND") == "full":
+        affected = None
+    extra = ["--affected", *affected] if affected else []
+    what = "the affected contract criteria" if affected else "the contract suite"
+    if not affected:
+        seen = recorded_suite_pass(root, tree)
+        if seen:
+            note(f"contract suite already passed on tree {tree[:12]} ({seen.get('by', 'unknown')} at "
+                 f"{seen.get('at', 'an unknown time')}); not run again")
+            return
     load1, cpus = host_load()
     budget = suite_timeout(load1, cpus)
     try:
-        suite = run_suite(root, timeout=budget)
+        suite = run_suite(root, *extra, timeout=budget)
     except subprocess.TimeoutExpired:
         load_now, _ = host_load()
-        note(f"the contract suite timed out under load after {budget:g} s (1-min load {load_now:.1f} on "
+        note(f"{what} timed out under load after {budget:g} s (1-min load {load_now:.1f} on "
              f"{cpus} CPUs); retrying it once")
         try:
-            suite = run_suite(root, timeout=min(2 * SUITE_TIMEOUT_CAP_S, 2 * budget))
+            suite = run_suite(root, *extra, timeout=min(2 * SUITE_TIMEOUT_CAP_S, 2 * budget))
         except subprocess.TimeoutExpired:
-            fail(f"the contract suite timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
+            fail(f"{what} timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
                  f"land again once the host is quieter")
     if suite.returncode == EXIT_LOAD_TIMEOUT:
-        note("the contract suite failed only on children that timed out under load; retrying those "
-             "criteria once")
+        note(f"{what} failed only on children that timed out under load; retrying those criteria once")
         try:
             suite = run_suite(root, "--last-failed", timeout=budget)
         except subprocess.TimeoutExpired:
-            fail("the contract suite's retry of its timed-out criteria timed out under load")
+            fail(f"the retry of {what}'s timed-out criteria timed out under load")
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
-        fail("the contract suite failed" + (" (timed out under load twice)"
-                                            if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
-    record_suite_pass(root, tree, "config-land-check")
+        fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
+    if affected:
+        note(f"affected criteria passed ({(suite.stdout.strip().splitlines() or ['?'])[-1].strip()})")
+    else:
+        record_suite_pass(root, tree, "config-land-check")
 
 
 def merge_base_in(root, remote, base):
@@ -318,7 +341,7 @@ def validate(root, remote, reviewed, base):
     if not kpi_lines:
         fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
              "`KPI: speed +, quality = (one fewer Stop block per request)` (KPIS.md)")
-    contract_suite(root, tree_of(root))
+    contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head)))
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
@@ -337,7 +360,7 @@ def recheck(root, remote, reviewed, base, validated_main):
     if overlap:
         note(f"main moved and touched {len(overlap)} file(s) this diff touches ({', '.join(sorted(overlap)[:3])}); "
              f"running the full suite on the merged tree")
-        contract_suite(root, tree_of(root))
+        contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | overlap))
     else:
         note(f"main moved ({validated_main[:12]} -> {now_main[:12]}) in other files; re-running the cross-file "
              f"criteria only")
@@ -368,6 +391,7 @@ def land(root, remote, head, digest, base):
     print(f"verified {head}")
 
     paths = git(root, "diff", "--name-only", base, head, check=False).replace("\n", " ")  # before main moves
+    before = git(root, "rev-parse", base)
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:
@@ -382,6 +406,103 @@ def land(root, remote, head, digest, base):
                     f"{git(root, 'rev-parse', '--abbrev-ref', 'HEAD', check=False)} {head[:12]} {paths}"],
                    capture_output=True, text=True)  # an open "once X lands" ask resurfaces (bin/obligations.py)
     activate_live(root)
+    return before
+
+
+POST_LOCK = "agent-config-postmerge.lock"
+POST_LOG = "agent-config-postmerge.jsonl"
+
+
+def start_post_merge(root, remote, sha, before):
+    """Run the full suite on the landed sha after the landing, one at a time, at background QoS, detached so
+    the lander returns at once (trunk-based development: small batches land as each unit is done, the full
+    suite runs on trunk after the merge, and a red trunk is reverted). AGENT_LAND_POST_MERGE=sync runs it
+    inline (tests); =off skips it."""
+    mode = os.environ.get("AGENT_LAND_POST_MERGE", "async")
+    if mode == "off":
+        return
+    cmd = [sys.executable, os.path.abspath(__file__), "--root", root, "--remote", remote,
+           "--post-merge", sha, "--before", before]
+    if mode == "sync":
+        subprocess.run(cmd, check=False)
+        return
+    log = open(os.path.join(common_dir(root), "agent-config-postmerge.log"), "a")
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    print(f"post-merge full suite started for {sha[:12]} (background; auto-reverts and reports on failure)")
+
+
+def report(root, row, text):
+    """One line per post-merge result in <git-common-dir>/agent-config-postmerge.jsonl, and to the lander's
+    terminal (HC_TERMINAL_ID) when it has one."""
+    with open(os.path.join(common_dir(root), POST_LOG), "a", encoding="utf-8") as f:
+        f.write(json.dumps({**row, "at": now_iso()}) + "\n")
+    print(text)
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if terminal:
+        subprocess.run(["hc", "send", terminal, text], capture_output=True, text=True, timeout=30)
+
+
+def post_merge(root, remote, sha, before, lock_wait):
+    """The full suite on the landed tree; on a failure, revert that landing on main and report."""
+    import tempfile
+    base = f"refs/remotes/{remote}/main"
+    with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
+        tree = git(root, "rev-parse", f"{sha}^{{tree}}")
+        if recorded_suite_pass(root, tree):
+            report(root, {"sha": sha, "result": "pass", "reused": True}, f"post-merge suite: {sha[:12]} already passed")
+            return 0
+        work = tempfile.mkdtemp(prefix="config-postmerge-")
+        git(root, "worktree", "add", "--quiet", "--detach", work, sha)
+        try:
+            suite = run_suite(work, timeout=suite_timeout(*host_load()))
+            if suite.returncode == EXIT_LOAD_TIMEOUT:
+                suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
+        except subprocess.TimeoutExpired:
+            suite = subprocess.CompletedProcess([], EXIT_LOAD_TIMEOUT, "", "timed out under load")
+        finally:
+            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
+        if suite.returncode == 0:
+            record_suite_pass(root, tree, "post-merge")
+            report(root, {"sha": sha, "result": "pass"}, f"post-merge suite passed on {sha[:12]}")
+            return 0
+        if suite.returncode == EXIT_LOAD_TIMEOUT:
+            report(root, {"sha": sha, "result": "unknown", "why": "timed out under load"},
+                   f"post-merge suite on {sha[:12]} timed out under load twice; not reverted. Rerun: "
+                   f"config-land-check.py --post-merge {sha} --before {before}")
+            return 75
+    failing = [ln.split()[1] for ln in (suite.stdout + suite.stderr).splitlines() if ln.startswith("FAIL ")][:5]
+    revert_sha = auto_revert(root, remote, sha, before, failing, lock_wait)
+    report(root, {"sha": sha, "result": "fail", "failing": failing, "revert": revert_sha},
+           f"post-merge suite FAILED on {sha[:12]} ({', '.join(failing) or 'see the log'}): auto-reverted as "
+           f"{(revert_sha or 'NOT REVERTED (conflict)')[:12]}; re-land the fix as a new unit")
+    return 1
+
+
+def auto_revert(root, remote, sha, before, failing, lock_wait):
+    """Undo the landing's own change (before..sha) on top of main as it is now, through the landing lock."""
+    import tempfile
+    base = f"refs/remotes/{remote}/main"
+    with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {sha[:12]}"}):
+        git(root, "fetch", "--quiet", remote, "main")
+        work = tempfile.mkdtemp(prefix="config-revert-")
+        git(root, "worktree", "add", "--quiet", "--detach", work, git(root, "rev-parse", base))
+        try:
+            patch = subprocess.run(["git", "-C", root, "diff", "--binary", before, sha], capture_output=True)
+            applied = subprocess.run(["git", "-C", work, "apply", "-R", "--3way", "--index"], input=patch.stdout,
+                                     capture_output=True)
+            if applied.returncode:
+                return None
+            msg = (f"revert(config): auto-revert {sha[:12]}, the post-merge suite failed\n\n"
+                   f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
+                   f"The landing passed its affected criteria but not the full suite on main; this restores\n"
+                   f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n\n"
+                   f"KPI: quality + (main stays green)\n")
+            subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
+            head = git(work, "rev-parse", "HEAD")
+            land(work, remote, head, "auto-revert", base)
+            return head
+        finally:
+            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
 
 
 def activate_live(root):
@@ -414,6 +535,8 @@ def main():
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
+    mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
+    ap.add_argument("--before", metavar="SHA", help="with --post-merge: main before that landing")
     args = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # unwind, so run_suite stops its suite group
 
@@ -422,6 +545,11 @@ def main():
     if not os.path.isdir(root) or common_dir(root) != common_dir(config):
         fail(f"{root} is not a checkout of the ~/.agents config repository")
     base = f"refs/remotes/{args.remote}/main"
+
+    if args.post_merge:
+        if not args.before:
+            fail("--post-merge needs --before <main before the landing>")
+        return post_merge(root, args.remote, args.post_merge, args.before, max(args.lock_wait, 7200))
 
     if args.diff:
         git(root, "fetch", "--quiet", args.remote, "main")
@@ -446,10 +574,11 @@ def main():
         with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner):
             git(root, "fetch", "--quiet", args.remote, "main")
             head, digest = recheck(root, args.remote, args.reviewed, base, validated_main)
-            land(root, args.remote, head, digest, base)
+            before = land(root, args.remote, head, digest, base)
     except LockTimeout as e:
         print(f"config-land-check: TIMEOUT: {e}", file=sys.stderr)
         return EXIT_LOCK_TIMEOUT
+    start_post_merge(root, args.remote, head, before)  # after the landing lock is released: it may revert
     return 0
 
 

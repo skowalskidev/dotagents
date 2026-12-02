@@ -3830,6 +3830,41 @@ def check_host_platform_gates_native_only_work() -> None:
           "The SessionStart capacity note must read bin/host_platform.py and send iOS work to a Mac host")
 
 
+AFFECTED_ALWAYS = ("structure", "skills-frontmatter", "repro-readme")  # read many files at once
+SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
+
+
+def affected_criteria(files: list[str], checks: dict) -> list:
+    """The criteria a change to `files` can break, for the pre-land run (test impact analysis, as Google TAP and
+    `nx affected` select tests by what changed): each criterion whose check names a changed file by path,
+    basename or stem, plus AFFECTED_ALWAYS. A change to this suite runs every criterion. The full suite runs
+    after the landing (bin/config-land-check.py --post-merge), so a missed indirect dependency is still caught."""
+    if any(f.endswith("hooks/config-contract.test.py") for f in files):
+        return list(CRITERIA)
+    tokens, always = set(), set(AFFECTED_ALWAYS)
+    for f in files:
+        p = Path(f)
+        tokens.add(f)
+        if p.name in SHARED_NAMES:  # many files share this name: match the file's own path and owner only
+            tokens.add(p.parent.name)
+            if p.name == "SKILL.md":
+                always.add("routing-every-skill")
+            continue
+        tokens.add(p.name)
+        if len(p.stem) >= 5:
+            tokens.add(p.stem)
+    chosen = []
+    for cid, statement in CRITERIA:
+        fn = checks.get(cid.replace("-", "_"))
+        try:
+            src = inspect.getsource(fn) if fn else ""
+        except (OSError, TypeError):
+            src = ""
+        if any(a in cid for a in always) or any(t in src or t in statement for t in tokens):
+            chosen.append((cid, statement))
+    return chosen
+
+
 def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[list, str]:
     """The criteria to run and a one-line note on why: --last-failed (all when none are recorded),
     narrowed by any --only substrings."""
@@ -3854,6 +3889,8 @@ def main() -> int:
                     help="run only criteria whose id contains TEXT (repeatable)")
     ap.add_argument("--last-failed", action="store_true",
                     help="run only the criteria the last run recorded as failed (all when none)")
+    ap.add_argument("--affected", nargs="+", metavar="FILE",
+                    help="run only the criteria a change to these repo-relative files can break (the pre-land run)")
     args = ap.parse_args()
     module = sys.modules[__name__]
     checks = {n[len("check_"):]: fn for n, fn in inspect.getmembers(module, inspect.isfunction)
@@ -3875,10 +3912,13 @@ def main() -> int:
 
     cache = last_failed_path()
     selected, why = select_criteria(args.only, args.last_failed, cache)
+    if args.affected:
+        selected = [c for c in selected if c in affected_criteria(args.affected, checks)]
+        why = (why + "; " if why else "") + f"--affected {len(args.affected)} file(s)"
     if not selected:
         print(f"no criterion matches ({why})", file=sys.stderr)
         return 2
-    full = len(selected) == len(CRITERIA) and not args.only
+    full = len(selected) == len(CRITERIA) and not args.only and not args.affected
     tree_before = clean_tree() if full else ""
     if why:
         print(f"{why}: {len(selected)} of {len(CRITERIA)} criteria")

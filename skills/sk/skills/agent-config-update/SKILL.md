@@ -387,8 +387,9 @@ TEST: no land check fails on one of these criteria (the fix for six land cycles 
 over 1024 characters twice, a README path, a vague word, a section pointer and a hook routing row,
 2026-12-02).
 
-DEFAULT: the full suite runs once per change, inside `bin/config-land-check.py`, on the head it
-merges with `origin/main`; DON'T run it by hand before landing (main moves, so that pass is rarely the
+DEFAULT: land each finished unit on its own (`references/git-pr-deploy.md` § Land each finished unit on
+its own): before landing only the affected criteria run; the full suite runs once after the landing,
+inside `bin/config-land-check.py`, on the landed sha, and reverts it on failure; DON'T run it by hand before landing (main moves, so that pass is rarely the
 landed tree's). The suite re-execs itself at the macOS utility QoS clamp (`taskpolicy -c utility`, below task work), so it takes
 no heavy lease and never slows a task's build: config checks run in the end-of-session learning,
 after the session's tasks, never during them. Run the worktree's copy: the live `~/.agents` copy
