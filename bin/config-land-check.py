@@ -6,16 +6,22 @@ repair with no question. "Validated" is this script, so the guard can tell a che
 accidental push without asking anyone:
 
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
-  2. --reviewed <hash> confirms that exact diff was reviewed, then, holding the landing lock, merges
-                       the fresh remote main, runs the checks below and, only if every one passes,
-                       records HEAD's sha in <git-common-dir>/agent-config-land.json and pushes it.
+  2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
+                       the checks below WITHOUT the landing lock; then, holding the lock only to land,
+                       re-checks against main as it is now, records HEAD's sha in
+                       <git-common-dir>/agent-config-land.json and pushes it.
 
-The landing lock serializes concurrent landers on this machine (fcntl.flock on
-<git-common-dir>/agent-config-land.lock, shared by every worktree). A lander holds it from the fetch
-and merge of the remote main through the checks to the push, so a second lander queues instead of
-racing and rerunning the whole check. While it waits it prints who holds the lock and since when;
-after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kernel releases the lock
-when its holder exits, killed included.
+This is a merge queue: validate in parallel, serialize only the final merge, as GitHub's merge queue
+and Bors/Mergify do (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+Several landers run their suites at once; the landing lock (fcntl.flock on
+<git-common-dir>/agent-config-land.lock, shared by every worktree) is held only for the re-check and
+push. Under the lock: main unchanged since validation -> push at once. Main moved -> merge it; when
+main's new commits touch a file this diff touches, the full suite runs again on the merged tree;
+otherwise only the cross-file criteria (CROSS_FILE_CRITERIA: rules budget and index, skill
+frontmatter, README inventory) run, then the push. While it waits it prints who holds the lock and since
+when; after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kernel releases the
+lock when its holder exits, killed included. (Simon, 2026-12-03: "well those can take place in
+parallel", after four landers queued 30+ min each behind one lock on a loaded Mac.)
 
 Checks, all on the exact HEAD that will be pushed:
   - the checkout belongs to the ~/.agents repository (shared Git storage), never another repo;
@@ -51,6 +57,10 @@ import sys
 import time
 
 MARKER = "agent-config-land.json"
+# Criteria that read many files at once, so two landings that touch disjoint files can still break them
+# together (two rule edits each under the rules budget, over it combined). Re-run under the lock when main
+# moved without touching this diff's files.
+CROSS_FILE_CRITERIA = ("structure", "skills-frontmatter", "repro-readme")
 LOCK = "agent-config-land.lock"
 KEEP = 20
 LOCK_WAIT_S = 1800
@@ -272,7 +282,8 @@ def merge_base_in(root, remote, base):
     return head
 
 
-def land(root, remote, reviewed, base):
+def merged_and_reviewed(root, remote, reviewed, base):
+    """Merge the fetched main into HEAD and confirm the reviewed hash still matches; (head, digest)."""
     head = merge_base_in(root, remote, base)
     if not diff_text(root, base):
         fail(f"HEAD adds nothing to {remote}/main")
@@ -280,20 +291,63 @@ def land(root, remote, reviewed, base):
     if reviewed != digest:
         fail("the reviewed hash does not match the current diff (an edit, or a merged main change to the "
              "same lines, changed it); run --diff and read it again")
+    return head, digest
 
+
+def secret_scan(root, base, head):
+    scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
+                           "--range", f"{base}..{head}"], cwd=root, capture_output=True, text=True)
+    if scan.returncode:
+        sys.stderr.write(scan.stderr)
+        fail("the secret scan blocked the landing commits")
+
+
+def changed_files(root, a, b):
+    return set(filter(None, git(root, "diff", "--name-only", f"{a}...{b}", check=False).splitlines()))
+
+
+def validate(root, remote, reviewed, base):
+    """Every check, outside the lock: merge, review hash, KPI line, contract suite, secret scan.
+    Returns (head, digest, the main sha it validated against)."""
+    head, digest = merged_and_reviewed(root, remote, reviewed, base)
     kpi_lines = [line for line in git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}").splitlines()
                  if line.strip().startswith("KPI:")]
     if not kpi_lines:
         fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
              "`KPI: speed +, quality = (one fewer Stop block per request)` (KPIS.md)")
     contract_suite(root, tree_of(root))
-    scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
-                           "--range", f"{base}..{head}"], cwd=root, capture_output=True, text=True)
-    if scan.returncode:
-        sys.stderr.write(scan.stderr)
-        fail("the secret scan blocked the landing commits")
+    secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
+    return head, digest, git(root, "rev-parse", base)
+
+
+def recheck(root, remote, reviewed, base, validated_main):
+    """Under the lock: main as it is now. Unchanged -> nothing to do. Moved -> merge it; the full suite
+    again when main's new commits touch this diff's files, else only CROSS_FILE_CRITERIA."""
+    now_main = git(root, "rev-parse", base)
+    head = git(root, "rev-parse", "HEAD")
+    if now_main == validated_main:
+        return head, review_digest(root, base)
+    overlap = changed_files(root, validated_main, now_main) & changed_files(root, now_main, head)
+    head, digest = merged_and_reviewed(root, remote, reviewed, base)
+    if overlap:
+        note(f"main moved and touched {len(overlap)} file(s) this diff touches ({', '.join(sorted(overlap)[:3])}); "
+             f"running the full suite on the merged tree")
+        contract_suite(root, tree_of(root))
+    else:
+        note(f"main moved ({validated_main[:12]} -> {now_main[:12]}) in other files; re-running the cross-file "
+             f"criteria only")
+        extra = [arg for c in CROSS_FILE_CRITERIA for arg in ("--only", c)]
+        suite = run_suite(root, *extra, timeout=suite_timeout(*host_load()))
+        if suite.returncode:
+            sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
+            fail("the cross-file criteria failed on the merged tree")
+    secret_scan(root, base, head)
+    return head, digest
+
+
+def land(root, remote, head, digest, base):
 
     path = os.path.join(common_dir(root), MARKER)
     try:
@@ -375,11 +429,15 @@ def main():
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
     owner = {"root": root, "branch": git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)}
+    git(root, "fetch", "--quiet", args.remote, "main")
+    git(root, "rev-parse", "--verify", base)
+    head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
+    note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
     try:
         with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner):
             git(root, "fetch", "--quiet", args.remote, "main")
-            git(root, "rev-parse", "--verify", base)
-            land(root, args.remote, args.reviewed, base)
+            head, digest = recheck(root, args.remote, args.reviewed, base, validated_main)
+            land(root, args.remote, head, digest, base)
     except LockTimeout as e:
         print(f"config-land-check: TIMEOUT: {e}", file=sys.stderr)
         return EXIT_LOCK_TIMEOUT
