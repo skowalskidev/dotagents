@@ -34,7 +34,7 @@ machines:
 - pending decisions.
 
 Record each one as a row in the session plan with these fields: item, link, machine, state
-(`preparing | ready | walking | fixing | recheck | accepted | held`) and a criticisms list.
+(`preparing | ready | walking | fixing | recheck | merged | held`) and a criticisms list.
 TEST: every open PR in scope has a row or a named reason it is out.
 
 ## Step 2 · Prepare EVERY item before Simon sees item 1
@@ -81,19 +81,25 @@ allocator. The fix re-runs `/sk:ship-full-detailed-workflow` at its tier and set
 `recheck`.
 TEST: zero idle time for Simon. No reply between items waits on a fix, a build or a gate.
 
-## Step 5 · End of row: loop back
+## Step 5 · Loop until every item is merged
 
-DO revisit each `recheck` item in queue order. Show only its fixed criticisms (before → after) and the
-steps that prove them, then ask for accept or more feedback. More feedback repeats Step 4.
-- **Accepted:** state "Merging #N (title) now" for Claude's own PR at its bar
-  (`references/git-pr-deploy.md` § Stated merges). Any other owner's PR waits on Simon's word.
-- **Held:** record his reason.
+DO run re-check rounds over the `recheck` items in queue order. For each, show only its fixed
+criticisms (before → after) and the steps that prove them, then ask for accept or more feedback. More
+feedback repeats Step 4. Keep looping round after round.
+- **Accepted:** state "Merging #N (title) now" and merge Claude's own PR at its bar
+  (`references/git-pr-deploy.md` § Stated merges); the row becomes `merged`. Any other owner's PR
+  waits on Simon's word in the same row.
+- **Held:** Simon names the hold; the row is parked as `held` with his reason.
 
-The belt ends when every row is `accepted` or `held`.
-TEST: no row ends in `preparing`, `fixing` or `recheck`.
+Simon, 2026-12-03: "it should just keep looping until I am done with the reviews and all are merged".
+The belt ends only when every row is `merged` or `held`, or when Simon says stop.
+TEST: the belt never ends with an item that is neither merged nor explicitly held.
 
 ## Durable record
 
-Keep the queue, the states and every verbatim criticism in the session's one plan
-(`rules/living-plan.md`), and regenerate the dashboard after each transition. That way a restart or
-handoff (`/sk:work-handoff-prepare-and-pickup`) resumes at the current item.
+Keep the queue, the states and every verbatim criticism in a `## Review belt` section of the
+session's one plan (`rules/living-plan.md`), headed by `Current: <item> · next: <step>`, and
+regenerate the dashboard after each transition. The per-message plan read brings the belt back every
+turn, so a long session or a compaction does not lose it. A restart or handoff
+(`/sk:work-handoff-prepare-and-pickup`) resumes at the current item.
+TEST: after a compaction, the next reply names the current item and its next step.

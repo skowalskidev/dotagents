@@ -1392,8 +1392,8 @@ CONTRACTS: dict[str, dict] = {
             "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done, with its stack up; prepares every item in parallel before item 1 is shown.",
             "Per item shows a TLDR card of at most 5 lines (what, goal, before/after, what to judge), then only the human copilot steps, one per message per references/human-pacing.md.",
             "Saves each criticism verbatim to the item's row and never fixes mid-walk, except a blocker; when Simon finishes an item it shows the next card and dispatches the previous item's fixes to a background worker in the same reply.",
-            "Loops back at the end of the row to re-check only the fixed criticisms until every row is accepted or held; an accepted own PR follows git-pr-deploy.md Stated merges.",
-            "Keeps the queue, states and criticisms in the session's one living plan; restates none of test-copilot, the ship harness or human-pacing.",
+            "Loops in re-check rounds over only the fixed criticisms until every row is merged (an accepted own PR follows git-pr-deploy.md Stated merges) or explicitly held, or Simon says stop; never ends with an item neither merged nor held.",
+            "Keeps the queue, states and criticisms in a Review belt section of the session's one living plan, headed by the current item and next step; restates none of test-copilot, the ship harness or human-pacing.",
         ],
     },
     "skills/sk/skills/test-automated-full-matrix/SKILL.md": {
