@@ -76,10 +76,25 @@ STATUS_READ = re.compile(r"\bgh (pr|run) (view|checks|list|status)\b|\bgh api\b|
 SLEEP_LOOP = re.compile(r"\b(until|while|for)\b[\s\S]*\bsleep\b")
 
 
+# A heredoc: the line that opens it (up to the end of that line), its delimiter, and its body up to the
+# line holding only the delimiter.
+HEREDOC = re.compile(r"(?P<head>[^\n]*<<-?\s*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)[^\n]*\n)(?P<body>[\s\S]*?)^\s*(?P=tag)\s*$",
+                     re.M)
+SHELL_READER = re.compile(r"(?:^|[;&|(]\s*|\s)(?:ba|z|da|k)?sh\b(?!\s+-c)[^<]*<<")
+
+
+def shell_code(cmd):
+    """The command with each heredoc body dropped unless a shell runs it: a body a program reads (python -,
+    cat > file) is data, so a loop written in it is no loop the shell runs."""
+    return HEREDOC.sub(lambda m: m.group(0) if SHELL_READER.search(m.group("head")) else m.group("head"), cmd)
+
+
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
     read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
-    `hc wait <t> --output <text>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`."""
+    `hc wait <t> --output <text>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
+    shell_code, so a heredoc a program reads as data never counts."""
+    cmd = shell_code(cmd)
     return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
                 or (STATUS_READ.search(cmd) and SLEEP_LOOP.search(cmd)))
 STOP_BLOCK = re.compile(r"Stop hook (feedback|blocking error)")
