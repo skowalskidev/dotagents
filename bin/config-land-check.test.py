@@ -254,6 +254,33 @@ def test_a_post_merge_failure_reverts_the_landing_and_reports():
         check(rows and rows[-1]["result"] == "fail" and rows[-1]["revert"], f"revert: no fail row: {rows}")
 
 
+def test_a_criterion_the_host_fails_is_decided_here():
+    """The host's FAIL and SKIP criteria re-run here; the run here decides (2026-12-03: another Ruby and no system
+    fonts on the server failed two criteria that pass on the Mac)."""
+    calls = []
+    host_out = "PASS  a\nFAIL  fonts\n      -> system fonts missing\nSKIP  sim: needs macos\n2 pass / 1 fail\n"
+    real_remote, real_local, real_host = mod.remote_suite, mod.local_suite, mod.suite_host
+    try:
+        mod.suite_host = lambda: "box"
+        mod.remote_suite = lambda root, host, extra, timeout: subprocess.CompletedProcess(["ssh"], 1, host_out, "")
+        def local(root, *extra, timeout):
+            calls.append(extra)
+            return subprocess.CompletedProcess(["here"], 0, "PASS  fonts\nPASS  sim\n2 pass / 0 fail\n", "")
+        mod.local_suite = local
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            r = mod.run_suite(str(repo.config), "--affected", "x", timeout=60)
+        check(r.returncode == 0, f"host-fail: a criterion passing here still failed the run: {r.stdout}")
+        check(calls == [("--only", "sim", "--only", "fonts")], f"host-fail: wrong criteria re-run here: {calls}")
+        check("\nFAIL  fonts" not in r.stdout and "HOST-FAIL fonts" in r.stdout, f"host-fail: output still names a FAIL: {r.stdout}")
+        mod.local_suite = lambda root, *e, timeout: subprocess.CompletedProcess(["here"], 1, "FAIL  fonts\n", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            check(mod.run_suite(str(repo.config), timeout=60).returncode == 1, "host-fail: a failure here must fail")
+    finally:
+        mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
+
+
 def test_suites_run_on_a_remote_linux_machine_unless_local():
     """suite_host: AGENT_LAND_SUITE_HOST=local runs here; a named host wins; otherwise the first registered remote
     Linux machine with ssh."""
@@ -582,7 +609,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,

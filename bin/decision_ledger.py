@@ -325,8 +325,12 @@ def bind(root: Path, candidates: list) -> None:
             append(root, {"t": "bind", "id": d["id"], "pr": pr})
 
 
-def ready(root: Path) -> list:
-    return [d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]]
+def ready(root: Path, session: str = "") -> list:
+    """Pending bound merges to surface. Given a session, only those logged from that session's own prompts: the
+    store is per project, and another session reading one as its own order is the failure this prevents
+    (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
+    return [d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
+            and not (session and d.get("session") and d["session"] != session)]
 
 
 def surface_text(decisions: list) -> str:
@@ -366,12 +370,12 @@ def main(argv: list) -> int:
                 bind(root, open_prs(root)) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                out = surface_text(ready(root))
+                out = surface_text(ready(root, str(payload.get("session_id") or "")))
                 if out:
                     print(out)
             elif event == "Stop":
                 bind(root, open_prs(root))
-                todo = [d for d in ready(root) if d["surfaced"] == 0]
+                todo = [d for d in ready(root, str(payload.get("session_id") or "")) if d["surfaced"] == 0]
                 if todo and not payload.get("stop_hook_active"):
                     for d in todo:
                         append(root, {"t": "surfaced", "id": d["id"]})
