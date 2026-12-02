@@ -206,6 +206,10 @@ def main() -> int:
     stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
     prompt(env, "yes merge it")
     check(f"#{B}" in prompt(env, "ok go"), "a bound pending merge was not surfaced on the next prompt")
+    other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
+                       "and ready for me to do the final human review tomorrow", "session_id": "s2"})
+    check("Logged decision" not in other, f"another session's prompt surfaced this session's merge: {other[:160]}")
+    check(hook(env, {"hook_event_name": "Stop", "session_id": "s2"}) == "", "another session's Stop blocked on it")
     hook(env, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {B} --squash"}})
     check(prompt(env, "ok go") == "" and any(d["status"] == "executed" for d in dl.replay(PROJECT).values()),
           "a merge run did not mark the decision executed")
