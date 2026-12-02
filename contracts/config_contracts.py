@@ -3256,7 +3256,8 @@ CONTRACTS: dict[str, dict] = {
             "The Dark Night theme lives in its own repo (DARK_NIGHT_REPO, cloned to DARK_NIGHT_DIR, default ~/dev/dark-night-herdr): "
             "install clones it and copies themes/dark-night.json in like any Herdr file; herdr-theme-sync, run detached by "
             "hooks/config-status.sh at session start, pushes a live theme that differs to the repo with palette.md regenerated "
-            "and scripts/screenshot.sh run on the home machine, and copies the repo theme over the live one on any other; one "
+            "and scripts/screenshot.sh plus bin/herdr-workspace-shot.sh (the whole look on a staged neutral workspace in its "
+            "own window and hc session, shot only when the Orchestrator space shows with no overlay) run on the home machine, and copies the repo theme over the live one on any other; one "
             "sync at a time. bin/agents-link.test.sh covers the clone, the push of a changed colour with the preview step, "
             "no-op on an unchanged theme, and the pull on another machine.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "

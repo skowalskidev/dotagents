@@ -167,6 +167,9 @@ theme_sync() {
   python3 "$THEME_DIR/scripts/palette.py" || { echo "theme sync: palette.py failed" >&2; return 1; }
   shot="${DARK_NIGHT_SHOT:-$THEME_DIR/scripts/screenshot.sh}"
   bash "$shot" >/dev/null 2>&1 || note=" (preview not retaken: run $shot by hand)"
+  # The README's whole-workspace image: Simon's layout, mods and role marks on a staged neutral workspace.
+  ws="${DARK_NIGHT_WORKSPACE_SHOT:-$A/bin/herdr-workspace-shot.sh}"
+  bash "$ws" "$THEME_DIR/assets/workspace.png" >/dev/null 2>&1 || note="$note (workspace image not retaken: run $ws by hand)"
   git -C "$THEME_DIR" add -A -- "$THEME" palette.md "$([ -d "$THEME_DIR/assets" ] && echo assets || echo "$THEME")" \
     && printf 'feat: update the theme from Herdr\n' | git -C "$THEME_DIR" commit -q -F - \
     && git -C "$THEME_DIR" push -q || { echo "theme sync: commit or push failed in $THEME_DIR" >&2; return 1; }

@@ -105,10 +105,11 @@ unset HERDR_APP_HOME
 # palette and the preview step run. Other machines: the repo's newer theme replaces the live one.
 mkdir -p "$A/bin"; printf 'import os,sys\nsys.exit(0 if os.environ.get("TEST_IS_HOME")=="1" else 1)\n' > "$A/bin/config_home.py"
 printf '#!/bin/sh\necho shot > "%s/shot-ran"\n' "$T" > "$T/shot.sh"; chmod +x "$T/shot.sh"
+printf '#!/bin/sh\necho ws > "%s/ws-ran"\n' "$T" > "$T/ws.sh"; chmod +x "$T/ws.sh"; export DARK_NIGHT_WORKSPACE_SHOT="$T/ws.sh"
 echo '{"background":"#010203"}' > "$HD/themes/dark-night.json"
 TEST_IS_HOME=1 DARK_NIGHT_SHOT="$T/shot.sh" bash "$LINK" herdr-theme-sync >"$T/sync.out" 2>&1; rc=$?; cat "$T/sync.out" >&2
 check "home sync pushes a changed colour to the theme repo" '[ $rc -eq 0 ] && git -C "$DNR" show main:themes/dark-night.json | grep -q "#010203"'
-check "home sync regenerates the palette and runs the preview step" 'git -C "$DNR" show main:palette.md | grep -q "#010203" && [ -f "$T/shot-ran" ]'
+check "home sync regenerates the palette and runs both screenshot steps" 'git -C "$DNR" show main:palette.md | grep -q "#010203" && [ -f "$T/shot-ran" ] && [ -f "$T/ws-ran" ]'
 rm -f "$T/shot-ran"; TEST_IS_HOME=1 DARK_NIGHT_SHOT="$T/shot.sh" bash "$LINK" herdr-theme-sync >/dev/null 2>&1
 check "an unchanged theme syncs nothing" '[ ! -f "$T/shot-ran" ] && [ "$(git -C "$DNR" rev-list --count main)" = 2 ]'
 OTHER="$T/other"; git clone -q "$DNR" "$OTHER"
