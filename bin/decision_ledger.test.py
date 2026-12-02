@@ -254,6 +254,25 @@ def main() -> int:
     prompt(env, "merge #77 please")
     check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "a quote absent from the typed message was logged")
 
+    # 8. a question and a verb-less fragment are never orders; plain orders still are (2026-12-03: #1712 got a
+    # merge logged from "does it match the other 2 tabs or should we go harder? ... ie the spacing")
+    Q = "does it match the other 2 tabs or should we go harder? ... ie the spacing"
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    (PROJECT / ".context" / "decisions-prev.json").write_text('{"merge": false}')
+    stub({"decision-extract": decision("merge", "ie the spacing", target="1712")})
+    prompt(env, Q)
+    stub({"decision-extract": decision("merge", "should we go harder?", target="1712")})
+    prompt(env, Q)
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+          "a question or a verb-less fragment was logged as a merge order")
+    check(dl.keep("merge both", {"action": "merge", "quote": "merge both"}, False), "'merge both' was not kept")
+    check(dl.keep("merge #1712", {"action": "merge", "quote": "merge #1712"}, False), "'merge #1712' was not kept")
+    check(dl.keep("no not 1528, the one you are working on now",
+                  {"action": "merge", "quote": "no not 1528, the one you are working on now"}, True),
+          "a clarification right after a merge order was dropped")
+    check(not dl.keep("can you merge #1712?", {"action": "merge", "quote": "merge #1712"}, False),
+          "a merge asked as a question was kept")
+
     finish_line(env, dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
