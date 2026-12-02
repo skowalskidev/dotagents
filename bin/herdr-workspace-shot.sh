@@ -55,7 +55,7 @@ space "Sky glossary" idle
 space "Telescope sync" working "" cloud-box
 orch="$(herdr-app ls | python3 -c 'import json,sys; print(next(s["id"] for s in json.load(sys.stdin)["spaces"] if s["name"] == "Orchestrator"))')"
 herdr-app do space.select "{\"id\":\"$orch\"}" >/dev/null
-sleep 4   # the agents print after 1.5 s; the role marks load from contracts/agent_roles.json
+sleep 10   # agents print after 1.5 s; icons, role marks and the machine state need a few refreshes
 # A new window draws terminal output only on its next frame: a zoom step forces one.
 herdr-app do app.zoom_in >/dev/null && herdr-app do app.zoom_reset >/dev/null && sleep 1.5
 

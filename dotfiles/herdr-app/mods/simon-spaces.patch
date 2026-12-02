@@ -1,22 +1,29 @@
 --- a/main.js
 +++ b/main.js
-@@ -5,8 +5,15 @@
+@@ -5,8 +5,14 @@
  
  import { View, div, svg } from "gpui-kit";
  import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 -import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 +import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile, home } from "herdr";
-+import { roleFor, watchRoles } from "./roles.js";
++import { roleFor, followRoles } from "./roles.js";
  
 +// Agent roles (Orchestrator, Reviewer) come from the config's one source; each gets the remote cloud's
 +// treatment: its theme colour (themes/*.json colors.<role>) on the name plus its icon.
-+let roles = [];
-+watchRoles({ home, readTextFile, watchFolder }, r => { roles = r; });
++let roles = [];   // set by followRoles from init
 +const roleOf = name => roleFor(roles, name);
 +
  function find(node, id) {
    if (node?.id === id) return node;
    for (const child of node?.children ?? []) {
+@@ -79,6 +85,7 @@
+ 
+ export default class Spaces extends View {
+   init(_props, cx) {
++    cx.spawn(async (cx) => followRoles({ home, readTextFile, watchFolder }, (r) => { roles = r; cx.notify(); }));
+     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+     this.checked = {}; // where() -> when it was last looked at
+     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
 @@ -379,7 +386,7 @@
        const rebuilt = this.rebuilt(machine) || !!repair;
        const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;

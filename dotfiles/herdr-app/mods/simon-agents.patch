@@ -1,22 +1,21 @@
 --- a/main.js
 +++ b/main.js
-@@ -2,8 +2,14 @@
+@@ -2,8 +2,13 @@
  
  import { View, div, image, svg } from "gpui-kit";
  import { v_flex, h_flex } from "gpui-base";
 -import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 +import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, watchFolder, readTextFile, home } from "herdr";
-+import { roleFor, watchRoles } from "./roles.js";
++import { roleFor, followRoles } from "./roles.js";
  
 +// Agent roles get the remote cloud's treatment (see simon-spaces): role colour + icon, from the config's one source.
-+let roles = [];
-+watchRoles({ home, readTextFile, watchFolder }, r => { roles = r; });
++let roles = [];   // set by followRoles from init
 +const roleOf = name => roleFor(roles, name);
 +
  function find(node, id) {
    if (node?.id === id) return node;
    for (const child of node?.children ?? []) {
-@@ -64,6 +70,7 @@
+@@ -64,6 +69,7 @@
    { id: "grouped", label: "Grouped by space", icon: "layers" },
  ];
  const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
@@ -24,6 +23,14 @@
  const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
  const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
  
+@@ -84,6 +90,7 @@
+ export default class Agents extends View {
+   init(_props, cx) {
+     if (props()?.sortMenu) return;
++    cx.spawn(async (cx) => followRoles({ home, readTextFile, watchFolder }, (r) => { roles = r; cx.notify(); }));
+     this.folded = new Set();
+     // Each agent's last state and when it changed (ms), kept across restarts.
+     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
 @@ -243,9 +250,13 @@
      const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
      const rankOf = (a) => urgency.get(a.address);

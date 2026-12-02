@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, watch } fr
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseRoles, roleFor, watchRoles, ROLES_DIR } from "./roles.js";
+import { parseRoles, roleFor, followRoles, readRoles, ROLES_DIR } from "./roles.js";
 
 setTimeout(() => { console.error("roles.test: no roles update within 5 s (stale roles kept?)"); process.exit(1); }, 5000).unref();
 
@@ -20,7 +20,7 @@ assert.equal(roleFor(real, undefined), null, "a toast for an unknown agent must 
 for (const bad of [null, "", "{", "[]", '{"roles":{}}', '{"roles":[{"role":1,"space":"SRE walk fix"}]}'])
   assert.deepEqual(parseRoles(bad), [], `bad file ${bad}`);
 
-// watchRoles re-reads on change and forgets roles when the file goes away.
+// followRoles re-reads on change and forgets roles when the file goes away.
 const home = mkdtempSync(join(tmpdir(), "roles-"));
 const dir = home + ROLES_DIR; mkdirSync(dir, { recursive: true });
 const file = join(dir, "agent_roles.json");
@@ -33,8 +33,9 @@ const api = {
 const seen = [];
 const next = () => new Promise(res => { const n = seen.length; const t = setInterval(() => { if (seen.length > n) { clearInterval(t); res(seen.at(-1)); } }, 10); });
 let wait = next();
-watchRoles(api, r => seen.push(r));
+followRoles(api, r => seen.push(r));
 assert.equal(roleFor(await wait, "Tabs pill fix"), "reviewer");
+assert.equal(roleFor(await readRoles(api), "Tabs pill fix"), "reviewer", "readRoles reads the file once");
 wait = next(); rmSync(file);
 assert.equal(roleFor(await wait, "Tabs pill fix"), null, "a removed file must clear the marks");
 rmSync(home, { recursive: true });

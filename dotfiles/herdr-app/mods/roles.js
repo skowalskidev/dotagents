@@ -15,15 +15,16 @@ export function roleFor(roles, spaceName) {
   return roles.find(r => r.space === spaceName)?.role ?? null;
 }
 
-// Reads the file now and again on every change in its folder, so an edit or removal shows at once.
-export function watchRoles({ home, readTextFile, watchFolder }, set) {
-  const dir = home() + ROLES_DIR;
-  (async () => {
-    for (;;) {
-      let text = null;
-      try { text = await readTextFile(dir + "/agent_roles.json"); } catch {}
-      set(parseRoles(text));
-      try { await watchFolder(dir); } catch { set([]); return; }
-    }
-  })();
+// Reads the roles now. Mods call it from init inside cx.spawn (Herdr: host calls belong in init).
+export async function readRoles({ home, readTextFile }) {
+  try { return parseRoles(await readTextFile(home() + ROLES_DIR + "/agent_roles.json")); } catch { return []; }
+}
+
+// Reads the roles now and again on every change in their folder, calling set() each time, so an edit or
+// a removal shows at once. Run it in init: cx.spawn(async (cx) => followRoles(api, r => {...; cx.notify(); })).
+export async function followRoles(api, set) {
+  for (;;) {
+    set(await readRoles(api));
+    try { await api.watchFolder(api.home() + ROLES_DIR); } catch { set([]); return; }
+  }
 }
