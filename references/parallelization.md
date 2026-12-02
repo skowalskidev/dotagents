@@ -164,11 +164,6 @@ DO send ONE message to each live session your work affects, at the moment it doe
 PR it is building on changed; you hold or released a lease, port, simulator or stack it is waiting on;
 a handoff or decision it is blocked on; a "don't touch X" warning; a landed config repair or lesson
 that changes how it should work. First line states the fact; then the evidence path and what to do.
-DO send a machine-wide hold (pause heavy CPU, stop landings or suites, an incident freeze) and its
-lift to EVERY live session on that machine, listed by `ListAgents` and `hc ls` at the moment of sending,
-never a named subset: a session the hold missed keeps running the work it stops. TEST: the sent list
-equals the live list for that machine (the fix for a heavy-CPU pause sent to two sessions while a third
-ran a full suite and three land checks through it).
 DO use `notify_when_idle: true` to hear when a session finishes instead of polling it.
 DON'T poll `ListAgents`, send "are you done?" messages, or message a session nothing changed for: a
 delivered message is a full turn of usage on the receiver.
