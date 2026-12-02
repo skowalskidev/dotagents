@@ -64,7 +64,18 @@ SLOT_RAM_GIB = 4
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
 BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund the VPS"
 STRONG_STRENGTH = 0.5   # at least half the strongest eligible machine's cores-and-RAM score
-KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator'}
+KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator', 'web-e2e': 'headless-browser'}
+# A need the orchestrator can answer as a one-off read never pins a task to it: the worker runs the task and asks
+# through the one request channel (bin/data_broker.py DATA REQUEST), read-only, inside every existing gate.
+# Only a READ is brokered: connector:<capability>.read, login:<cli>:read, browser-session:read. A plain login:<cli> or
+# browser-session (the task must act with it: push, open a PR, click) and every capability need stay hard filters.
+
+
+def brokerable(need):
+    return ((need.startswith('connector:') and need.endswith('.read'))
+            or (need.startswith(('login:', 'browser-session')) and need.endswith(':read')))
+AUDIT_MAX_AGE_S = 24 * 3600  # re-audit a machine at least daily; a stale audit_version re-audits after STALE_RETRY_S
+STALE_RETRY_S = 3600
 # Seed for recommend before 3 clean runs of each mode exist; MEASURED 2026-12-01, see
 # references/parallelization.md § Split or whole: the seed measurement.
 SEED_DEFAULT = 'whole'
@@ -127,11 +138,11 @@ def charge(load, hw):
         load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
 
 
-def reserve(placements, now_ts):
+def reserve(placements, now_ts, task=None, label=None):
     path = reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    rows = _reserved(now_ts) + [{'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60}
-                                for p in placements]
+    rows = _reserved(now_ts) + [{'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
+                                 'task': task, 'label': label} for p in placements]
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(rows))
     os.chmod(tmp, 0o600)
@@ -223,7 +234,8 @@ def probe_audit(machine):
     if fixed:
         return value
     if machine.get('local'):
-        return dict(host_platform.probe(), hardware=host_platform.hardware())
+        return dict(host_platform.probe(), hardware=host_platform.hardware(), inventory=host_platform.inventory(),
+                    audit_version=host_platform.AUDIT_VERSION)
     return _remote(machine, '--audit-json')
 
 
@@ -234,6 +246,21 @@ def probe_load(machine):
     if machine.get('local'):
         return host_platform.load()
     return _remote(machine, '--load-json')
+
+
+def audit_stale(machine, now_ts=None):
+    """Re-audit on an event, never a timer: the audit predates the current AUDIT_VERSION (a config pull added a
+    field; retried at most every STALE_RETRY_S while the machine still runs the old config) or is over a day old."""
+    import time
+    now_ts = now_ts or time.time()
+    try:
+        at = datetime.datetime.strptime(machine.get('audited_at', ''), '%Y-%m-%dT%H:%M:%SZ').replace(
+            tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        return True
+    age = now_ts - at
+    old = (machine.get('audit') or {}).get('audit_version', 0) < host_platform.AUDIT_VERSION
+    return age > AUDIT_MAX_AGE_S or (old and age > STALE_RETRY_S)
 
 
 def audit(machine):
@@ -278,6 +305,43 @@ def hard_filter(machine, task):
     return None
 
 
+def has_need(machine, need, boundary):
+    """True when the machine's audit shows the need: a capability, connector:<cap>, login:<cli> or browser-session."""
+    audit_data = machine.get('audit') or {}
+    inv = audit_data.get('inventory') or {}
+    if need.startswith('connector:'):
+        cap = need.split(':', 1)[1]
+        return any(c in ('%s:%s' % (boundary, cap), 'common:%s' % cap) for c in inv.get('connectors', []))
+    if need.startswith('login:'):
+        return need.split(':')[1] in inv.get('logins', [])
+    if need.split(':')[0] == 'browser-session':
+        profiles = inv.get('browser_profiles')
+        return bool(profiles) or (profiles is None and audit_data.get('os') == 'macos' and 'inventory' in audit_data)
+    return bool((audit_data.get('capabilities') or {}).get(need))
+
+
+def need_reason(need):
+    if need in host_platform.REASONS:
+        return host_platform.REASONS[need]
+    return 'lacks %s' % need
+
+
+def needs_filter(machine, task, machines):
+    """(refusal or None, [needs brokered to the orchestrator]). A brokerable need the machine lacks but the
+    orchestrator has is answered by a data request, so it never refuses the machine."""
+    lead = next((m for m in machines if is_orchestrator(m, machines)), None)
+    brokered = []
+    for need in task.get('needs') or []:
+        if has_need(machine, need, task['boundary']):
+            continue
+        if brokerable(need) and lead is not None and lead is not machine \
+                and has_need(lead, need, task['boundary']):
+            brokered.append(need)
+            continue
+        return '%s (%s)' % (need_reason(need), need), []
+    return None, brokered
+
+
 def busy_reason(machine, load):
     """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
     only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
@@ -308,6 +372,33 @@ def thrash_reason(load):
     if load.get('mem_available_gib') is not None and load['mem_available_gib'] < SLOT_RAM_GIB:
         return 'available RAM %.1f GiB under %d' % (load['mem_available_gib'], SLOT_RAM_GIB)
     return None
+
+
+def is_orchestrator(machine, machines=()):
+    """The orchestrator: role 'orchestrator', or the local machine when no machine in the registry has a role."""
+    if machine.get('role'):
+        return machine['role'] == 'orchestrator'
+    return bool(machine.get('local')) and not any(m.get('role') for m in machines)
+
+
+def _cpu_used_share(machine, load):
+    """0..1 CPU in use: from idle now when measured, else load per core against the busy line."""
+    if load.get('cpu_idle_percent') is not None:
+        return 1.0 - load['cpu_idle_percent'] / 100.0
+    limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+    return load['load_per_core'] / limit
+
+
+def worker_full_reason(machine, load):
+    """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
+    worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
+    t = thresholds()
+    if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
+        return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+    used = _cpu_used_share(machine, load)
+    if used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
+        return 'worker full: CPU %.0f%% used, at or over %d%%' % (100 * used, 100 - t['worker_full_idle_percent'])
+    return thrash_reason(load)
 
 
 HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
@@ -367,9 +458,22 @@ def stretch(machine, load):
 # park_idle_min, measures after park_settle_s and keeps the policy when it freed park_min_gain_gib per session or
 # halved swap paging (2026-12-02: 12 parked sessions freed 2.5 GB free+inactive and 2.2 GB swap in 20 s);
 # otherwise it doubles park_idle_min.
+# Remote-first placement (Simon 2026-12-02: "max out the remote server so that it works at 100% utilization ...
+# before we delegate to local ... local always remains nimble"; evidence: the Mac orchestrator hit load 586 with swap
+# thrash while the server sat near 1 per core, and a web Playwright e2e ran on the Mac). The orchestrator is a soft
+# control-plane node: Kubernetes keeps workloads off it by default (node-role.kubernetes.io/control-plane taint,
+# https://kubernetes.io/docs/reference/labels-annotations-taints/ ; PreferNoSchedule "try to avoid",
+# https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/) and fills busy nodes first
+# (NodeResourcesFit MostAllocated, https://kubernetes.io/docs/concepts/scheduling-eviction/resource-bin-packing/ ;
+# Nomad binpack, https://developer.hashicorp.com/nomad/api-docs/operator/scheduler).
+# worker_full_idle_percent: a worker takes new work until CPU idle drops under this (about 95% busy) or it thrashes;
+# CPU near 100% with no memory stall is saturated but productive.
+# The orchestrator has NO extra cap (Simon 2026-12-02: "There shouldn't be a cap ... still allow it to be to 100"):
+# once workers are full it takes work under its ordinary busy line, and past it while not thrashing, like any machine.
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
-              'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20}
+              'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
+              'worker_full_idle_percent': 5}
 
 
 def thresholds():
@@ -453,53 +557,69 @@ def place(machines, loads, task, count=1):
 
     Returns {"placements": [...], "refused": {name: reason}, "busy": {name: reason}, "fallback": bool}.
     """
-    refused, busy, eligible = {}, {}, []
+    refused, busy, eligible, broker = {}, {}, [], {}
     for machine in machines:
         load = loads.get(machine['name'])
         if load is None:
             refused[machine['name']] = 'unreachable'
             continue
         reason = hard_filter(machine, task)
+        if not reason:
+            reason, brokered = needs_filter(machine, task, machines)
         if reason:
             refused[machine['name']] = reason
             continue
         eligible.append((machine, dict(load)))
-    result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False, 'saturated': False}
+        broker[machine['name']] = brokered
+    result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False, 'saturated': False,
+              'spill': False}
     if not eligible:
         return result
     max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
-    # Objective (Simon, 2026-12-02): maximise completed work. Both machines maxed is fine; one saturated while the
-    # other has headroom is not. So: a machine with headroom always wins (least-loaded placement); when EVERY
-    # eligible machine is CPU-saturated and none thrashes, place on the least saturated rather than queue; a
-    # thrashing machine never takes new work.
+    # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
+    # 0 a strong worker under worker_full_idle_percent; 1 a weak worker for a big task (fallback); 2 the orchestrator
+    # under its busy line (spill); 3 a weak orchestrator for a big task; 4 a full-but-not-thrashing worker; 5 the
+    # orchestrator past its busy line, not thrashing (CPU up to 100% is fine). Workers always come first.
+    # Inside a tier the most headroom wins (spreads across workers), ties to the stronger machine. A thrashing machine
+    # never takes new work. Mac-only work (iOS native) has only the orchestrator eligible, so it always lands there.
+    names = [m for m, _ in eligible]
+    any_worker = any(not is_orchestrator(m, names) for m in names)
     for _ in range(count):
-        free, weak_free, maxed = [], [], []
+        ranked = []
         for machine, load in eligible:
             hw = machine['audit']['hardware']
-            reason = busy_reason(machine, load)
-            strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
-            limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
-            entry = (headroom(load, hw, limit), strength, machine, load)
-            if reason:
-                busy[machine['name']] = reason
-                if not thrash_reason(load):
-                    maxed.append(entry)
+            lead = is_orchestrator(machine, names)
+            if thrash_reason(load):
+                busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load)
                 continue
-            busy.pop(machine['name'], None)
-            (free if task['size'] == 'small' or strength >= STRONG_STRENGTH else weak_free).append(entry)
-        pool = free or weak_free or maxed
-        if not pool:
+            full = busy_reason(machine, load) if lead else worker_full_reason(machine, load)
+            strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
+            strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
+            if full:
+                busy[machine['name']] = full
+                tier = 5 if lead else 4
+            else:
+                busy.pop(machine['name'], None)
+                tier = (2 if strong else 3) if lead else (0 if strong else 1)
+            limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
+            ranked.append((tier, headroom(load, hw, limit), strength, machine, load))
+        if not ranked:
             break
-        if not free and weak_free:
+        tier, score, strength, machine, load = min(ranked, key=lambda e: (e[0], -e[1], -e[2], e[3]['name']))
+        if tier in (1, 3):
             result['fallback'] = True
-        if not free and not weak_free:
+        if tier >= 4:
             result['saturated'] = True
-        score, strength, machine, load = max(pool, key=lambda e: (e[0], e[1], e[2]['name']))
+        if is_orchestrator(machine, names) and any_worker and tier in (2, 3):
+            result['spill'] = True
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
                                      'strength': round(strength, 3),
                                      'load_per_core': load['load_per_core'],  # the live reading it was picked at
+                                     'cpu_idle_percent': load.get('cpu_idle_percent'),
+                                     'orchestrator': is_orchestrator(machine, names), 'tier': tier,
+                                     'broker': broker.get(machine['name'], []),
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
         charge(load, machine['audit']['hardware'])
     return result
@@ -544,7 +664,7 @@ def live_loads(data):
         loads[machine['name']] = load
         hw = (machine.get('audit') or {}).get('hardware')
         if load and (not hw or hw.get('cores') != load.get('cores')
-                     or abs((hw.get('ram_gib') or 0) - (load.get('ram_gib') or 0)) > 1):
+                     or abs((hw.get('ram_gib') or 0) - (load.get('ram_gib') or 0)) > 1 or audit_stale(machine)):
             if audit(machine):
                 changed.append(machine['name'])
     if changed:
@@ -660,10 +780,10 @@ def cmd_place(args):
             now_ts = time.time()
             apply_reservations(data, loads, now_ts)
             task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
-                    'stage': getattr(args, 'stage', 'all')}
+                    'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None))}
             result = place(data['machines'], loads, task, args.count)
             if not args.dry_run:
-                reserve(result['placements'], now_ts)
+                reserve(result['placements'], now_ts, task, getattr(args, 'label', None))
         remaining = deadline - time.monotonic()
         if result['placements'] or not result['busy'] or remaining <= 0:
             break
@@ -675,6 +795,11 @@ def cmd_place(args):
     else:
         for p in result['placements']:
             print('place on %s%s' % (p['name'], ' (Herdr machine %s)' % p['herdr'] if p['herdr'] else ' (this machine)'))
+            if p.get('broker'):
+                print('  ask the orchestrator for: %s (one DATA REQUEST block, bin/data_broker.py; read-only)'
+                      % ', '.join(p['broker']))
+        if result.get('spill'):
+            print('spill: every worker is full or thrashing, so this runs on the orchestrator')
         if result.get('saturated'):
             print('saturated: every eligible machine is CPU-saturated and none thrashes, so this runs on the least '
                   'saturated (both maxed is fine; a thrashing machine takes nothing)')
@@ -687,6 +812,111 @@ def cmd_place(args):
     if not result['placements']:
         return BUSY if result['busy'] else REFUSED
     return 0
+
+
+def parse_needs(value):
+    return [n.strip() for n in (value or '').split(',') if n.strip()]
+
+
+# Work any Linux worker can run (browser e2e, JS/TS builds and test runners, Python/Rust/Go builds). Process NAMES
+# only (ps comm), never arguments: references/dev-server-hygiene.md § Private process inspection.
+LINUX_CAPABLE_COMM = ('chrome-headless-shell', 'headless_shell', 'Google Chrome for Testing', 'Chromium',
+                      'playwright', 'vitest', 'jest', 'esbuild', 'webpack', 'tsc', 'next-server', 'turbo', 'pytest',
+                      'cargo', 'rustc', 'go')
+MISPLACED_MIN_CPU = 20  # summed %CPU of one process name before the audit names it
+
+
+def local_processes():
+    """[(comm, %cpu)] on this machine from ps names only; AGENT_ALLOCATOR_PS_FIXTURE replaces it in tests."""
+    fixture = os.environ.get('AGENT_ALLOCATOR_PS_FIXTURE')
+    if fixture:
+        return [tuple(row) for row in json.loads(Path(fixture).read_text())]
+    try:
+        out = subprocess.run(['ps', '-Ao', 'pcpu=,comm='], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    rows = []
+    for line in out.stdout.splitlines():
+        cpu, _, comm = line.strip().partition(' ')
+        try:
+            rows.append((os.path.basename(comm.strip()), float(cpu)))
+        except ValueError:
+            continue
+    return rows
+
+
+def balance_audit(machines, loads, processes, reservations=()):
+    """Per machine: role, what it can run, live state; then every Linux-capable process on the orchestrator while a
+    worker has room (misplaced), and each queued reservation on the orchestrator a worker could take now."""
+    rows, flags = [], []
+    worker_room = [m['name'] for m in machines if not is_orchestrator(m, machines) and m.get('audit')
+                   and loads.get(m['name']) and not worker_full_reason(m, loads[m['name']])]
+    for m in machines:
+        a, load = m.get('audit') or {}, loads.get(m['name'])
+        lead = is_orchestrator(m, machines)
+        if not load or not a:
+            state = 'unreachable'
+        elif thrash_reason(load):
+            state = 'thrashing: ' + thrash_reason(load)
+        else:
+            full = busy_reason(m, load) if lead else worker_full_reason(m, load)
+            state = ('full: ' + full) if full else 'has room'
+        caps = sorted(c for c, ok in (a.get('capabilities') or {}).items() if ok)
+        inv = a.get('inventory') or {}
+        rows.append({'name': m['name'], 'role': 'orchestrator' if lead else 'worker', 'os': a.get('os'),
+                     'capabilities': caps, 'logins': inv.get('logins', []), 'connectors': len(inv.get('connectors', [])),
+                     'browser_profiles': inv.get('browser_profiles', 'not audited yet') if inv else 'not audited yet',
+                     'cpu_idle_percent': (load or {}).get('cpu_idle_percent'),
+                     'state': state, 'audited_at': m.get('audited_at')})
+        if lead and m.get('local') and worker_room:
+            used = {}
+            for comm, cpu in processes:
+                if any(comm == name or comm.startswith(name + ' ') for name in LINUX_CAPABLE_COMM):
+                    used[comm] = used.get(comm, 0.0) + cpu
+            for comm, cpu in sorted(used.items(), key=lambda kv: -kv[1]):
+                if cpu >= MISPLACED_MIN_CPU:
+                    flags.append('MISPLACED: %s at %.0f%% CPU runs on orchestrator %s while %s has room; place the next '
+                                 'run with machine_allocator.py place (it goes to the worker)' % (
+                                     comm, cpu, m['name'], ', '.join(worker_room)))
+            if load and busy_reason(m, load) and not any(f.startswith('MISPLACED') for f in flags):
+                top = sorted(processes, key=lambda pc: -pc[1])[:3]
+                flags.append('IMBALANCED: orchestrator %s is full (%s) while %s has room; top processes: %s; place new '
+                             'Linux-capable work with machine_allocator.py place' % (
+                                 m['name'], busy_reason(m, load), ', '.join(worker_room),
+                                 ', '.join('%s %.0f%%' % pc for pc in top) or 'none read'))
+            for r in reservations:
+                task = r.get('task')
+                if r.get('name') != m['name'] or not task:
+                    continue
+                moved = place([x for x in machines if x['name'] != m['name']],
+                              {x['name']: loads.get(x['name']) for x in machines if x['name'] != m['name']}, task)
+                if moved['placements']:
+                    flags.append('MOVE QUEUED: %s from %s to %s (worker has room)' % (
+                        r.get('label') or task.get('kind'), m['name'], moved['placements'][0]['name']))
+    return rows, flags
+
+
+def cmd_balance_audit(args):
+    import time
+    data = read_registry()
+    loads, _ = live_loads(data)
+    rows, flags = balance_audit(data['machines'], loads, local_processes(), _reserved(time.time()))
+    if args.json:
+        print(json.dumps({'machines': rows, 'flags': flags}, indent=2))
+    else:
+        for r in rows:
+            print('%-12s %-12s %-6s idle=%s%% %s' % (r['name'], r['role'], r['os'], r['cpu_idle_percent'], r['state']))
+            print('  can run: %s' % ' '.join(r['capabilities']))
+            print('  logins: %s; connectors: %d; signed-in browser profiles: %s; audited %s' % (
+                ' '.join(r['logins']) or 'none', r['connectors'],
+                'unknown (macOS privacy)' if r['browser_profiles'] is None else r['browser_profiles'], r['audited_at']))
+            if r['browser_profiles'] == 'not audited yet':
+                print('  audit predates this config: it refreshes on the next place or status after the machine pulls')
+        for line in flags:
+            print(line)
+        if not flags:
+            print('balanced: no Linux-capable work on the orchestrator while a worker has room')
+    return 1 if flags else 0
 
 
 def cmd_record(args):
@@ -710,7 +940,7 @@ def cmd_should_move(args):
     data = read_registry()
     loads, _ = live_loads(data)
     task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
-                'stage': getattr(args, 'stage', 'all')}
+            'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None))}
     handoff = args.handoff_s
     if handoff is None:
         import orchestrator_log
@@ -759,6 +989,10 @@ def main(argv=None):
                         'anywhere; native: the simulator/emulator step only')
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
+    p.add_argument('--needs', help='comma list: a capability (headless-browser, docker, ...), connector:<cap>, '
+                   'login:<cli> or browser-session; connector:<cap>.read, login:<cli>:read and browser-session:read '
+                   'are brokered to the orchestrator when a worker lacks them')
+    p.add_argument('--label', help='what the task is, shown by balance-audit')
     p.add_argument('--wait-min', type=float, default=0,
                    help='when every eligible machine is busy, re-read live load every %ds for up to this many '
                         'minutes and place as soon as one has headroom (exit 75 if none did)' % PLACE_RETRY_S)
@@ -776,9 +1010,14 @@ def main(argv=None):
     p.add_argument('--state', default='running', choices=('queued', 'running'),
                    help='queued: steal it off a saturated machine; running: let it finish unless long, checkpointed '
                         'and the source saturated a while')
+    p.add_argument('--needs')
     p.add_argument('--checkpoint-clean', action='store_true', help='committed and pushed, no live stack, simulator or port')
     p.add_argument('--saturated-for-s', type=float, default=0, help='how long the source has been over its busy line')
     p.set_defaults(fn=cmd_should_move)
+    p = sub.add_parser('balance-audit', help='per machine: role, capabilities, logins, live state; flags Linux-capable '
+                       'work on the orchestrator while a worker has room (exit 1 when any is flagged)')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_balance_audit)
     p = sub.add_parser('split', help='exit 0 when the slices should run split across machines, else 1')
     p.add_argument('--slices', required=True, help='JSON list of {name, files, est_s}')
     p.set_defaults(fn=lambda a: (lambda r: (print(json.dumps(r, indent=2)), 0 if r['split'] else 1)[1])(
