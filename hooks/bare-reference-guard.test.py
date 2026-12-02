@@ -16,6 +16,14 @@ HOOK = Path(__file__).resolve().parent / "bare-reference-guard.py"
 FAILURES: list[str] = []
 
 
+def guard_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("brg", Path(__file__).resolve().parent / "bare-reference-guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def check(ok: bool, msg: str) -> None:
     if not ok:
         FAILURES.append(msg)
@@ -59,11 +67,13 @@ def main() -> int:
             "See o/r#12 for the other half.",
             "Linked [#1497](https://github.com/o/r/pull/1497) but not #1445.",
             "> quoted line\nOutside the quote #1499 stays bare.",
+            "Your call: type `merge #1712` to merge it.",
+            "Run `gh pr view #1497` to see it.",
         ]
         must_pass = [
             "PR status\nMerged\n- [#1297 Fix links](https://github.com/o/r/pull/1297): a9a8619, deploy verified\n"
             "Needs your ok\n- [#1497 Paywall copy](https://github.com/o/r/pull/1497): new copy. Type `merge #1497`",
-            "Run `gh pr view #1497` to see it.",
+            "Run `gh pr view #1497` to see [#1497](https://github.com/o/r/pull/1497).",
             "```\nNeeds your ok\n- #1497\nPOI-1911\n```\nDone.",
             "Fixed in [POI-1911](https://linear.app/x/issue/POI-1911).",
             "Landed a9a8619 and 479368dcd3f on main.",
@@ -72,9 +82,19 @@ def main() -> int:
             "Step #1 then #2.",
             "Draft for the PR:\n> Fixed the paywall, see #1278 and POI-2103.\n\nPosting it now.",
             "Reply quoted:\n> merge #1706",
+            "Your call: type `merge #1712` to merge [#1712](https://github.com/o/r/pull/1712).",
             "Color &#160; entity and a heading\n## Done",
             "",
         ]
+        # Mid-turn text: an id named earlier in the turn needs a link in the final message.
+        g = guard_module()
+        tr = Path(home) / "turn.jsonl"
+        rows = [{"type": "user", "message": {"content": "status?"}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Workers on #1350 and #1351."}]}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done: [#1350](https://github.com/o/r/pull/1350)."}]}}]
+        tr.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        got = g.turn_references({"transcript_path": str(tr)})
+        check(got == ["#1351"], f"mid-turn: expected only the unlinked #1351, got {got}")
         for i, text in enumerate(must_block):
             out = stop(home, text, sid=f"b{i}", cwd=repo)
             check(blocks(out), f"bare reference did not block: {text!r}")
