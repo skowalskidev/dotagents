@@ -71,7 +71,10 @@ A surface only renders meaningfully once the account is in the state a real user
 actually see it — not an empty or default account. Work out that state from the change itself, then put
 the account there with the data such a user would have, so the screenshot shows the ACTUAL experience.
 Seed it the project's documented way (Firebase MCP, a seed script, the API), scoped to the right project,
-and record the seed recipe in the project's `CLAUDE.local.md`.
+and record the seed recipe in the project's `CLAUDE.local.md`. Before posting any before/after image or
+video, fill the production-shape table for every state (`references/screenshot-review.md` § Seed so every
+screen shows its success state): what a real user sees in production versus what was recorded. Re-seed
+from real local data and re-record every `no`.
 
 ## Step 3 — Drive each surface with REALISTIC inputs and screenshot it
 

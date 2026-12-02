@@ -317,6 +317,21 @@ WHY: an error from missing test data is not realistic; one from the app is what 
 TEST: no posted run shows an error, empty or unavailable frame, and no fix-loop commit touches only
 seed, stub or test-only code to make an app finding disappear.
 
+**DO compare every recorded state with its production shape before any before/after screenshot or
+video is posted**, one row per state in the take's notes and in the PR:
+`State | A real user sees (prod) | Recorded | Match`. Take "a real user sees" from the code's own
+render condition plus a read-only production read of the same cohort, e.g. the fare board renders
+when `rows.length > 0`, and a paying member's stored search has rows. Take "Recorded" from the seed or
+the frame. Any `no` gets a re-seed from real local data and a re-record before posting. A test artifact
+nothing can remove is named on the `Not covered:` line. Simon, 2026-12-03: "as close to the actual end
+production states as you can get it to, which in most cases should be one-to-one, so that I can more
+quickly approve PRs". Practice: snapshot data is deterministic but realistic, reusing the app's real
+test data rather than placeholders ([Chromatic, visual testing with Playwright](https://www.chromatic.com/blog/how-to-visual-test-ui-using-playwright)),
+with only volatile values masked ([Playwright snapshots](https://playwright.dev/docs/test-snapshots)).
+TEST: every posted take has the table with all rows `yes`, or a named `Not covered:` artifact
+(the fix for an after-video whose seeded search had `rows: []`, so the chat showed no fare board while
+real members keep stored rows, and Simon could not judge the fix).
+
 ### Spend nothing
 
 DEFAULT: zero paid calls. Use free test modes (payment provider test keys and test cards), the
@@ -433,6 +448,8 @@ and verified through `/sk:ship-screenshot-changes` Step 5's attachment and playb
   then `**Fixed during review:**` with one item per fix: what was wrong · `mm:ss` in the earlier take ·
   the fix commit's short sha, or `none`, then any `Outside this change:` items, then the video alone in
   its own paragraph; a blocked run shows its open findings in place of `none`;
+- per run, the `State | A real user sees (prod) | Recorded | Match` table (§ Seed so every screen shows
+  its success state);
 - one `Not covered:` line: journeys not recorded, skipped paid steps with rough cost, test markers the
   app cannot remove;
 - one `Sources:` line linking the practice sources this section cites (§ Research basis).
