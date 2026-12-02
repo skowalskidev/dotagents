@@ -63,9 +63,31 @@ class HardwareAndLoadTests(unittest.TestCase):
     def test_load_json_reports_live_load_with_null_for_unmeasured(self):
         out = subprocess.run([sys.executable, str(SOURCE), '--load-json'], capture_output=True, text=True)
         data = json.loads(out.stdout)
-        self.assertTrue({'load_per_core', 'mem_available_gib', 'steal_percent', 'agents', 'cores', 'ram_gib'} <= set(data))
+        self.assertTrue({'load_per_core', 'mem_available_gib', 'steal_percent', 'agents', 'cores', 'ram_gib',
+                         'cpu_idle_percent', 'swap_io_mib_s', 'psi_cpu_some10', 'psi_memory_some10'} <= set(data))
+        self.assertTrue(data['cpu_idle_percent'] is None or 0 <= data['cpu_idle_percent'] <= 100)
         if not Path('/proc/stat').exists():
             self.assertIsNone(data['steal_percent'])
+
+    def test_swap_rate_is_the_paging_delta_in_mib_per_second(self):
+        sys.path.insert(0, str(SOURCE.parent))
+        import host_platform
+        self.assertEqual(host_platform.swap_rate_mib_s((1000, 16384), (1640, 16384), 2.0), 5.0)
+        self.assertIsNone(host_platform.swap_rate_mib_s(None, (1, 4096), 1.0))
+        pages = host_platform.swap_pages()
+        self.assertTrue(pages is None or (pages[0] >= 0 and pages[1] in (4096, 16384)))
+
+    def test_mac_idle_reads_the_second_iostat_sample_and_rejects_bad_output(self):
+        sys.path.insert(0, str(SOURCE.parent))
+        import host_platform
+
+        class Out:
+            returncode = 0
+            stdout = '      cpu\n us sy id\n  2  1 97\n 70 20 10\n'
+        self.assertEqual(host_platform.mac_idle_percent(runner=lambda *a, **k: Out()), 10.0)
+        Out.stdout = 'cpu\nus sy id\n2 1 97'
+        with self.assertRaises(ValueError):
+            host_platform.mac_idle_percent(runner=lambda *a, **k: Out())
 
     def test_load_fixture_replaces_the_probe(self):
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:

@@ -198,8 +198,21 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   every orchestrator and skill uses: its JSON names each placement (machine, Herdr machine, login,
   score, strength) and each refused or busy machine with its reason, so no caller re-implements a
   filter or score. Workers placed this way still take their own `local-capacity.py` leases there. Exit 3 = refused (no machine may run it;
-  each machine's reason is printed); exit 75 = every eligible machine is busy (queue the task, or run
-  it locally under the local gate, and say so).
+  each machine's reason is printed); exit 75 = every eligible machine is busy: queue the task under `Not
+  started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
+  highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
+  machine has headroom; place the rest in priority order after it. DON'T start it on a busy machine. A busy
+  reason is CPU (idle now under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or
+  memory (swap paging at or over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB), and either
+  one is a no. TEST: a queued head starts without a human message once its machine's headroom returns.
+  TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
+  at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
+- **DO place an iOS or Android task in two stages:** `place --kind ios --stage code` for edits, unit and
+  web tests, review, CI waits and PR work, which run on any machine (usually the server), and
+  `place --kind ios --stage native` only for the simulator, emulator or Xcode step, which runs on the Mac
+  under a `native-slot.sh` lease. The code-stage worker hands the native step to the Mac with a pushed
+  branch and a brief (`/sk:work-handoff-prepare-and-pickup`). TEST: an iOS task's code stage is placed
+  without the `ios-simulator` filter; only its native stage needs the Mac.
 - **Hard filters, never traded for speed:**
   - Platform: an iOS task needs `ios-simulator` (a Mac with Xcode); an Android emulator task needs
     `android-emulator` (VM-x, AMD-V or /dev/kvm). A Linux-only fleet refuses an iOS task, naming the
@@ -210,12 +223,14 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     boundary. Work logins never run personal tasks and personal logins never run work tasks, because
     billing stays separate even on a machine that runs both. Each placement names the login
     (agent + boundary) to start the session with.
-- **Busy, so no new task:** Linux load at or over 1.0 per core, macOS at or over 1.5 per core (macOS counts
-  I/O-blocked threads, as `local-capacity.py` `LOAD_PER_CORE` notes), CPU steal over 15%, or available
-  RAM under 4 GiB. Read live at placement time over ssh (one `--load-json` call, about 1 s, no daemon).
-- **Score:** the smaller of the CPU free share (1 - load per core / busy line) and the RAM free share
-  (available / total; CPU only on macOS); the least relatively loaded machine wins, ties go to the
-  stronger one. Each placement adds 2 cores of expected load before the next, so `--count N`
+- **Busy, so no new task:** `busy_reason()`: CPU idle now under 15% (macOS `iostat` second sample, Linux
+  `/proc/stat` delta), swap paging at or over 4 MiB/s, Linux PSI memory some avg10 at or over 20, CPU steal
+  over 15%, or available RAM under 4 GiB. The load average decides only where idle is unmeasured: it lags on
+  Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
+  at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
+- **Score:** `headroom()`, the scarcest resource: CPU (idle share, Linux PSI cpu) against memory (available
+  share, paging against twice the thrash line, Linux PSI memory); the least relatively loaded machine wins,
+  ties go to the stronger one. Each placement books 2 cores (idle down, load up) and 4 GiB first (`charge()`), so `--count N`
   spreads in proportion to capacity (a 16-core box takes about 4 of every 5 against a 4-core box).
   Strength comes from the audited hardware (cores and RAM, equal weights), never from how slow a
   machine runs today, so an overloaded Mac keeps its real capacity in the registry.
@@ -378,6 +393,17 @@ reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/
   another agent ... such that the orchestrator agent is not tied up".
 TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrator's plan holds no
 belt rows.
+
+### Reports from a worker on another machine
+
+`hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
+terminal. DO use the pull path the data broker already uses: the worker prints one line starting
+`REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output. For
+each remote task it dispatched, the Orchestrator keeps
+`hc wait <machine>/<tN> --output "REPORT TO ORCHESTRATOR:"` running in the background and reads the
+space (`hc read`) on a hit, the same way as `DATA REQUEST:` (`references/connectors-setup.md`
+§ Remote data requests). TEST: every remote dispatch row has a background wait on its report line, ended
+with the task.
 
 ### Split or whole: the self-learning default
 
