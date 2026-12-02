@@ -1781,6 +1781,10 @@ CONTRACTS: dict[str, dict] = {
             "where we left off'.",
             "Stops every background agent/monitor/dev server it started, releases the port lanes, tears "
             "down finished worktrees, and reconciles the intent-ledger before reporting.",
+            "When Simon steps away, the Orchestrator's shift handover sends one brief per live worker (scope, verbatim asks, limits, done) "
+            "and records one obligation per open item; mode A (Mac stays on) keeps it awake per Mac worker with caffeinate -w; "
+            "mode B (lid closed) moves non-Mac work to the server as hc-run children, checkpoints Mac-only work with its resume step, "
+            "and stops Mac stacks and the simulator, never relying on a closed Mac staying awake.",
         ],
     },
     "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md": {
