@@ -1550,32 +1550,11 @@ CONTRACTS: dict[str, dict] = {
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
             "references/parallelization.md § Agent roles and the simon-spaces and simon-agents Herdr mods read the "
-            "roles from it (dotfiles/herdr-app/mods/roles.js, re-read on every change), so no space name is written into a mod; "
+            "roles from it (the Dark Night repo's mods/roles.js, through the agent_roles key in dotfiles/herdr-app/settings.json, re-read on every change), so no space name is written into a mod; "
             "simon-agents lists the role agents in a Team section at the top whatever their status, and simon-toast shows "
             "only a role agent's finished or needs-you toast; simon-agents plays Herdr's own default sounds for a role agent "
             "on the events Herdr uses (done while not looking, blocked) and none for workers or sub-agents (Herdr's "
             "built-in alert sounds play sounds/silent.mp3); no macOS banner.",
-        ],
-    },
-    "bin/herdr-workspace-shot.sh": {
-        "mission": "The Dark Night README shows Simon's real Herdr look and never anything real from his work.",
-        "purpose": "Photographs the simon layout, its mods, the Dark Night theme and the role marks on a staged "
-                   "workspace with neutral names, for the theme repo's assets/workspace.png.",
-        "criteria": [
-            "Runs a throwaway Herdr window with its own HERDR_APP_HOME and its own hc session (HC_SESSION), so none "
-            "of Simon's spaces, terminals or machines exist in it; the stand-in remote is a local sh -c machine.",
-            "Shoots only while the Orchestrator space is shown, every machine is connected and no overlay is up; "
-            "otherwise it writes no image and exits 1.",
-            "Removes the window, both hc sessions, the machine entry and its temporary home on every exit.",
-        ],
-    },
-    "bin/herdr-demo-agent.sh": {
-        "mission": "The workspace image shows working, idle and done agents without running a real agent.",
-        "purpose": "A stand-in coding agent: reports its status to Herdr over OSC 7501 as claude-code and prints a "
-                   "short neutral session.",
-        "criteria": [
-            "Takes the status (working, idle, done) as its first argument and prints only fixed neutral text.",
-            "Starts in HOME so the pane header shows ~ and no private path.",
         ],
     },
     "bin/data_broker.py": {
@@ -1588,7 +1567,7 @@ CONTRACTS: dict[str, dict] = {
             "Refuses a write (capability or query), a credential ask and a capability with no home route; defers "
             "every read in the production quiet window :20-:35; otherwise run.",
             "reply redacts emails, API keys, tokens, JWTs, long hex secrets and phone numbers before sending.",
-            "It is the one worker-to-orchestrator request channel: besides connector capabilities it answers cli.<tool>.read through a CLI login the home machine holds and browser.read (look at a signed-in page), refusing a browser click, submit, payment or sign-in, a CLI command that is not an allowlisted read subcommand, and any credential ask, plural forms included (bin/data_broker.test.py).",
+            "It is the one worker-to-orchestrator request channel: besides connector capabilities it answers cli.<tool>.read through a CLI login the home machine holds and browser.read (look at a signed-in page), refusing a browser click, submit, payment or sign-in, a CLI command whose first three command words (flags dropped) hold no read verb or that carries a non-GET method or a field flag, and any credential ask, plural forms included; reply redacts a secret-named field's value in JSON, YAML, env or key=value form; a brokered need needs a reachable orchestrator (bin/data_broker.test.py, bin/machine_allocator.test.py).",
             "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
             "No daemon: the watch is hc wait --output in the background while the task runs.",
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
@@ -3207,7 +3186,7 @@ CONTRACTS: dict[str, dict] = {
             "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux (stat, vmstat, pressure) and on macOS makes one `ps -axo comm=`, one iostat (mac_idle_percent, the one macOS idle reader local-capacity also uses) and two `vm_stat` calls; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
             "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, cpu_idle_percent, swap_io_mib_s, psi_cpu_some10, psi_memory_some10, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
             "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
-            "probe() also reports tooling by file and PATH lookup: chrome, playwright, chrome-for-testing, headless-browser (any of the three), docker and android-sdk; `--audit-json` adds inventory() (CLI logins by credential-file presence, never contents; Chrome profiles with a cookie store, null when macOS privacy hides the folder; the connector capabilities from one `connector_registry.py list --json` call) and AUDIT_VERSION (bin/host_platform.test.py).",
+            "probe() also reports tooling by file and PATH lookup: chrome, playwright, chrome-for-testing, headless-browser (any of the three), docker and android-sdk; `--audit-json` adds inventory() (CLI logins by a non-empty credential file or folder, never contents; Chrome profiles with a cookie store, null when macOS privacy hides the folder; the connector capabilities from one `connector_registry.py list --json` call) and AUDIT_VERSION (bin/host_platform.test.py).",
             "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
         ],
     },
@@ -3221,7 +3200,7 @@ CONTRACTS: dict[str, dict] = {
             "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
             "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
             "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
-            "Remote-first tiers: a worker under worker_full_idle_percent and not thrashing wins over the orchestrator (role orchestrator, else the local machine when no role is set); the orchestrator takes Linux-capable work only when every worker is full or thrashing (spill: true), with no extra CPU cap, up to 100% under the thrash guard; Mac-only work lands on the orchestrator; a server at 90% CPU takes a Linux task while the Mac idles (bin/machine_allocator.test.py).",
+            "Remote-first tiers: a worker under worker_full_idle_percent and not thrashing wins over the orchestrator (role orchestrator, else the local machine when no role is set); the orchestrator takes Linux-capable work only when every worker is full or thrashing (spill: true), with no extra CPU cap, up to 100% under the thrash guard; past every line the machine with the most CPU left wins; Mac-only work lands on the orchestrator; a server at 90% CPU takes a Linux task while the Mac idles (bin/machine_allocator.test.py).",
             "place --needs takes capabilities, connector:<cap>, login:<cli> and browser-session from the audit; a worker lacking only a read need the orchestrator has (connector:<cap>.read, login:<cli>:read, browser-session:read) is placed with it in its broker list (answered by bin/data_broker.py), a plain login or browser-session need and a capability need are never brokered, a weak worker takes a big task before the orchestrator, and a need no machine has refuses; --kind web-e2e needs headless-browser (bin/machine_allocator.test.py).",
             "balance-audit prints each machine's role, capabilities, logins, connector count and state, and flags MISPLACED (a Linux-capable process name on the orchestrator while a worker has room, by ps name only), IMBALANCED (the orchestrator full while a worker has room) and MOVE QUEUED (an orchestrator reservation a worker could take); exit 1 when it flags anything (bin/machine_allocator.test.py).",
             "Inside a tier a machine with more headroom wins; a CPU-saturated machine (idle under busy_idle_percent, load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured, or steal over 15%) still takes work when every eligible machine is saturated (saturated: true); a thrashing machine (swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, under 4 GiB available RAM) takes none; a saturated Mac and an idle server send the next 3 placements to the server; all eligible thrashing exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged 1 core and 4 GiB so concurrent calls never claim one slot.",
@@ -3314,18 +3293,20 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
-            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each dotfiles/herdr-app file in only when missing, "
+            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each personal dotfiles/herdr-app file (settings.json, keys.json, AGENTS.local.md) in only when missing, "
             "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
-            "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
-            "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
-            "copied. install, the explicit setup step, sets a differing live file aside with a timestamp before copying, and on a run that set the look up selects the simon layout with dark-night (dark) and paper (light), Herdr runtime state outside the tracked files; a re-run selects nothing. Patches are taken against a fresh clone (the shipped main.js with its own names rewritten). bin/agents-link.test.sh covers copy, drift, no-overwrite, install replace, selection once, mod drift and capture.",
-            "The Dark Night theme lives in its own repo (DARK_NIGHT_REPO, cloned to DARK_NIGHT_DIR, default ~/dev/dark-night-herdr): "
-            "install clones it and copies themes/dark-night.json in like any Herdr file; herdr-theme-sync, run detached by "
-            "hooks/config-status.sh at session start, pushes a live theme that differs to the repo with palette.md regenerated "
-            "and scripts/screenshot.sh plus bin/herdr-workspace-shot.sh (the whole look on a staged neutral workspace in its "
-            "own window and hc session, shot only when the Orchestrator space shows with no overlay) run on the home machine, and copies the repo theme over the live one on any other; one "
-            "sync at a time. bin/agents-link.test.sh covers the clone, the push of a changed colour with the preview step, "
-            "no-op on an unchanged theme, and the pull on another machine.",
+            "file that differs: check reports it; herdr-capture <root> copies the live personal files back; no Herdr runtime "
+            "file is ever copied. install, the explicit setup step, sets a differing live file aside with a timestamp before "
+            "copying, and on a run that set the look up also selects paper for light mode (the repo installer selects the simon "
+            "layout and dark-night); a re-run selects nothing. bin/agents-link.test.sh covers copy, drift, no-overwrite, install "
+            "replace, selection once and capture.",
+            "The whole Herdr look (theme, layout, the three mods, icons, sounds, the look's settings keys) lives in the Dark "
+            "Night repo (DARK_NIGHT_REPO, cloned to DARK_NIGHT_DIR, default ~/dev/dark-night-herdr): install clones it and runs "
+            "its scripts/install.sh; check and repair run install.sh --check and only report. herdr-theme-sync, run detached by "
+            "hooks/config-status.sh at session start, runs the repo's capture.sh on the home machine and, when anything changed "
+            "(a mod line included), regenerates palette.md, runs screenshot.sh and workspace.sh, commits and pushes; any other "
+            "machine pulls and installs; one sync at a time. bin/agents-link.test.sh covers the clone and install, a changed mod "
+            "line and colour landing in the repo with both screenshot steps, no-op when unchanged, and the pull elsewhere.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",
@@ -3398,6 +3379,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
         "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit extracts decisions with one Haiku step, Stop binds them to new PRs and surfaces the merge once, PostToolUse marks a PR merge executed, and the merge guard reads it.",
         "criteria": [
+            "forward signs a decision this ledger logged from a typed prompt (bound to a PR) into a relay token; receive verifies it on the worker machine; relayed_for lets the worker guard merge only that PR and repo while the newest unexpired relay is a merge; relayed text is never an order (git-pr-deploy.md Relayed merge orders).",
             "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
             "UserPromptSubmit runs the extractor only when a decision word is present or an order still waits for its PR; each decision records action, target (a PR number, else the described work), exclusions, condition and a quote that must appear verbatim in the typed message.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",

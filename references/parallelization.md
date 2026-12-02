@@ -192,7 +192,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   work|personal|shared --sub claude:work --sub codex:personal`. Registering runs the capability audit
   (`bin/host_platform.py --audit-json`: OS, iOS simulator, Android emulator and SDK, Chrome, Playwright
   browsers, Chrome for Testing, Docker, cores, RAM, free disk, GPU, plus `inventory`: CLI logins by
-  credential-file presence, signed-in Chrome profiles, the connector capabilities the machine's registry
+  a non-empty credential file or folder, signed-in Chrome profiles, the connector capabilities the machine's registry
   resolves; names only, never values). Every `status` or `place` re-audits a machine on an event: a changed
   core or RAM count (a resized VPS), an audit older than this config's `AUDIT_VERSION` (a config pull added a
   field; retried at most hourly until the machine pulls) or one over a day old. `place` reads only the audit,
@@ -215,8 +215,9 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
   near 1 per core, and a web Playwright e2e ran on the Mac at 22:06). `place` tiers, first match wins: 0 a
   worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker for a big task
-  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 a full worker that
-  does not thrash; 5 the orchestrator past its busy line, not thrashing (`saturated: true`). Inside a tier the
+  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 every machine past
+  its line and not thrashing, the most CPU left first (`saturated: true`), so a worker at 100% loses to a Mac at
+  86%. Inside a tier the
   most headroom wins, so several workers share load. The orchestrator has NO extra CPU cap (Simon: "There
   shouldn't be a cap ... still allow it to be to 100"): once workers are full it fills to 100% under the same
   thrash guard as any machine. Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
@@ -483,7 +484,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.
 Herdr marks each role's space and agents the way it marks a remote one: its theme colour
-(`colors.<role>` in the Dark Night theme, `themes/dark-night.json` in its repo) on the name plus `mods/simon-spaces/<role>.svg`, read live through `dotfiles/herdr-app/mods/roles.js`;
+(`colors.<role>` in the Dark Night theme) on the name plus its icon, from the mods in the Dark Night repo, which read this file live through `agent_roles` in `dotfiles/herdr-app/settings.json`;
 workers keep the default look. The Agents list shows the role agents in their own **Team** section at
 the top whatever their status, and only a role agent's finished or needs-you alert shows a toast and plays a
 sound; a worker's stays silent in the list (`dotfiles/herdr-app/AGENTS.local.md` item 5). TEST: criterion `agent-roles-have-one-source-and-mark-only-role-spaces` checks the table matches the JSON and runs `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).

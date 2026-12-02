@@ -12,5 +12,6 @@
   "terminal_scroll_speed": 1.0,
   "minimum_contrast": 1.0,
   "font": "JetBrains Mono",
-  "font_weight": 500
+  "font_weight": 500,
+  "agent_roles": "~/.agents/contracts/agent_roles.json"
 }
