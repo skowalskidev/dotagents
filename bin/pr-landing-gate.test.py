@@ -122,6 +122,7 @@ Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and requ
 
 ## Screenshots
 No mobile surface: test fixture, a desktop-only settings page.
+<!-- pr-evidence -->
 
 ### Settings
 <img src="https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000000" width="800" alt="Settings">
@@ -291,7 +292,7 @@ check(rows(broken) == {"Images"} and "show as text" in broken[0] and "size-image
       f"An <img> GitHub showed as text did not fail alone, naming the fix: {broken}")
 escaped = PASSING.replace('alt="Settings">', 'alt="Step &quot;Add your cards&quot; before and after">')
 check(gate.check_body(escaped, HTML, 0) == [], "An escaped alt that rendered failed")
-md_shot = PASSING + "\n![Mobile before and after](https://github.com/user-attachments/assets/1)\n"
+md_shot = PASSING + "\n![Settings before and after](https://github.com/user-attachments/assets/1)\n"
 check(rows(gate.check_body(md_shot, HTML, 0)) == {"Images"}, "A Markdown image missing from body_html passed")
 check(gate.check_body(md_shot, HTML + '<img src="x">', 0) == [], "A rendered Markdown image failed")
 coded = PASSING + "\n`![x](https://h/x)` and `<img>`\n```\n<img src=\"y\">\n```\n<!-- <img> -->\n![](https://h/video)\n"
@@ -696,6 +697,7 @@ Tier: light (one CSS rule on a static marketing page). Skipped (tier light): ful
 
 ## Screenshots
 No mobile surface: test fixture, a desktop marketing page.
+<!-- pr-evidence -->
 
 ![Before, 1440 px](https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222)
 ![After, 1440 px](https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333)
@@ -1241,6 +1243,17 @@ check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "b
 check(gate.check_mobile("No mobile surface: a desktop Chrome extension does not run in mobile Chrome.\n" + DESK + "\n" + CLIP) == [],
       "a stated reason must pass the mobile check")
 check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")
+
+# Phone images at phone width, sized by pr-evidence.py (2026-12-03: "the mobile ones are too wide").
+BARE = "## Screenshots\n![Before (main), phone 393 px](https://github.com/user-attachments/assets/a)\n"
+check(any(r.startswith("Phone images") for r in gate.check_phone_images(BARE + gate.EVIDENCE_MARK)),
+      "a bare full-width Markdown phone image must fail")
+check(any(r.startswith("Evidence:") for r in gate.check_phone_images(BARE)), "images without the pr-evidence marker must fail")
+SIZED = ('## Screenshots\n<img src="https://github.com/user-attachments/assets/a" width="300" alt="Before (main), phone">\n'
+         '<img src="https://github.com/user-attachments/assets/b" width="600" alt="Home, phone, before and after">\n' + gate.EVIDENCE_MARK)
+check(gate.check_phone_images(SIZED) == [], f"pr-evidence-sized phone images must pass: {gate.check_phone_images(SIZED)}")
+WIDE = SIZED.replace('width="300"', 'width="800"')
+check(any("over 400 px" in r for r in gate.check_phone_images(WIDE)), "a phone image at 800 px must fail")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
