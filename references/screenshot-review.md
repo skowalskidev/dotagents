@@ -655,6 +655,18 @@ only write codes: a seeder that dedups by name can double-log days seeded under 
 TEST: no capture shows an empty state the board does not, a removed feature, or a clipped component or
 page bottom; check every page before hand-back.
 
+## Phone evidence on every PR with a visible surface
+
+DO post phone-width screenshots AND a phone-width recording (390x844 by default, with tap markers per §
+Record it raw) for every PR with a visible surface, desktop too when the surface has one. Name the viewport
+where it shows: in each image's alt (`..., phone`) and in each recording's heading (`### Checkout, phone`).
+When no mobile surface exists, state it on one line in the PR instead: `No mobile surface: <why>` (e.g. a
+desktop Chrome extension does not run in mobile Chrome). `bin/pr-landing-gate.py` (check_mobile) fails a body
+with media and neither. Simon, 2026-12-03, on a desktop-only PR: "Add mobile screenshots and fix the config so
+that it doesn't miss mobile screenshots and recordings".
+TEST: `bin/pr-landing-gate.test.py`: a body with only desktop media fails; phone-named media or the stated
+reason passes; a body with no media needs neither.
+
 ## Hand-off check: every state of the artifact you hand over
 
 DO run `python3 ~/.agents/bin/visual-check.py <artifact.html|URL> --out <dir>` on the exact file or URL
