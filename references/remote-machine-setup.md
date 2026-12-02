@@ -70,16 +70,6 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
 - **DO install Claude Code with Anthropic's native installer** and Codex with OpenAI's
   ([Claude Code setup](https://code.claude.com/docs/en/setup), [Codex CLI](https://developers.openai.com/codex/cli)).
   Both land under `~/.local/bin`; put it on `PATH` (step 6).
-- **DO put `codex` and `claude` on the non-login PATH** (`/usr/local/bin`), since `hc run` spawns workers
-  without a login shell. A CLI found only through a version manager in `~/.profile` (fnm, nvm) fails with
-  `spawn_failed`, and workers fall back to the other agent. Install a small launcher that execs the version
-  manager's binary with its node on PATH, e.g.
-  `printf '#!/bin/sh\nexport PATH="$(fnm env --shell bash | sed -n "s/^export PATH=\\"\\(.*\\)\\"$/\\1/p" | head -1):$PATH"\nexec "$(fnm exec --using=default which codex)" "$@"\n' | sudo tee /usr/local/bin/codex && sudo chmod 755 /usr/local/bin/codex`
-  (adapt for nvm; Claude's native installer puts `claude` in `~/.local/bin`, so link it:
-  `sudo ln -sf ~/.local/bin/claude /usr/local/bin/claude`). Verify from your machine with a non-login shell:
-  `ssh <host> 'command -v codex claude'`, which prints both `/usr/local/bin` paths. `agent_runtime.py subscriptions`
-  on the box flags a missing one. Evidence (2026-12-03): hc-spawned server workers could not start codex
-  while Simon had asked for OpenAI first.
 - **DO sign both in on the subscription, never an API key:** hand Simon `claude auth login` and
   `codex login --device-auth` (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
   documents for headless machines: [Codex auth](https://developers.openai.com/codex/auth)).
