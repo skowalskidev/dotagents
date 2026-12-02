@@ -60,6 +60,11 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 6. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.
 
+## When Simon steps away
+
+Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
+obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
+
 ## Boundaries
 
 - Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
