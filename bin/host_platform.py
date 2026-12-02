@@ -84,10 +84,20 @@ def tooling():
             'android-sdk': bool(shutil.which('adb') or os.environ.get('ANDROID_HOME'))}
 
 
+def _present(path):
+    """A credential file with content, or a credential folder with at least one entry; never read, only sized."""
+    try:
+        if path.is_dir():
+            return any(path.iterdir())
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def inventory():
     """What this host can reach: CLI logins (credential file present), Chrome profiles with a cookie store
     (signed-in browser sessions), and the connector capabilities its registry resolves. Names only, never values."""
-    logins = sorted(name for name, files in LOGIN_FILES.items() if any((HOME / f).exists() for f in files))
+    logins = sorted(name for name, files in LOGIN_FILES.items() if any(_present(HOME / f) for f in files))
     profiles = 0
     for root in CHROME_PROFILE_ROOTS:
         try:

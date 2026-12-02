@@ -8,7 +8,9 @@ Simon mentions is a markdown link with its full URL, on every mention
 "Merge list: #1297, #1497", so Simon had to ask for the links. This is the backstop on the Stop path.
 
 WHAT IT BLOCKS: a Stop whose `last_assistant_message` (else the transcript's last assistant text)
-holds a bare `#NN` (two or more digits), an `owner/repo#N` or a ticket key `ABC-123` outside:
+holds a bare `#NN` (two or more digits), an `owner/repo#N` or a ticket key `ABC-123` (earlier text of the
+turn included, unless the final message links it; a `#N` inside a code span counts unless its line links it)
+outside:
 fenced code, an inline code span, a blockquote (`> ` lines: a drafted comment or reply for another
 surface, such as GitHub, that links ids itself), a markdown link `[label](https://...)` (its label included), an
 autolink `<https://...>` and a bare full URL. Commit shas never match. Standards and encodings that
@@ -64,13 +66,84 @@ def strip_exempt(text: str) -> str:
     return text
 
 
+LINKED_NUM = re.compile(r"\[[^\]]*?#(\d+)[^\]]*\]\(|/(?:pull|issues)/(\d+)\b")
+CODE_NUM = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def linked_numbers(text: str) -> set:
+    """The PR and issue numbers a text links: a markdown link whose label names #N, or a /pull/N or /issues/N URL."""
+    return {a or b for a, b in LINKED_NUM.findall(text or "")}
+
+
+def code_only_references(text: str) -> list[str]:
+    """`#N` inside a code span (a merge word such as `merge #1712`) on a line that links #N nowhere: Simon
+    cannot click a code span (2026-12-03: "ensure you always give prs as links so i can click them")."""
+    plain = FENCE.sub(" ", text or "")
+    out = []
+    for line in plain.splitlines():
+        if line.lstrip().startswith(">"):
+            continue  # a quoted draft for another surface
+        nums = {n for m in CODE_NUM.finditer(line) for n in re.findall(r"(?<![&\w])#(\d{2,})\b", m.group(2))}
+        out += [f"#{n}" for n in sorted(nums - linked_numbers(line))]
+    return out
+
+
 def bare_references(text: str) -> list[str]:
     """Each bare PR, issue or ticket reference, first occurrence order, deduplicated."""
     plain = strip_exempt(text or "")
     found = [m.group(0) for m in PR_REF.finditer(plain)]
     found += [m.group(0) for m in TICKET.finditer(plain) if m.group(1) not in NOT_TICKETS]
     ordered = sorted(set(found), key=lambda ref: plain.find(ref))
-    return ordered
+    return ordered + [r for r in code_only_references(text or "") if r not in ordered]
+
+
+def turn_texts(payload: dict) -> list[str]:
+    """Every assistant text block of this turn (since Simon's last prompt), oldest first, the final one last."""
+    path = payload.get("transcript_path")
+    texts = []
+    if path:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if entry.get("isSidechain"):
+                        continue
+                    content = (entry.get("message") or {}).get("content")
+                    if entry.get("type") == "user" and (isinstance(content, str) or any(
+                            isinstance(c, dict) and c.get("type") == "text" for c in content or [])):
+                        texts = []
+                        continue
+                    if entry.get("type") != "assistant":
+                        continue
+                    parts = [content] if isinstance(content, str) else [
+                        c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
+                    joined = "\n".join(p for p in parts if p)
+                    if joined.strip():
+                        texts.append(joined)
+        except OSError:
+            texts = []
+    final = last_message(payload)
+    if final and (not texts or texts[-1] != final):
+        texts.append(final)
+    return texts
+
+
+def turn_references(payload: dict) -> list[str]:
+    """Bare references Simon would see this turn: every one in the final message, and every one in earlier text
+    of the turn that the final message does not link (earlier text cannot be edited, so the final message carries
+    the link)."""
+    texts = turn_texts(payload)
+    if not texts:
+        return []
+    final = texts[-1]
+    refs = bare_references(final)
+    linked = linked_numbers(final)
+    for text in texts[:-1]:
+        refs += [r for r in bare_references(text) if r not in refs and re.sub(r"\D", "", r.split("#")[-1]) not in linked]
+    return refs
 
 
 def repo_url(cwd: str) -> str | None:
@@ -139,7 +212,7 @@ def main() -> int:
         return 0
     sid = re.sub(r"[^\w.-]", "_", str(payload.get("session_id") or "unknown"))[:120]
     marker = STATE / f"{sid}.barelink"
-    refs = bare_references(last_message(payload))
+    refs = turn_references(payload)
     if not refs or (payload.get("stop_hook_active") and marker.exists()):
         marker.unlink(missing_ok=True)
         return 0

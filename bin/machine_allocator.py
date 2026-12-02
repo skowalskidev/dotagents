@@ -326,10 +326,12 @@ def need_reason(need):
     return 'lacks %s' % need
 
 
-def needs_filter(machine, task, machines):
-    """(refusal or None, [needs brokered to the orchestrator]). A brokerable need the machine lacks but the
+def needs_filter(machine, task, machines, loads=None):
+    """(refusal or None, [needs brokered to the orchestrator]). A brokerable need the machine lacks but a REACHABLE
     orchestrator has is answered by a data request, so it never refuses the machine."""
     lead = next((m for m in machines if is_orchestrator(m, machines)), None)
+    if lead is not None and loads is not None and loads.get(lead['name']) is None:
+        lead = None  # the orchestrator is unreachable now: it cannot answer a read
     brokered = []
     for need in task.get('needs') or []:
         if has_need(machine, need, task['boundary']):
@@ -565,7 +567,7 @@ def place(machines, loads, task, count=1):
             continue
         reason = hard_filter(machine, task)
         if not reason:
-            reason, brokered = needs_filter(machine, task, machines)
+            reason, brokered = needs_filter(machine, task, machines, loads)
         if reason:
             refused[machine['name']] = reason
             continue
@@ -579,8 +581,9 @@ def place(machines, loads, task, count=1):
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
     # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
     # 0 a strong worker under worker_full_idle_percent; 1 a weak worker for a big task (fallback); 2 the orchestrator
-    # under its busy line (spill); 3 a weak orchestrator for a big task; 4 a full-but-not-thrashing worker; 5 the
-    # orchestrator past its busy line, not thrashing (CPU up to 100% is fine). Workers always come first.
+    # under its busy line (spill); 3 a weak orchestrator for a big task; 4 every machine past its line and not
+    # thrashing, most headroom first (a full worker at 100% loses to a Mac at 86%: the Mac may go to 100%).
+    # Workers come first while any has room.
     # Inside a tier the most headroom wins (spreads across workers), ties to the stronger machine. A thrashing machine
     # never takes new work. Mac-only work (iOS native) has only the orchestrator eligible, so it always lands there.
     names = [m for m, _ in eligible]
@@ -598,7 +601,7 @@ def place(machines, loads, task, count=1):
             strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
             if full:
                 busy[machine['name']] = full
-                tier = 5 if lead else 4
+                tier = 4  # past every line: the one with the most headroom left, worker or orchestrator
             else:
                 busy.pop(machine['name'], None)
                 tier = (2 if strong else 3) if lead else (0 if strong else 1)
