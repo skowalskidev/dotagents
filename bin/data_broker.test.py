@@ -99,6 +99,17 @@ with tempfile.TemporaryDirectory() as d:
     check(sent and sent[0][0] == "box/t4" and "41" in text and "[email]" in text, f"result not sent back redacted: {sent}")
     check("used the home machine for 3 data requests" in db.count("split-1", log), db.count("split-1", log))
 
+# Judge findings 2026-12-02: a CLI "read" carrying a write, and plural credential asks, must never run.
+for cap, query in (("cli.gh.read", "gh pr merge 123 --squash"), ("cli.gh.read", "gh issue close 5"),
+                   ("cli.aws.read", "aws configure export-credentials"), ("cli.gh.read", "gh auth status -t"),
+                   ("cli.gh.read", "gh api -X DELETE repos/o/r"), ("supabase.read", "list the service credentials")):
+    v, why = db.verdict({"capability": cap, "query": query, "answers": "x"}, known2, AT)
+    check(v == "refused", f"{cap} {query!r} was {v}: {why}")
+v, _ = db.verdict({"capability": "cli.gh.read", "query": "gh pr list --state open", "answers": "x"}, known2, AT)
+check(v == "run", f"a plain gh pr list was {v}")
+aws_shape = "A" * 20 + "/" + "b" * 19  # built at runtime: a 40-char AWS secret key shape
+check("[secret]" in db.redact("key " + aws_shape), "an AWS secret key shape was not redacted")
+
 for f in failures:
     print("FAIL", f)
 print(f"data_broker: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")

@@ -239,9 +239,15 @@ class LoadAndCapacity(unittest.TestCase):
         mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': ['work:supabase.read'], 'logins': ['gh'],
                                                             'browser_profiles': None}))
         loads = {'mac': dict(IDLE_MAC, cpu_idle_percent=95), 'box': dict(IDLE_LINUX, cpu_idle_percent=60)}
-        result = alloc.place([mac, LINUX], loads, dict(task(), needs=['connector:supabase.read', 'browser-session']))
+        result = alloc.place([mac, LINUX], loads, dict(task(), needs=['connector:supabase.read', 'browser-session:read']))
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertEqual(result['placements'][0]['broker'], ['connector:supabase.read', 'browser-session'])
+        self.assertEqual(result['placements'][0]['broker'], ['connector:supabase.read', 'browser-session:read'])
+        # a login the task must ACT with (push, open a PR) is never brokered: it runs where the login is
+        acts = alloc.place([mac, LINUX], loads, dict(task(), needs=['login:gh']))
+        self.assertEqual(acts['placements'][0]['name'], 'mac')
+        self.assertIn('login:gh', acts['refused']['box'])
+        reads = alloc.place([mac, LINUX], loads, dict(task(), needs=['login:gh:read']))
+        self.assertEqual(reads['placements'][0]['broker'], ['login:gh:read'])
         # a capability need is never brokered: a docker-only task with no docker on the server goes to the Mac
         docker = alloc.place([mac, LINUX], loads, dict(task(), needs=['docker']))
         self.assertIn('docker', docker['refused']['box'])
@@ -272,6 +278,14 @@ class LoadAndCapacity(unittest.TestCase):
         fresh = dict(old, audit=dict(LINUX['audit'], audit_version=alloc.host_platform.AUDIT_VERSION))
         self.assertFalse(alloc.audit_stale(fresh, ts))
         self.assertTrue(alloc.audit_stale(fresh, ts + 2 * 86400))
+
+    def test_a_big_task_takes_an_idle_weaker_worker_before_a_strong_orchestrator(self):
+        mac = machine('mac', 'macos', MAC_CAPS, 16, 64, 'personal', [WORK_CLAUDE, PERSONAL_CLAUDE], local=True)
+        result = alloc.place([mac, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=90),
+                                            'box': dict(IDLE_LINUX, cpu_idle_percent=99)}, task(size='big'))
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertTrue(result['fallback'])
+        self.assertFalse(result['spill'])
 
     def test_steal_is_saturation_and_low_ram_is_thrash(self):
         self.assertIn('steal', alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))

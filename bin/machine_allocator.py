@@ -67,8 +67,13 @@ STRONG_STRENGTH = 0.5   # at least half the strongest eligible machine's cores-a
 KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator', 'web-e2e': 'headless-browser'}
 # A need the orchestrator can answer as a one-off read never pins a task to it: the worker runs the task and asks
 # through the one request channel (bin/data_broker.py DATA REQUEST), read-only, inside every existing gate.
-# connector:<capability> (a connector route), login:<cli> (a CLI login), browser-session (a signed-in page).
-BROKERABLE = ('connector:', 'login:', 'browser-session')
+# Only a READ is brokered: connector:<capability>.read, login:<cli>:read, browser-session:read. A plain login:<cli> or
+# browser-session (the task must act with it: push, open a PR, click) and every capability need stay hard filters.
+
+
+def brokerable(need):
+    return ((need.startswith('connector:') and need.endswith('.read'))
+            or (need.startswith(('login:', 'browser-session')) and need.endswith(':read')))
 AUDIT_MAX_AGE_S = 24 * 3600  # re-audit a machine at least daily; a stale audit_version re-audits after STALE_RETRY_S
 STALE_RETRY_S = 3600
 # Seed for recommend before 3 clean runs of each mode exist; MEASURED 2026-12-01, see
@@ -308,8 +313,8 @@ def has_need(machine, need, boundary):
         cap = need.split(':', 1)[1]
         return any(c in ('%s:%s' % (boundary, cap), 'common:%s' % cap) for c in inv.get('connectors', []))
     if need.startswith('login:'):
-        return need.split(':', 1)[1] in inv.get('logins', [])
-    if need == 'browser-session':
+        return need.split(':')[1] in inv.get('logins', [])
+    if need.split(':')[0] == 'browser-session':
         profiles = inv.get('browser_profiles')
         return bool(profiles) or (profiles is None and audit_data.get('os') == 'macos' and 'inventory' in audit_data)
     return bool((audit_data.get('capabilities') or {}).get(need))
@@ -329,7 +334,7 @@ def needs_filter(machine, task, machines):
     for need in task.get('needs') or []:
         if has_need(machine, need, task['boundary']):
             continue
-        if need.startswith(BROKERABLE) and lead is not None and lead is not machine \
+        if brokerable(need) and lead is not None and lead is not machine \
                 and has_need(lead, need, task['boundary']):
             brokered.append(need)
             continue
@@ -573,9 +578,9 @@ def place(machines, loads, task, count=1):
     max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
     # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
-    # 0 a worker under worker_full_idle_percent; 1 the orchestrator under its busy line (spill); 2/3 a weak machine
-    # for a big task, worker first; 4 a full-but-not-thrashing worker; 5 the orchestrator past its busy line, not
-    # thrashing (CPU up to 100% is fine).
+    # 0 a strong worker under worker_full_idle_percent; 1 a weak worker for a big task (fallback); 2 the orchestrator
+    # under its busy line (spill); 3 a weak orchestrator for a big task; 4 a full-but-not-thrashing worker; 5 the
+    # orchestrator past its busy line, not thrashing (CPU up to 100% is fine). Workers always come first.
     # Inside a tier the most headroom wins (spreads across workers), ties to the stronger machine. A thrashing machine
     # never takes new work. Mac-only work (iOS native) has only the orchestrator eligible, so it always lands there.
     names = [m for m, _ in eligible]
@@ -596,17 +601,17 @@ def place(machines, loads, task, count=1):
                 tier = 5 if lead else 4
             else:
                 busy.pop(machine['name'], None)
-                tier = (1 if lead else 0) if strong else (3 if lead else 2)
+                tier = (2 if strong else 3) if lead else (0 if strong else 1)
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
             ranked.append((tier, headroom(load, hw, limit), strength, machine, load))
         if not ranked:
             break
         tier, score, strength, machine, load = min(ranked, key=lambda e: (e[0], -e[1], -e[2], e[3]['name']))
-        if tier in (2, 3):
+        if tier in (1, 3):
             result['fallback'] = True
         if tier >= 4:
             result['saturated'] = True
-        if is_orchestrator(machine, names) and any_worker and tier in (1, 3):
+        if is_orchestrator(machine, names) and any_worker and tier in (2, 3):
             result['spill'] = True
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
@@ -985,7 +990,8 @@ def main(argv=None):
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
     p.add_argument('--needs', help='comma list: a capability (headless-browser, docker, ...), connector:<cap>, '
-                   'login:<cli> or browser-session; the last three are brokered to the orchestrator when a worker lacks them')
+                   'login:<cli> or browser-session; connector:<cap>.read, login:<cli>:read and browser-session:read '
+                   'are brokered to the orchestrator when a worker lacks them')
     p.add_argument('--label', help='what the task is, shown by balance-audit')
     p.add_argument('--wait-min', type=float, default=0,
                    help='when every eligible machine is busy, re-read live load every %ds for up to this many '

@@ -214,8 +214,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   out the remote server so that it works at 100% utilization ... before we delegate to local. Such that local
   always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
   near 1 per core, and a web Playwright e2e ran on the Mac at 22:06). `place` tiers, first match wins: 0 a
-  worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 the orchestrator under its
-  ordinary busy line (`spill: true`); 2-3 a weak machine for a big task, worker first; 4 a full worker that
+  worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker for a big task
+  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 a full worker that
   does not thrash; 5 the orchestrator past its busy line, not thrashing (`saturated: true`). Inside a tier the
   most headroom wins, so several workers share load. The orchestrator has NO extra CPU cap (Simon: "There
   shouldn't be a cap ... still allow it to be to 100"): once workers are full it fills to 100% under the same
@@ -240,10 +240,12 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   take now. Exit 1 when it flags anything: place the next such run with `place` (it goes to the worker) and
   re-place queued items there; a running one finishes unless `should-move` says move.
 - **A need the orchestrator can answer as a one-off read never pins a task to it:** `place --needs
-  connector:<cap>,login:<cli>,browser-session` puts the task on a worker that lacks those, and the placement's
+  connector:<cap>.read,login:<cli>:read,browser-session:read` puts the task on a worker that lacks those (a plain
+  `login:<cli>` or `browser-session`, which the task must act with, stays a hard need), and the placement's
   `broker` list names what the worker asks for through the ONE request channel, a `DATA REQUEST:` block
   answered by `bin/data_broker.py` (`references/connectors-setup.md` § Remote data requests): connector reads,
-  `cli.<tool>.read` and `browser.read` (look at a signed-in page, never click, submit, pay or sign in), read-only,
+  `cli.<tool>.read` (a read subcommand only: list, view, status, get, diff, logs) and `browser.read` (look at a
+  signed-in page, never click, submit, pay or sign in), read-only,
   in the production quiet-window, spend and never-echo-a-secret gates. A capability need (`docker`,
   `headless-browser`, `ios-simulator`) is never brokered. TEST: a server task needing a prod read and a
   signed-in page places on the server with both brokered and gets a redacted result back; a secret-value ask
