@@ -239,8 +239,14 @@ no_journey = ("Real-environment walk: does not apply, the diff changes no user j
               "field in the purchase helper.")
 
 
-def walk_body(line):
-    return PASSING.replace(WALK_LINE, line)
+PRICE_TABLE = ("\n\n### Price match\n\n| Cohort and arm | Displayed | Submitted | Provider line item | Verdict |\n"
+               "| --- | --- | --- | --- | --- |\n"
+               "| free, ladder99 | $99.99/yr | 9999 yearly ladder99 | unit_amount 9999, no coupon | PASS |\n"
+               "| MeAgain dealt, deal49 | $49.99/yr | 4999 yearly deal49 | unit_amount 4999, coupon none | PASS |\n")
+
+
+def walk_body(line, price=True):
+    return PASSING.replace(WALK_LINE, line) + (PRICE_TABLE if price else "")
 
 
 def walk_missing(line, changed, body=None):
@@ -276,6 +282,25 @@ standard = walk_body(cannot_run).replace("Tier: deep (a member's search limit an
                                          "Tier: standard (one feature's logic past the Light size).")
 check(not any("touches" in m for m in walk_missing(None, NATIVE_FILES, standard)),
       "A Standard PR was held to the deep walk rule")
+# references/testing-strategy.md § Price match on every payment walk (the fix for a PR #1745 walk that passed while
+# the paywall showed $99.99 and the provider charged a $19.99 legacy SKU).
+no_price = walk_body(browser_walk, price=False)
+check(any("no ### Price match table" in m for m in walk_missing(None, PAYMENT_FILES, no_price)),
+      "A deep payment walk with no provider line-item comparison passed")
+check(any("no ### Price match table" in m for m in walk_missing(None, NATIVE_FILES, walk_body(sim_walk, price=False))),
+      "A deep native purchase walk with no provider line-item comparison passed")
+no_item = walk_body(browser_walk).replace("Provider line item", "Notes").replace("unit_amount 9999, no coupon", "ok")
+check(any("no provider line item column" in m for m in walk_missing(None, PAYMENT_FILES, no_item)),
+      "A Price match table without the provider line item column passed")
+mismatch = walk_body(browser_walk).replace("unit_amount 9999, no coupon | PASS", "unit_amount 1999, no coupon | FAIL")
+check(any("a row records a FAIL" in m for m in walk_missing(None, PAYMENT_FILES, mismatch)),
+      "A Price match row recording the legacy SKU mismatch passed")
+price_na = no_price + ("\n\n### Price match\n\nDoes not apply: the diff changes only the refund webhook's log line and "
+                       "no price, amount or charge.\n")
+check(walk_missing(None, PAYMENT_FILES, price_na) == [], "A reasoned Price match does-not-apply failed")
+check(not any("Price match" in m for m in walk_missing(None, ("site/web/app/display/Card.tsx",),
+                                                         walk_body(browser_walk, price=False))),
+      "A deep PR touching no payment path was held to Price match")
 check(gate.walk_trigger(("site/web/app/display/Card.tsx",)) is None, "A 'display' path counted as a payment path")
 
 # A matrix section missing one count label names that label.
@@ -1163,7 +1188,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 1 and "touches native app code" in r.stdout,
           f"CLI passed a deep native PR whose walk was an N/A for another reason: {r.returncode} {r.stdout}")
-    serve(stub, with_native.replace(WALK_LINE, sim_walk), files=NATIVE_FILES, roots=("ios", "src"))
+    serve(stub, with_native.replace(WALK_LINE, sim_walk) + PRICE_TABLE, files=NATIVE_FILES, roots=("ios", "src"))
     r = cli()
     check(r.returncode == 0, f"CLI failed a deep native PR with a simulator walk: {r.stdout}{r.stderr}")
 

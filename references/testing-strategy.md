@@ -549,7 +549,8 @@ merge onto Simon.
 1. **Happy path.** List every payment, grant and sign-in entry point by file, each marked touched or
    untouched (`git diff --name-only <base>...HEAD` against `git grep -l` of the checkout, webhook,
    grant and session handlers). Prove existing payers still pass: their suites on base and head, plus
-   one walk of a returning payer's flow on the real local stack. NUMBER: zero added blocking requests
+   one walk of a returning payer's flow on the real local stack, its amounts in § Price match on every
+   payment walk's table. NUMBER: zero added blocking requests
    and zero new error or warning lines on the happy path, read from the walk's network and console log.
 2. **Failure re-enacted.** Re-enact the production failure end to end on a real environment, on every
    platform it occurred on, with the user's own steps (e.g. pay as a guest, leave, come back, sign in):
@@ -1327,6 +1328,25 @@ acceptance tests pass; dependencies replaced by test doubles),
 [Supabase local development](https://supabase.com/docs/guides/local-development),
 [Stripe testing](https://docs.stripe.com/testing),
 [XCUIApplication](https://developer.apple.com/documentation/xcuiautomation/xcuiapplication) (launchArguments, launchEnvironment).
+
+### Price match on every payment walk
+
+**DO compare four values on every payment walk, per supported cohort and price arm, and record them in
+a `### Price match` table on the PR:** the price the screen displays, the amount and arm the client
+submits, and the provider's own line item for the session or subscription it created (`unit_amount`
+and any coupon or discount, read back from the provider's test-mode API or dashboard, e.g. Stripe's
+[Checkout Session line items](https://docs.stripe.com/api/checkout/sessions/line_items)). Table:
+`Cohort and arm | Displayed | Submitted | Provider line item | Verdict`, one PASS row per cohort the
+product prices differently (e.g. a plain account and one on a special deal or legacy plan), each row
+from its own walk. A mismatch is a FAIL even when payment succeeded and the return worked.
+**DON'T count a successful payment, a working return or a walk on one cohort as price proof:** the
+provider charges whatever price id it was sent, so only its line item shows what the payer pays.
+A diff that moves no price, amount or charge keeps the heading with a reasoned does-not-apply.
+TEST: `bin/pr-landing-gate.py` fails a Deep or Hotfix PR touching a payment path that has no
+`### Price match` table holding a cohort, displayed, submitted and provider line-item column, a PASS on
+every row and the amounts in each, or a reasoned does-not-apply (the fix for a sandbox checkout walk
+that passed while the paywall showed $99.99/year and the provider charged a $19.99 legacy price; only
+a manual read of the line item caught it).
 
 ## Old app builds against the new backend
 
