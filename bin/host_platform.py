@@ -10,11 +10,13 @@ is skipped with the reason printed, and an iOS check is handed to a Mac host, ne
   host_platform.py has <cap>     exit 0 when present, 1 with the reason on stderr when absent
 
 Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-x/AMD-V or /dev/kvm),
-launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy.
+launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy, chrome, playwright,
+chrome-for-testing, headless-browser (any of those three), docker, android-sdk.
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
 Cost: file and PATH lookups only, no subprocess, no network.
 
-  host_platform.py --audit-json  probe() plus hardware(): cores, RAM, free disk, GPU (the capability audit)
+  host_platform.py --audit-json  probe() plus hardware() (cores, RAM, free disk, GPU) and inventory() (CLI logins,
+                                 signed-in Chrome profiles, connector capabilities): the capability audit
   host_platform.py --load-json   load(): 1-minute load per core, available RAM, CPU steal, agent count
 
 hardware() and load() are what bin/machine_allocator.py reads on each machine, locally or over ssh.
@@ -40,7 +42,71 @@ REASONS = {
     'apt': 'needs apt (Debian or Ubuntu)',
     'zsh-login': 'needs zsh',
     'taskpolicy': 'needs macOS /usr/sbin/taskpolicy',
+    # Tooling the allocator places by (machine_allocator.py place --needs / --kind web-e2e): file and PATH lookups.
+    'chrome': 'needs Google Chrome or Chromium installed',
+    'playwright': 'needs Playwright browsers installed (npx playwright install)',
+    'chrome-for-testing': 'needs Chrome for Testing (npx @puppeteer/browsers install chrome)',
+    'headless-browser': 'needs a headless browser: Playwright browsers, Chrome for Testing or Chrome',
+    'docker': 'needs Docker (local dev stacks)',
+    'android-sdk': 'needs the Android SDK (adb on PATH or ANDROID_HOME)',
 }
+
+HOME = Path.home()
+CHROME_APPS = ('/Applications/Google Chrome.app', '/Applications/Chromium.app')
+PLAYWRIGHT_CACHES = (HOME / 'Library/Caches/ms-playwright', HOME / '.cache/ms-playwright')
+CFT_CACHES = (HOME / '.cache/puppeteer', HOME / '.cache/chrome-for-testing', HOME / 'Library/Caches/puppeteer')
+# A CLI login is the presence of its credential FILE, never its contents (rules/security.md: never read a secret).
+LOGIN_FILES = {'gh': ('.config/gh/hosts.yml',), 'gcloud': ('.config/gcloud/credentials.db',),
+               'firebase': ('.config/configstore/firebase-tools.json',), 'aws': ('.aws/credentials', '.aws/sso/cache'),
+               'claude': ('.claude/.credentials.json', '.claude.json'), 'codex': ('.codex/auth.json',)}
+CHROME_PROFILE_ROOTS = (HOME / 'Library/Application Support/Google/Chrome', HOME / '.config/google-chrome',
+                        HOME / '.config/chromium')
+
+
+def _any_child(roots, prefix=''):
+    for root in roots:
+        try:
+            if any(child.name.startswith(prefix) for child in Path(root).iterdir()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def tooling():
+    """Browser, container and Android tooling present on this host (PATH and file lookups only)."""
+    chrome = any(Path(app).exists() for app in CHROME_APPS) or any(
+        shutil.which(b) for b in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'))
+    playwright = _any_child(PLAYWRIGHT_CACHES, 'chromium')
+    cft = _any_child(CFT_CACHES, 'chrome')
+    return {'chrome': chrome, 'playwright': playwright, 'chrome-for-testing': cft,
+            'headless-browser': chrome or playwright or cft, 'docker': bool(shutil.which('docker')),
+            'android-sdk': bool(shutil.which('adb') or os.environ.get('ANDROID_HOME'))}
+
+
+def inventory():
+    """What this host can reach: CLI logins (credential file present), Chrome profiles with a cookie store
+    (signed-in browser sessions), and the connector capabilities its registry resolves. Names only, never values."""
+    logins = sorted(name for name, files in LOGIN_FILES.items() if any((HOME / f).exists() for f in files))
+    profiles = 0
+    for root in CHROME_PROFILE_ROOTS:
+        try:
+            profiles += sum(1 for d in Path(root).iterdir() if (d / 'Cookies').exists() or (d / 'Network/Cookies').exists())
+        except PermissionError:
+            profiles = None  # macOS privacy (TCC) hides the folder: unknown, never a false 0
+            break
+        except OSError:
+            continue
+    connectors = []
+    try:
+        out = subprocess.run([sys.executable, str(Path(__file__).with_name('connector_registry.py')), 'list', '--json'],
+                             capture_output=True, text=True, timeout=20, check=False)
+        rows = json.loads(out.stdout) if out.returncode == 0 else []
+        connectors = sorted({'%s:%s' % (r.get('boundary'), c) for r in rows for c in (r.get('capabilities') or [])
+                             if r.get('state', 'active') not in ('disabled', 'blocked')})
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return {'logins': logins, 'browser_profiles': profiles, 'connectors': connectors}
 
 
 def _cpu_virtualisation():
@@ -77,6 +143,7 @@ def probe():
         'zsh-login': bool(shutil.which('zsh')),
         'taskpolicy': Path('/usr/sbin/taskpolicy').exists(),
     }
+    caps.update(tooling())
     return {'os': 'macos' if macos else system.lower(), 'machine': platform.machine(),
             'capabilities': caps}
 
@@ -100,6 +167,7 @@ def summary(data=None):
 
 
 AGENT_NAMES = ('claude', 'codex')
+AUDIT_VERSION = 2  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
 
 
 def _meminfo():
@@ -349,7 +417,8 @@ def main(argv):
         print(json.dumps(probe(), sort_keys=True))
         return 0
     if argv[:1] == ['--audit-json']:
-        print(json.dumps(dict(probe(), hardware=hardware()), sort_keys=True))
+        print(json.dumps(dict(probe(), hardware=hardware(), inventory=inventory(), audit_version=AUDIT_VERSION),
+                         sort_keys=True))
         return 0
     if argv[:1] == ['--load-json']:
         print(json.dumps(load(), sort_keys=True))
