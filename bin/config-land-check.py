@@ -224,7 +224,7 @@ def run_suite(root, *extra, timeout):
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         out, err = child.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, signal.SIGKILL)
         child.communicate()
@@ -310,6 +310,9 @@ def validate(root, remote, reviewed, base):
     """Every check, outside the lock: merge, review hash, KPI line, contract suite, secret scan.
     Returns (head, digest, the main sha it validated against)."""
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
+    # The main this head contains, read now: refs/remotes/<remote>/main is shared by every worktree, so another
+    # lander's post-push fetch can move it while this suite runs.
+    validated_main = git(root, "merge-base", head, base)
     kpi_lines = [line for line in git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}").splitlines()
                  if line.strip().startswith("KPI:")]
     if not kpi_lines:
@@ -319,7 +322,7 @@ def validate(root, remote, reviewed, base):
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
-    return head, digest, git(root, "rev-parse", base)
+    return head, digest, validated_main
 
 
 def recheck(root, remote, reviewed, base, validated_main):
@@ -327,8 +330,8 @@ def recheck(root, remote, reviewed, base, validated_main):
     again when main's new commits touch this diff's files, else only CROSS_FILE_CRITERIA."""
     now_main = git(root, "rev-parse", base)
     head = git(root, "rev-parse", "HEAD")
-    if now_main == validated_main:
-        return head, review_digest(root, base)
+    if not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", now_main, head]).returncode:
+        return head, review_digest(root, base)  # HEAD already contains main as it is now
     overlap = changed_files(root, validated_main, now_main) & changed_files(root, now_main, head)
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
     if overlap:
@@ -412,6 +415,7 @@ def main():
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
     args = ap.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # unwind, so run_suite stops its suite group
 
     root = os.path.abspath(os.path.expanduser(args.root))
     config = os.path.expanduser("~/.agents")
