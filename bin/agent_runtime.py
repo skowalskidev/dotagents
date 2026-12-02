@@ -190,12 +190,10 @@ def repo_root(cwd):
     return common.parent if common.name == '.git' else common
 
 
-def trust_own_project(cwd, manifest_path, path=None):
-    """Mark Simon's own repository trusted in the Codex config, so a fresh space never stops on Codex's
-    folder-trust screen (Simon 2026-12-02: "if you can trust all, yes"). Own = this config repo, a repo
-    with a connector-registry project, or one whose origin matches the work org in identity.local.json.
-    Any other folder keeps Codex's own trust question. Returns the root written, or None."""
-    import tomllib
+def own_root(cwd, manifest_path):
+    """The repository root when it is Simon's own, else None. Own = this config repo, a repo with a
+    connector-registry project, or one whose origin matches the work org in identity.local.json. The one
+    ownership test both agents' folder-trust writers use."""
     root = repo_root(cwd)
     if root is None:
         return None
@@ -203,7 +201,40 @@ def trust_own_project(cwd, manifest_path, path=None):
     config_root = repo_root(ROOT) or ROOT
     own = (root.resolve() == Path(config_root).resolve() or bool(manifest_path)
            or (work and work.lower() in origin(cwd).lower()))
-    if not own:
+    return root if own else None
+
+
+def trust_own_claude_project(cwd, manifest_path, path=None):
+    """Mark Simon's own repository trusted in Claude Code's user state (~/.claude.json projects.<root>.
+    hasTrustDialogAccepted), so a worker started with `hc run` in a fresh worktree, on any machine, never
+    stops on the folder-trust screen (2026-12-03: a server worker sat blocked on it). Any other folder keeps
+    Claude Code's own question. Read-modify-write right before the launch, replaced atomically, touching only
+    that one key. Returns the root written, or None."""
+    root = own_root(cwd, manifest_path)
+    if root is None:
+        return None
+    path = Path(path or Path.home() / '.claude.json')
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        return None  # never rewrite a state file we cannot parse
+    entry = data.setdefault('projects', {}).setdefault(str(root), {})
+    if entry.get('hasTrustDialogAccepted') is True:
+        return None
+    entry['hasTrustDialogAccepted'] = True
+    temporary = path.with_name(path.name + '.agents-tmp')
+    temporary.write_text(json.dumps(data, indent=2))
+    temporary.replace(path)
+    return root
+
+
+def trust_own_project(cwd, manifest_path, path=None):
+    """Mark Simon's own repository trusted in the Codex config, so a fresh space never stops on Codex's
+    folder-trust screen (Simon 2026-12-02: "if you can trust all, yes"). Any other folder keeps Codex's own
+    trust question (own_root). Returns the root written, or None."""
+    import tomllib
+    root = own_root(cwd, manifest_path)
+    if root is None:
         return None
     path = Path(path or subscription_home() / 'config.toml')
     text = path.read_text() if path.exists() else ''

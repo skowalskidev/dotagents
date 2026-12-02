@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from agent_runtime import project
+from agent_runtime import project, trust_own_claude_project
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
@@ -156,7 +156,8 @@ def print_mode(args):
 def launch():
     try:
         cwd = launch_cwd()
-        _, manifest, _ = project(cwd)
+        manifest_path, manifest, _ = project(cwd)
+        trust_own_claude_project(cwd, manifest_path)
         args = sys.argv[1:]
         if print_mode(args) and os.environ.get('AGENT_SESSION_RESUMED') != '1':
             # Shared hooks read this to leave the supervisor's plan and ledger alone. A session the

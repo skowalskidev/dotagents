@@ -17,6 +17,11 @@ before release, ending in sign-off ([TechTarget](https://www.techtarget.com/sear
 [Splunk](https://www.splunk.com/en_us/blog/learn/user-acceptance-testing-uat)). Name it once in the
 first reply.
 
+DO talk to Simon here ONLY about the review belt. Anything else he says in this space (a new task, a
+config ask, a question about other work) is forwarded verbatim to the Orchestrator with `hc send`, and
+he gets one line back: "Sent to the Orchestrator." TEST: a non-belt message gets no answer here beyond
+that line.
+
 ## What it reuses (and does not restate)
 
 - `/sk:ship-full-detailed-workflow` sets the admission bar.
@@ -26,7 +31,9 @@ first reply.
 - `references/dev-server-hygiene.md` § Just-in-time stacks for a review queue covers stack bring-up,
   handover and tear-down through `bin/local-capacity.py`. That is the one capacity owner, and this
   skill adds no second one.
-- `bin/machine_allocator.py place` places prep and fix workers.
+- `bin/machine_allocator.py place` places prep and fix workers, each started as this session's child
+  (`hc run --bg ... [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"`,
+  `references/parallelization.md` § Herdr spaces).
 - `rules/living-plan.md` keeps the one durable record.
 - `references/git-pr-deploy.md` § Stated merges covers an accepted item.
 

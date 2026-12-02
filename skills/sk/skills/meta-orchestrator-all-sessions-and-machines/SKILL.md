@@ -27,8 +27,9 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
    owner's sha, PR or link (`references/planning-and-tracking.md` § Delegated and deferred asks). Write
    `obligations.py event ready|merged` when a worker reports READY or a PR merges.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
-   --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
-   a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
+   --kind <k> --size <s> --json`, then start the worker as your child: `hc run --bg --name <slug> --cwd
+   <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
+   spaces), with a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
    approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);

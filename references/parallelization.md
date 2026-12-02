@@ -451,12 +451,24 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
 - **DO read `herdr-app ls` first and reuse the space already holding the task** (same name, folder or
   branch): `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create
   a new space only for a task with none. DON'T start a duplicate.
-- **DO run agent work on another machine in a space with `machine` set**
-  (`space.new {name, folder, machine, argv, focus:false}`, an absolute folder such as `/home/<user>/...`;
-  `~` fails to start). Bare `ssh` stays for one-off machine admin: installs, version and config checks.
-  DON'T run an audit, build or review through `ssh` or `claude -p`: Simon cannot see or steer it.
-  After `space.new` with an agent, read the screen: answer the folder-trust and MCP prompts, then
-  resend the task if it was swallowed.
+- **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
+  Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
+  `hc run --bg --name <slug> --cwd <absolute worktree> [--on <machine>] --outlive-parent
+  ~/.agents/bin/claude-launch.py "<brief>"` (Codex: `~/.agents/bin/codex-launch.py`), with `--on` from
+  `machine_allocator.py place`. The brief goes in `run`, since a send to a booting agent can be dropped.
+  A child shows nested under its parent in Simon's sidebar, and the parent gets automatic notes (blocked,
+  errored, exited) across machines. It reports with the `hc send` named in its task's `reach`, and the
+  parent collects with `hc wait --children any|all` instead of polling. `--outlive-parent` keeps a long
+  worker alive past its dispatcher's turn. Name the launcher, never bare `claude`: `claude` is a shell
+  function, and `hc run` would exec the binary without the machine settings or the own-repo folder trust
+  (`agent_runtime.py trust_own_claude_project`).
+  Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon opens to work in
+  himself; it has no parent. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
+  start. Bare `ssh` stays for one-off machine admin: installs, version and config checks. DON'T run an
+  audit, build or review through `ssh` or `claude -p`: Simon cannot see or steer it.
+  TEST: every dispatched worker appears in `hc ls` with `parent` set to its dispatcher (2026-12-03: the
+  Orchestrator's `space.new` workers had no parent, so none nested under it, while the Reviewer's `hc run`
+  workers did).
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
   merged or closed, its post-deploy observation done (`references/git-pr-deploy.md` § Shipping is not
   done until the deploy is verified), no agent working, no question to Simon open, and its learning
