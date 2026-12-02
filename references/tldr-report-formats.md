@@ -570,9 +570,15 @@ The PR status block follows the same rule (§ PR status block); `hooks/git-commi
 `#N` of its `Needs your ok` group from the link label.
 TEST: grep the message for `#\d+` and ticket-id patterns outside a link; any hit fails (the fix for a
 status message that named six PRs and tickets as bare ids).
+A code span is not a link: a merge word in code (`merge #1712`) is fine only when the same line also links
+#1712. Text earlier in the turn counts too (a relayed list, a mid-turn status): the final message links
+each id it named. A blockquoted draft for another surface (Slack, a GitHub comment) is exempt, because that
+surface links ids itself. Simon, 2026-12-03: "ensure you always give prs as links so i can click them".
 Backstop: `hooks/bare-reference-guard.py` blocks Stop once when the final message holds a bare `#NN`,
-`owner/repo#N` or ticket key outside a link, code span or URL, and names the origin's link form
-(the fix for hand-backs ending on "Merge list: #1297, #1497" until Simon asked for the links).
+`owner/repo#N` or ticket key outside a link or URL, a `#N` only inside a code span on a line that does not
+link it, or when earlier text of the turn named an id the final message does not link. It names the
+origin's link form (the fix for hand-backs ending on "Merge list: #1297, #1497" until Simon asked for the
+links, and for `merge #1712` ask lines with no link).
 `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>` measures a draft; expect `ok`.
 
 **DO name the new local path, and what to repoint, in the same reply as any change that moves

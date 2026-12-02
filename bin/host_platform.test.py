@@ -121,5 +121,22 @@ class HardwareAndLoadTests(unittest.TestCase):
         self.assertEqual(json.loads(out.stdout)['load_per_core'], 9.9)
 
 
+    def test_an_empty_credential_file_or_folder_is_no_login(self):
+        # Codex judge 2026-12-03: an empty ~/.aws/sso/cache counted as an AWS login
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('host_platform', SOURCE)
+        host_platform = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(host_platform)
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_dir, empty_file, full = Path(tmp) / 'cache', Path(tmp) / 'hosts.yml', Path(tmp) / 'creds'
+            empty_dir.mkdir()
+            empty_file.write_text('')
+            full.write_text('x')
+            self.assertFalse(host_platform._present(empty_dir))
+            self.assertFalse(host_platform._present(empty_file))
+            self.assertTrue(host_platform._present(full))
+            (empty_dir / 'token.json').write_text('x')
+            self.assertTrue(host_platform._present(empty_dir))
+
 if __name__ == '__main__':
     unittest.main()
