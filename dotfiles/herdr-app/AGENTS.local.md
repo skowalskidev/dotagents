@@ -27,6 +27,15 @@ field such as `font` makes Herdr reject the theme), so the font lives on the lay
    tints the machine's name; `mods/simon-agents/` (clone of `agents`, the layout's agents block points at
    it) shows the cloud plus the machine name in `remote` on each remote agent. Space names carry no "☁️ ".
 
+5. Role agents (Simon, 2026-12-02: "the only pings and notifications I should receive are from my top
+   agents"): the roles in `~/.agents/contracts/agent_roles.json` (Orchestrator, Reviewer) get a crown/eye and
+   their theme colour, and `mods/simon-agents/` lists them in a **Team** section at the top of Agents whatever
+   their status, so they never jump between Working and Done. `mods/simon-toast/` (clone of `toast`, the
+   layout's root `"toast"` points at it) closes a worker's finished/needs-you toast unseen and plays
+   `sounds/role-done.mp3` / `sounds/role-blocked.mp3` only for a role agent; `settings.json` points Herdr's
+   own `sounds.done` / `sounds.blocked` at `sounds/silent.mp3`, so workers make no sound. Workers stay in
+   the list with their status.
+
 Tracked in the config repo: `~/.agents/dotfiles/herdr-app/` (files copied in, mods as patches over the
 shipped ones). `~/.agents/bin/agents-link.sh install` sets a machine up; `check` reports drift;
 `herdr-capture <config-update worktree>` copies edits made here back for landing. Edit the theme here

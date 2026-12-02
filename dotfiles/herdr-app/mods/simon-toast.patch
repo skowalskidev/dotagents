@@ -1,0 +1,35 @@
+--- a/main.js
++++ b/main.js
+@@ -4,14 +4,31 @@
+ 
+ import { View, div, image } from "gpui-kit";
+ import { v_flex, h_flex } from "gpui-base";
+-import { props, closeOverlay, run, theme } from "herdr";
++import { props, closeOverlay, run, theme, agents, playSound, readTextFile, home, watchFolder } from "herdr";
++import { roleFor, watchRoles } from "./roles.js";
+ 
++// Only the role agents (Orchestrator, Reviewer: contracts/agent_roles.json) ping: their finished or
++// needs-you toast shows and plays a sound. A worker's closes unseen and silent; the Agents list still
++// shows its status. Herdr's own attention sounds are set to silence (settings.json sounds), so the
++// sound comes from here.
++let roles = [];
++watchRoles({ home, readTextFile, watchFolder }, r => { roles = r; });
++const ROLE_SOUND = { info: "sounds/role-done.mp3", success: "sounds/role-done.mp3", warning: "sounds/role-blocked.mp3", error: "sounds/role-blocked.mp3" };
++
+ const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
+ 
+ export default class Toast extends View {
+   render(cx) {
+     const t = theme();
+     const p = props() ?? {};
++    if (this.verdict === undefined) {
++      const terminal = p.action?.name === "agent.focus" ? p.action.args?.terminal : null;
++      const agent = terminal ? agents().find((a) => a.address === terminal) : null;
++      this.verdict = terminal && !roleFor(roles, agent?.space_name) ? "quiet" : "show";
++      if (this.verdict === "quiet") closeOverlay(p.overlay);
++      else if (terminal) playSound(ROLE_SOUND[p.level] ?? ROLE_SOUND.info);
++    }
++    if (this.verdict === "quiet") return div().id("toast");
+     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
+     const command = login ? `hc machine login ${login[1]}` : null;
+     const text = (value) => p.fitHeight

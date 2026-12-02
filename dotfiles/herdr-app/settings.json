@@ -1,7 +1,9 @@
 {
   "zoom": 1.0,
   "sounds": {
-    "enabled": true
+    "enabled": true,
+    "done": "sounds/silent.mp3",
+    "blocked": "sounds/silent.mp3"
   },
   "font_size": 13,
   "font_ligatures": false,

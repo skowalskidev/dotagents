@@ -16,7 +16,32 @@
  function find(node, id) {
    if (node?.id === id) return node;
    for (const child of node?.children ?? []) {
-@@ -305,6 +311,7 @@
+@@ -64,6 +70,7 @@
+   { id: "grouped", label: "Grouped by space", icon: "layers" },
+ ];
+ const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
++const TEAM_LABEL = "Team";   // the role agents' section (name from research: Claude Code agent teams, AutoGen teams)
+ const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
+ const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+ 
+@@ -243,9 +250,13 @@
+     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
+     const rankOf = (a) => urgency.get(a.address);
+     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+-    const pinned = list.filter((a) => a.pinned);
+-    const rest = list.filter((a) => !a.pinned);
+-    list = [...pinned, ...rest];
++    // Team: the role agents (contracts/agent_roles.json, in its order) sit in their own section at the top,
++    // whatever their status, so they never jump between Working and Done.
++    const roleRank = (a) => roles.findIndex((r) => r.space === a.space_name);
++    const team = list.filter((a) => roleRank(a) >= 0).sort((x, y) => roleRank(x) - roleRank(y));
++    const pinned = list.filter((a) => a.pinned && roleRank(a) < 0);
++    const rest = list.filter((a) => !a.pinned && roleRank(a) < 0);
++    list = [...team, ...pinned, ...rest];
+     setAgentOrder(list.map((a) => a.address));
+ 
+     const withKids = (a, i) => {
+@@ -305,6 +316,7 @@
        const more = detail.get(a.address);
        // An agent on another machine (`vps/t7`) says which.
        const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
@@ -24,7 +49,16 @@
        if (collapsed) {
          return h_flex()
            .id(`ag-${a.address}`)
-@@ -369,9 +376,11 @@
+@@ -343,7 +355,7 @@
+         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
+       // Under a space header the space goes without saying; an automatic tab number says nothing.
+       // Without a space header above (priority, pinned) the row names its space.
+-      const full = byPriority || isPinned;
++      const full = byPriority || isPinned || Boolean(role);
+       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+       return h_flex()
+         .id(`ag-${a.address}`)
+@@ -369,9 +381,11 @@
              cx.notify();
            })).child(pic)))
          .child(h_flex().flex_1().min_w(0).gap(5).items_center()
@@ -38,7 +72,19 @@
          .when(subs.length > 0, el => el.child(fold(a, subs)))
          .when(this.hovered === a.address, el => el.child(pin))
          .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
-@@ -391,6 +400,7 @@
+@@ -380,7 +394,10 @@
+ 
+     // Groups in list order: spaces (grouped) or priority sections. Agents of a
+     // space are next to each other in agents(), so neighbours make a group.
+-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
++    const groups = [
++      ...(team.length ? [{ id: "team", label: TEAM_LABEL, status: null, members: team }] : []),
++      ...(pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : []),
++    ];
+     for (const a of rest) {
+       const r = rankOf(a) || RANK.idle;
+       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+@@ -391,6 +408,7 @@
      // A group's header; it folds the group. Folded, it says how many and the most urgent state.
      const header = (g) => {
        const open = !this.folded.has(g.id);
@@ -46,7 +92,7 @@
        const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
        return h_flex()
          .id(g.id)
-@@ -408,7 +418,8 @@
+@@ -408,7 +426,8 @@
            open ? this.folded.add(g.id) : this.folded.delete(g.id);
            cx.notify();
          })

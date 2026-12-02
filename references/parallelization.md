@@ -388,7 +388,9 @@ DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.
 Herdr marks each role's space and agents the way it marks a remote one: its theme colour
 (`colors.<role>` in the Dark Night theme, `themes/dark-night.json` in its repo) on the name plus `mods/simon-spaces/<role>.svg`, read live through `dotfiles/herdr-app/mods/roles.js`;
-workers keep the default look. TEST: criterion `agent-roles-have-one-source-and-mark-only-role-spaces` checks the table matches the JSON and runs `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).
+workers keep the default look. The Agents list shows the role agents in their own **Team** section at
+the top whatever their status, and only a role agent's finished or needs-you alert shows a toast and plays a
+sound; a worker's stays silent in the list (`dotfiles/herdr-app/AGENTS.local.md` item 5). TEST: criterion `agent-roles-have-one-source-and-mark-only-role-spaces` checks the table matches the JSON and runs `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).
 
 - **DO name the orchestrator session's space `Orchestrator`** at its start: `herdr-app do space.rename`
   on its own space when the name differs. Simon, 2026-12-03: "the orchestrator agent should be named

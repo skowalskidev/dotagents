@@ -15,6 +15,8 @@ const workers = ["SRE walk fix", "Tabs pill fix", "Belt prep #1557", "orchestrat
 assert.equal(roleFor(real, "Orchestrator"), "orchestrator");
 assert.equal(roleFor(real, "Reviewer"), "reviewer");
 for (const w of workers) assert.equal(roleFor(real, w), null, `worker ${JSON.stringify(w)} got a role`);
+// The same lookup decides the Team section and who pings (simon-agents, simon-toast): a worker never does.
+assert.equal(roleFor(real, undefined), null, "a toast for an unknown agent must stay quiet");
 for (const bad of [null, "", "{", "[]", '{"roles":{}}', '{"roles":[{"role":1,"space":"SRE walk fix"}]}'])
   assert.deepEqual(parseRoles(bad), [], `bad file ${bad}`);
 

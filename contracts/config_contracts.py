@@ -1546,7 +1546,9 @@ CONTRACTS: dict[str, dict] = {
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
             "references/parallelization.md § Agent roles and the simon-spaces and simon-agents Herdr mods read the "
-            "roles from it (dotfiles/herdr-app/mods/roles.js, re-read on every change), so no space name is written into a mod.",
+            "roles from it (dotfiles/herdr-app/mods/roles.js, re-read on every change), so no space name is written into a mod; "
+            "simon-agents lists the role agents in a Team section at the top whatever their status, and simon-toast shows "
+            "and sounds only a role agent's finished or needs-you toast (Herdr's own alert sounds play sounds/silent.mp3).",
         ],
     },
     "bin/data_broker.py": {
