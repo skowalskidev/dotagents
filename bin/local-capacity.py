@@ -1135,6 +1135,8 @@ def watchdog_lines(root, snapshot=None):
 
 
 def docker_json_lines(args):
+    if os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        raise FileNotFoundError("offline test run: no docker CLI")  # reads as "no docker": nothing observed
     result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=10, check=False)
     if result.returncode:
         raise ValueError("docker %s failed" % args[0])
@@ -1414,8 +1416,27 @@ def held_quiet_stack_lines(root, stacks=None, now=None):
     return lines
 
 
+MACHINE_ROOT = True  # main() clears it when the command runs on any root but the machine's own
+
+
+def stop_refusal():
+    """Why this process may not stop a real stack, or None. Only the machine's own capacity engine, on the
+    machine's own state root and outside a test run, stops a stack (`LOCAL_CAPACITY_OFFLINE`, set by the
+    capacity tests and inherited by every child process they start, or a --root override refuses).
+    (the fix for test runs whose deferral path stopped a live session's leased stack three times)"""
+    if os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        return "a test run (LOCAL_CAPACITY_OFFLINE) never stops a real stack"
+    if not MACHINE_ROOT:
+        return "a command on a --root other than the machine's state never stops a real stack"
+    return None
+
+
 def stop_stack(project):
-    """Do what `supabase stop` does without --no-backup: stop and prune containers and network, keep volumes."""
+    """Do what `supabase stop` does without --no-backup: stop and prune containers and network, keep volumes.
+    Refuses (GateError) under stop_refusal(): callers report it as a stack that did not stop."""
+    refusal = stop_refusal()
+    if refusal:
+        raise GateError(refusal)
     label = "label=%s=%s" % (SUPABASE_LABEL, project)
     ids = docker_json_lines(["ps", "-q", "--filter", label]).split()
     if ids:
@@ -1458,7 +1479,7 @@ def stack_sweep(apply, exclude=None, leases=None):
             try:
                 stop_stack(project)
                 lines.append("stopped idle stack %s (%s): no live session, quiet %d min; data volumes kept" % (project, workspace, quiet))
-            except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            except (GateError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
                 lines.append("idle stack %s (%s) did not stop: %s" % (project, workspace, exc))
         else:
             lines.append("idle stack %s (%s): no live session, quiet %d min; stop it: local-capacity.py stack-sweep --apply"
@@ -2666,6 +2687,8 @@ def main(argv=None):
     priority_parser.add_argument("--workspace", action="append", help="session checkout; defaults to current directory, repeat for every worker checkout and its nested linked worktrees")
     args = parser.parse_args(argv)
     root = root_path(args.root or (os.environ.get("LOCAL_CAPACITY_RUN_ROOT") if args.action == "stage" else None))
+    global MACHINE_ROOT
+    MACHINE_ROOT = root.resolve() == root_path(None).resolve()
     global SIMCTL_FIXTURE, PRESSURE_FIXTURE, HOST_FIXTURE
     try:
         if args.root and os.environ.get("LOCAL_CAPACITY_SIMCTL_JSON"):

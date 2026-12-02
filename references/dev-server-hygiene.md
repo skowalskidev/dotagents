@@ -738,8 +738,9 @@ machine's own engine once it proves the holder ended. Ownership comes from the l
 session's cwd: proven ended means the owner names a session whose transcript has not changed for
 `STACK_IDLE_MIN` and no live session works in the workspace; a label owner or one with no transcript is
 never proven ended. A sweep run under any other root (a test fixture,
-a `--root` override) keeps every machine-leased stack, and the capacity tests run offline (no host Docker,
-session park or lease file). TEST: `local-capacity.test.py` under a `docker` shim logs zero calls (the fix
+a `--root` override) keeps every machine-leased stack. The capacity tests run offline: they set
+`LOCAL_CAPACITY_OFFLINE=1`, which every child engine inherits; under it the engine never execs `docker` and
+`stop_stack` refuses, as it does on any `--root` but the machine's own. TEST: `local-capacity.test.py` under a `docker` shim logs zero calls (the fix
 for a test deferral that stopped a live review worker's leased stack, 2026-12-02).
 
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,

@@ -39,7 +39,7 @@ def setUpModule():
     unittest.addModuleCleanup(lambda: shutil.rmtree(samples, ignore_errors=True))
     environment = mock.patch.dict(os.environ, dict({
         key: value for key, value in os.environ.items() if not key.startswith("LOCAL_CAPACITY_")
-    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json")), clear=True)
+    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json"), LOCAL_CAPACITY_OFFLINE="1"), clear=True)
     environment.start()
     unittest.addModuleCleanup(environment.stop)
     # Offline: the host's real swap paging never decides a fixture test (a thrashing test host would defer it).
@@ -363,6 +363,27 @@ class GateTests(unittest.TestCase):
                                               wait_seconds=5), 0)
         self.assertFalse([c for c in run.call_args_list if "session_park" in " ".join(map(str, c.args[0]))])
         self.assertTrue(all(c.args and c.args[0] and c.args[0][0] != "docker" for c in run.call_args_list))
+
+    def test_no_test_or_child_engine_ever_invokes_the_docker_cli(self):
+        """Every capacity test runs offline: the engine, in-process or a child started with --root, never
+        execs `docker`, and never stops a real stack (LOCAL_CAPACITY_OFFLINE is inherited by children)."""
+        shim = Path(self.tmp.name) / "bin"
+        shim.mkdir()
+        log = Path(self.tmp.name) / "docker.log"
+        (shim / "docker").write_text("#!/bin/sh\necho \"$*\" >> %s\n" % log)
+        (shim / "docker").chmod(0o755)
+        env = dict(os.environ, PATH="%s:%s" % (shim, os.environ.get("PATH", "")))
+        engine = Path(__file__).with_name("local-capacity.py")
+        for action in (["stack-sweep", "--apply"], ["status"], ["watchdog"]):
+            subprocess.run([sys.executable, str(engine), "--root", str(self.root), *action], env=env,
+                           capture_output=True, text=True, timeout=60, check=False)
+        with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
+            self.assertEqual(gate.stack_sweep(True), [])
+            self.assertRaises(gate.GateError, gate.stop_stack, "pointsgpt-real-1")
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else "")
+        with mock.patch.dict(os.environ, {"LOCAL_CAPACITY_OFFLINE": ""}), \
+             mock.patch.object(gate, "MACHINE_ROOT", False):
+            self.assertIn("--root", gate.stop_refusal())
 
     def test_background_qos_cpu_counts_as_available_on_macos(self):
         ps = mock.Mock(returncode=0, stdout="  4 170.0\n 31  50.0\n  4  10.0\n 46 100.0\n")
@@ -2584,6 +2605,9 @@ class StackTests(unittest.TestCase):
         self.docker = mock.patch.object(gate, "docker_json_lines", return_value="")
         self.calls = self.docker.start()
         self.addCleanup(self.docker.stop)
+        refusal = mock.patch.object(gate, "stop_refusal", return_value=None)  # docker is the mock above
+        refusal.start()
+        self.addCleanup(refusal.stop)
 
     def running(self, *workspaces, supabase=True):
         self.host["stacks"] = [{"project": Path(ws).name, "workdir": ws, "supabase": supabase} for ws in workspaces]
