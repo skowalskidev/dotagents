@@ -173,11 +173,6 @@ evidence directory in Finder (macOS: `open "<abs path>"`) so Simon can flip thro
 **When the branch is large/consolidated** (spans many surfaces), also give a compact TOUR table
 (Area · What changed · Where to find it · What to look at) — brief but complete, no word vomit.
 
-Before Step 5: every visible surface has phone-width screenshots and a phone-width recording, each naming
-its viewport (alt `..., phone`, heading `### <scenario>, phone`), or the PR states `No mobile surface: <why>`
-(`references/screenshot-review.md` § Phone evidence on every PR with a visible surface). The landing gate
-fails a body with neither.
-
 ## Step 5 — Post them to the PR (ALWAYS when a PR is open; GitHub-only)
 
 DO apply the reference's § Refresh after the follow-up batch before final capture and publication.

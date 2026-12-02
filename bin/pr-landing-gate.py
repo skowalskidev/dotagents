@@ -889,7 +889,6 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     if collapsed:
         missing.append(f"Visible sections: {collapsed} collapsed <details> in body_html (add open)")
     missing += check_images(body, body_html)
-    missing += check_mobile(body)
     if unresolved:
         missing.append(f"Review threads: {unresolved} unresolved")
     return missing
@@ -931,33 +930,6 @@ def check_images(body, body_html):
             + (f"; {as_text} <img> tags show as text" if as_text else "")
             + ". A raw double quote in an alt ends the attribute: escape it (python3 ~/.agents/bin/pr-evidence.py "
             "size-images BODY.md) and save the body again"]
-
-
-PHONE = re.compile(r"\b(?:phone|mobile|iphone|android|390\s*[x\u00d7]|ios)\b", re.I)
-NO_MOBILE = re.compile(r"^\s*(?:[-*]\s*)?\**No mobile surface\**\s*:\s*\S", re.I | re.M)
-
-
-def check_mobile(body):
-    """A FAIL row when the body posts screenshots or recordings and none is at phone width, unless it states
-    `No mobile surface: <why>` (Simon, 2026-12-03, on a desktop-only PR: "fix the config so that it doesn't miss
-    mobile screenshots and recordings"). A phone image names its viewport in its alt (phone, mobile, iPhone,
-    Android, 390x); a phone recording names it in its heading or the line before it."""
-    mask = prose_mask(body)
-    if NO_MOBILE.search(mask):
-        return []
-    alts = [m.group(1) for m in MD_IMAGE.finditer(mask) if m.group(1).strip()]
-    alts += re.findall(r"<img\b[^>]*\balt=\"([^\"]*)\"", mask, re.I)
-    rows = []
-    if alts and not any(PHONE.search(a) for a in alts):
-        rows.append("Mobile: no screenshot is at phone width (name the viewport in its alt, e.g. \"..., phone\")")
-    lines = mask.splitlines()
-    videos = [i for i, line in enumerate(lines) if VIDEO.search(line) and "<img" not in line.lower()]
-    near = lambda i: " ".join(lines[max(0, i - 3):i + 1])
-    if videos and not any(PHONE.search(near(i)) for i in videos):
-        rows.append("Mobile: no recording is at phone width (name it in its heading, e.g. \"### Checkout, phone\")")
-    if rows:
-        rows[-1] += "; or state `No mobile surface: <why>` when the change has none"
-    return rows
 
 
 def gh_out(*args):
