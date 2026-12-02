@@ -852,9 +852,9 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             missing.append(NO_OUTPUTS.format("Screenshots"))
         if route_reason(shots):
             missing.append(ROUTE_MSG.format("Screenshots"))
-    elif light and 0 < posted_images(shots) < LIGHT_PAIR:
-        missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images); "
-                       f"this section posts {posted_images(shots)}")
+    elif light and 0 < pair_images(shots) < LIGHT_PAIR:
+        missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images, or one composed "
+                       f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
     runs = found.get("Verification runs")
     if runs is None:
@@ -920,6 +920,17 @@ def posted_images(body):
     """How many images the body posts: Markdown images with alt text plus <img> tags, outside code."""
     mask = prose_mask(body)
     return sum(1 for m in MD_IMAGE.finditer(mask) if m.group(1).strip()) + len(IMG_TAG.findall(mask))
+
+
+def pair_images(body):
+    """posted_images, with one composed pair (pr-evidence.py shots: one PNG, its alt naming before and after)
+    counted as the two images it shows."""
+    mask = prose_mask(body)
+    alts = [m.group(1) for m in MD_IMAGE.finditer(mask) if m.group(1).strip()]
+    for m in IMG_ATTRS.finditer(mask):
+        alt = re.search(r'\balt="([^"]*)"', m.group(1), re.I)
+        alts.append(alt.group(1) if alt else "")
+    return sum(2 if re.search(r"\bbefore\b.*\bafter\b", a, re.I) else 1 for a in alts)
 
 
 def check_images(body, body_html):
