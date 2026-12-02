@@ -15,7 +15,7 @@ SHA = "a" * 40
 # gets the Nth response, the last one repeating. A response is {"out": <json>} or {"rc", "err"}.
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys
-kind = {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other")
+kind = "status" if sys.argv[1:2] == ["api"] else {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other")
 scenario = json.load(open(os.environ["STUB_SCENARIO"]))
 if kind == "pr" and scenario.get("deny_rollup") and "statusCheckRollup" in " ".join(sys.argv):
     sys.stderr.write("GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)")
@@ -27,7 +27,8 @@ counts[kind] = n + 1
 json.dump(counts, open(state_path, "w"))
 with open(os.environ["STUB_SCENARIO"] + ".calls", "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
-seq = scenario.get(kind) or [{"rc": 1, "err": "unexpected gh call: " + " ".join(sys.argv[1:])}]
+seq = scenario.get(kind) or ([{"out": {"statuses": []}}] if kind == "status" else
+                             [{"rc": 1, "err": "unexpected gh call: " + " ".join(sys.argv[1:])}])
 r = seq[min(n, len(seq) - 1)]
 if "out" in r:
     print(json.dumps(r["out"]))
@@ -111,6 +112,16 @@ def main() -> int:
              {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("completed")],
               "runview": [jobs(("site", "completed", "success"), ("deno", "completed", "failure"))]},
              [], 1, "failing: wf0 / deno")
+    run_case("a token denied the check rollup still fails on a red commit status (a deploy preview)",
+             {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("completed")],
+              "runview": [jobs(("site", "completed", "success"))],
+              "status": [{"out": {"statuses": [{"context": "preview", "state": "failure"}]}}]},
+             [], 1, "failing: preview")
+    run_case("a token denied the check rollup and the statuses fails closed",
+             {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("completed")],
+              "runview": [jobs(("site", "completed", "success"))],
+              "status": [{"rc": 1, "err": "HTTP 403: Resource not accessible by personal access token"}]},
+             [], 2, "403")
     run_case("a token denied the check rollup reads a run with no job yet as pending",
              {"deny_rollup": True, "pr": [pr(None)], "runs": [runs("queued")], "runview": [{"out": {"jobs": []}}]},
              ["--once"], 6, "")

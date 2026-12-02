@@ -97,6 +97,15 @@ def job_checks(repo: str, runs: list) -> list:
     return checks
 
 
+def status_checks(repo: str, sha: str) -> list:
+    """The commit's statuses (deploy previews and other non-Actions checks) as StatusContexts. The rollup
+    carries these; the jobs fallback must too, or a red external status would read as green. A denial here
+    is a GhError, so the gate fails closed rather than passing without them."""
+    found = gh_json(["api", f"repos/{repo}/commits/{sha}/status"]) or {}
+    return [{"__typename": "StatusContext", "context": s.get("context") or "a status",
+             "state": str(s.get("state") or "pending").upper()} for s in found.get("statuses") or []]
+
+
 def read_runs(repo: str, sha: str) -> list:
     return gh_json(["run", "list", "--repo", repo, "--commit", sha, "--limit", "100",
                     "--json", "databaseId,status,conclusion,workflowName,name"]) or []
@@ -228,8 +237,8 @@ def wait(args: argparse.Namespace) -> int:
                 return EXIT_USAGE
             sha = head  # every read below needs the full id: gh run list --commit matches no prefix
         runs = latest_runs(read_runs(args.repo, sha))
-        checks = latest_checks(job_checks(args.repo, runs) if pr.get("checksFromJobs")
-                               else pr.get("statusCheckRollup") or [])
+        checks = latest_checks(job_checks(args.repo, runs) + status_checks(args.repo, sha)
+                               if pr.get("checksFromJobs") else pr.get("statusCheckRollup") or [])
         now = time.monotonic()
         missing: list = []
         if not runs and not checks:

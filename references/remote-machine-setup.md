@@ -129,10 +129,12 @@ the printed reason and hand iOS work to a Mac host as a named remaining step, ne
   of `session-performance-and-capacity`, launchd jobs, Homebrew and the `dotfiles/Brewfile`, and the
   zsh snippets (`node24-shell-runtime`, `agent-setups-preserve-provider-choice`; `apt install zsh`
   makes them run). The Android emulator needs `android-emulator` (VM-x/AMD-V or `/dev/kvm`).
-- **Dependencies the box must install** (each failed a criterion until present):
-  `ruby` (bin/ci-gate-list.py parses workflow YAML with it: `ci-gate-list-counts-every-pr-run-step`),
-  Pillow for the system `python3` (`apt install python3-pil`: `pr-evidence-template-stacks-bands-above-ui`,
-  `design-type-match-names-weight-from-strokes`), Node Playwright with Chromium
+- **DO install `dotfiles/apt-packages.txt` on every Linux box** (the Brewfile's Linux counterpart: `ruby`,
+  `python3-pil`, `ffmpeg`, `zsh`, `bubblewrap`, each with the criterion it serves):
+  `sudo apt-get install -y $(sed 's/#.*//' ~/.agents/dotfiles/apt-packages.txt)`. `dotfiles/cloud-setup.sh`
+  runs it where passwordless sudo exists. Without them a server cannot land a config change (the fix for
+  a pr-ci-wait fix that could not land from the server for lack of Pillow and Ruby, 2026-12-03).
+  Outside apt: Node Playwright with Chromium
   (`npm install -g playwright && npx playwright install --with-deps chromium`:
   `test-browser-tabs-stay-labelled-and-swept`), `ffmpeg` (videos), `uv` (the Python Playwright tests).
 TEST: on the box, `python3 ~/.agents/hooks/config-contract.test.py` ends with 0 fail and each SKIP
