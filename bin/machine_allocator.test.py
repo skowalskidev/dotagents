@@ -161,16 +161,27 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertIn('over 1.5', result['busy']['mac'])
 
-    def test_all_busy_means_no_placement(self):
-        busy_linux = dict(IDLE_LINUX, load_per_core=1.4)
-        result = alloc.place([MAC, LINUX], {'mac': BUSY_MAC, 'box': busy_linux}, task())
-        self.assertEqual(result['placements'], [])
+    def test_both_saturated_without_thrash_still_places_on_the_least_saturated(self):
+        # Simon 2026-12-02: "it would be fine for both the computers to be maxed out" - queue only on thrash
+        mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0)
+        box = dict(IDLE_LINUX, cpu_idle_percent=10, psi_memory_some10=0.0)
+        result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertTrue(result['saturated'])
         self.assertEqual(set(result['busy']), {'mac', 'box'})
+        thrash = alloc.place([MAC, LINUX], {'mac': dict(mac, swap_io_mib_s=10.0), 'box': dict(box, mem_available_gib=1)}, task())
+        self.assertEqual(thrash['placements'], [])  # both past the throughput peak: queue
 
-    def test_steal_and_low_ram_mark_busy(self):
-        for load in (dict(IDLE_LINUX, steal_percent=20), dict(IDLE_LINUX, mem_available_gib=2)):
-            with self.subTest(load=load):
-                self.assertEqual(alloc.place([LINUX], {'box': load}, task())['placements'], [])
+    def test_a_saturated_mac_and_an_idle_server_send_the_next_three_to_the_server(self):
+        mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0, load_per_core=3.0)
+        box = dict(IDLE_LINUX, cpu_idle_percent=92, mem_available_gib=12)
+        result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task(), count=3)
+        self.assertEqual([p['name'] for p in result['placements']], ['box', 'box', 'box'])
+
+    def test_steal_is_saturation_and_low_ram_is_thrash(self):
+        self.assertIn('steal', alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))
+        self.assertTrue(alloc.place([LINUX], {'box': dict(IDLE_LINUX, steal_percent=20)}, task())['saturated'])
+        self.assertEqual(alloc.place([LINUX], {'box': dict(IDLE_LINUX, mem_available_gib=2)}, task())['placements'], [])
 
     def test_swap_paging_marks_a_thrashing_machine_busy_and_swap_in_use_does_not(self):
         # 2026-12-03: the Mac paged 7-17 MiB/s at 94% swap while new work kept landing on it
@@ -191,8 +202,11 @@ class LoadAndCapacity(unittest.TestCase):
         loads = {'mac': BUSY_MAC, 'box': IDLE_LINUX}
         self.assertEqual(alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='code'))['placements'][0]['name'], 'box')
         native = alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='native'))
-        self.assertEqual(native['placements'], [])  # the Mac is busy: the simulator step queues, never goes to Linux
-        self.assertIn('box', native['refused'])
+        self.assertIn('box', native['refused'])  # the simulator step never goes to Linux
+        self.assertEqual(native['placements'][0]['name'], 'mac')  # CPU-saturated, not thrashing: its lease gates it
+        thrash = alloc.place([MAC, LINUX], {'mac': dict(BUSY_MAC, swap_io_mib_s=10.0), 'box': IDLE_LINUX},
+                             dict(task(kind='ios'), stage='native'))
+        self.assertEqual(thrash['placements'], [])  # a thrashing Mac: the native step queues
 
     def test_headroom_ranks_a_loaded_mac_below_an_idle_server(self):
         # live readings, 2026-12-03: the Mac thrashing (Activity Monitor: idle 0-5%, swap 13 GB) and the server idle;
@@ -242,7 +256,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(result['placements'][0]['name'], 'b')
 
     def test_exactly_at_the_busy_line_is_busy(self):
-        self.assertEqual(alloc.place([LINUX], {'box': dict(IDLE_LINUX, load_per_core=1.0)}, task())['placements'], [])
+        self.assertIn('load 1.00 per core', alloc.busy_reason(LINUX, dict(IDLE_LINUX, load_per_core=1.0)))
 
     def test_strength_comes_from_hardware_not_current_speed(self):
         # A loaded-but-not-busy Mac keeps its strength; only its free share drops.
@@ -293,10 +307,10 @@ class Cli(unittest.TestCase):
             registry = Path(tmp) / 'machines.json'
             registry.write_text(json.dumps({'machines': [LINUX]}))
             fixture = Path(tmp) / 'probe.json'
-            fixture.write_text(json.dumps({'box': {'load': dict(IDLE_LINUX, load_per_core=0.4, cores=4, ram_gib=16)}}))
+            fixture.write_text(json.dumps({'box': {'load': dict(IDLE_LINUX, load_per_core=0.4, mem_available_gib=8.5, cores=4, ram_gib=16)}}))
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
             cmd = [sys.executable, str(SOURCE), 'place', '--boundary', 'work']
-            # 4 cores at 0.4 per core: each reserved session adds 0.5, so the second fits and the third does not.
+            # 8.5 GiB available: each reserved session books 4 GiB, so the second fits and the third would thrash.
             dry = subprocess.run(cmd + ['--dry-run'], capture_output=True, text=True, env=env)
             codes = [subprocess.run(cmd, capture_output=True, text=True, env=env).returncode for _ in range(3)]
             self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
@@ -304,7 +318,7 @@ class Cli(unittest.TestCase):
 
     def test_reservations_charge_measured_idle_too(self):
         # with CPU idle measured, idle (not the lagging load average) decides: each reserved session books 2 cores
-        load = dict(IDLE_LINUX, load_per_core=0.1, cpu_idle_percent=60)
+        load = dict(IDLE_LINUX, load_per_core=0.1, cpu_idle_percent=35)
         alloc.charge(load, {'cores': 4})
         self.assertEqual(load['cpu_idle_percent'], 10.0)
         self.assertIn('CPU idle 10%', alloc.busy_reason(LINUX, load))
