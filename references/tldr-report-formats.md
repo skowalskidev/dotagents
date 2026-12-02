@@ -186,6 +186,8 @@ DO measure a draft for someone else when you write it, before you show it to Sim
 and again before sending it by any route the hook cannot see (a `codex-app` run, `gh pr comment`,
 `gh api .../replies`); an approved draft that fails the measure otherwise goes out with words he never saw.
 Use the same measure the hook uses: `python3 ~/.agents/bin/outbound_message.py check <draft-file|->`.
+DO send a test of an outbound message only to Simon's own self-DM (`selfSlackDm` in `identity.local.json`), never
+to anyone else. Simon, 2026-12-03: "if you need to test you can use my simon dm ie self".
 Expect `ok` and exit 0; exit 1 prints each problem and the bullet shape. Cut the draft; DON'T split it
 into several messages. `hooks/outbound-message-guard.py` denies a Slack or Gmail send, reply, forward or
 draft that fails it.
