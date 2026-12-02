@@ -164,7 +164,7 @@ class LoadAndCapacity(unittest.TestCase):
     def test_both_saturated_without_thrash_still_places_on_the_least_saturated(self):
         # Simon 2026-12-02: "it would be fine for both the computers to be maxed out" - queue only on thrash
         mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0)
-        box = dict(IDLE_LINUX, cpu_idle_percent=10, psi_memory_some10=0.0)
+        box = dict(IDLE_LINUX, cpu_idle_percent=3, psi_memory_some10=0.0)  # worker full: under worker_full_idle_percent
         result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertTrue(result['saturated'])
@@ -177,6 +177,115 @@ class LoadAndCapacity(unittest.TestCase):
         box = dict(IDLE_LINUX, cpu_idle_percent=92, mem_available_gib=12)
         result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task(), count=3)
         self.assertEqual([p['name'] for p in result['placements']], ['box', 'box', 'box'])
+
+    def test_remote_first_a_linux_task_goes_to_a_busy_server_while_the_mac_is_idle(self):
+        # 2026-12-02: the Mac orchestrator hit load 586 while the server sat near 1 per core; a web e2e ran on the Mac
+        box = dict(IDLE_LINUX, cpu_idle_percent=10, psi_memory_some10=0.0)  # 90% CPU: past the busy line, still filling
+        mac = dict(IDLE_MAC, cpu_idle_percent=95, swap_io_mib_s=0.0)
+        result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertFalse(result['spill'])
+        self.assertFalse(result['placements'][0]['orchestrator'])
+
+    def test_remote_first_an_ios_native_task_stays_on_the_mac(self):
+        result = alloc.place([MAC, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=95), 'box': IDLE_LINUX},
+                             dict(task(kind='ios'), stage='native'))
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertFalse(result['spill'])  # no worker was eligible, so this is not a spill
+
+    def test_remote_first_spills_to_the_mac_when_the_server_thrashes_or_is_full(self):
+        mac = dict(IDLE_MAC, cpu_idle_percent=80, swap_io_mib_s=0.0)
+        for box, why in ((dict(IDLE_LINUX, cpu_idle_percent=60, psi_memory_some10=41), 'memory stall'),
+                         (dict(IDLE_LINUX, cpu_idle_percent=2), 'worker full')):
+            with self.subTest(why=why):
+                result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
+                self.assertEqual(result['placements'][0]['name'], 'mac')
+                self.assertTrue(result['spill'])
+                self.assertIn(why, result['busy']['box'])
+
+    def test_remote_first_fills_the_server_then_the_mac_up_to_100_with_no_extra_cap(self):
+        # Simon 2026-12-02: "There shouldn't be a cap ... still allow it to be to 100"; only thrash stops the Mac
+        box = dict(IDLE_LINUX, cpu_idle_percent=60, mem_available_gib=60)
+        mac = dict(IDLE_MAC, cpu_idle_percent=90, swap_io_mib_s=0.0, mem_available_gib=None)
+        result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task(), count=12)
+        names = [p['name'] for p in result['placements']]
+        first_mac = names.index('mac')
+        self.assertEqual(names[:first_mac], ['box'] * first_mac)  # server fills first (4 cores: 25% each, 60 -> 0)
+        self.assertGreaterEqual(first_mac, 2)
+        for p in result['placements']:
+            if p['orchestrator'] and p['tier'] == 1:
+                # while the server still had room, the Mac never took work: every Mac spill came after the server filled
+                self.assertTrue(all(n == 'box' for n in names[:first_mac]))
+        self.assertGreaterEqual(names.count('mac'), 6)  # the Mac goes past 70% busy: no reserve cap
+        thrash = alloc.place([MAC, LINUX], {'mac': dict(mac, swap_io_mib_s=10.0), 'box': dict(box, cpu_idle_percent=0)},
+                             task(), count=3)
+        self.assertEqual([p['name'] for p in thrash['placements']], ['box'] * 3)  # a thrashing Mac takes nothing
+
+    def test_audit_lists_the_server_browser_and_a_playwright_task_goes_there(self):
+        box = machine('box', 'linux', dict(LINUX_CAPS, playwright=True, **{'headless-browser': True}), 4, 16, 'work',
+                      [WORK_CLAUDE])
+        loads = {'mac': dict(IDLE_MAC, cpu_idle_percent=95), 'box': dict(IDLE_LINUX, cpu_idle_percent=50)}
+        rows, flags = alloc.balance_audit([MAC, box], loads, [])
+        self.assertIn('playwright', next(r for r in rows if r['name'] == 'box')['capabilities'])
+        result = alloc.place([MAC, box], loads, task(kind='web-e2e'))
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        mac = machine('mac', 'macos', dict(MAC_CAPS, chrome=True, **{'headless-browser': True}), 8, 24, 'personal',
+                      [WORK_CLAUDE, PERSONAL_CLAUDE], local=True)
+        bare = alloc.place([mac, LINUX], loads, task(kind='web-e2e'))  # a server with no browser: refused, Mac runs it
+        self.assertIn('headless browser', bare['refused']['box'])
+        self.assertEqual(bare['placements'][0]['name'], 'mac')
+
+    def test_a_server_task_needing_a_prod_read_stays_on_the_server_and_brokers_the_read(self):
+        mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': ['work:supabase.read'], 'logins': ['gh'],
+                                                            'browser_profiles': None}))
+        loads = {'mac': dict(IDLE_MAC, cpu_idle_percent=95), 'box': dict(IDLE_LINUX, cpu_idle_percent=60)}
+        result = alloc.place([mac, LINUX], loads, dict(task(), needs=['connector:supabase.read', 'browser-session:read']))
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertEqual(result['placements'][0]['broker'], ['connector:supabase.read', 'browser-session:read'])
+        # a login the task must ACT with (push, open a PR) is never brokered: it runs where the login is
+        acts = alloc.place([mac, LINUX], loads, dict(task(), needs=['login:gh']))
+        self.assertEqual(acts['placements'][0]['name'], 'mac')
+        self.assertIn('login:gh', acts['refused']['box'])
+        reads = alloc.place([mac, LINUX], loads, dict(task(), needs=['login:gh:read']))
+        self.assertEqual(reads['placements'][0]['broker'], ['login:gh:read'])
+        # a capability need is never brokered: a docker-only task with no docker on the server goes to the Mac
+        docker = alloc.place([mac, LINUX], loads, dict(task(), needs=['docker']))
+        self.assertIn('docker', docker['refused']['box'])
+        # nobody holds the connector: refused everywhere, never silently brokered
+        none = alloc.place([mac, LINUX], loads, dict(task(), needs=['connector:stripe.read']))
+        self.assertEqual(none['placements'], [])
+
+    def test_balance_audit_flags_linux_work_on_the_mac_while_the_server_has_room(self):
+        # 2026-12-02 22:06: a web Playwright e2e ran on the Mac while the server sat near idle
+        loads = {'mac': dict(IDLE_MAC, cpu_idle_percent=10), 'box': dict(IDLE_LINUX, cpu_idle_percent=80)}
+        procs = [('chrome-headless-shell', 140.0), ('node', 300.0), ('Xcode', 90.0)]
+        queued = [{'name': 'mac', 'task': task(), 'label': 'web build'}]
+        _, flags = alloc.balance_audit([MAC, LINUX], loads, procs, queued)
+        self.assertTrue(any(f.startswith('MISPLACED: chrome-headless-shell') for f in flags), flags)
+        self.assertFalse(any('node' in f or 'Xcode' in f for f in flags))  # names only; node is too generic
+        self.assertIn('MOVE QUEUED: web build from mac to box (worker has room)', flags)
+        # a full Mac with nothing named still gets flagged while the server has room
+        _, plain = alloc.balance_audit([MAC, LINUX], dict(loads, mac=dict(IDLE_MAC, cpu_idle_percent=2)),
+                                       [('node', 300.0)])
+        self.assertTrue(plain and plain[0].startswith('IMBALANCED: orchestrator mac is full'), plain)
+        full = dict(loads, box=dict(IDLE_LINUX, cpu_idle_percent=2))
+        self.assertEqual(alloc.balance_audit([MAC, LINUX], full, procs, queued)[1], [])  # server full: Mac is right
+
+    def test_a_stale_audit_version_reaudits_on_the_next_read(self):
+        old = dict(LINUX, audited_at='2026-12-02T00:00:00Z')
+        ts = alloc.datetime.datetime(2026, 12, 2, 2, tzinfo=alloc.datetime.timezone.utc).timestamp()
+        self.assertTrue(alloc.audit_stale(old, ts))  # no audit_version: older than this config, over an hour
+        fresh = dict(old, audit=dict(LINUX['audit'], audit_version=alloc.host_platform.AUDIT_VERSION))
+        self.assertFalse(alloc.audit_stale(fresh, ts))
+        self.assertTrue(alloc.audit_stale(fresh, ts + 2 * 86400))
+
+    def test_a_big_task_takes_an_idle_weaker_worker_before_a_strong_orchestrator(self):
+        mac = machine('mac', 'macos', MAC_CAPS, 16, 64, 'personal', [WORK_CLAUDE, PERSONAL_CLAUDE], local=True)
+        result = alloc.place([mac, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=90),
+                                            'box': dict(IDLE_LINUX, cpu_idle_percent=99)}, task(size='big'))
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertTrue(result['fallback'])
+        self.assertFalse(result['spill'])
 
     def test_steal_is_saturation_and_low_ram_is_thrash(self):
         self.assertIn('steal', alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))
