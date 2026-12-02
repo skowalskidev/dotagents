@@ -501,6 +501,16 @@ CASES = [
                                                                 turn=[("open", "don't push yet")]), True, "say"),
     ("PUSH a feature branch passes", dict(command=f"{PUSH} -u origin feat-b && {PUSH} origin HEAD:feat-b"),
      False, ""),
+    # A cd through a shell variable loses the folder: the command decides, never the session's own folder.
+    ("PUSH a named branch after a variable cd passes from a main session",
+     dict(command=f"S=/tmp; cd $S/x && {PUSH} -q -u origin feat-b", cwd=MAIN), False, ""),
+    ("PUSH a bare push after a variable cd denies from a feature session",
+     dict(command=f"S=/tmp; cd $S/x && {PUSH} -q"), True, "cannot follow"),
+    ("PUSH HEAD after a variable cd denies", dict(command=f"cd \"$R\" && {PUSH} -u origin HEAD", cwd=MAIN),
+     True, "cannot follow"),
+    ("PUSH main after a variable cd denies", dict(command=f"cd $R && {PUSH} origin main"), True, "(main)"),
+    ("PUSH main after a variable cd with the flag and his 'push' passes",
+     dict(command=f"cd $R && {PUSH} origin main", env=ENV_MAIN, turn=[("open", "ok push it to main")]), False, ""),
     ("PUSH text naming a push to main is data", dict(command=f"echo \"{PUSH} origin main\" > note.md"), False, ""),
 
     ("CONFIG an unverified head to the config repo's main denies", dict(command=f"{PUSH} origin HEAD:main", cwd=CONFIG),

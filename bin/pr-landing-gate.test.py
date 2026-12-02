@@ -1073,6 +1073,13 @@ with tempfile.TemporaryDirectory() as tmp:
                        text=True, capture_output=True, cwd=repo, env={**env, "LIGHT_WAIVED": "sk:ship-pr"})
     check(r.returncode == 2 and "Not run: sk:ship-pr" in r.stderr,
           f"An inherited LIGHT_WAIVED waived a stage: {r.returncode} {r.stderr}")
+    # HEAD names this folder's checkout: a gate for a branch this repo does not hold, run from here, would
+    # record the wrong head (2026-12-02: a PR branch's gate recorded the config repo's main).
+    r = subprocess.run(["bash", str(HOOK), "gate", "fix/elsewhere", "HEAD", "PASS", "light", "fixture; skipped: matrix"],
+                       text=True, capture_output=True, cwd=repo, env=env)
+    check(r.returncode == 2 and "HEAD here is feature/x, not fix/elsewhere" in r.stderr
+          and "fix/elsewhere" not in ledger.read_text(),
+          f"gate HEAD recorded another branch's head: {r.returncode} {r.stderr}")
 
     # The CLI reads the repo's top-level folders: a hosted web change in a repo with an iOS app needs the lines.
     serve(stub, PASSING, files=("src/auth/Gate.tsx",), roots=("ios", "src"))
