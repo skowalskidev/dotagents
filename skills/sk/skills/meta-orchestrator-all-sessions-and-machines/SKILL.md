@@ -74,6 +74,11 @@ answering a test or review question holds no test steps and issues the hand-off 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
 obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
 
+DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
+tell Simon in one line the prompt text and `hc attach <machine/tN>`; never answer it yourself. Launch workers
+with `--cwd <worktree>` and `--add-dir` for other directories they need (`references/parallelization.md`
+§ Herdr spaces).
+
 DO end finished workers, learning first: every brief ends "When done, run your end-of-session learning,
 remove your worktree and report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
 verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
