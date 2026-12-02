@@ -29,6 +29,8 @@
     "raised": "#1a1b1e",
     "foreground": "#c4c6cc",
     "accent_foreground": "#000000",
-    "remote": "#7ab8f5"
+    "remote": "#7ab8f5",
+    "orchestrator": "#f2c46d",
+    "reviewer": "#c9a3f5"
   }
 }

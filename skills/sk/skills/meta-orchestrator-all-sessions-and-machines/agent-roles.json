@@ -1,0 +1,6 @@
+{
+  "roles": [
+    { "role": "orchestrator", "space": "Orchestrator", "skill": "meta-orchestrator-all-sessions-and-machines" },
+    { "role": "reviewer", "space": "Reviewer", "skill": "meta-reviewer-conveyor-belt-review-priority-queue" }
+  ]
+}
