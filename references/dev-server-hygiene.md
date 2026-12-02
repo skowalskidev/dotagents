@@ -691,6 +691,28 @@ leased by it without a keep marker, and no `watchdog:` line naming it; while it 
 one simulator and one stack unless `--keep-previous` was passed (the fix for the shared `agent` simulator
 left booted with no lease, which marked all 3 heavy slots unavailable for other sessions).
 
+### Just-in-time stacks for a review queue
+
+The Reviewer (`/sk:meta-reviewer-conveyor-belt-review-priority-queue`) brings up the stack of the next
+item while Simon walks the current one, and brings each down when he finishes. These are the same
+`local-capacity.py` leases as every other caller. Simon, 2026-12-03: "dynamic resource management ... I
+should only be seeing ready things".
+- **Stage the next item, exactly 1 ahead:** `stack-acquire --owner <reviewer-session> --workspace <next
+  item's worktree> --keep-previous` (without `--keep-previous`, the handoff above would stop the stack
+  Simon is walking), then start it and run the identity handshake. Exit 75 means the stack cap
+  (`max_stacks()`) is full: bring the finished item's stack down first, never stage around the cap. A
+  native item's 1 machine-wide simulator is not duplicated; stage its build under a heavy lease and
+  install it when the current walk ends.
+- **Hand over or tear down on finish:** when the finished item's fix worker needs the stack, it runs
+  `stack-acquire --owner <fix-worker> --workspace <that worktree> --keep-previous`, and the lease moves
+  to it (one lease per workspace); it stops the stack and runs `stack-release` when its fix lands.
+  Otherwise the Reviewer stops the stack and runs `stack-release` at once.
+- **Prep workers leave stacks down.** They lease and stop their own stacks while testing; the Reviewer
+  owns bring-up timing.
+TEST: when Simon finishes an item, the next item's stack is up at its start screen; within 1 minute the
+finished item's stack is down or leased to its fix worker; `local-capacity.py status` never shows more
+stacks than its cap. A grep for a second stack ledger outside `bin/local-capacity.py` finds none.
+
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no
 second slot or simulator ledger. Its `--wait-min` delegates to the same bounded admission loop.

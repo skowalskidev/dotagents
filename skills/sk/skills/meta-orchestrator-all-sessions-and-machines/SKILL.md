@@ -14,6 +14,9 @@ DO hold the role only on the machine whose registry role is `orchestrator`: run
 machine is a worker, which takes dispatch and does not orchestrate (`references/parallelization.md`
 § Machine roles). TEST: an orchestrator session's plan records the `role` command's answer.
 
+DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
+agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
+
 ## Every turn
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,

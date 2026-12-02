@@ -356,6 +356,29 @@ chezmoi keeps per-machine data in one untracked file
 TEST: `bin/machine_allocator.test.py`: a registry with zero or two orchestrators fails validation and
 `show` prints each role; every session start shows `role orchestrator` or `role worker`.
 
+### Agent roles: Orchestrator and Reviewer
+
+A machine role (above) says where agents run; an agent role says what one long-lived session does.
+There are two, each in its own Herdr space named exactly for the role, and each with one skill named
+`meta-<role>-...`. Orchestrator and worker is the common pattern across agent frameworks, with a
+reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/blog/orchestrator-worker-agents-a-practical-comparison-of-common-agent-frameworks),
+[DataCamp, CrewAI vs LangGraph vs AutoGen](https://www.datacamp.com/tutorial/crewai-vs-langgraph-vs-autogen)).
+
+| Agent role | Space name | Skill | Does |
+|---|---|---|---|
+| Orchestrator | `Orchestrator` | `/sk:meta-orchestrator-all-sessions-and-machines` | dispatches, tracks, places; never implements |
+| Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | runs Simon's acceptance review belt; its prep and fix workers report to it |
+
+- **DO name the orchestrator session's space `Orchestrator`** at its start: `herdr-app do space.rename`
+  on its own space when the name differs. Simon, 2026-12-03: "the orchestrator agent should be named
+  orchestrator". TEST: `herdr-app ls` shows the orchestrator's space as `Orchestrator`.
+- **DO launch the Reviewer as its own session** when Simon asks for reviews: the Orchestrator opens (or
+  reuses) a space named `Reviewer` on the orchestrator machine with the Reviewer skill, hands it the
+  brief, and goes back to its own work. It never runs the belt itself. Simon: "this is gonna be
+  another agent ... such that the orchestrator agent is not tied up".
+TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrator's plan holds no
+belt rows.
+
 ### Split or whole: the self-learning default
 
 `machine_allocator.py recommend` answers whether a task runs whole on one machine or split into

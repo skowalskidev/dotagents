@@ -103,8 +103,9 @@ SCENARIOS: list[dict] = [
 
     # --- Testing with Simon --------------------------------------------------------
     {"phrase": "let's test this together", "expect": "test-copilot"},
-    {"phrase": "set up my reviews as a conveyor belt", "expect": "test-acceptance-review-conveyor-belt"},
-    {"phrase": "walk me through everything that's done", "expect": "test-acceptance-review-conveyor-belt"},
+    {"phrase": "set up my reviews as a conveyor belt", "expect": "meta-reviewer-conveyor-belt-review-priority-queue"},
+    {"phrase": "walk me through everything that's done", "expect": "meta-reviewer-conveyor-belt-review-priority-queue"},
+    {"phrase": "be the reviewer", "expect": "meta-reviewer-conveyor-belt-review-priority-queue"},
     {"phrase": "walk me through testing", "expect": "test-copilot"},
     {"phrase": "my tests pass but the app is broken", "expect": "test-copilot"},
 
