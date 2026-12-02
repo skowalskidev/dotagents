@@ -22,7 +22,8 @@ first; this file only orders the run.
 ## Step 1 · Front-load Simon's block
 
 Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
-kinds) into ONE numbered block with the exact command and its expected result. Always include the
+kinds) into ONE numbered block with the exact command and its expected result. Verify `ssh <host> 'command -v codex claude'` (non-login) prints both, else install the
+launchers (reference § 4). Always include the
 `additionalDirectories` step from the reference's § 4 (the exact `! ssh <host> ...` line, its expected
 output, then your verify run). Simon runs it himself; never apply it for him. Ask the machine's role
 in the same block (`worker` by default, `orchestrator` only to move the role) and set it with
