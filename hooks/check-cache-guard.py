@@ -108,9 +108,11 @@ def main():
     cmd = str(tin.get("command", ""))
     post = payload.get("hook_event_name") == "PostToolUse" or "tool_response" in payload
     if not post and kpi.is_poll(cmd):
-        return deny("Polling a background task's output file is refused: the harness re-invokes this "
-                    "session when the task finishes (KPIS.md: polls of background output = 0). End the "
-                    "turn or do other work; read the output file once after the notification.")
+        return deny("Polling is refused (KPIS.md: polls = 0): a loop that re-reads a background task's output "
+                    "or sleeps around a status read (gh pr view/checks, gh run view, hc read, hc ls, herdr-app ls, "
+                    "git fetch). Wait on the event instead: the harness notification for a background task, "
+                    "`hc wait --children any|all` or `hc wait <t> --output <text>` for a worker, `gh run watch` "
+                    "or `gh pr checks --watch` for CI, `gh pr merge --auto` for a merge.")
     session = re.sub(r"[^A-Za-z0-9._-]", "", str(payload.get("session_id", "")))
     call = str(payload.get("tool_use_id", ""))
     if not session or OVERRIDE.search(cmd) or not kpi.check_segments(cmd):

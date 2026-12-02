@@ -108,5 +108,13 @@ with tempfile.TemporaryDirectory() as d:
     check("wholeSystem" not in u, "units read GitHub without --with-gh")
     check(u["reviewBelt"]["items"] == 0 and u["reviewBelt"]["priorityInversions"] == 0, f"units review belt {u['reviewBelt']}")
 
+# A sleep loop around a status read is a poll too (2026-12-03: 49 polls, a merge-queue sleep loop, repeated hc read).
+for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; done",
+            "while true; do hc read t4; sleep 20; done",
+            "for i in 1 2 3; do gh run view 99; sleep 60; done"):
+    check(kpi.is_poll(cmd), f"a sleep loop around a status read must count as a poll: {cmd}")
+for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4"):
+    check(not kpi.is_poll(cmd), f"a single read or an event wait is not a poll: {cmd}")
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

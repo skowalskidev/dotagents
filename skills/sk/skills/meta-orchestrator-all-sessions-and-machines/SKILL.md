@@ -19,7 +19,12 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
 
 DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
 review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
-topic; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
+topic. When he asks what to test or review ("should i test something?"), or an item is ready for his testing
+or review, hand the item and his words to the Reviewer, switch Herdr focus to its space with
+`herdr-app do space.select '{"id":"<Reviewer space id>"}'` (the id from `herdr-app ls`), and reply with one
+line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
+the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
+answering a test or review question holds no test steps and issues the hand-off and the focus switch; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."
 
 ## Every turn
@@ -45,12 +50,15 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
    queued, the functional one lands first.
-4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
+4. **Wait on events, never by re-reading:** `hc wait --children any|all` or `hc wait <t> --output <text>` for
+   a worker, `gh run watch` or `gh pr checks --watch` for CI, `gh pr merge --auto` for a merge; no sleep loop
+   and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py` refuses the loops).
+5. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` and `--output "REPORT TO ORCHESTRATOR:"` in the background (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
    request hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).
-5. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
+6. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
    - an item is finished and READY for him to look at: its link, what to look at, how to try it;
@@ -58,13 +66,20 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
    TEST: a worker progress message with no ready item and no ask produces no message to Simon.
-6. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
+7. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.
 
 ## When Simon steps away
 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
 obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
+
+DO end finished workers, learning first: every brief ends "When done, run your end-of-session learning,
+remove your worktree and report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
+verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
+have it learn first; one that already ended unlearned goes through the all-sessions pass on your next
+turn, and a merged or landed event runs the same check for its owner). Keep only workers with
+an open item, with the reason in the plan (`references/parallelization.md` § Herdr spaces).
 
 ## Boundaries
 
