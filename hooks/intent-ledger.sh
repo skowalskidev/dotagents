@@ -1054,6 +1054,15 @@ or Stop blocks once for the missing gate. A PASS names its tier and needs a rece
 every stage the tier requires; each Skill-tool run of a stage records one for the HEAD of the checkout
 the work runs in (a subagent's: the one its last Bash cd'd into).
   ~/.agents/hooks/intent-ledger.sh stages <tier> HEAD   lists the stages still missing there."
+  # Links at intake (references/planning-and-tracking.md § Read every link at intake): every URL in the
+  # prompt is listed so it is opened and read before planning, signed-in Chrome when it needs his login.
+  links="$(printf '%s' "$prompt" | grep -oE 'https?://[^][()<>"'"'"' ]+' | sed -E 's/[.,;:]+$//' | sort -u | head -20)"
+  if [ -n "$links" ]; then
+    jq -cn --arg l "$links" --arg c "LINKS TO READ NOW (open and read each before planning, through the signed-in \
+Chrome when it needs Simon's login; also every link inside a file this message points to; name any you cannot \
+open as a blocker in your first reply):" \
+      '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $l)}}'
+  fi
   # Obligations (bin/obligations.py): an open ask clause whose trigger fired (a landing, a READY, a merge)
   # or that names no owner is shown on every prompt until a reconcile marks it done.
   due="$(python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"

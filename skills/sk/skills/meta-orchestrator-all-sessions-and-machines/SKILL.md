@@ -31,7 +31,8 @@ answering a test or review question holds no test steps and issues the hand-off 
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
    then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
-2. **Reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
+2. **Read every link in the message first** (`references/planning-and-tracking.md` § Read every link
+   at intake), then **reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
    `Other sessions working`. Each delegated or deferred clause carries `owner:` and, when it waits on an
    event, `when:`; act first on every clause the `OBLIGATIONS DUE` hook line lists, and close one only on its
    owner's sha, PR or link (`references/planning-and-tracking.md` § Delegated and deferred asks). Write
@@ -84,7 +85,9 @@ an open item, with the reason in the plan (`references/parallelization.md` § He
 
 - Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
   the allocator are yours.
-- Never take a worker's lease or kill its process; message the space instead (`hc send`, `SendMessage`).
+- Never take a live worker's lease or kill its process while it works; message it instead (`hc send`,
+  `SendMessage`). Ending a finished worker on its `done, preserved:` report, after the learning check, is the
+  one exception (`hc kill`, above).
 - Merges and closes follow the merge guard: Simon's own words, or `/sk:ship-finish-line-merge-or-close`
   in the worker that owns the PR.
 
