@@ -1,21 +1,23 @@
 --- a/main.js
 +++ b/main.js
-@@ -2,8 +2,13 @@
+@@ -2,8 +2,15 @@
  
  import { View, div, image, svg } from "gpui-kit";
  import { v_flex, h_flex } from "gpui-base";
 -import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
-+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, watchFolder, readTextFile, home } from "herdr";
-+import { roleFor, followRoles } from "./roles.js";
++import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, watchFolder, readTextFile, home, playSound, exec } from "herdr";
++import { roleFor, followRoles, pings, pingFor } from "./roles.js";
  
 +// Agent roles get the remote cloud's treatment (see simon-spaces): role colour + icon, from the config's one source.
 +let roles = [];   // set by followRoles from init
 +const roleOf = name => roleFor(roles, name);
++const PING_SOUND = { done: "sounds/role-done.mp3", blocked: "sounds/role-blocked.mp3" };
++const PING_TEXT = { done: "finished", blocked: "needs you" };
 +
  function find(node, id) {
    if (node?.id === id) return node;
    for (const child of node?.children ?? []) {
-@@ -64,6 +69,7 @@
+@@ -64,6 +71,7 @@
    { id: "grouped", label: "Grouped by space", icon: "layers" },
  ];
  const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
@@ -23,15 +25,50 @@
  const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
  const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
  
-@@ -84,6 +90,7 @@
+@@ -84,6 +92,8 @@
  export default class Agents extends View {
    init(_props, cx) {
      if (props()?.sortMenu) return;
 +    cx.spawn(async (cx) => followRoles({ home, readTextFile, watchFolder }, (r) => { roles = r; cx.notify(); }));
++    this.pinged = null;   // address -> last status, for role-agent pings (see ping())
      this.folded = new Set();
      // Each agent's last state and when it changed (ms), kept across restarts.
      try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
-@@ -243,9 +250,13 @@
+@@ -97,6 +107,25 @@
+ 
+   // Stamps agents whose state changed. Done and idle count as one: looking at a
+   // finished agent turns done into idle, and looking isn't the agent doing anything.
++  // Ping Simon when a role agent (Orchestrator, Reviewer; not their sub-agents) finishes or needs him:
++  // its sound and a macOS notification, whether or not he is looking. Workers never ping; Herdr's own
++  // alert sounds are silent (settings.json) and simon-toast hides their toasts.
++  ping(list) {
++    if (props()?.sortMenu) return;
++    const first = this.pinged === null;
++    const before = this.pinged ?? {};
++    this.pinged = Object.fromEntries(list.map((a) => [a.address, a.status]));
++    if (first) return;
++    const children = new Set(terminals().filter((t) => t.parent).map((t) => t.address));
++    for (const a of list) {
++      const kind = pingFor(before[a.address], a.status);
++      if (!kind || !pings(roles, a, children)) continue;
++      playSound(PING_SOUND[kind]);
++      const title = `${a.space_name || "Agent"} ${PING_TEXT[kind]}`;
++      exec("/usr/bin/osascript", ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, "Herdr"]).catch(() => {});
++    }
++  }
++
+   track(list, now) {
+     let dirty = false;
+     for (const a of list) {
+@@ -231,6 +260,7 @@
+     const shown = focused()?.agent;
+     const now = Date.now();
+     this.track(list, now);
++    this.ping(list);
+     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
+     // it, it gets no row of its own, unless it's pinned.
+     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+@@ -243,9 +273,13 @@
      const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
      const rankOf = (a) => urgency.get(a.address);
      if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
@@ -48,7 +85,7 @@
      setAgentOrder(list.map((a) => a.address));
  
      const withKids = (a, i) => {
-@@ -305,6 +316,7 @@
+@@ -305,6 +339,7 @@
        const more = detail.get(a.address);
        // An agent on another machine (`vps/t7`) says which.
        const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
@@ -56,7 +93,7 @@
        if (collapsed) {
          return h_flex()
            .id(`ag-${a.address}`)
-@@ -343,7 +355,7 @@
+@@ -343,7 +378,7 @@
          .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
        // Under a space header the space goes without saying; an automatic tab number says nothing.
        // Without a space header above (priority, pinned) the row names its space.
@@ -65,7 +102,7 @@
        const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
        return h_flex()
          .id(`ag-${a.address}`)
-@@ -369,9 +381,11 @@
+@@ -369,9 +404,11 @@
              cx.notify();
            })).child(pic)))
          .child(h_flex().flex_1().min_w(0).gap(5).items_center()
@@ -79,7 +116,7 @@
          .when(subs.length > 0, el => el.child(fold(a, subs)))
          .when(this.hovered === a.address, el => el.child(pin))
          .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
-@@ -380,7 +394,10 @@
+@@ -380,7 +417,10 @@
  
      // Groups in list order: spaces (grouped) or priority sections. Agents of a
      // space are next to each other in agents(), so neighbours make a group.
@@ -91,7 +128,7 @@
      for (const a of rest) {
        const r = rankOf(a) || RANK.idle;
        const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-@@ -391,6 +408,7 @@
+@@ -391,6 +431,7 @@
      // A group's header; it folds the group. Folded, it says how many and the most urgent state.
      const header = (g) => {
        const open = !this.folded.has(g.id);
@@ -99,7 +136,7 @@
        const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
        return h_flex()
          .id(g.id)
-@@ -408,7 +426,8 @@
+@@ -408,7 +449,8 @@
            open ? this.folded.add(g.id) : this.folded.delete(g.id);
            cx.notify();
          })

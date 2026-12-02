@@ -1,21 +1,18 @@
 --- a/main.js
 +++ b/main.js
-@@ -4,14 +4,36 @@
+@@ -4,14 +4,31 @@
  
  import { View, div, image } from "gpui-kit";
  import { v_flex, h_flex } from "gpui-base";
 -import { props, closeOverlay, run, theme } from "herdr";
-+import { props, closeOverlay, run, theme, agents, playSound, readTextFile, home } from "herdr";
-+import { roleFor, readRoles } from "./roles.js";
++import { props, closeOverlay, run, theme, agents, terminals, readTextFile, home } from "herdr";
++import { readRoles, pings } from "./roles.js";
  
-+// Only the role agents (Orchestrator, Reviewer: contracts/agent_roles.json) ping: their finished or
-+// needs-you toast shows and plays a sound. A worker's closes unseen and silent; the Agents list still
-+// shows its status. Herdr's own attention sounds are set to silence (settings.json sounds), so the
-+// sound comes from here.
-+const ROLE_SOUND = { info: "sounds/role-done.mp3", success: "sounds/role-done.mp3", warning: "sounds/role-blocked.mp3", error: "sounds/role-blocked.mp3" };
-+
- const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
- 
+-const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
+-
++// Only the role agents (Orchestrator, Reviewer: contracts/agent_roles.json) get a finished or needs-you
++// toast; a worker's (sub-agents included) closes unseen. Their sound and macOS notification come from
++// simon-agents, so they also ping while Simon is looking. No roles file: every toast shows, as stock.
  export default class Toast extends View {
 +  // Decide once, off the render path: close a worker's agent toast, sound a role agent's.
 +  init(_props, cx) {
@@ -24,9 +21,9 @@
 +      const roles = await readRoles({ home, readTextFile });
 +      const terminal = p?.action?.name === "agent.focus" ? p.action.args?.terminal : null;
 +      const agent = terminal ? agents().find((a) => a.address === terminal) : null;
-+      this.verdict = terminal && !roleFor(roles, agent?.space_name) ? "quiet" : "show";
++      const children = new Set(terminals().filter((t) => t.parent).map((t) => t.address));
++      this.verdict = terminal && !pings(roles, agent, children) ? "quiet" : "show";
 +      if (this.verdict === "quiet") { closeOverlay(p.overlay); return; }
-+      if (terminal) playSound(ROLE_SOUND[p.level] ?? ROLE_SOUND.info);
 +      cx.notify();
 +    });
 +  }

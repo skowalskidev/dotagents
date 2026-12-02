@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, watch } fr
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseRoles, roleFor, followRoles, readRoles, ROLES_DIR } from "./roles.js";
+import { parseRoles, roleFor, followRoles, readRoles, pings, pingFor, ROLES_DIR } from "./roles.js";
 
 setTimeout(() => { console.error("roles.test: no roles update within 5 s (stale roles kept?)"); process.exit(1); }, 5000).unref();
 
@@ -21,6 +21,19 @@ assert.equal(roleFor(real, undefined), null, "a toast for an unknown agent must 
 assert.deepEqual(parseRoles('{"roles":[{"role":"worker","space":null},{"role":"reviewer","space":"Reviewer"}]}').map((r) => r.role), ["reviewer"]);
 for (const bad of [null, "", "{", "[]", '{"roles":{}}', '{"roles":[{"role":1,"space":"SRE walk fix"}]}'])
   assert.deepEqual(parseRoles(bad), [], `bad file ${bad}`);
+
+// Who pings: a role space's top-level agent; its sub-agents and every worker stay quiet; no roles file
+// means stock Herdr (everyone pings). The fix for a missing roles file silencing everything.
+const kids = new Set(["t3b"]);
+assert.equal(pings(real, { address: "t34", space_name: "Reviewer" }, kids), true);
+assert.equal(pings(real, { address: "t3b", space_name: "Reviewer" }, kids), false, "a Reviewer sub-agent is a worker");
+assert.equal(pings(real, { address: "t9", space_name: "SRE walk fix" }, kids), false);
+assert.equal(pings([], { address: "t9", space_name: "SRE walk fix" }, kids), true, "no roles file: stock Herdr");
+assert.equal(pingFor("working", "idle"), "done", "a finish while looking still pings");
+assert.equal(pingFor("working", "done"), "done");
+assert.equal(pingFor("working", "blocked"), "blocked");
+assert.equal(pingFor("idle", "idle"), null);
+assert.equal(pingFor("done", "idle"), null, "looking at a done agent is not a new ping");
 
 // followRoles re-reads on change and forgets roles when the file goes away.
 const home = mkdtempSync(join(tmpdir(), "roles-"));

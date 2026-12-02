@@ -1555,6 +1555,27 @@ CONTRACTS: dict[str, dict] = {
             "and sounds only a role agent's finished or needs-you toast (Herdr's own alert sounds play sounds/silent.mp3).",
         ],
     },
+    "bin/herdr-workspace-shot.sh": {
+        "mission": "The Dark Night README shows Simon's real Herdr look and never anything real from his work.",
+        "purpose": "Photographs the simon layout, its mods, the Dark Night theme and the role marks on a staged "
+                   "workspace with neutral names, for the theme repo's assets/workspace.png.",
+        "criteria": [
+            "Runs a throwaway Herdr window with its own HERDR_APP_HOME and its own hc session (HC_SESSION), so none "
+            "of Simon's spaces, terminals or machines exist in it; the stand-in remote is a local sh -c machine.",
+            "Shoots only while the Orchestrator space is shown, every machine is connected and no overlay is up; "
+            "otherwise it writes no image and exits 1.",
+            "Removes the window, both hc sessions, the machine entry and its temporary home on every exit.",
+        ],
+    },
+    "bin/herdr-demo-agent.sh": {
+        "mission": "The workspace image shows working, idle and done agents without running a real agent.",
+        "purpose": "A stand-in coding agent: reports its status to Herdr over OSC 7501 as claude-code and prints a "
+                   "short neutral session.",
+        "criteria": [
+            "Takes the status (working, idle, done) as its first argument and prints only fixed neutral text.",
+            "Starts in HOME so the pane header shows ~ and no private path.",
+        ],
+    },
     "bin/data_broker.py": {
         "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
                    "credential itself.",

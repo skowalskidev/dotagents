@@ -12,8 +12,11 @@ REPO="$HOME/.agents"
 # Repair quietly (one lstat per link); report only what it had to fix.
 linkfix="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
 # Dark Night theme: a live edit goes up to its repo on the home machine; other machines take the repo's.
-# Detached, because a sync retakes the preview in a throwaway Herdr window (seconds); log in state/.
-mkdir -p "$REPO/state" && ( bash "$REPO/bin/agents-link.sh" herdr-theme-sync >>"$REPO/state/herdr-theme-sync.log" 2>&1 & )
+# Detached, because a sync retakes the preview in a throwaway Herdr window (seconds). The log lives
+# outside the repo so a sync never leaves the checkout dirty.
+synclog="${XDG_STATE_HOME:-$HOME/.local/state}/agents"
+[ -d "$HOME/.config/herdr-app" ] && mkdir -p "$synclog" \
+  && ( bash "$REPO/bin/agents-link.sh" herdr-theme-sync >>"$synclog/herdr-theme-sync.log" 2>&1 & )
 
 # The fetch (at most once per 10 min per machine, 6 s cap) runs inside bin/settings_split.py session-start
 # below, which then fast-forwards a clean main and prints the version line.
