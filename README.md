@@ -144,6 +144,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `dotfiles/sync-config.sh` | On-demand commit + push of config changes (used by `/sk:agent-config-sync`) |
 | `dotfiles/cloud-setup.sh` (+ `dotfiles/cloud-setup.test.sh`) | Cloud counterpart to `bootstrap.sh` — clones this repo to `~/.agents` on a fresh cloud box (Claude Code on the web, a container) and runs `bin/agents-link.sh install` to link what Claude Code reads into `~/.claude`. Paste its contents into the environment's setup-script field; comment out the agents-link line for a Codex-only box |
 | `dotfiles/Brewfile` | Reproducible CLI deps (gitleaks, jq, ffmpeg, pillow) — `brew bundle` |
+| `dotfiles/apt-packages.txt` | The Brewfile's Linux counterpart for a remote box (ruby, python3-pil, ffmpeg, zsh, bubblewrap), so the contract suite and the lander pass there; `dotfiles/cloud-setup.sh` installs it with passwordless sudo |
 | `skills/sk/skills/agent-config-sync/` | The `/sk:agent-config-sync` skill — safe commit + push of this repo |
 | `skills/sk/skills/setup-connectors/` | The `/sk:setup-connectors` skill — guided connector setup + doctor + migration audit (no arg does all three) |
 | `skills/sk/skills/setup-remote-machine-copilot/` | The `/sk:setup-remote-machine-copilot` skill — guided setup and check of a remote Linux agent box; does what it can over SSH, one block of human-only steps, verify pass table |
