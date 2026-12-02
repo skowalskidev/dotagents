@@ -44,12 +44,15 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
    queued, the functional one lands first.
-4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
+4. **Wait on events, never by re-reading:** `hc wait --children any|all` or `hc wait <t> --output <text>` for
+   a worker, `gh run watch` or `gh pr checks --watch` for CI, `gh pr merge --auto` for a merge; no sleep loop
+   and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py` refuses the loops).
+5. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` and `--output "REPORT TO ORCHESTRATOR:"` in the background (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
    request hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).
-5. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
+6. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
    - an item is finished and READY for him to look at: its link, what to look at, how to try it;
@@ -57,7 +60,7 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
    TEST: a worker progress message with no ready item and no ask produces no message to Simon.
-6. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
+7. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.
 
 ## When Simon steps away
