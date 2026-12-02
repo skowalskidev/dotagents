@@ -77,6 +77,23 @@ with tempfile.TemporaryDirectory() as d:
     moves = olog.summary(24, path)["moves"]
     check(moves == {"finished": 3, "won": 2}, f"moves {moves}")  # 300 + 2000 lost against a 1500 s stay
 
+with tempfile.TemporaryDirectory() as d:
+    rows = [{"t": "belt", "at": at, "item": i, "event": e, "priority": p} for at, i, e, p in [
+        ("2026-12-03T10:00:00Z", "a", "ready", 1), ("2026-12-03T10:00:00Z", "b", "ready", 2),
+        ("2026-12-03T10:00:00Z", "c", "ready", 3), ("2026-12-03T10:01:00Z", "a", "served", 1),
+        ("2026-12-03T10:10:00Z", "a", "finished", 1), ("2026-12-03T10:10:00Z", "b", "served", 2),
+        ("2026-12-03T10:20:00Z", "b", "finished", 2), ("2026-12-03T10:15:00Z", "a", "ready", 1),
+        ("2026-12-03T10:20:30Z", "a", "served", 1), ("2026-12-03T10:25:00Z", "a", "finished", 1),
+        ("2026-12-03T11:00:00Z", "a", "merged", 1), ("2026-12-03T10:25:00Z", "c", "served", 3),
+        ("2026-12-03T10:30:00Z", "c", "finished", 3), ("2026-12-03T13:00:00Z", "c", "merged", 3)]]
+    m = olog.belt_metrics(rows)
+    # the fixed top item 'a' re-entered at priority 1 and was served before 'c' (priority 3): no inversion
+    check(m["priorityInversions"] == 0 and m["idleWaitSMedian"] == 0.0 and m["idleWaitSMax"] == 30.0,
+          f"belt order and idle wait {m}")
+    check(m["leadHoursTopMedian"] == 1.0 and m["leadHoursRestMedian"] == 3.0, f"belt lead times {m}")
+    swapped = rows[:3] + [{"t": "belt", "at": "2026-12-03T10:01:00Z", "item": "c", "event": "served", "priority": 3}]
+    check(olog.belt_metrics(swapped)["priorityInversions"] == 1, "a lower item served ahead of a ready higher one was not counted")
+
 for f in failures:
     print("FAIL", f)
 print(f"orchestrator_log: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")

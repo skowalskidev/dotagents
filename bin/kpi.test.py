@@ -106,6 +106,7 @@ with tempfile.TemporaryDirectory() as d:
     check(u["placement"] == {"idleWhileAnotherWaited": 1, "movesFinished": 1, "movesThatLostTime": 1}, f"units placement {u['placement']}")
     check(u["admission"] == {"deferred": 1, "waitHours": 2.0, "handOffs": 1}, f"units admission {u['admission']}")
     check("wholeSystem" not in u, "units read GitHub without --with-gh")
+    check(u["reviewBelt"]["items"] == 0 and u["reviewBelt"]["priorityInversions"] == 0, f"units review belt {u['reviewBelt']}")
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

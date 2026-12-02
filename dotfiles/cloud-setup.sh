@@ -30,6 +30,16 @@ fi
 
 chmod +x "$DOT"/hooks/*.sh "$DOT"/hooks/*.py "$DOT"/bin/*.sh "$DOT"/bin/*.py "$DOT"/.githooks/* 2>/dev/null || true
 
+# 1b. Linux packages the contract suite and the lander need (dotfiles/apt-packages.txt, the Brewfile's
+#     Linux counterpart). Only where apt and passwordless sudo exist; otherwise named, never fatal.
+if [ "${AGENT_SKIP_APT:-}" = 1 ]; then
+  :  # tests: never install packages
+elif command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  sudo apt-get install -y -q $(sed 's/#.*//' "$DOT/dotfiles/apt-packages.txt") >/dev/null || echo "apt packages: install failed (see dotfiles/apt-packages.txt)"
+elif command -v apt-get >/dev/null 2>&1; then
+  echo "apt packages: no passwordless sudo; run: sudo apt-get install -y \$(sed 's/#.*//' $DOT/dotfiles/apt-packages.txt)"
+fi
+
 # 2. Link what Claude Code reads into ~/.claude (CLAUDE.md, settings.json, rules/, the sk plugin).
 #    Comment this out for a Codex-only box.
 AGENT_HOME="$DOT" bash "$DOT/bin/agents-link.sh" install

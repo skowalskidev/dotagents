@@ -37,7 +37,15 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
 4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` in the background; on a hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).
-5. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
+5. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
+   it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
+   ready for me to look at". Write to him only when:
+   - an item is finished and READY for him to look at: its link, what to look at, how to try it;
+   - or it needs his decision or a human-only step.
+
+   Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
+   TEST: a worker progress message with no ready item and no ask produces no message to Simon.
+6. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.
 
 ## Boundaries

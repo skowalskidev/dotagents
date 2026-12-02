@@ -15,6 +15,9 @@
   orchestrator_log.py set-threshold --key K --value V --evidence "<measured finding>"
                                           tune a balancing threshold (machine_allocator.py THRESHOLDS); refused
                                           without evidence; the change and its evidence are kept
+  orchestrator_log.py belt --item I --event ready|served|finished|merged|held --priority P
+                                          one review-belt event (/sk:meta-reviewer-conveyor-belt-review-priority-queue);
+                                          priority 1 is the highest; a fixed item logs `ready` again at its original priority
   orchestrator_log.py summary [--hours 24]
                                           per machine: share of agent terminals working vs idle, waits and their median
 
@@ -107,6 +110,52 @@ def finish(machine: str, space: str, kind: str, runtime_s: float, outcome: str, 
     return row
 
 
+BELT_EVENTS = ("ready", "served", "finished", "merged", "held")
+
+
+def belt(item: str, event: str, priority: int, path: str = LOG) -> dict:
+    if event not in BELT_EVENTS:
+        raise SystemExit("event is one of " + ", ".join(BELT_EVENTS))
+    row = {"t": "belt", "at": _now(), "item": item, "event": event, "priority": int(priority)}
+    _append([row], path)
+    return row
+
+
+def _secs(a: str, b: str) -> float:
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    return (dt.datetime.strptime(b, fmt) - dt.datetime.strptime(a, fmt)).total_seconds()
+
+
+def belt_metrics(rows: list) -> dict:
+    """The review belt's KPIS.md rows from its events: Simon's idle wait between items (finished -> next served),
+    priority inversions (an item served while a higher-priority one was ready), and lead time from first ready to
+    merged, for priority 1 and for the rest."""
+    events = sorted((r for r in rows if r.get("t") == "belt"), key=lambda r: r["at"])
+    waiting, first_ready, lead, idle, inversions, last_finish = {}, {}, {"top": [], "rest": []}, [], 0, None
+    for r in events:
+        item, event, prio = r["item"], r["event"], r.get("priority", 99)
+        if event == "ready":
+            waiting[item] = prio
+            first_ready.setdefault(item, r["at"])
+        elif event == "served":
+            if waiting and prio > min(waiting.values()):
+                inversions += 1
+            waiting.pop(item, None)
+            if last_finish:
+                idle.append(max(0.0, _secs(last_finish, r["at"])))
+                last_finish = None
+        elif event == "finished":
+            last_finish = r["at"]
+        elif event == "merged" and item in first_ready:
+            lead["top" if prio == 1 else "rest"].append(_secs(first_ready[item], r["at"]) / 3600)
+        if event in ("merged", "held"):
+            waiting.pop(item, None)
+    med = lambda xs: round(statistics.median(xs), 1) if xs else None
+    return {"items": len(first_ready), "idleWaitSMedian": med(idle), "idleWaitSMax": max(idle) if idle else None,
+            "priorityInversions": inversions, "leadHoursTopMedian": med(lead["top"]),
+            "leadHoursRestMedian": med(lead["rest"])}
+
+
 THRESHOLDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "allocator-thresholds.json")
 
 
@@ -185,6 +234,7 @@ def summary(hours: float, path: str = LOG) -> dict:
                         "median_wait_s": statistics.median(m["waits"]) if m["waits"] else None}
     outcomes = move_outcomes(_rows(path, cutoff))
     out["moves"] = {"finished": len(outcomes), "won": sum(1 for _, won in outcomes if won)}
+    out["belt"] = belt_metrics(_rows(path, cutoff))
     return out
 
 
@@ -221,6 +271,10 @@ def main(argv: list) -> int:
     th.add_argument("--key", required=True)
     th.add_argument("--value", type=float, required=True)
     th.add_argument("--evidence", required=True)
+    b = sub.add_parser("belt")
+    b.add_argument("--item", required=True)
+    b.add_argument("--event", required=True)
+    b.add_argument("--priority", type=int, required=True)
     s = sub.add_parser("summary")
     s.add_argument("--hours", type=float, default=24)
     a = ap.parse_args(argv)
@@ -237,12 +291,15 @@ def main(argv: list) -> int:
         print(json.dumps(finish(a.machine, a.space, a.kind, a.runtime_s, a.outcome, a.moves)))
     elif a.cmd == "set-threshold":
         print(json.dumps(set_threshold(a.key, a.value, a.evidence)))
+    elif a.cmd == "belt":
+        print(json.dumps(belt(a.item, a.event, a.priority)))
     elif a.cmd == "wait":
         print(json.dumps(wait(a.machine, a.space, a.seconds, a.reason)))
     else:
         result = summary(a.hours)
         moves = result.pop("moves")
         print(f"moves: {moves['finished']} finished, {moves['won']} saved time")
+        print("review belt: " + json.dumps(result.pop("belt")))
         for machine, m in result.items():
             print(f"{machine}: {m['samples']} samples, working {m['working_share']}, idle {m['idle_share']}, "
                   f"{m['waits']} waits, median {m['median_wait_s']} s")

@@ -64,6 +64,19 @@ never trades one unit's SLI for another's.
 | Rebalancing | Moves that lost time (handoff + actual over the stay estimate) | ≤ 0.2 | `state/orchestrator-log.jsonl` |
 | Admission | Hours heavy steps waited for a slot, per week | down | `state/local-capacity/telemetry.jsonl` |
 | Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
+| Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
+| Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
+| Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |
+
+**Flow, not utilization.** The review belt is measured as a flow, as delivery research does. DORA's
+lead time for changes, commit to production, rises when "code waits in review queues"
+([GitLab DORA metrics](https://docs.gitlab.com/user/analytics/dora_metrics), [dora.dev](https://dora.dev/guides/dora-metrics/)).
+Kanban's flow metrics (lead time, throughput, WIP) are tied together by Little's law
+([Businessmap](https://businessmap.io/continuous-flow/littles-law)), and cost of delay orders the queue,
+as in WSJF ([SAFe](https://framework.scaledagile.com/wsjf/)). Machine utilization is a guardrail and
+never a target: Kingman's formula shows queue wait growing without bound as utilization nears 100%
+([Kingman's formula](https://en.wikipedia.org/wiki/Kingman%27s_formula)), so the placement rows
+above keep headroom instead of maximising busy time.
 
 ## How the config steers toward them
 
