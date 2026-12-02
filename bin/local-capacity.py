@@ -665,7 +665,34 @@ def sample_host():
         idle = host_platform.smoothed_idle(cpu_idle_percent())  # min(now, EWMA): a sustained recovery admits
         swap = host_platform.swap_rate_mib_s(pages, host_platform.swap_pages(), time.monotonic() - start)
     load, cores = simulator_pressure()
+    if PRESSURE_FIXTURE is None:
+        idle = min(100.0, idle + background_cpu_percent(cores))
     return idle, load, cores, swap
+
+
+BACKGROUND_PRIORITY = 4  # darwin's background-QoS band: Spotlight (mdworker), Photos analysis, Time Machine
+
+
+def background_cpu_percent(cores):
+    """Machine CPU % used by processes in macOS's background QoS band (scheduling priority at or below
+    BACKGROUND_PRIORITY), which the scheduler throttles behind user work, so it is capacity a heavy step can
+    take. 0 off macOS or when ps fails: then no credit is given and admission reads raw idle.
+    (2026-12-02: mediaanalysisd at ~170% CPU, priority 4, held a review walk's admission until it timed out)"""
+    if sys.platform != "darwin" or not cores:
+        return 0.0
+    try:
+        result = capacity_probe(["/bin/ps", "-axo", "pri=,pcpu="], capture_output=True, text=True, timeout=5,
+                                check=False)
+        if result.returncode:
+            return 0.0
+        total = 0.0
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and int(fields[0]) <= BACKGROUND_PRIORITY:
+                total += float(fields[1])
+        return max(0.0, total / cores)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return 0.0
 
 
 def host_reading(priority_allowance=False, sample=None):
@@ -1365,12 +1392,36 @@ def stop_stack(project):
     docker_json_lines(["network", "prune", "-f", "--filter", label])
 
 
+def machine_stack_leases():
+    """The machine's own stack leases (the default capacity root), whatever root the caller runs with.
+    {} when that file does not exist; GateError when it is unreadable (the sweep then stops nothing)."""
+    root = root_path(None)
+    if not (root / "stacks.json").is_file():
+        return {}
+    return read_stack_leases(root)
+
+
 def stack_sweep(apply, exclude=None, leases=None):
+    """Name (apply=False) or stop (apply=True) idle stacks. A stack the machine's lease file holds is
+    stopped only when the caller's own `leases` carries that same lease, i.e. the caller is the machine's
+    capacity engine and idle_stacks has proven the holder ended. A sweep run under any other root (a test
+    fixture, a --root override) never stops a leased stack: only its holder does (stack-release).
+    (the fix for a test-suite deferral that stopped a live session's leased stack, reading an empty temp root)"""
     idle, unknown = idle_stacks(observe_stacks(), exclude, leases)
     if unknown:
         return ["idle stacks unknown (%s); nothing stopped" % unknown]
+    if apply and idle:
+        try:
+            machine = machine_stack_leases()
+        except (GateError, OSError) as exc:
+            return ["idle stacks unknown (machine stack leases unreadable: %s); nothing stopped" % exc]
+        given = {canonical_workspace(ws): lease for ws, lease in (leases or {}).items()}
     lines = []
     for workspace, project, quiet in idle:
+        if apply and workspace in machine and machine[workspace] != given.get(workspace):
+            lines.append("kept stack %s (%s): leased by %s in the machine lease file; only its holder stops it"
+                         % (project, workspace, machine[workspace]["owner"]))
+            continue
         if apply:
             try:
                 stop_stack(project)

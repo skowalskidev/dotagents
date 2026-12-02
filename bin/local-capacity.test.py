@@ -30,6 +30,9 @@ SIM = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
 SIM2 = "11111111-2222-3333-4444-555555555555"
 
 
+REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
+
+
 def setUpModule():
     # These offline fixtures own temporary leases, not the enclosing test runner's real lease.
     samples = tempfile.mkdtemp()  # child processes the tests spawn keep their CPU history away from the host's
@@ -47,6 +50,16 @@ def setUpModule():
     paging = mock.patch.object(gate.host_platform, "swap_pages", return_value=None)
     paging.start()
     unittest.addModuleCleanup(paging.stop)
+    # Offline: no test reaches the host's Docker, its session park or its real stack leases. A test that needs
+    # docker patches docker_json_lines itself (StackTests). Without this, a deferral test's reclaim path ran
+    # the real idle sweep and stopped a live session's leased stack (2026-12-02).
+    for name, value in (("docker_json_lines", mock.Mock(side_effect=FileNotFoundError("offline test: no docker"))),
+                        ("PARK", Path("/nonexistent/offline-test/session_park.py")),
+                        ("machine_stack_leases", mock.Mock(return_value={})),
+                        ("background_cpu_percent", mock.Mock(return_value=0.0))):
+        offline = mock.patch.object(gate, name, value)
+        offline.start()
+        unittest.addModuleCleanup(offline.stop)
 
 
 def competing(root, queue, event, owner):
@@ -341,8 +354,32 @@ class GateTests(unittest.TestCase):
         sweep.assert_called_once()
         self.assertTrue(sweep.call_args.args[0])  # apply=True: the done session's stack is stopped
 
+    def test_a_deferral_in_tests_reaches_no_host_docker_or_park(self):
+        samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 0.0)])
+        with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
+             mock.patch.object(gate, "RETRY_SECONDS", 0.05), \
+             mock.patch.object(gate.subprocess, "run", wraps=gate.subprocess.run) as run:
+            self.assertEqual(gate.run_command(self.root, "build", None, [sys.executable, "-c", "pass"],
+                                              wait_seconds=5), 0)
+        self.assertFalse([c for c in run.call_args_list if "session_park" in " ".join(map(str, c.args[0]))])
+        self.assertTrue(all(c.args and c.args[0] and c.args[0][0] != "docker" for c in run.call_args_list))
+
+    def test_background_qos_cpu_counts_as_available_on_macos(self):
+        ps = mock.Mock(returncode=0, stdout="  4 170.0\n 31  50.0\n  4  10.0\n 46 100.0\n")
+        with mock.patch.object(gate, "capacity_probe", return_value=ps), \
+             mock.patch.object(gate.sys, "platform", "darwin"):
+            self.assertAlmostEqual(REAL_BACKGROUND_CPU_PERCENT(8), 22.5)
+        with mock.patch.object(gate, "capacity_probe", side_effect=OSError("no ps")), \
+             mock.patch.object(gate.sys, "platform", "darwin"):
+            self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
+        with mock.patch.object(gate.sys, "platform", "linux"):
+            self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
+        # 15% raw idle plus 22.5% background-QoS work admits: the incident's mediaanalysisd load no longer defers
+        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 15.0, 8, None))[1])
+
     def test_a_memory_defer_runs_the_session_park_once_and_a_cpu_defer_does_not(self):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
+             mock.patch.object(gate, "PARK", Path(__file__).resolve()), \
              mock.patch.object(gate, "read_stack_leases", return_value={}), \
              mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout="parked t9 (x)\n")) as run:
             self.assertEqual(gate.reclaim_under_pressure(self.root, memory=True), ["parked t9 (x)"])
@@ -2721,6 +2758,25 @@ class StackTests(unittest.TestCase):
         self.assertIn("owner=done-owner", lines[0])
         self.assertIn("stack-release --workspace /w/done", lines[0])
         self.calls.assert_not_called()
+
+    def test_a_sweep_under_another_root_never_stops_a_machine_leased_stack(self):
+        """Only the holder stops a leased stack: a sweep whose own leases lack the machine's lease (a test
+        root, a --root override) keeps it even when every session probe says nobody is there."""
+        self.running("/w/held")
+        self.host["activity"] = {"/w/held": time.time() - (gate.STACK_IDLE_MIN + 1) * 60}
+        self.host["sessions"] = ["/w/alpha"]
+        lease = {"owner": "t3c", "created": time.time()}
+        with mock.patch.object(gate, "machine_stack_leases", return_value={"/w/held": lease}):
+            lines = gate.stack_sweep(True, leases={})
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn("kept stack held (/w/held): leased by t3c", lines[0])
+            self.assertFalse([c for c in self.calls.call_args_list if c.args[0][0] in ("stop", "container")])
+            # The machine's own engine, holding the same lease and proving its owner ended, still reclaims it.
+            self.assertIn("stopped idle stack", gate.stack_sweep(True, leases={"/w/held": lease})[0])
+        with mock.patch.object(gate, "machine_stack_leases", side_effect=gate.GateError("corrupt")):
+            self.calls.reset_mock()
+            self.assertIn("nothing stopped", gate.stack_sweep(True, leases={})[0])
+            self.calls.assert_not_called()
 
     def test_sweep_keeps_a_stack_leased_by_a_live_owner(self):
         self.host["sessions"] = []

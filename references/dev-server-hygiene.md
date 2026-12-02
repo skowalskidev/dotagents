@@ -314,7 +314,10 @@ swap IN USE: macOS keeps little RAM free, swap files persist after a squeeze, an
 `npm run build` deferred at pressure level 2 with CPU headroom; paging is the thrash signal, USE method:
 https://www.brendangregg.com/usemethod.html). DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,
 Spotlight and mobileassetd bursts and zombies, so load read 118 to 208 on 8 cores at 51 to 66% idle and
-refused every heavy step, the prioritized one included, for hours. Use the session-priority allowance below for a prioritized foreground command, a
+refused every heavy step, the prioritized one included, for hours. DO count CPU used by processes in
+macOS's background QoS band (`ps` priority 4 or lower: mdworker, mediaanalysisd, backupd) as idle: the
+scheduler throttles that band behind user work, so a heavy step admits beside it instead of waiting to
+timeout (the fix for a review walk deferred to timeout at load 15 while mediaanalysisd ran ~170%). Use the session-priority allowance below for a prioritized foreground command, a
 simulator run included; a stack start takes ordinary admission for every owner. WHY: load is
 a lagging one-minute average that reads low while the CPU is pegged and high long after, so idle is the
 saturation measure and load only adds a signal while idle confirms it. TEST: load 200 at 57% idle prints
@@ -729,6 +732,12 @@ had no change for `STACK_HELD_QUIET_MIN` (120 min) and no keep marker, so a done
 Docker VM memory and CPU. Stop the stack and run `stack-release`. The watchdog only names it; the sweep
 never stops a live owner's stack (the fix for a done session's android stack left running beside two
 live ones while the watchdog said clear, 2026-12-03).
+
+DO stop a stack the machine's lease file holds only as its holder (`stack-release`) or through the
+machine's own engine once it proves the holder ended. A sweep run under any other root (a test fixture,
+a `--root` override) keeps every machine-leased stack, and the capacity tests run offline (no host Docker,
+session park or lease file). TEST: `local-capacity.test.py` under a `docker` shim logs zero calls (the fix
+for a test deferral that stopped a live review worker's leased stack, 2026-12-02).
 
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no
