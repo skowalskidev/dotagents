@@ -2920,6 +2920,9 @@ CONTRACTS: dict[str, dict] = {
             "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
             "Uses bin/kpi.py's check_segments, is_poll and STATEFUL, so reading or naming a test file is no check and the guard and the KPI metric agree.",
             "AGENT_RERUN_OK=1 reruns a flaky check; a single read of an output file and a sleep with no task output pass.",
+            "is_poll judges only code the shell runs: a heredoc body a program reads (python -, cat > file) is data, "
+            "so a loop written in it passes, while a heredoc a shell reads and a loop outside the heredoc still deny "
+            "(bin/kpi.test.py heredoc cases).",
             "Fails open outside a repo or on any error; state is per session under state/check-cache, pruned after 2 days.",
         ],
     },
