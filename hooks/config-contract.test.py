@@ -3700,7 +3700,7 @@ def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
 def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
     import re
     roles = json.loads(read("contracts/agent_roles.json"))["roles"]
-    from_json = {(r["role"], r["space"]) for r in roles}
+    from_json = {(r["role"], r["space"]) for r in roles if r.get("space")}   # the worker row has no space
     section = read("references/parallelization.md").split("### Agent roles", 1)[1].split("\n### ", 1)[0]
     from_table = {(m.group(1).lower(), m.group(2)) for m in re.finditer(r"^\| (\w+) \| `([^`]+)` \|", section, re.M)}
     check(from_json == from_table, f"agent_roles.json {sorted(from_json)} differs from the Agent roles table {sorted(from_table)}")

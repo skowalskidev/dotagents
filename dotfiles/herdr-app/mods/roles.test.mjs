@@ -17,6 +17,8 @@ assert.equal(roleFor(real, "Reviewer"), "reviewer");
 for (const w of workers) assert.equal(roleFor(real, w), null, `worker ${JSON.stringify(w)} got a role`);
 // The same lookup decides the Team section and who pings (simon-agents, simon-toast): a worker never does.
 assert.equal(roleFor(real, undefined), null, "a toast for an unknown agent must stay quiet");
+// A role with no space of its own (the worker row) marks nothing.
+assert.deepEqual(parseRoles('{"roles":[{"role":"worker","space":null},{"role":"reviewer","space":"Reviewer"}]}').map((r) => r.role), ["reviewer"]);
 for (const bad of [null, "", "{", "[]", '{"roles":{}}', '{"roles":[{"role":1,"space":"SRE walk fix"}]}'])
   assert.deepEqual(parseRoles(bad), [], `bad file ${bad}`);
 
