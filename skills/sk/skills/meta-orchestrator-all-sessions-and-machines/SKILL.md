@@ -32,7 +32,9 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
    it under `Not started` and record the wait with `orchestrator_log.py wait`.
 4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
-   --output "DATA REQUEST:"` in the background; on a hit, run `references/connectors-setup.md` § Remote
+   --output "DATA REQUEST:"` and `--output "REPORT TO ORCHESTRATOR:"` in the background (the worker's
+   report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
+   request hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).
 5. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.

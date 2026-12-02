@@ -37,6 +37,10 @@ def setUpModule():
     }, clear=True)
     environment.start()
     unittest.addModuleCleanup(environment.stop)
+    # Offline: the host's real swap paging never decides a fixture test (a thrashing test host would defer it).
+    paging = mock.patch.object(gate.host_platform, "swap_pages", return_value=None)
+    paging.start()
+    unittest.addModuleCleanup(paging.stop)
 
 
 def competing(root, queue, event, owner):
@@ -289,14 +293,14 @@ class GateTests(unittest.TestCase):
         shut.assert_not_called()
         gate.release(self.root, token)
 
-    def test_memory_pressure_never_defers_admission(self):
-        """Swap on the SSD absorbs memory pressure: warning or critical with CPU headroom still admits."""
+    def test_free_memory_and_pressure_level_never_defer_admission(self):
+        """macOS keeps little memory free and its pressure level read normal at 94% swap: neither is read."""
         real = subprocess.run
         calls = []
 
         def run(cmd, **kwargs):
             calls.append(list(cmd))
-            if cmd[0] in ("/usr/sbin/sysctl", "/usr/bin/vm_stat"):
+            if cmd[0] == "/usr/sbin/sysctl":
                 return mock.Mock(returncode=0, stdout="4\n")  # what a critical pressure sysctl would answer
             return real(cmd, **kwargs)
         with mock.patch.object(gate.subprocess, "run", side_effect=run):
@@ -305,9 +309,39 @@ class GateTests(unittest.TestCase):
         gate.release(self.root, token)
         self.assertIsNone(reason)
         self.assertTrue(line.startswith("GO "))
-        self.assertNotIn("memory", line)
-        self.assertFalse([cmd for cmd in calls if cmd[0] in ("/usr/sbin/sysctl", "/usr/bin/vm_stat")])
+        self.assertFalse([cmd for cmd in calls if cmd[0] == "/usr/sbin/sysctl"])
         self.assertFalse(hasattr(gate, "memory_pressure_level"))
+
+    def test_swap_paging_defers_a_heavy_lease_until_it_clears(self):
+        # measured 2026-12-03: a thrashing Mac paged 7-17 MiB/s with CPU idle still 5-20%
+        line, reason = gate.host_reading(sample=(60, 1, 8, 10.0))
+        self.assertTrue(line.startswith("DEFER"))
+        self.assertIn("swap paging 10.0 MiB/s", reason)
+        self.assertIsNone(gate.host_reading(sample=(60, 1, 8, 0.0))[1])
+        samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 0.2)])
+        with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
+             mock.patch.object(gate, "RETRY_SECONDS", 0.05):
+            self.assertEqual(gate.run_command(self.root, "build", None, [sys.executable, "-c", "pass"],
+                                              wait_seconds=5), 0)
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_a_pressure_defer_reclaims_an_abandoned_stack_once(self):
+        samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 10.0), (60, 1, 8, 0.0)])
+        with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
+             mock.patch.object(gate, "RETRY_SECONDS", 0.05), \
+             mock.patch.object(gate, "stack_sweep", return_value=["stopped idle stack done (/w/done)"]) as sweep:
+            self.assertEqual(gate.run_command(self.root, "build", None, [sys.executable, "-c", "pass"],
+                                              wait_seconds=5), 0)
+        sweep.assert_called_once()
+        self.assertTrue(sweep.call_args.args[0])  # apply=True: the done session's stack is stopped
+
+    def test_swap_paging_is_read_over_the_same_interval_as_cpu_idle(self):
+        reads = iter([(1000, 16384), (1640, 16384)])
+        with mock.patch.object(gate.host_platform, "swap_pages", side_effect=lambda: next(reads)), \
+             mock.patch.object(gate, "simulator_pressure", return_value=(1, 8)), \
+             mock.patch.object(gate.time, "monotonic", side_effect=[0.0, 2.0]):
+            idle, load, cores, swap = gate.sample_host()
+        self.assertEqual((idle, swap), (90, 5.0))  # 640 pages x 16 KiB over 2 s
 
     def test_cpu_idle_is_read_from_the_second_iostat_sample(self):
         self.idle.stop()
@@ -2654,6 +2688,23 @@ class StackTests(unittest.TestCase):
         self.host["activity"] = {"/w/held": time.time() - (gate.STACK_IDLE_MIN + 1) * 60}
         self.host["sessions"] = ["/elsewhere/other-session"]
         return gate.stack_sweep(True, leases={"/w/held": lease} if lease else {})
+
+    def test_watchdog_names_a_quiet_stack_a_live_session_still_holds(self):
+        """The sweep keeps a live owner's stack; the watchdog still names it once its workspace is quiet past
+        STACK_HELD_QUIET_MIN, with the owner and stop command, and stops nothing (a done session's stack)."""
+        self.running("/w/done", "/w/busy", "/w/kept")
+        quiet = time.time() - (gate.STACK_HELD_QUIET_MIN + 1) * 60
+        self.host["activity"] = {"/w/done": quiet, "/w/busy": time.time(), "/w/kept": quiet}
+        self.host["sessions"] = ["/w/done", "/w/busy", "/w/kept"]
+        gate.stack_acquire(self.root, "done-owner", "/w/done", keep_previous=True)
+        gate.stack_acquire(self.root, "kept-owner", "/w/kept", keep_hours=2, keep_previous=True)
+        self.calls.reset_mock()
+        lines = gate.held_quiet_stack_lines(self.root)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("done", lines[0])
+        self.assertIn("owner=done-owner", lines[0])
+        self.assertIn("stack-release --workspace /w/done", lines[0])
+        self.calls.assert_not_called()
 
     def test_sweep_keeps_a_stack_leased_by_a_live_owner(self):
         self.host["sessions"] = []
