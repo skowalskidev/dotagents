@@ -175,6 +175,23 @@ def _agent_count():
     return sum(1 for name in names if name in AGENT_NAMES)
 
 
+def _swap_used_percent(info):
+    """Swap in use as a percent of swap total: the memory-thrash signal. macOS reads `sysctl vm.swapusage`
+    ("total = 13312.00M  used = 11750.00M ..."), Linux /proc/meminfo. None when unmeasured or no swap."""
+    if info:
+        total, free = info.get('SwapTotal'), info.get('SwapFree')
+        return round(100 * (total - free) / total) if total and free is not None else None
+    try:
+        text = subprocess.run(['/usr/sbin/sysctl', '-n', 'vm.swapusage'], capture_output=True, text=True,
+                              timeout=5, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    import re
+    nums = dict(re.findall(r'(total|used) = ([0-9.]+)M', text))
+    total, used = float(nums.get('total', 0)), float(nums.get('used', 0))
+    return round(100 * used / total) if total else None
+
+
 def load():
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
@@ -187,6 +204,7 @@ def load():
     return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'mem_available_gib': _gib(info.get('MemAvailable')),
             'steal_percent': _steal_percent() if linux else None,
+            'swap_used_percent': _swap_used_percent(info),
             'agents': _agent_count(), 'cores': cores,
             'ram_gib': _gib(info.get('MemTotal')) if linux else hardware()['ram_gib']}
 

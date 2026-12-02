@@ -2655,6 +2655,23 @@ class StackTests(unittest.TestCase):
         self.host["sessions"] = ["/elsewhere/other-session"]
         return gate.stack_sweep(True, leases={"/w/held": lease} if lease else {})
 
+    def test_watchdog_names_a_quiet_stack_a_live_session_still_holds(self):
+        """The sweep keeps a live owner's stack; the watchdog still names it once its workspace is quiet past
+        STACK_HELD_QUIET_MIN, with the owner and stop command, and stops nothing (a done session's stack)."""
+        self.running("/w/done", "/w/busy", "/w/kept")
+        quiet = time.time() - (gate.STACK_HELD_QUIET_MIN + 1) * 60
+        self.host["activity"] = {"/w/done": quiet, "/w/busy": time.time(), "/w/kept": quiet}
+        self.host["sessions"] = ["/w/done", "/w/busy", "/w/kept"]
+        gate.stack_acquire(self.root, "done-owner", "/w/done", keep_previous=True)
+        gate.stack_acquire(self.root, "kept-owner", "/w/kept", keep_hours=2, keep_previous=True)
+        self.calls.reset_mock()
+        lines = gate.held_quiet_stack_lines(self.root)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("done", lines[0])
+        self.assertIn("owner=done-owner", lines[0])
+        self.assertIn("stack-release --workspace /w/done", lines[0])
+        self.calls.assert_not_called()
+
     def test_sweep_keeps_a_stack_leased_by_a_live_owner(self):
         self.host["sessions"] = []
         self.running("/w/held")

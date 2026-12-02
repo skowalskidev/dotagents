@@ -171,6 +171,21 @@ class LoadAndCapacity(unittest.TestCase):
             with self.subTest(load=load):
                 self.assertEqual(alloc.place([LINUX], {'box': load}, task())['placements'], [])
 
+    def test_swap_nearly_full_marks_a_thrashing_machine_busy(self):
+        # 2026-12-03: the Mac thrashed (swap 11.75 of 13.3 GB) while new work kept landing on it
+        thrash = dict(IDLE_MAC, swap_used_percent=88)
+        result = alloc.place([MAC], {'mac': thrash}, task())
+        self.assertEqual(result['placements'], [])
+        self.assertIn('memory thrash', result['busy']['mac'])
+        self.assertEqual(alloc.place([MAC], {'mac': dict(IDLE_MAC, swap_used_percent=40)}, task())['placements'][0]['name'], 'mac')
+
+    def test_an_ios_code_stage_places_off_the_mac_and_the_native_stage_stays(self):
+        loads = {'mac': BUSY_MAC, 'box': IDLE_LINUX}
+        self.assertEqual(alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='code'))['placements'][0]['name'], 'box')
+        native = alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='native'))
+        self.assertEqual(native['placements'], [])  # the Mac is busy: the simulator step queues, never goes to Linux
+        self.assertIn('box', native['refused'])
+
     def test_count_spreads_in_proportion_to_capacity(self):
         big = machine('big', 'linux', LINUX_CAPS, 16, 64, 'work', [WORK_CLAUDE])
         small = machine('small', 'linux', LINUX_CAPS, 4, 16, 'work', [WORK_CLAUDE])

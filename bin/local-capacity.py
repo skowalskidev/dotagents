@@ -65,6 +65,7 @@ STACK_CEILING = 2  # most local dev stacks at once on that unmeasured budget
 STACK_MIN_GIB = 1  # smallest per-stack memory a measurement may claim (a stack still booting reads low)
 STACK_RESERVE = 1  # stacks' worth of Docker VM memory kept free beyond the measured use
 STACK_IDLE_MIN = 60  # a stack with no live session and no change for this long is idle
+STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for this long is named by the watchdog
 STACK_KEEP_MAX_HOURS = 24  # longest keep-until marker a stack owner may set
 STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containers appear
 PRIORITY_DEFAULT_MIN = 60
@@ -1093,6 +1094,7 @@ def watchdog_lines(root, snapshot=None):
             lines.append("watchdog: simulator claim %s owner=%s is idle and holds the simulator cap; %s" % (
                 udid, owner,
                 hint or "release it: local-capacity.py release-sim --udid %s --owner %s" % (udid, owner)))
+    lines += held_quiet_stack_lines(root)
     browsers = sorted(pid for pid, _, _, _, command in rows if TEST_BROWSER in command and "Helper" not in command)
     if len(browsers) > MAX_TEST_BROWSERS:
         lines.append("watchdog: %d Chrome for Testing instances (pids %s), above %d; each session closes the one it "
@@ -1317,6 +1319,35 @@ def idle_stacks(stacks, exclude=None, leases=None):
     except GateError as exc:
         return [], str(exc)
     return idle, None
+
+
+def held_quiet_stack_lines(root, stacks=None, now=None):
+    """Watchdog lines for running stacks the idle sweep keeps because a live session holds them, but whose
+    workspace has had no change for STACK_HELD_QUIET_MIN and carries no keep marker: a finished session's stack
+    still holding Docker VM memory and CPU. Read-only: it names the owner and the stop command, never stops it
+    (2026-12-03: a done session's android stack ran idle beside two live ones while the watchdog said clear)."""
+    now = time.time() if now is None else now
+    try:
+        stacks = observe_stacks() if stacks is None else stacks
+        leases = {canonical_workspace(ws): lease for ws, lease in read_stack_leases(root).items()}
+    except (GateError, OSError, ValueError):
+        return []
+    lines = []
+    for workspace, stack in sorted(stacks.items()):
+        workspace = canonical_workspace(workspace)
+        lease = leases.get(workspace) or {}
+        if lease.get("keep_until", 0) > now:
+            continue
+        try:
+            quiet = (now - workspace_activity(workspace)) / 60
+        except (GateError, OSError, subprocess.SubprocessError):
+            continue
+        if quiet >= STACK_HELD_QUIET_MIN:
+            lines.append("watchdog: stack %s (%s) quiet %d min, owner=%s; if that task is done, its owner stops the "
+                         "stack and runs local-capacity.py stack-release --workspace %s" % (
+                             stack.get("project", "?"), workspace, int(quiet), lease.get("owner", "no lease"),
+                             shlex.quote(workspace)))
+    return lines
 
 
 def stop_stack(project):

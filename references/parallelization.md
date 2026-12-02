@@ -198,8 +198,18 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   every orchestrator and skill uses: its JSON names each placement (machine, Herdr machine, login,
   score, strength) and each refused or busy machine with its reason, so no caller re-implements a
   filter or score. Workers placed this way still take their own `local-capacity.py` leases there. Exit 3 = refused (no machine may run it;
-  each machine's reason is printed); exit 75 = every eligible machine is busy (queue the task, or run
-  it locally under the local gate, and say so).
+  each machine's reason is printed); exit 75 = every eligible machine is busy: queue the task under `Not
+  started` with `orchestrator_log.py wait` and re-place it at the next dispatch or finish event. DON'T start
+  it on a busy machine. A busy reason is CPU (load per core over the OS line, steal) or memory (swap at or
+  over `busy_swap_percent`, low available RAM), and either one is a no.
+  TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
+  at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
+- **DO place an iOS or Android task in two stages:** `place --kind ios --stage code` for edits, unit and
+  web tests, review, CI waits and PR work, which run on any machine (usually the server), and
+  `place --kind ios --stage native` only for the simulator, emulator or Xcode step, which runs on the Mac
+  under a `native-slot.sh` lease. The code-stage worker hands the native step to the Mac with a pushed
+  branch and a brief (`/sk:work-handoff-prepare-and-pickup`). TEST: an iOS task's code stage is placed
+  without the `ios-simulator` filter; only its native stage needs the Mac.
 - **Hard filters, never traded for speed:**
   - Platform: an iOS task needs `ios-simulator` (a Mac with Xcode); an Android emulator task needs
     `android-emulator` (VM-x, AMD-V or /dev/kvm). A Linux-only fleet refuses an iOS task, naming the
@@ -378,6 +388,17 @@ reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/
   another agent ... such that the orchestrator agent is not tied up".
 TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrator's plan holds no
 belt rows.
+
+### Reports from a worker on another machine
+
+`hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
+terminal. DO use the pull path the data broker already uses: the worker prints one line starting
+`REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output. For
+each remote task it dispatched, the Orchestrator keeps
+`hc wait <machine>/<tN> --output "REPORT TO ORCHESTRATOR:"` running in the background and reads the
+space (`hc read`) on a hit, the same way as `DATA REQUEST:` (`references/connectors-setup.md`
+§ Remote data requests). TEST: every remote dispatch row has a background wait on its report line, ended
+with the task.
 
 ### Split or whole: the self-learning default
 

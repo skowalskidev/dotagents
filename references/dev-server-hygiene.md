@@ -713,6 +713,12 @@ TEST: when Simon finishes an item, the next item's stack is up at its start scre
 finished item's stack is down or leased to its fix worker; `local-capacity.py status` never shows more
 stacks than its cap. A grep for a second stack ledger outside `bin/local-capacity.py` finds none.
 
+DO act on a `watchdog: stack ... quiet N min, owner=...` line naming your own session: its workspace has
+had no change for `STACK_HELD_QUIET_MIN` (120 min) and no keep marker, so a done task is still holding
+Docker VM memory and CPU. Stop the stack and run `stack-release`. The watchdog only names it; the sweep
+never stops a live owner's stack (the fix for a done session's android stack left running beside two
+live ones while the watchdog said clear, 2026-12-03).
+
 DO use `bin/native-slot.sh` only as a compatibility frontend to this same engine. Its `run`, `list`,
 `claim-sim`, `release-sim` and `jobs` commands share the local-capacity lease and claims; it owns no
 second slot or simulator ledger. Its `--wait-min` delegates to the same bounded admission loop.

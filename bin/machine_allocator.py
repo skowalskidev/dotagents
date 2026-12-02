@@ -13,7 +13,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
            [--sub claude:work ...] [--runs work,personal]
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
-  place --boundary B [--kind general|ios|android] [--size small|big] [--agent claude|codex]
+  place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
         [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
                               machine(s) take the task, with the reason for every refused or busy
                               machine; exit 3 = refused, 75 = all busy
@@ -255,7 +255,9 @@ def hard_filter(machine, task):
     audit_data = machine.get('audit')
     if not audit_data:
         return 'no capability audit; run machine_allocator.py audit --name %s' % machine['name']
-    cap = KINDS[task['kind']]
+    # Only an iOS or Android task's native stage (simulator, emulator, Xcode build) needs the native machine;
+    # its code stage (edits, unit and web tests, review, CI waits, PR work) places like general work.
+    cap = None if task.get('stage') == 'code' else KINDS[task['kind']]
     if cap and not host_platform.has(cap, audit_data):
         return host_platform.reason(cap, audit_data)
     if task['boundary'] not in allowed_boundaries(machine):
@@ -275,6 +277,9 @@ def busy_reason(machine, load):
         return 'load %.2f per core over %.1f' % (load['load_per_core'], limit)
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
         return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+    swap, swap_limit = load.get('swap_used_percent'), thresholds()['busy_swap_percent']
+    if swap is not None and swap >= swap_limit:
+        return 'swap %d%% used, at or over %d%% (memory thrash)' % (swap, swap_limit)
     if load.get('mem_available_gib') is not None and load['mem_available_gib'] < SLOT_RAM_GIB:
         return 'available RAM %.1f GiB under %d' % (load['mem_available_gib'], SLOT_RAM_GIB)
     return None
@@ -304,7 +309,12 @@ def stretch(machine, load):
 # https://sigs.k8s.io/descheduler). A running task moves only when long, at a clean checkpoint, and the source
 # has been saturated a while; then through the handoff skill (commit, push, brief), never a live-session copy.
 # The defaults below are tuned by evidence (orchestrator_log.py set-threshold), read from THRESHOLDS_FILE.
-THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900}
+# busy_swap_percent: swap in use at or over this marks a machine busy (memory thrash). Load average lags and swap
+# I/O inflates it, so a thrashing Mac read 27.7 per core while three more iOS workers were placed on it
+# (2026-12-03: swap 11.75 of 13.3 GB, 39M swapouts). Narrow on purpose: an earlier free-memory gate refused
+# builds with ample headroom, because macOS keeps little memory free; swap nearly full is thrash, not caching.
+THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
+              'busy_swap_percent': 80}
 
 
 def thresholds():
@@ -585,7 +595,8 @@ def cmd_place(args):
         loads, _ = live_loads(data)
         now_ts = time.time()
         apply_reservations(data, loads, now_ts)
-        task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent}
+        task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
+                'stage': getattr(args, 'stage', 'all')}
         result = place(data['machines'], loads, task, args.count)
         if not args.dry_run:
             reserve(result['placements'], now_ts)
@@ -625,7 +636,8 @@ def cmd_recommend(args):
 def cmd_should_move(args):
     data = read_registry()
     loads, _ = live_loads(data)
-    task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent}
+    task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
+                'stage': getattr(args, 'stage', 'all')}
     handoff = args.handoff_s
     if handoff is None:
         import orchestrator_log
@@ -669,6 +681,9 @@ def main(argv=None):
     p.add_argument('--size', default='small', choices=('small', 'big'))
     p.add_argument('--agent', default='claude', choices=('claude', 'codex'))
     p.add_argument('--count', type=int, default=1)
+    p.add_argument('--stage', default='all', choices=('all', 'code', 'native'),
+                   help='code: the non-native stages of an ios/android task (edits, tests, review, CI, PR) place '
+                        'anywhere; native: the simulator/emulator step only')
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
     p.set_defaults(fn=cmd_place)
