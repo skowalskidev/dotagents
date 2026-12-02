@@ -574,6 +574,12 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   (the suite's own utility QoS clamp on macOS, `nice` on Linux). On a failure it reverts that landing on main through the same lander and reports, in
   `<git-common-dir>/agent-config-postmerge.jsonl` and to the lander's terminal. Re-land the fix as a new
   unit.
+- **One suite at a time, off the Mac:** every pre-land and post-merge suite takes `agent-config-suite.lock`
+  in the shared Git directory, and runs on a registered remote Linux machine (`AGENT_LAND_SUITE_HOST`, default
+  the first in the machine registry; `local` runs here). The commit goes over as a git bundle into a temporary
+  worktree there; the criteria that host skips (Mac-only) run here; an unreachable host falls back to local.
+  Evidence (2026-12-03): six or seven suites at once on the Mac, at load 235 and 12.8 of 14 GB swap, made
+  timing tests fail, and a post-merge run reverted a correct landing.
 TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
 failure leaves a revert on main plus a report (`bin/config-land-check.test.py`).
 
