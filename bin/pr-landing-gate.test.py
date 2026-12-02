@@ -121,6 +121,7 @@ Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and requ
 | New db, old functions | wording only | run the rollback file, then revert |
 
 ## Screenshots
+No mobile surface: test fixture, a desktop-only settings page.
 
 ### Settings
 <img src="https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000000" width="800" alt="Settings">
@@ -694,6 +695,7 @@ Tier: light (one CSS rule on a static marketing page). Skipped (tier light): ful
 | `marketing/public/index.html` | INTENDED: the hero gap at 1200 px and wider |
 
 ## Screenshots
+No mobile surface: test fixture, a desktop marketing page.
 
 ![Before, 1440 px](https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222)
 ![After, 1440 px](https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333)
@@ -1220,6 +1222,18 @@ with tempfile.TemporaryDirectory() as tmp:
     (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML, "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 0 and len(gates()) == 3, f"gate PASS refused for a PR with a PASS Design match: {r.stdout}{r.stderr}")
+
+# Mobile evidence (2026-12-03: a PR posted desktop-only shots and clips).
+DESK = '<img src="https://github.com/user-attachments/assets/1111" width="800" alt="Badge placement before and after">'
+CLIP = "### Results load, two rows open\nhttps://github.com/user-attachments/assets/2222-3333\n"
+check(len(gate.check_mobile("## Screenshots\n" + DESK + "\n## Verification runs\n" + CLIP)) == 2,
+      "desktop-only media must fail the mobile check for both screenshots and recordings")
+check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "before and after, phone") +
+                        "\n## Verification runs\n" + CLIP.replace("two rows open", "two rows open, phone")) == [],
+      "phone-named media must pass the mobile check")
+check(gate.check_mobile("No mobile surface: a desktop Chrome extension does not run in mobile Chrome.\n" + DESK + "\n" + CLIP) == [],
+      "a stated reason must pass the mobile check")
+check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
