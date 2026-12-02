@@ -152,7 +152,7 @@ def test_video(tmp: Path):
     clip(long_b, "390x844", 20)  # 20 s at target 10 -> 2x speed
     clip(short_a, "390x844", 6)  # shorter side holds its last frame
     out = tmp / "phone.mp4"
-    engine("video", "--before", str(long_b), "--after", str(short_a), "--pr", "123",
+    engine("video", "--before", str(long_b), "--after", str(short_a), "--pr", "123", "--no-taps", "fixture",
            "--before-caption", "Waits on a spinner", "--after-caption", "Result appears",
            "--target", "10", "--hold", "4", "--fps", "10", "--preset", "ultrafast", "--out", str(out))
     if not out.is_file():
@@ -178,7 +178,7 @@ def test_video(tmp: Path):
     clip(desk_b, "1280x720", 12)
     clip(desk_a, "1280x720", 12)
     out = tmp / "desktop.mp4"
-    engine("video", "--before", str(desk_b), "--after", str(desk_a), "--pr", "123",
+    engine("video", "--before", str(desk_b), "--after", str(desk_a), "--pr", "123", "--no-taps", "fixture",
            "--before-caption", "Opens the wrong item", "--after-caption", "Opens the linked item",
            "--target", "10", "--hold", "4", "--fps", "10", "--preset", "ultrafast", "--out", str(out))
     if not out.is_file():
@@ -218,8 +218,11 @@ def test_run(tmp: Path):
     raw = tmp / "run.mp4"
     still_clip(raw)
     out = tmp / "run-out.mp4"
+    taps = tmp / "taps.json"
+    taps.write_text(json.dumps([{"t": 1.0, "x": 100, "y": 400}, {"t": 5.0, "x": 195, "y": 600},
+                                {"t": 9.0, "x": 100, "y": 300, "x2": 300, "y2": 300}]))
     r = engine("run", "--clip", str(raw), "--title", "Buy a plan", "--caption", "Opens the app, pays, lands on home",
-               "--fps", "10", "--preset", "ultrafast", "--out", str(out))
+               "--taps", str(taps), "--fps", "10", "--preset", "ultrafast", "--out", str(out))
     if not out.is_file():
         return check(False, "run output missing")
     w, h, codec, pix, dur = probe(out)
@@ -237,6 +240,17 @@ def test_run(tmp: Path):
           "the frozen stretch was cut: 5.5 s should still show the square parked at x=120")
     check("stills>=2s: 1" in r.stdout and "still 3." in r.stdout,
           f"run did not report the 5 s still stretch: {r.stdout}")
+    # The tap at 5.0 s, raw (195, 600) -> output (390, 150 + 1200); the ring's white edge sits ~41 px out.
+    tapped = frame_at(out, 5.2, tmp / "run-tap.png")
+    check(min(tapped.getpixel((390 + 41, 1350))[:3]) > 225, "no tap marker where and when the touch landed")
+    after = frame_at(out, 6.2, tmp / "run-after-tap.png")
+    check(min(after.getpixel((390 + 41, 1350))[:3]) < 215, "the tap marker stayed past its fade")
+    vtaps = raw_engine("video", "--before", str(raw), "--after", str(raw), "--pr", "9", "--before-caption", "a", "--after-caption", "b", "--before-taps", str(taps),
+                       "--after-taps", str(taps), "--fps", "10", "--preset", "ultrafast", "--out", str(tmp / "ba-taps.mp4"))
+    check(vtaps.returncode == 0, f"a before/after video with taps on both sides failed: {vtaps.stderr[-600:]}")
+    bare = raw_engine("run", "--clip", str(raw), "--title", "t", "--caption", "c", "--fps", "10", "--preset", "ultrafast",
+                  "--out", str(tmp / "bare.mp4"))
+    check(bare.returncode != 0 and "--taps" in bare.stderr, "a run without --taps or --no-taps must be refused")
 
 
 def blanking_clip(path: Path, size: str, seconds: float, colour: str, blank_from: float, blank_to: float):
@@ -302,7 +316,7 @@ def test_blank_gate(tmp: Path):
     grey_end = tmp / "bg-grey-end.mp4"
     blanking_clip(grey_end, "390x844", 9.5, "0xd0d0d4", 4, 99)
     out = tmp / "bg-grey-end-out.mp4"
-    r = raw_engine("video", "--before", str(good), "--after", str(grey_end), "--pr", "1",
+    r = raw_engine("video", "--before", str(good), "--after", str(grey_end), "--pr", "1", "--no-taps", "fixture",
                    "--before-caption", "a", "--after-caption", "b", "--target", "10", "--hold", "4",
                    "--fps", "10", "--preset", "ultrafast", "--out", str(out))
     check(r.returncode != 0 and "the last frame is blank" in r.stderr and "blank 4." in r.stderr
@@ -313,7 +327,7 @@ def test_blank_gate(tmp: Path):
     blank_start = tmp / "bg-blank-start.mp4"
     blanking_clip(blank_start, "390x844", 9, "0xfafafa", 0, 0.6)
     video = lambda before, after, *extra: raw_engine(  # noqa: E731
-        "video", "--before", str(before), "--after", str(after), "--pr", "1", "--before-caption", "a",
+        "video", "--before", str(before), "--after", str(after), "--pr", "1", "--no-taps", "fixture", "--before-caption", "a",
         "--after-caption", "b", "--target", "10", "--hold", "4", "--fps", "10", "--preset", "ultrafast",
         "--out", str(tmp / "bg-expected-out.mp4"), *extra)
     r = video(blank_start, good, "--before-blank", "the loader's bare half second this change removes")
@@ -329,14 +343,14 @@ def test_blank_gate(tmp: Path):
     for colour, name in (("0xffffff", "white"), ("0x000000", "black")):
         mid = tmp / f"bg-{name}-mid.mp4"
         blanking_clip(mid, "390x844", 9, colour, 3, 4.5)
-        r = raw_engine("run", "--clip", str(mid), "--title", "t", "--caption", "c", "--fps", "10",
+        r = raw_engine("run", "--clip", str(mid), "--title", "t", "--caption", "c", "--no-taps", "fixture", "--fps", "10",
                        "--preset", "ultrafast", "--out", str(tmp / f"bg-{name}-out.mp4"))
         check(r.returncode != 0 and "blank 3." in r.stderr and "last frame" not in r.stderr,
               f"a 1.5 s {name} blank stretch mid-run passed the blank gate: {r.stdout}{r.stderr}")
 
     flash = tmp / "bg-flash.mp4"
     blanking_clip(flash, "390x844", 9, "0xffffff", 3, 3.3)
-    r = raw_engine("run", "--clip", str(flash), "--title", "t", "--caption", "c", "--fps", "10",
+    r = raw_engine("run", "--clip", str(flash), "--title", "t", "--caption", "c", "--no-taps", "fixture", "--fps", "10",
                    "--preset", "ultrafast", "--out", str(tmp / "bg-flash-out.mp4"))
     check(r.returncode == 0, f"a 0.3 s transition flash failed the blank gate: {r.stderr}")
 
