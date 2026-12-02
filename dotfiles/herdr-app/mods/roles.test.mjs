@@ -29,7 +29,7 @@ assert.equal(pings(real, { address: "t34", space_name: "Reviewer" }, kids), true
 assert.equal(pings(real, { address: "t3b", space_name: "Reviewer" }, kids), false, "a Reviewer sub-agent is a worker");
 assert.equal(pings(real, { address: "t9", space_name: "SRE walk fix" }, kids), false);
 assert.equal(pings([], { address: "t9", space_name: "SRE walk fix" }, kids), true, "no roles file: stock Herdr");
-assert.equal(pingFor("working", "idle"), "done", "a finish while looking still pings");
+assert.equal(pingFor("working", "idle"), null, "a finish Simon watched stays quiet, as in Herdr");
 assert.equal(pingFor("working", "done"), "done");
 assert.equal(pingFor("working", "blocked"), "blocked");
 assert.equal(pingFor("idle", "idle"), null);

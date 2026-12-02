@@ -36,9 +36,10 @@ export function pings(roles, agent, children) {
   return roles.length === 0 || roleFor(roles, agent.space_name) !== null;
 }
 
-// A status change worth a ping: the agent stopped working (finished) or now needs the person.
+// A status change worth a ping, as Herdr itself sounds one: the agent finished while the person wasn't
+// looking (done) or needs them (blocked). A finish they watched (working -> idle) stays quiet, as in Herdr.
 export function pingFor(before, now) {
   if (now === "blocked" && before !== "blocked") return "blocked";
-  if (before === "working" && (now === "done" || now === "idle")) return "done";
+  if (now === "done" && before !== "done") return "done";
   return null;
 }

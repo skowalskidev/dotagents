@@ -30,9 +30,11 @@ field such as `font` makes Herdr reject the theme), so the font lives on the lay
 5. Role agents (Simon, 2026-12-02: "the only pings and notifications I should receive are from my top
    agents"): the roles in `~/.agents/contracts/agent_roles.json` (Orchestrator, Reviewer) get a crown/eye and
    their theme colour, and `mods/simon-agents/` lists them in a **Team** section at the top of Agents whatever
-   their status, so they never jump between Working and Done. `mods/simon-agents/` pings Simon when a role
-   space's top-level agent (not its sub-agents) finishes or needs him, looking or not: `sounds/role-done.mp3`
-   / `sounds/role-blocked.mp3` and a macOS notification. `mods/simon-toast/` (clone of `toast`, the
+   their status, so they never jump between Working and Done. `mods/simon-agents/` sounds a role space's
+   top-level agent (not its sub-agents) exactly as Herdr sounds any agent: when it finishes while Simon
+   isn't looking or needs him, with Herdr's own `sounds/herdr-done.mp3` / `sounds/herdr-blocked.mp3`
+   (herdr-app `assets/sounds/done.mp3` and `request.mp3`, Apache-2.0). Simon, 2026-12-02: "i liked the
+   defaults of herdr not the ios notifications", so no macOS banner and toasts keep Herdr's length. `mods/simon-toast/` (clone of `toast`, the
    layout's root `"toast"` points at it) closes a worker's finished/needs-you toast unseen; with no roles
    file every agent pings, as stock Herdr; `settings.json` points Herdr's
    own `sounds.done` / `sounds.blocked` at `sounds/silent.mp3`, so workers make no sound. Workers stay in

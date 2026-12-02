@@ -1552,7 +1552,9 @@ CONTRACTS: dict[str, dict] = {
             "references/parallelization.md § Agent roles and the simon-spaces and simon-agents Herdr mods read the "
             "roles from it (dotfiles/herdr-app/mods/roles.js, re-read on every change), so no space name is written into a mod; "
             "simon-agents lists the role agents in a Team section at the top whatever their status, and simon-toast shows "
-            "and sounds only a role agent's finished or needs-you toast (Herdr's own alert sounds play sounds/silent.mp3).",
+            "only a role agent's finished or needs-you toast; simon-agents plays Herdr's own default sounds for a role agent "
+            "on the events Herdr uses (done while not looking, blocked) and none for workers or sub-agents (Herdr's "
+            "built-in alert sounds play sounds/silent.mp3); no macOS banner.",
         ],
     },
     "bin/herdr-workspace-shot.sh": {

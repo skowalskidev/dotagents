@@ -86,7 +86,7 @@ plugin() {
 # Simon's own Herdr files, relative to dotfiles/herdr-app and ~/.config/herdr-app. Never Herdr's generated
 # or runtime files (AGENTS.md, *.d.ts, icons/, data/, telemetry/, frame/, shared.json, installed.json,
 # seen.json, view.json, window.json, layouts/.state/, herdr-app.sock).
-HERDR_FILES="layouts/simon.json settings.json keys.json AGENTS.local.md mods/simon-spaces/cloud.svg mods/simon-spaces/orchestrator.svg mods/simon-spaces/reviewer.svg sounds/silent.mp3 sounds/role-done.mp3 sounds/role-blocked.mp3"
+HERDR_FILES="layouts/simon.json settings.json keys.json AGENTS.local.md mods/simon-spaces/cloud.svg mods/simon-spaces/orchestrator.svg mods/simon-spaces/reviewer.svg sounds/silent.mp3 sounds/herdr-done.mp3 sounds/herdr-blocked.mp3"
 # <shipped mod>:<Simon's clone>, each tracked as dotfiles/herdr-app/mods/<clone>.patch over a fresh clone's main.js:
 # the shipped file with its own names rewritten (mods/<shipped>/ and mod: "<shipped>"), as mod.clone does.
 HERDR_MODS="spaces:simon-spaces agents:simon-agents toast:simon-toast"
