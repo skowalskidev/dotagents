@@ -57,7 +57,7 @@ REFUSED = 3
 # One agent session running a test suite uses about 2 cores and 4 GiB. Evidence (2026-12-01): a
 # 4-core 16 GiB Linux server ran 3 full web vitest suites at once with one 5 s test timeout, so
 # 2 concurrent sessions is its clean ceiling = cores / 2 = ram / 8 rounded down, floor 1.
-SLOT_CORES = 2
+SLOT_CORES = 1  # expected CPU per placed agent session: the server ran ~11 claude sessions at 92-98% idle on 4 cores (2026-12-02)
 SLOT_RAM_GIB = 4
 # macOS counts I/O-blocked threads in its load average (bin/local-capacity.py LOAD_PER_CORE = 1.5);
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
@@ -291,6 +291,14 @@ def busy_reason(machine, load):
     idle = load.get('cpu_idle_percent')
     if idle is not None and idle < t['busy_idle_percent']:
         return 'CPU idle %.0f%% under %d%%' % (idle, t['busy_idle_percent'])
+    return thrash_reason(load)
+
+
+def thrash_reason(load):
+    """Past the throughput peak: memory thrash (swap paging, Linux PSI memory, available RAM under a slot).
+    CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
+    thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
+    t = thresholds()
     swap = load.get('swap_io_mib_s')
     if swap is not None and swap >= t['busy_swap_mib_s']:
         return 'swap paging %.1f MiB/s, at or over %s (memory thrash)' % (swap, t['busy_swap_mib_s'])
@@ -456,30 +464,37 @@ def place(machines, loads, task, count=1):
             refused[machine['name']] = reason
             continue
         eligible.append((machine, dict(load)))
-    result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False}
+    result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False, 'saturated': False}
     if not eligible:
         return result
     max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
+    # Objective (Simon, 2026-12-02): maximise completed work. Both machines maxed is fine; one saturated while the
+    # other has headroom is not. So: a machine with headroom always wins (least-loaded placement); when EVERY
+    # eligible machine is CPU-saturated and none thrashes, place on the least saturated rather than queue; a
+    # thrashing machine never takes new work.
     for _ in range(count):
-        free, weak_free = [], []
+        free, weak_free, maxed = [], [], []
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             reason = busy_reason(machine, load)
-            if reason:
-                busy[machine['name']] = reason
-                continue
-            busy.pop(machine['name'], None)
             strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
-            score = headroom(load, hw, limit)
-            entry = (score, strength, machine, load)
+            entry = (headroom(load, hw, limit), strength, machine, load)
+            if reason:
+                busy[machine['name']] = reason
+                if not thrash_reason(load):
+                    maxed.append(entry)
+                continue
+            busy.pop(machine['name'], None)
             (free if task['size'] == 'small' or strength >= STRONG_STRENGTH else weak_free).append(entry)
-        pool = free or weak_free
+        pool = free or weak_free or maxed
         if not pool:
             break
-        if not free:
+        if not free and weak_free:
             result['fallback'] = True
+        if not free and not weak_free:
+            result['saturated'] = True
         score, strength, machine, load = max(pool, key=lambda e: (e[0], e[1], e[2]['name']))
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
@@ -660,6 +675,9 @@ def cmd_place(args):
     else:
         for p in result['placements']:
             print('place on %s%s' % (p['name'], ' (Herdr machine %s)' % p['herdr'] if p['herdr'] else ' (this machine)'))
+        if result.get('saturated'):
+            print('saturated: every eligible machine is CPU-saturated and none thrashes, so this runs on the least '
+                  'saturated (both maxed is fine; a thrashing machine takes nothing)')
         if result['fallback']:
             print('fallback: every strong eligible machine is busy, so a weak machine takes this big task')
         for name, reason in sorted(result['refused'].items()):
