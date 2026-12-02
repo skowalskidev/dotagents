@@ -71,7 +71,10 @@ A surface only renders meaningfully once the account is in the state a real user
 actually see it — not an empty or default account. Work out that state from the change itself, then put
 the account there with the data such a user would have, so the screenshot shows the ACTUAL experience.
 Seed it the project's documented way (Firebase MCP, a seed script, the API), scoped to the right project,
-and record the seed recipe in the project's `CLAUDE.local.md`.
+and record the seed recipe in the project's `CLAUDE.local.md`. Before posting any before/after image or
+video, fill the production-shape table for every state (`references/screenshot-review.md` § Seed so every
+screen shows its success state): what a real user sees in production versus what was recorded. Re-seed
+from real local data and re-record every `no`.
 
 ## Step 3 — Drive each surface with REALISTIC inputs and screenshot it
 
@@ -144,7 +147,8 @@ and seeded state on both, shaped and verified per `~/.agents/references/screensh
 useful walkthroughs (first frame is the real UI, trigger, outcome, nothing after; no text slide, the
 TLDR is PR text above the video). Name them
 `scenario-<label>-BEFORE.mp4` / `-AFTER.mp4`, then compose them side by side with
-`~/.agents/bin/pr-evidence.py video` into `scenario-<label>.mp4`; that composed clip is the one posted,
+`~/.agents/bin/pr-evidence.py video` (with `--before-taps`/`--after-taps`, each touch the driver made,
+so every tap shows as a ring: `references/screenshot-review.md` § Record it raw) into `scenario-<label>.mp4`; that composed clip is the one posted,
 under its own `### <scenario>` block and a row in the scenario table. Carry each required caveat beside
 its clip in the local hand-back and PR; keep the attachment URL in its own paragraph.
 TEST: each affected scenario has a composed clip passing that section's frame-sample checks with its

@@ -317,6 +317,21 @@ WHY: an error from missing test data is not realistic; one from the app is what 
 TEST: no posted run shows an error, empty or unavailable frame, and no fix-loop commit touches only
 seed, stub or test-only code to make an app finding disappear.
 
+**DO compare every recorded state with its production shape before any before/after screenshot or
+video is posted**, one row per state in the take's notes and in the PR:
+`State | A real user sees (prod) | Recorded | Match`. Take "a real user sees" from the code's own
+render condition plus a read-only production read of the same cohort, e.g. the fare board renders
+when `rows.length > 0`, and a paying member's stored search has rows. Take "Recorded" from the seed or
+the frame. Any `no` gets a re-seed from real local data and a re-record before posting. A test artifact
+nothing can remove is named on the `Not covered:` line. Simon, 2026-12-03: "as close to the actual end
+production states as you can get it to, which in most cases should be one-to-one, so that I can more
+quickly approve PRs". Practice: snapshot data is deterministic but realistic, reusing the app's real
+test data rather than placeholders ([Chromatic, visual testing with Playwright](https://www.chromatic.com/blog/how-to-visual-test-ui-using-playwright)),
+with only volatile values masked ([Playwright snapshots](https://playwright.dev/docs/test-snapshots)).
+TEST: every posted take has the table with all rows `yes`, or a named `Not covered:` artifact
+(the fix for an after-video whose seeded search had `rows: []`, so the chat showed no fare board while
+real members keep stored rows, and Simon could not judge the fix).
+
 ### Spend nothing
 
 DEFAULT: zero paid calls. Use free test modes (payment provider test keys and test cards), the
@@ -355,8 +370,24 @@ DON'T trim, cut, speed up or reorder any part, waits and loading included; DON'T
 or intro card, `screencast.showActions`, `showChapter`, `showOverlay`, the video config's `show`, or any
 other text over the UI; DON'T pause longer than 1 s anywhere: a still over 1 s that the script made is
 a recorder defect, fixed in the script.
+DO show where every touch lands. While driving, append each touch or click to `taps.json` as
+`{"t": <s since the recording started>, "x": <px>, "y": <px>}` in the raw clip's pixels, plus `"x2"`, `"y2"`
+for a swipe's end. On web, take the point from the target's bounding box centre (or the mouse position)
+and the time from the recorder's start. On iOS, use the XCUITest coordinate times the device scale,
+stamped against `recordVideo`'s start; on Android, the tap's screen point. Pass the file as `--taps`.
+`pr-evidence.py run` draws a white tap ring at each point for 0.45 s, and a swipe's end too. It refuses a
+run with neither `--taps` nor `--no-taps "<why>"`. A marker is not text, so the no-text-over-UI rule
+stands. Why the composer draws it: the iOS Simulator's own touch indicators (`ShowSingleTouches`) do not
+appear in `simctl io recordVideo` ([Maestro](https://maestro.dev/blog/showing-tap-indicators-on-ios-recordings),
+[Apple Developer Forums](https://developer.apple.com/forums/thread/651405)). Android's Show taps
+(`adb shell settings put system show_touches 1`, [Android developer options](https://developer.android.com/studio/debug/dev-options))
+and Playwright's `screencast.showActions` point marker ([Playwright screencast](https://playwright.dev/docs/api/class-screencast))
+each cover one platform. One composer marker covers all three the same way. Simon, 2026-12-03: "they
+should have a clear indication of what is being done, i.e., where the touch is being made".
+TEST: every posted run with a touch shows a ring at each one (the fix for PR videos where a side menu
+opened and Back was pressed with nothing showing where).
 DO compose with `python3 ~/.agents/bin/pr-evidence.py run --clip <raw.webm> --title "<scenario>"
---caption "<description>" --out .context/pr-evidence/run-<slug>.mp4`. Its band above the frame, holding
+--caption "<description>" --taps taps.json --out .context/pr-evidence/run-<slug>.mp4`. Its band above the frame, holding
 the scenario name and description for the whole video, is the only edit; it prints every still stretch
 of 2 s or more. The caption is one line that never wraps: at most 80 characters at 390 px.
 DO rehearse the script headless before the first take. DON'T re-take a run hoping a flaky step or a
@@ -433,6 +464,8 @@ and verified through `/sk:ship-screenshot-changes` Step 5's attachment and playb
   then `**Fixed during review:**` with one item per fix: what was wrong · `mm:ss` in the earlier take ·
   the fix commit's short sha, or `none`, then any `Outside this change:` items, then the video alone in
   its own paragraph; a blocked run shows its open findings in place of `none`;
+- per run, the `State | A real user sees (prod) | Recorded | Match` table (§ Seed so every screen shows
+  its success state);
 - one `Not covered:` line: journeys not recorded, skipped paid steps with rough cost, test markers the
   app cannot remove;
 - one `Sources:` line linking the practice sources this section cites (§ Research basis).

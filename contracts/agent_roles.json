@@ -1,6 +1,37 @@
 {
+  "_doc": "The one source of agent roles: who owns what, where a message outside a role's scope goes, and the Herdr space name per role. Read by the Orchestrator and Reviewer skills, references/parallelization.md § Agent roles and the Herdr mods (dotfiles/herdr-app). Test: bin/agent_roles.test.py.",
   "roles": [
-    { "role": "orchestrator", "space": "Orchestrator", "skill": "meta-orchestrator-all-sessions-and-machines" },
-    { "role": "reviewer", "space": "Reviewer", "skill": "meta-reviewer-conveyor-belt-review-priority-queue" }
-  ]
+    {
+      "role": "orchestrator",
+      "space": "Orchestrator",
+      "skill": "meta-orchestrator-all-sessions-and-machines",
+      "owns": ["config changes", "load balancing and placement", "machines", "PR work and merges", "Herdr spaces", "every task not owned by another role"],
+      "routes_down": {"review belt": "reviewer"},
+      "escalates_to": null,
+      "talks_to_simon": true
+    },
+    {
+      "role": "reviewer",
+      "space": "Reviewer",
+      "skill": "meta-reviewer-conveyor-belt-review-priority-queue",
+      "owns": ["the review belt: queue, briefs, human copilot steps, saved criticisms, fix dispatch, re-check rounds"],
+      "routes_down": {},
+      "escalates_to": "orchestrator",
+      "talks_to_simon": true
+    },
+    {
+      "role": "worker",
+      "space": null,
+      "skill": null,
+      "owns": ["the one task in its brief"],
+      "routes_down": {},
+      "escalates_to": "parent",
+      "talks_to_simon": false
+    }
+  ],
+  "forwarding": {
+    "up": "Hand the escalation target ALL the context you hold plus Simon's words verbatim: write a file (his words verbatim, the asks, the evidence with links, the cause if known, owning sources to check), send its path with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
+    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic.",
+    "worker": "Report to the parent with the hc send named in the task's reach (hc send $HC_TERMINAL_ID as the parent wrote it); never address Simon."
+  }
 }

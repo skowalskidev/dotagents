@@ -17,6 +17,11 @@ machine is a worker, which takes dispatch and does not orchestrate (`references/
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
 
+DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
+review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
+topic; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
+"Report to your parent with hc send; never address Simon."
+
 ## Every turn
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
@@ -27,13 +32,18 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
    owner's sha, PR or link (`references/planning-and-tracking.md` § Delegated and deferred asks). Write
    `obligations.py event ready|merged` when a worker reports READY or a PR merges.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
-   --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
-   a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
+   --kind <k> --size <s> --json`, then start the worker as your child: `hc run --bg --name <slug> --cwd
+   <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
+   spaces), with a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
    approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
-   it under `Not started` and record the wait with `orchestrator_log.py wait`.
+   it under `Not started` and record the wait with `orchestrator_log.py wait`. When two tasks compete for
+   one machine or the config landing slot, the functional one (workflow, correctness, capacity,
+   follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
+   all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
+   queued, the functional one lands first.
 4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` and `--output "REPORT TO ORCHESTRATOR:"` in the background (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data

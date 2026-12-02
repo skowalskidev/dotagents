@@ -263,6 +263,10 @@ def cmd_video(args) -> int:
         die("--before-blank needs a reason of 3 or more words: the blank screen the change removes")
     for path, (w, h, d), expected in zip((args.before, args.after), clips, (reason, "")):
         blank_gate(ffmpeg, path, w, h, d, expected)
+    if not (args.before_taps and args.after_taps) and not args.no_taps:
+        die("pass --before-taps and --after-taps <taps.json> (each touch the driver made: t, x, y in that raw clip) "
+            "so both sides show where every touch lands, or --no-taps \"<why>\" for clips with no touch")
+    side_taps = [load_taps(p, d) if p else [] for p, (_, _, d) in zip((args.before_taps, args.after_taps), clips)]
     layout = resolve_layout(args.layout, [(w, h) for w, h, _ in clips])
     width = PHONE_W if layout == "side" else DESKTOP_W
     band_h = BAND_SIDE_H if layout == "side" else BAND_STACK_H
@@ -279,6 +283,13 @@ def cmd_video(args) -> int:
         inputs = ["-i", args.before, "-i", args.after]
         for b in bands:
             inputs += ["-loop", "1", "-framerate", str(args.fps), "-t", f"{total:.3f}", "-i", str(b)]
+        diameter = even(width * 0.11)
+        ring_png, ring_at = Path(tmp, "tap-ring.png"), {}
+        tap_ring(diameter).save(ring_png)
+        for i in (0, 1):  # one ring input per side that has taps: an input stream feeds one filter
+            if side_taps[i]:
+                ring_at[i] = 4 + len(ring_at)
+                inputs += ["-loop", "1", "-framerate", str(args.fps), "-t", f"{total:.3f}", "-i", str(ring_png)]
         parts = []
         for i in range(2):
             pad_h = frame_h if layout == "side" else heights[i]
@@ -289,8 +300,13 @@ def cmd_video(args) -> int:
                 f"pad={width}:{pad_h}:0:0:color=0x121212,"
                 f"tpad=stop_mode=clone:stop_duration={tail:.3f},"
                 f"trim=duration={total:.3f},setpts=PTS-STARTPTS[c{i}]")
+            clip = f"c{i}"
+            if side_taps[i]:
+                timed = [dict(tap, t=tap["t"] / speeds[i]) for tap in side_taps[i]]  # the side plays sped up
+                marks, clip = tap_overlays(timed, width / clips[i][0], diameter, f"c{i}", ring_at[i])
+                parts.append(marks)
             parts.append(f"[{i + 2}:v]format=rgb24,setsar=1[b{i}]")
-            parts.append(f"[b{i}][c{i}]vstack=inputs=2[s{i}]")
+            parts.append(f"[b{i}][{clip}]vstack=inputs=2[s{i}]")
         if layout == "side":
             parts.append(f"[s0]pad=iw+{SIDE_GAP}:ih:0:0:color=0x121212[s0g]")
             parts.append("[s0g][s1]hstack=inputs=2,scale=out_range=tv,format=yuv420p[out]")
@@ -370,9 +386,57 @@ def stills(ffmpeg: str, path: str, seconds: float, duration: float) -> list[tupl
     return out
 
 
+TAP_SHOW_S = 0.45  # how long a tap ring stays on screen, the length of a platform tap indicator's fade
+
+
+def tap_ring(diameter: int) -> Image.Image:
+    """A touch marker: a translucent filled circle with a white ring, like the platforms' own tap indicators."""
+    img = Image.new("RGBA", (diameter, diameter), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    edge = max(3, diameter // 12)
+    d.ellipse([0, 0, diameter - 1, diameter - 1], fill=(255, 255, 255, 70), outline=(255, 255, 255, 235), width=edge)
+    d.ellipse([edge, edge, diameter - 1 - edge, diameter - 1 - edge], outline=(20, 20, 20, 160), width=max(1, edge // 2))
+    return img
+
+
+def load_taps(path: str, duration: float) -> list[dict]:
+    """[{t, x, y[, x2, y2]}] in the raw clip's pixels and seconds, from the driver's own step log."""
+    try:
+        taps = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        die(f"--taps {path}: {e}")
+    if not isinstance(taps, list) or not taps:
+        die(f"--taps {path} holds no taps; a run with no touch passes --no-taps \"<why>\"")
+    for tap in taps:
+        if not all(isinstance(tap.get(k), (int, float)) for k in ("t", "x", "y")) or not 0 <= tap["t"] <= duration:
+            die(f"--taps entry {tap!r} needs numeric t (within the clip's {duration:.2f}s), x and y")
+    return taps
+
+
+def tap_overlays(taps: list[dict], scale: float, diameter: int, src: str, ring_input: int) -> tuple[str, str]:
+    """ffmpeg filter lines that draw the ring at every tap (and at a swipe's end), and the final label."""
+    points = []
+    for tap in taps:
+        points.append((tap["t"], tap["x"], tap["y"]))
+        if isinstance(tap.get("x2"), (int, float)) and isinstance(tap.get("y2"), (int, float)):
+            points.append((tap["t"] + TAP_SHOW_S, tap["x2"], tap["y2"]))
+    rings = "".join(f"[{src}ring{i}]" for i in range(len(points)))
+    lines, last = [f"[{ring_input}:v]split={len(points)}{rings}"], src  # one copy per overlay
+    for i, (t, x, y) in enumerate(points):
+        out = f"{src}tap{i}"
+        lines.append(f"[{last}][{src}ring{i}]overlay=x={x * scale - diameter / 2:.0f}:y={y * scale - diameter / 2:.0f}"
+                     f":enable='between(t,{t:.3f},{t + TAP_SHOW_S:.3f})'[{out}]")
+        last = out
+    return ";".join(lines), last
+
+
 def cmd_run(args) -> int:
     ffmpeg, ffprobe = need("ffmpeg"), need("ffprobe")
     w, h, duration = probe(ffprobe, args.clip)
+    if not args.taps and not args.no_taps:
+        die("pass --taps <taps.json> (each touch or click the driver made: t, x, y in the raw clip) so the video "
+            "shows where every touch lands, or --no-taps \"<why>\" for a run with no touch")
+    taps = load_taps(args.taps, duration) if args.taps else []
     blank_gate(ffmpeg, args.clip, w, h, duration)
     layout = "side" if h > w else "stack"
     width = PHONE_W if layout == "side" else DESKTOP_W
@@ -381,19 +445,28 @@ def cmd_run(args) -> int:
     with tempfile.TemporaryDirectory(prefix="pr-evidence-") as tmp:
         band_png = Path(tmp, "band-run.png")
         band(width, band_h, RUN_RGB, args.title, args.caption).save(band_png)
+        clip_label, inputs, marks = "c", [], ""
+        if taps:
+            diameter = even(width * 0.11)
+            ring_png = Path(tmp, "tap-ring.png")
+            tap_ring(diameter).save(ring_png)
+            inputs = ["-loop", "1", "-framerate", str(args.fps), "-t", f"{duration:.3f}", "-i", str(ring_png)]
+            marks, clip_label = tap_overlays(taps, width / w, diameter, "c", 2)
+            marks += ";"
         graph = (f"[0:v]setpts=PTS-STARTPTS,fps={args.fps},scale={width}:{height}:flags=lanczos,setsar=1[c];"
-                 f"[1:v]format=rgb24,setsar=1[b];"
-                 f"[b][c]vstack=inputs=2,scale=out_range=tv,format=yuv420p[out]")
+                 f"{marks}[1:v]format=rgb24,setsar=1[b];"
+                 f"[b][{clip_label}]vstack=inputs=2,scale=out_range=tv,format=yuv420p[out]")
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         cmd = [ffmpeg, "-y", "-v", "error", "-i", args.clip, "-loop", "1", "-framerate", str(args.fps),
-               "-t", f"{duration:.3f}", "-i", str(band_png), "-filter_complex", graph, "-map", "[out]",
+               "-t", f"{duration:.3f}", "-i", str(band_png), *inputs, "-filter_complex", graph, "-map", "[out]",
                "-an", "-c:v", "libx264", "-preset", args.preset, "-crf", "23", "-pix_fmt", "yuv420p",
                "-color_range", "tv", "-movflags", "+faststart", "-t", f"{duration:.3f}", args.out]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             die(f"ffmpeg failed:\n{r.stderr.strip()}")
     waits = stills(ffmpeg, args.clip, args.still, duration)
-    print(f"{args.out} layout={layout} duration={duration:.2f}s real-time, uncut")
+    print(f"{args.out} layout={layout} duration={duration:.2f}s real-time, uncut, "
+          + (f"{len(taps)} touch markers" if taps else f"no touches ({args.no_taps})"))
     for start, length in waits:
         print(f"still {start:.2f}s-{start + length:.2f}s ({length:.2f}s): name the screen and report it")
     print(f"stills>={args.still:g}s: {len(waits)}")
@@ -506,12 +579,18 @@ def main(argv=None) -> int:
     v.add_argument("--hold", type=float, default=4.5, help="seconds the final state is held (4-5)")
     v.add_argument("--fps", type=int, default=30)
     v.add_argument("--preset", default="medium", help="libx264 preset")
+    v.add_argument("--before-taps", help="JSON list of the BEFORE clip's touches: {t, x, y[, x2, y2]} in its raw seconds and pixels")
+    v.add_argument("--after-taps", help="the same for the AFTER clip")
+    v.add_argument("--no-taps", help="why these clips have no touch at all (the only way to omit the tap files)")
     v.add_argument("--before-blank", metavar="REASON",
                    help="the change removes a blank screen the BEFORE clip shows: report it, do not fail (3+ words)")
     w = sub.add_parser("run", help="one raw verification run -> MP4 with its scenario band above")
     w.add_argument("--clip", required=True, help="the raw continuous recording of the run")
     w.add_argument("--title", required=True, help="the scenario name")
     w.add_argument("--caption", required=True, help="one line: what the run shows, same text as in the PR")
+    w.add_argument("--taps", help="JSON list of the driver's touches: {t, x, y[, x2, y2]} in the raw clip's seconds "
+                   "and pixels; each draws a tap marker (a swipe also at its end)")
+    w.add_argument("--no-taps", help="why this run has no touch at all (the only way to omit --taps)")
     w.add_argument("--still", type=float, default=2.0, help="report still stretches of at least this many seconds")
     w.add_argument("--fps", type=int, default=30)
     w.add_argument("--preset", default="medium", help="libx264 preset")

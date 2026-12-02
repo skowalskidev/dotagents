@@ -414,7 +414,12 @@ CRITERIA: list[tuple[str, str]] = [
      "One probe, bin/host_platform.py, says which OS this host is and which native capabilities it "
      "has (iOS simulator, lockf, launchd, zsh, Android emulator). On a host without one, a criterion "
      "needing it is reported SKIP with the reason, the SessionStart capacity note says iOS work goes to "
-     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),
+     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),    ("asks-resurface-and-roles-route",
+     "A delegated or deferred ask resurfaces when its trigger fires, when it has no owner or when it is "
+     "overdue (bin/obligations.test.py replays the Reviewer not started after its skill landed), and a "
+     "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
+     "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
+     "addresses Simon (bin/agent_roles.test.py)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -1157,6 +1162,12 @@ def check_intake_reuses_mid_run_plan() -> None:
     check(len(list((root / ".context").glob("*-plan.md"))) == 1 and
           "Retain the unfinished original request." in plan.read_text(), "Mid-run intake replaced the active work.")
     check(not (INTAKE_TEST_DIR / "contract-midrun.approved").exists(), "Intake still creates approval state.")
+
+
+def check_asks_resurface_and_roles_route() -> None:
+    for test in ("obligations.test.py", "agent_roles.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
+        check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
 
 def check_session_cleanup_learns_first() -> None:

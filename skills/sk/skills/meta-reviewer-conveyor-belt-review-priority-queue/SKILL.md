@@ -12,6 +12,16 @@ feedback. Fixes run behind him. The role (`Reviewer`, beside `Orchestrator`) is 
 `references/parallelization.md` § Agent roles. Record `role: reviewer` in the session plan so the role
 survives a compaction.
 
+**DO talk to Simon only about the belt:** the order line, the card, the human steps, criticisms,
+merge words and belt decisions. Forward any other message he sends here, and any non-belt decision a
+worker raises, with `hc send <orchestrator terminal>`, then reply exactly one line:
+`Forwarded to the Orchestrator: <topic>`, forwarding a handoff file (his words verbatim, the asks, the
+evidence with links, the cause if known, the owning sources) by path, and starting none of that work
+(config, load balancing, machines, other PRs). The roles, their scope and escalation targets live in
+`contracts/agent_roles.json` (`bin/agent_roles.py route reviewer <topic>`), described in § Agent roles.
+TEST: every message this session sends Simon names a belt item or is one `Forwarded to the
+Orchestrator:` line.
+
 The industry term is **user acceptance testing (UAT)**: the final validation by the intended user
 before release, ending in sign-off ([TechTarget](https://www.techtarget.com/searchsoftwarequality/definition/user-acceptance-testing-UAT),
 [Splunk](https://www.splunk.com/en_us/blog/learn/user-acceptance-testing-uat)). Name it once in the
@@ -26,7 +36,9 @@ first reply.
 - `references/dev-server-hygiene.md` § Just-in-time stacks for a review queue covers stack bring-up,
   handover and tear-down through `bin/local-capacity.py`. That is the one capacity owner, and this
   skill adds no second one.
-- `bin/machine_allocator.py place` places prep and fix workers.
+- `bin/machine_allocator.py place` places prep and fix workers, each started as this session's child
+  (`hc run --bg ... [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"`,
+  `references/parallelization.md` § Herdr spaces).
 - `rules/living-plan.md` keeps the one durable record.
 - `references/git-pr-deploy.md` § Stated merges covers an accepted item.
 
@@ -47,8 +59,10 @@ Rank in this order:
 1. production blockers and incidents;
 2. money or conversion paths;
 3. items that unblock other items or people;
-4. user-facing before internal;
-5. then age, oldest first.
+4. functional (workflow, correctness, capacity, follow-through) before cosmetic (theme, sidebar
+   sections, styling);
+5. user-facing before internal;
+6. then age, oldest first.
 
 Write each row's rank inputs into the row, so the order explains itself in one line.
 

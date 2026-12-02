@@ -1393,7 +1393,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Holds the Reviewer agent role: user acceptance testing as a priority-ordered conveyor belt over every finished item waiting on Simon's validation.",
         "criteria": [
             "Runs in its own session in a Herdr space named Reviewer (references/parallelization.md Agent roles), so the Orchestrator stays free; prep and fix workers report to it.",
-            "Discovers every item waiting on Simon itself and ranks it by cost of delay (production blockers, money paths, unblockers, user-facing, age), writing each row's rank inputs.",
+            "Discovers every item waiting on Simon itself and ranks it by cost of delay (production blockers, money paths, unblockers, functional before cosmetic, user-facing, age), writing each row's rank inputs.",
             "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done; prepares items in priority order and streams: alerts Simon and starts him the moment the top item is ready while the rest keep preparing.",
             "Logs every belt transition with orchestrator_log.py belt so KPIS.md's Review belt rows (idle wait, priority inversions, lead time by priority) are measured from one store.",
             "Serves the highest-priority ready or recheck row at each item boundary; a fixed item re-enters at its original priority; the current item is never preempted; an order line prints with each brief.",
@@ -1402,6 +1402,7 @@ CONTRACTS: dict[str, dict] = {
             "Brings stacks up one item ahead and down on finish through bin/local-capacity.py per dev-server-hygiene.md Just-in-time stacks for a review queue; adds no second capacity mechanism.",
             "Loops in re-check rounds until every row is merged (an accepted own PR follows git-pr-deploy.md Stated merges) or explicitly held, or Simon says stop.",
             "Keeps the queue, states and criticisms in a Review belt section of the session's one living plan, headed by the current item and next step; restates none of test-copilot, the ship harness or human-pacing.",
+            "Talks to Simon only about belt items; forwards a non-belt message from Simon, or a non-belt decision a worker raises, to the Orchestrator with hc send and replies one Forwarded to the Orchestrator line (references/parallelization.md Agent roles).",
         ],
     },
     "skills/sk/skills/test-automated-full-matrix/SKILL.md": {
@@ -1567,6 +1568,14 @@ CONTRACTS: dict[str, dict] = {
             "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
             "No daemon: the watch is hc wait --output in the background while the task runs.",
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/agent_roles.py": {
+        "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
+        "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
+        "criteria": [
+            "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
+            "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
         ],
     },
     "bin/obligations.py": {

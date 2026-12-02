@@ -116,7 +116,10 @@ script over hand-clicking; record the recipe. Forced state and account resets fo
 create themselves, and stop there. Every input the change ADDS is Simon's to type, one step at a
 time in Phase 4 — a field he never filled is a field neither of you has verified, and "I seeded it
 and it worked" is exactly the report that precedes him finding the flow makes no sense. Pre-fill
-only what is off the path being tested (a login, an unrelated account setting).
+only what is off the path being tested (a login, an unrelated account setting). Seed what a real user
+of that cohort has in production, with the same shape (rows, history, prices), never an empty stand-in
+the code path happens to accept (`references/screenshot-review.md` § Seed so every screen shows its
+success state, the production-shape table).
 
 **Start his walk at the real entry with a fresh account, lead-up included, by default** (the fix for
 an account seeded straight into the state under test, which hid the journey leading to it). The
