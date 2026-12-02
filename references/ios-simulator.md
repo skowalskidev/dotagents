@@ -322,6 +322,11 @@ so take each point from a screenshot, pixels divided by the device scale.
 TEST: no AXe tap runs while a `recordVideo` on that UDID is live; every web-content tap carries
 `--tap-style physical`.
 
+DO log every tap a recorded walk makes for its touch markers: from the XCUITest step, write the element's
+`frame` centre in points times the device scale, and the seconds since `recordVideo` started, to the
+run's `taps.json` (`references/screenshot-review.md` § Record it raw). The simulator's own Show Touches
+indicator never reaches `recordVideo`.
+
 DO split a co-pilot walk by the rule in `/sk:test-copilot`: you drive the lead-up and every step that is
 not new, and Simon types only the inputs the change adds, in the GUI window you opened. Screenshot each
 step yourself either way.

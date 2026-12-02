@@ -370,8 +370,24 @@ DON'T trim, cut, speed up or reorder any part, waits and loading included; DON'T
 or intro card, `screencast.showActions`, `showChapter`, `showOverlay`, the video config's `show`, or any
 other text over the UI; DON'T pause longer than 1 s anywhere: a still over 1 s that the script made is
 a recorder defect, fixed in the script.
+DO show where every touch lands. While driving, append each touch or click to `taps.json` as
+`{"t": <s since the recording started>, "x": <px>, "y": <px>}` in the raw clip's pixels, plus `"x2"`, `"y2"`
+for a swipe's end. On web, take the point from the target's bounding box centre (or the mouse position)
+and the time from the recorder's start. On iOS, use the XCUITest coordinate times the device scale,
+stamped against `recordVideo`'s start; on Android, the tap's screen point. Pass the file as `--taps`.
+`pr-evidence.py run` draws a white tap ring at each point for 0.45 s, and a swipe's end too. It refuses a
+run with neither `--taps` nor `--no-taps "<why>"`. A marker is not text, so the no-text-over-UI rule
+stands. Why the composer draws it: the iOS Simulator's own touch indicators (`ShowSingleTouches`) do not
+appear in `simctl io recordVideo` ([Maestro](https://maestro.dev/blog/showing-tap-indicators-on-ios-recordings),
+[Apple Developer Forums](https://developer.apple.com/forums/thread/651405)). Android's Show taps
+(`adb shell settings put system show_touches 1`, [Android developer options](https://developer.android.com/studio/debug/dev-options))
+and Playwright's `screencast.showActions` point marker ([Playwright screencast](https://playwright.dev/docs/api/class-screencast))
+each cover one platform. One composer marker covers all three the same way. Simon, 2026-12-03: "they
+should have a clear indication of what is being done, i.e., where the touch is being made".
+TEST: every posted run with a touch shows a ring at each one (the fix for PR videos where a side menu
+opened and Back was pressed with nothing showing where).
 DO compose with `python3 ~/.agents/bin/pr-evidence.py run --clip <raw.webm> --title "<scenario>"
---caption "<description>" --out .context/pr-evidence/run-<slug>.mp4`. Its band above the frame, holding
+--caption "<description>" --taps taps.json --out .context/pr-evidence/run-<slug>.mp4`. Its band above the frame, holding
 the scenario name and description for the whole video, is the only edit; it prints every still stretch
 of 2 s or more. The caption is one line that never wraps: at most 80 characters at 390 px.
 DO rehearse the script headless before the first take. DON'T re-take a run hoping a flaky step or a

@@ -147,7 +147,8 @@ and seeded state on both, shaped and verified per `~/.agents/references/screensh
 useful walkthroughs (first frame is the real UI, trigger, outcome, nothing after; no text slide, the
 TLDR is PR text above the video). Name them
 `scenario-<label>-BEFORE.mp4` / `-AFTER.mp4`, then compose them side by side with
-`~/.agents/bin/pr-evidence.py video` into `scenario-<label>.mp4`; that composed clip is the one posted,
+`~/.agents/bin/pr-evidence.py video` (with `--before-taps`/`--after-taps`, each touch the driver made,
+so every tap shows as a ring: `references/screenshot-review.md` § Record it raw) into `scenario-<label>.mp4`; that composed clip is the one posted,
 under its own `### <scenario>` block and a row in the scenario table. Carry each required caveat beside
 its clip in the local hand-back and PR; keep the attachment URL in its own paragraph.
 TEST: each affected scenario has a composed clip passing that section's frame-sample checks with its
