@@ -474,6 +474,15 @@ def post_merge(root, remote, sha, before, lock_wait):
                    f"config-land-check.py --post-merge {sha} --before {before}")
             return 75
     failing = [ln.split()[1] for ln in (suite.stdout + suite.stderr).splitlines() if ln.startswith("FAIL ")][:5]
+    # The suite's own output, so a failure can be read from the log rather than guessed.
+    print("\n".join((suite.stdout + suite.stderr).splitlines()[-40:]))
+    if not failing:
+        # A non-zero exit naming no criterion (a crash, a kill, an empty selection) says nothing about the
+        # landed change: report it, never revert a landing for it.
+        report(root, {"sha": sha, "result": "unknown", "exit": suite.returncode},
+               f"post-merge suite on {sha[:12]} ended with exit {suite.returncode} and no failing criterion; "
+               f"not reverted. Rerun: config-land-check.py --root <main checkout> --post-merge {sha} --before {before}")
+        return 75
     revert_sha = auto_revert(root, remote, sha, before, failing, lock_wait)
     report(root, {"sha": sha, "result": "fail", "failing": failing, "revert": revert_sha},
            f"post-merge suite FAILED on {sha[:12]} ({', '.join(failing) or 'see the log'}): auto-reverted as "
