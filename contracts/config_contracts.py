@@ -3099,6 +3099,7 @@ CONTRACTS: dict[str, dict] = {
             "Ignore short acknowledgements and automated background notifications; strip <cross-session-message>, <task-notification> and <system-reminder> blocks (the set hooks/intent-ledger.sh strips) and open no plan when nothing remains, while a real ask behind a banner still initializes. Preserve AGENT_INTAKE_GATE=off as the manual kill switch; give a delegated worker (AGENT_DELEGATED_WORKER=1) only a boundary notice, never a plan or routing instruction.",
             "Run tests only with isolated session-root/workspace paths; stale former gate markers cannot affect authorization or rearm work.",
             "Append bin/monitoring_only.py pending's line naming open monitoring-only PRs: one gh call per session, only where the overlay declares the paths, silent when none or on any error.",
+            "The QUICK PATH line exempts a skill Simon names in his message: that skill runs the same turn whatever the task's size.",
         ],
     },
     "hooks/work-resource-guard.sh": {
