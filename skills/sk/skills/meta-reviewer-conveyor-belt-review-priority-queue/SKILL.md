@@ -96,7 +96,8 @@ Per item:
    - the goal;
    - before → after, with the screenshot pair;
    - what Simon is judging.
-3. **Human copilot steps:** one action per message, following `references/human-pacing.md`. Claude
+3. **Human copilot steps:** one action per message, following `references/human-pacing.md`, which
+   also owns walking each path first and naming every screen on it up to the `Expect:` line. Claude
    drives everything except the new inputs and the judgement calls, which stay under
    `/sk:test-copilot`'s rules.
 

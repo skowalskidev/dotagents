@@ -1095,6 +1095,7 @@ CONTRACTS: dict[str, dict] = {
             "A surface handed to the human is theirs alone until they reply: Claude only reads it, and any follow-up action there is announced as its own step first, never run while their step is open.",
             "A step the human hands back by name is the only one Claude drives; steps go out in plan order, and any skip or reorder is named with its reason.",
             "Every step ends with Reply \"done\"; Claude captures the surface, logs and state itself and judges the Expect line, never asking what they see; an uncapturable surface names 1 capture.",
+            "Claude walks each step's path first on the human's build and account state; the step names every screen passed by its visible title and control, and ends with an Expect line naming the goal screen.",
             "Owned here; /sk:test-copilot and /sk:work-hyperspeed point to it and do not restate it.",
         ],
     },
