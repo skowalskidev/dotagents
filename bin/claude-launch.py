@@ -137,6 +137,8 @@ def executable():
                      reverse=True)
         candidates = [str(path) for path in bundled]
         candidates.extend(str(Path(part) / 'claude') for part in os.get_exec_path())
+        # Anthropic's native installer puts it here, which a non-interactive ssh shell's PATH lacks.
+        candidates.append(str(Path.home() / '.local' / 'bin' / 'claude'))
     for name in candidates:
         if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() != own:
             return str(Path(name).resolve())

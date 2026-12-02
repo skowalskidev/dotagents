@@ -116,5 +116,12 @@ for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; don
 for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4"):
     check(not kpi.is_poll(cmd), f"a single read or an event wait is not a poll: {cmd}")
 
+# A heredoc a program reads is data; one a shell reads runs (2026-12-02: a python - heredoc editing a
+# script's loop text was refused as a poll).
+DATA = "python3 - <<'EOF'\ns = 'for n in 1 2; do herdr-app ls; sleep 4; done'\nopen('x.sh', 'w').write(s)\nEOF\necho ok"
+check(not kpi.is_poll(DATA), "a loop in a heredoc python reads is data, not a poll")
+check(kpi.is_poll("bash <<'EOF'\nwhile true; do hc read t4; sleep 20; done\nEOF"), "a heredoc bash runs is a poll")
+check(kpi.is_poll(DATA + "\nwhile true; do hc read t4; sleep 20; done"), "a loop after a data heredoc is still a poll")
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

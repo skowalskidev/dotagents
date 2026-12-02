@@ -190,9 +190,14 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   identity.local.json, default `~/.config/agents/machines.json` (mode 600). Add a machine with
   `machine_allocator.py register --name <n> --local|--ssh <alias> [--herdr <machine>] --boundary
   work|personal|shared --sub claude:work --sub codex:personal`. Registering runs the capability audit
-  (`bin/host_platform.py --audit-json`: OS, iOS simulator, Android emulator, cores, RAM, free disk,
-  GPU). Every `status` or `place` compares the live core and RAM count to the audit and re-audits on a
-  change, so a resized VPS updates itself.
+  (`bin/host_platform.py --audit-json`: OS, iOS simulator, Android emulator and SDK, Chrome, Playwright
+  browsers, Chrome for Testing, Docker, cores, RAM, free disk, GPU, plus `inventory`: CLI logins by
+  credential-file presence, signed-in Chrome profiles, the connector capabilities the machine's registry
+  resolves; names only, never values). Every `status` or `place` re-audits a machine on an event: a changed
+  core or RAM count (a resized VPS), an audit older than this config's `AUDIT_VERSION` (a config pull added a
+  field; retried at most hourly until the machine pulls) or one over a day old. `place` reads only the audit,
+  never a hand-coded platform list. TEST: the server's audit lists its headless browser and a `--kind web-e2e`
+  task goes there.
 - **DO run `machine_allocator.py place --boundary work|personal --kind general|ios|android --size
   small|big [--count N] --json`** and start the task where it says. This one call is the entry point
   every orchestrator and skill uses: its JSON names each placement (machine, Herdr machine, login,
@@ -205,10 +210,51 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (swap paging at or
   over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB). Exit 75 means every eligible
   machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+- **Remote-first: fill the workers, then the orchestrator** (Simon, 2026-12-02: "the default should be to max
+  out the remote server so that it works at 100% utilization ... before we delegate to local. Such that local
+  always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
+  near 1 per core, and a web Playwright e2e ran on the Mac at 22:06). `place` tiers, first match wins: 0 a
+  worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker for a big task
+  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 a full worker that
+  does not thrash; 5 the orchestrator past its busy line, not thrashing (`saturated: true`). Inside a tier the
+  most headroom wins, so several workers share load. The orchestrator has NO extra CPU cap (Simon: "There
+  shouldn't be a cap ... still allow it to be to 100"): once workers are full it fills to 100% under the same
+  thrash guard as any machine. Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
+  orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:
+  orchestrator`, or the local machine when no role is set. Why: Kubernetes keeps workloads off the
+  control-plane node ([`node-role.kubernetes.io/control-plane` taint](https://kubernetes.io/docs/reference/labels-annotations-taints/),
+  [control plane node isolation](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/create-cluster-kubeadm/));
+  ours is the soft form, [`PreferNoSchedule`](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)
+  ("try to avoid ... not guaranteed"), with the worker tier as a
+  [preferred node affinity](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/) and
+  filling one tier before the next as in [MostAllocated bin packing](https://kubernetes.io/docs/concepts/scheduling-eviction/resource-bin-packing/)
+  and [Nomad `binpack`](https://developer.hashicorp.com/nomad/api-docs/operator/scheduler).
+  TEST (`bin/machine_allocator.test.py`): a server at 90% CPU takes a Linux task while the Mac idles; an iOS
+  native task stays on the Mac; a thrashing or full server spills to the Mac; the Mac then fills past 70%
+  with no cap, and a thrashing Mac takes nothing.
+- **DO run `machine_allocator.py balance-audit` at each dispatch round and on any local CPU or memory
+  deferral:** per machine its role, what it can run, logins, connector count and live state; then
+  `MISPLACED:` for each Linux-capable process (headless Chrome, Playwright, vitest, jest, tsc, webpack, ...,
+  read by `ps` name only) on the orchestrator while a worker has room, `IMBALANCED:` when the orchestrator is
+  full while a worker has room, and `MOVE QUEUED:` for each reservation on the orchestrator a worker could
+  take now. Exit 1 when it flags anything: place the next such run with `place` (it goes to the worker) and
+  re-place queued items there; a running one finishes unless `should-move` says move.
+- **A need the orchestrator can answer as a one-off read never pins a task to it:** `place --needs
+  connector:<cap>.read,login:<cli>:read,browser-session:read` puts the task on a worker that lacks those (a plain
+  `login:<cli>` or `browser-session`, which the task must act with, stays a hard need), and the placement's
+  `broker` list names what the worker asks for through the ONE request channel, a `DATA REQUEST:` block
+  answered by `bin/data_broker.py` (`references/connectors-setup.md` § Remote data requests): connector reads,
+  `cli.<tool>.read` (a read subcommand only: list, view, status, get, diff, logs) and `browser.read` (look at a
+  signed-in page, never click, submit, pay or sign in), read-only,
+  in the production quiet-window, spend and never-echo-a-secret gates. A capability need (`docker`,
+  `headless-browser`, `ios-simulator`) is never brokered. TEST: a server task needing a prod read and a
+  signed-in page places on the server with both brokered and gets a redacted result back; a secret-value ask
+  is refused (`bin/machine_allocator.test.py`, `bin/data_broker.test.py`).
 - **The balancer's objective is completed work (throughput), not idle machines** (Simon, 2026-12-02: "it
   would be fine for both the computers to be maxed out ... But it's not acceptable for one to be maxed out
-  while the other has a lot of headroom"). Invariant: never one machine saturated while another eligible one
-  has headroom. `place` ranks by headroom (least-loaded placement, the default scoring in
+  while the other has a lot of headroom"). Invariant: never the orchestrator taking Linux-capable work while
+  a worker has room, and never one machine saturated while another eligible one has headroom. Within a tier
+  `place` ranks by headroom (least-loaded placement,
   [Kubernetes NodeResourcesFit, LeastAllocated](https://kubernetes.io/docs/reference/scheduling/config/))
   and `should-move --state queued` steals not-started work both ways
   ([Dask work stealing](https://distributed.dask.org/en/latest/work-stealing.html)). CPU near 100% is
@@ -220,7 +266,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
-  TEST: Mac saturated and server idle, the next 3 placements go to the server; both saturated and no thrash,
+  TEST: Mac saturated and server idle, the next 3 placements go to the server; both full and no thrash,
   nothing queues or parks (`bin/machine_allocator.test.py`).
   TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
   at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
@@ -260,7 +306,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   over 15%, or available RAM under 4 GiB. The load average decides only where idle is unmeasured: it lags on
   Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
   at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
-- **Score:** `headroom()`, the scarcest resource: CPU (idle share, Linux PSI cpu) against memory (available
+- **Score inside a tier:** `headroom()`, the scarcest resource: CPU (idle share, Linux PSI cpu) against memory (available
   share, paging against twice the thrash line, Linux PSI memory); the least relatively loaded machine wins,
   ties go to the stronger one. Each placement books 1 core (idle down, load up) and 4 GiB first (`charge()`), so `--count N`
   spreads in proportion to capacity (a 16-core box takes about 4 of every 5 against a 4-core box).
@@ -281,7 +327,11 @@ Research behind the design (checked 2026-12-01):
   https://kubernetes.io/docs/concepts/configuration/resource-bin-packing. Nomad defaults to bin-packing
   and offers a `spread` algorithm for less contention:
   https://developer.hashicorp.com/nomad/docs/job-scheduling. Spread (least-allocated) fits agent
-  sessions, which contend for CPU, better than packing.
+  sessions, which contend for CPU, better than packing, so it stays the rule INSIDE the worker tier; packing
+  applies between tiers (workers before the orchestrator, 2026-12-02 above). Kubernetes reserves node
+  resources for system daemons (https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/);
+  a fixed orchestrator reserve was drafted on that model and dropped on Simon's word, since the tier order
+  already keeps worker load off the orchestrator while a worker has room.
 - Probes use the Python standard library (`os.cpu_count`, `os.getloadavg`, `shutil.disk_usage`,
   `/proc/meminfo`, `/proc/stat` steal), which psutil itself lists as its stdlib equivalents:
   https://psutil.readthedocs.io/latest/stdlib-equivalents.html. Rejected: psutil (mainstream, but a
