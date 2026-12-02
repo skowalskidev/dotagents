@@ -1,11 +1,12 @@
 # Simon's Herdr setup
 
-## Look: simon-dark
+## Look: Dark Night
 
 Three files make up the look. Herdr theme files only accept colours (an extra
 field such as `font` makes Herdr reject the theme), so the font lives on the layout.
 
-1. `themes/simon-dark.json`: colours. Graphite-based, with a black terminal
+1. `themes/dark-night.json`: colours, from its own repo
+   (https://github.com/skowalskidev/dark-night-herdr, cloned to `~/dev/dark-night-herdr`). Graphite-based, with a black terminal
    (`#000000`), darker chrome/canvas (`#040405` / `#060708`), softer UI text
    (`colors.foreground` `#c4c6cc`), original graphite terminal text (`#d2d4d9`).
 2. `layouts/simon.json`: clone of the shipped `main` layout (`layout.clone`), with:
@@ -16,7 +17,7 @@ field such as `font` makes Herdr reject the theme), so the font lives on the lay
      system fonts, e.g. Menlo 400 vs 900 differ)
    - root `terminal_line_height`: 1.2
    - the `spaces` block uses mod `simon-spaces`
-   - dark theme `simon-dark`, light theme `paper` (set with `app.theme {"name":"simon-dark"}`)
+   - dark theme `dark-night`, light theme `paper` (set with `app.theme {"name":"dark-night"}`)
 3. `mods/simon-spaces/`: clone of the shipped `spaces` mod (`mod.clone`). One change:
    worktree names use `t.muted` instead of `t.foreground`
    (`.text_color(tree ? t.muted : t.foreground).child(w.name)`).
@@ -28,11 +29,13 @@ field such as `font` makes Herdr reject the theme), so the font lives on the lay
 
 Tracked in the config repo: `~/.agents/dotfiles/herdr-app/` (files copied in, mods as patches over the
 shipped ones). `~/.agents/bin/agents-link.sh install` sets a machine up; `check` reports drift;
-`herdr-capture <config-update worktree>` copies edits made here back for landing.
+`herdr-capture <config-update worktree>` copies edits made here back for landing. Edit the theme here
+as usual: at the next session start `agents-link.sh herdr-theme-sync` commits it to the Dark Night repo,
+regenerates its palette.md and preview, and pushes; other machines take it from the repo.
 
 To recreate: copy the theme file, `layout.clone` main as simon and apply the root
 fields above, `mod.clone` spaces as simon-spaces and make the one-line edit, point the
-layout's spaces block at simon-spaces, then `app.theme {"name":"simon-dark"}`.
+layout's spaces block at simon-spaces, then `app.theme {"name":"dark-night"}`.
 
 ## Choices and why
 

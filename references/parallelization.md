@@ -372,7 +372,7 @@ reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/
 DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.
 Herdr marks each role's space and agents the way it marks a remote one: its theme colour
-(`colors.<role>` in `dotfiles/herdr-app/themes/simon-dark.json`) on the name plus `mods/simon-spaces/<role>.svg`, read live through `dotfiles/herdr-app/mods/roles.js`;
+(`colors.<role>` in the Dark Night theme, `themes/dark-night.json` in its repo) on the name plus `mods/simon-spaces/<role>.svg`, read live through `dotfiles/herdr-app/mods/roles.js`;
 workers keep the default look. TEST: criterion `agent-roles-have-one-source-and-mark-only-role-spaces` checks the table matches the JSON and runs `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).
 
 - **DO name the orchestrator session's space `Orchestrator`** at its start: `herdr-app do space.rename`
