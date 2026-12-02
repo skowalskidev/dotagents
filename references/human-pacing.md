@@ -26,6 +26,18 @@ per step is the ceiling.
 
 Never re-print an earlier or later step.
 
+**DO walk every step's path yourself first, on the same build, entry URL and account state the human
+will use, and write down each screen between the step's start and its goal.** Then put every screen
+they pass in the step, one line each: `On "<visible title>": tap <exact control>`; a question with no
+right answer says so ("any answer is fine"). Close the step's actions with `Expect: <what the goal screen shows>`
+so they know they arrived. Each line stays at most 12 words; past 5 screens, split the step. A setup
+step (sign-in, seed, open the app) gets the same treatment. DON'T hand over a path you have not walked
+on that state, and DON'T write a step that stops at an action ("tap Start searching") with no named
+next screen. (the fix for a sign-in step that ended at "tap Start searching" and left Simon on an
+unmentioned "Roughly how many points do you have?" question with no next move)
+TEST: every step message carries an `Expect:` line naming a visible title or element, and every
+screen Claude's own walk of that path passed appears in the step by its visible title.
+
 **DO signal the hand-off as the FIRST action of any response that blocks on them.** They are not watching
 the terminal. Fire the attention signal first, because parallel tool calls make later ordering
 unreliable. This overrides answer-first ordering for a blocking step, and only there.
