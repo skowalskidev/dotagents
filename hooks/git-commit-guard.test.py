@@ -668,6 +668,12 @@ def referent_failures(only: str) -> tuple:
         ([("handback", "Action needed: say `merge #1539` and `merge #1339`."),
           ("open-human", "i told you to merge 2 prs from before")], "1339", True),
         ([("handback", "Your call:\n1. Say `merge #77` to land the fix."), ("open-human", "yes")], "77", True),
+        # 2026-12-03: "put it back ofc" answers a one-PR ask; a bare yes to a two-PR ask orders neither.
+        ([("handback", "Action needed: type `merge #1712` so I can put #1712 back in the queue."),
+          ("open-human", "put it back ofc")], "1712", True),
+        ([("handback", "Action needed: type `merge #1712` so I can put #1712 back in the queue."),
+          ("open-human", "put it back ofc")], "1713", False),
+        ([("handback", "Action needed: say `merge #1539` and `merge #1339`."), ("open-human", "yes")], "1539", False),
         ([("handback", "Your call:\n1. Say `merge #77` to land the fix."), ("handback", "Status: CI green."),
           ("open-human", "yes")], "77", False),
         ([("handback", "Action needed: say `merge #50`."), ("open-human", "what changed in it?"),
