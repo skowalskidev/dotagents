@@ -32,12 +32,18 @@ SIM2 = "11111111-2222-3333-4444-555555555555"
 
 def setUpModule():
     # These offline fixtures own temporary leases, not the enclosing test runner's real lease.
-    environment = mock.patch.dict(os.environ, {
+    samples = tempfile.mkdtemp()  # child processes the tests spawn keep their CPU history away from the host's
+    unittest.addModuleCleanup(lambda: shutil.rmtree(samples, ignore_errors=True))
+    environment = mock.patch.dict(os.environ, dict({
         key: value for key, value in os.environ.items() if not key.startswith("LOCAL_CAPACITY_")
-    }, clear=True)
+    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json")), clear=True)
     environment.start()
     unittest.addModuleCleanup(environment.stop)
     # Offline: the host's real swap paging never decides a fixture test (a thrashing test host would defer it).
+    # ...and recorded CPU history never carries one test's idle into the next (the smoothing has its own test).
+    smoothing = mock.patch.object(gate.host_platform, "smoothed_idle", side_effect=lambda idle, now=None: idle)
+    smoothing.start()
+    unittest.addModuleCleanup(smoothing.stop)
     paging = mock.patch.object(gate.host_platform, "swap_pages", return_value=None)
     paging.start()
     unittest.addModuleCleanup(paging.stop)
@@ -334,6 +340,16 @@ class GateTests(unittest.TestCase):
                                               wait_seconds=5), 0)
         sweep.assert_called_once()
         self.assertTrue(sweep.call_args.args[0])  # apply=True: the done session's stack is stopped
+
+    def test_a_memory_defer_runs_the_session_park_once_and_a_cpu_defer_does_not(self):
+        with mock.patch.object(gate, "stack_sweep", return_value=[]), \
+             mock.patch.object(gate, "read_stack_leases", return_value={}), \
+             mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout="parked t9 (x)\n")) as run:
+            self.assertEqual(gate.reclaim_under_pressure(self.root, memory=True), ["parked t9 (x)"])
+            self.assertEqual(run.call_args.args[0][-1], "auto")
+            run.reset_mock()
+            self.assertEqual(gate.reclaim_under_pressure(self.root, memory=False), [])
+            run.assert_not_called()
 
     def test_swap_paging_is_read_over_the_same_interval_as_cpu_idle(self):
         reads = iter([(1000, 16384), (1640, 16384)])

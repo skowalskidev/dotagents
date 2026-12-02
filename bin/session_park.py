@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Park finished or idle agent sessions automatically under memory pressure, and resume them on demand.
+
+Simon, 2026-12-02: "do what you think is best, then analyze the situation after you've done that. And if it was
+the wrong choice, then go back, if it was the right choice, then update the config". Measured the same day: the
+Orchestrator parked 12 done or idle sessions on the thrashing Mac; free + inactive memory went 7.5 -> 10.0 GB,
+swap used 13.3 -> 11.1 GB and claude processes 32 -> 20 within 20 s. So parking is the memory lever; CPU was not.
+
+  session_park.py candidates [--json]   who would be parked now, oldest idle first, and why each other is kept
+  session_park.py auto                  under memory pressure: park up to park_batch candidates, measure after
+                                        park_settle_s, record the experiment and tune (no pressure: does nothing)
+  session_park.py list                  parked sessions with their resume command
+  session_park.py resume <terminal>     print the resume command (cd <cwd> && claude --resume <id>) and mark it
+
+A candidate is a LOCAL `hc` terminal running claude-code or codex whose status is done or idle and unchanged for
+park_idle_min, that is not the Orchestrator or Reviewer, not this session's own terminal, and holds no
+local-capacity heavy lease, simulator claim or dev stack lease in its workspace. Any unknown fails closed (kept).
+Parking is `hc kill`: the transcript stays on disk and `claude --resume <session id>` brings it back.
+Thresholds live in bin/machine_allocator.py THRESHOLDS and are tuned by evidence (orchestrator_log.py
+set-threshold). Wired on events only: a local-capacity pressure deferral and SessionStart call `auto`. No daemon.
+"""
+import argparse
+import datetime as dt
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import host_platform  # noqa: E402
+import machine_allocator  # noqa: E402
+import orchestrator_log  # noqa: E402
+
+AGENT_APPS = ('claude-code', 'codex')
+PARKABLE = ('done', 'idle')
+PROTECTED_ROLES = ('Orchestrator', 'Reviewer')
+
+
+def state_dir():
+    return machine_allocator.agents_home() / 'state'
+
+
+def ledger_path():
+    return Path(os.environ.get('AGENT_PARK_LEDGER') or state_dir() / 'parked-sessions.jsonl')
+
+
+def now_iso():
+    return dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def hc_json(*args):
+    out = subprocess.run(['hc', *args, '--json'], capture_output=True, text=True, timeout=20, check=False)
+    if out.returncode:
+        raise RuntimeError('hc %s failed (exit %d)' % (args[0], out.returncode))
+    return json.loads(out.stdout)
+
+
+def descendants(pid):
+    """Every descendant pid of `pid` from one `ps` snapshot."""
+    rows = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=10,
+                          check=False).stdout.split('\n')
+    children = {}
+    for row in rows:
+        parts = row.split()
+        if len(parts) == 2:
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    seen, todo = [], [pid]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            seen.append(child)
+            todo.append(child)
+    return seen
+
+
+def ancestors(pid):
+    out = []
+    while pid > 1:
+        ppid = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True,
+                              timeout=5, check=False).stdout.strip()
+        if not ppid.isdigit():
+            break
+        pid = int(ppid)
+        out.append(pid)
+    return out
+
+
+def claude_session(pids):
+    """(session id, cwd) from ~/.claude/sessions/<pid>.json for the first claude pid among `pids`."""
+    home = Path(os.environ.get('AGENT_CLAUDE_SESSIONS') or Path.home() / '.claude' / 'sessions')
+    for pid in pids:
+        try:
+            data = json.loads((home / ('%d.json' % pid)).read_text())
+            return data['sessionId'], data.get('cwd')
+        except (OSError, ValueError, KeyError):
+            continue
+    return None, None
+
+
+def capacity_holds():
+    """(lease pids, held workspaces) from local-capacity state; raises when unreadable, so callers keep all."""
+    spec = importlib.util.spec_from_file_location('local_capacity', HERE / 'local-capacity.py')
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    root = gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
+    if not root.exists():
+        return set(), set()
+    pids = {lease['pid'] for lease in (gate.read_state(root, slot=s) for s in gate.SLOTS) if lease}
+    workspaces = {r.get('workspace') for r in gate.read_claim_records(root).values() if isinstance(r, dict)}
+    workspaces |= set(gate.read_stack_leases(root))
+    return pids, {w for w in workspaces if w}
+
+
+def inside(path, roots):
+    return any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
+
+
+def candidates(terminals, details, holds, own_pids, now_ms, idle_min):
+    """Pure decision: (parkable rows oldest idle first, {address: why kept})."""
+    lease_pids, held = holds
+    park, kept = [], {}
+    for term in terminals:
+        address = term['address']
+        if '/' in address or term.get('agent') not in AGENT_APPS:
+            continue  # remote terminals are parked on their own machine; shells hold no agent memory
+        info = details.get(address) or {}
+        where = term.get('where') or ''
+        status = (info.get('status') or {}).get('state') or term.get('status')
+        fg = (info.get('foreground') or {})
+        cwd = fg.get('cwd') or term.get('cwd') or ''
+        pid = fg.get('pid')
+        idle_s = (now_ms - info['status_ms']) / 1000.0 if info.get('status_ms') else None
+        tree = ([pid] + descendants(pid)) if pid else []
+        if any(role in where for role in PROTECTED_ROLES):
+            kept[address] = 'role %s is never parked' % where
+        elif status not in PARKABLE:
+            kept[address] = 'status %s' % status
+        elif idle_s is None or idle_s < idle_min * 60:
+            kept[address] = 'idle %s min, under %s' % (None if idle_s is None else int(idle_s // 60), idle_min)
+        elif pid is None:
+            kept[address] = 'no foreground process'
+        elif set(tree) & set(own_pids):
+            kept[address] = 'this session'
+        elif set(tree) & lease_pids or inside(cwd, held):
+            kept[address] = 'holds a heavy lease, simulator claim or stack'
+        else:
+            park.append({'address': address, 'where': where, 'cwd': cwd, 'idle_s': int(idle_s),
+                         'agent': term.get('agent'), 'tree': tree})
+    park.sort(key=lambda row: -row['idle_s'])
+    return park, kept
+
+
+def gather():
+    listing = hc_json('ls')
+    terminals = listing.get('terminals', [])
+    details = {}
+    for term in terminals:
+        if '/' not in term['address'] and term.get('agent') in AGENT_APPS:
+            try:
+                details[term['address']] = hc_json('get', term['address'])
+            except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+                details[term['address']] = {}
+    try:
+        holds = capacity_holds()
+    except Exception as exc:  # noqa: BLE001 - any unreadable capacity state keeps every session
+        raise RuntimeError('capacity state unreadable (%s); nothing parked' % type(exc).__name__)
+    own = [os.getpid()] + ancestors(os.getpid())
+    return candidates(terminals, details, holds, own, time.time() * 1000, machine_allocator.thresholds()['park_idle_min'])
+
+
+def mac_free_gib():
+    """free + inactive + speculative + purgeable pages, the memory macOS hands out without paging."""
+    out = subprocess.run(['/usr/bin/vm_stat'], capture_output=True, text=True, timeout=5, check=False).stdout
+    import re
+    size = int(re.search(r'page size of (\d+) bytes', out).group(1))
+    pages = sum(int(n) for k, n in re.findall(r'^Pages (free|inactive|speculative|purgeable):\s+(\d+)\.', out, re.M))
+    return round(pages * size / 1024 ** 3, 2)
+
+
+def memory_reading():
+    load = host_platform.load()
+    free = load.get('mem_available_gib')
+    if free is None:
+        try:
+            free = mac_free_gib()
+        except (OSError, AttributeError, ValueError, subprocess.TimeoutExpired):
+            free = None
+    return {'free_gib': free, 'swap_io_mib_s': load.get('swap_io_mib_s'),
+            'swap_used_percent': load.get('swap_used_percent'), 'psi_memory_some10': load.get('psi_memory_some10'),
+            'cpu_idle_percent': load.get('cpu_idle_percent')}
+
+
+def under_pressure(reading, t):
+    swap = reading.get('swap_io_mib_s')
+    psi = reading.get('psi_memory_some10')
+    return bool((swap is not None and swap >= t['busy_swap_mib_s']) or (psi is not None and psi >= t['busy_psi_memory']))
+
+
+def verdict(before, after, parked):
+    """keep when parking freed at least park_min_gain_gib per parked session or paging fell by half; else revert."""
+    t = machine_allocator.thresholds()
+    gained = (after.get('free_gib') or 0) - (before.get('free_gib') or 0)
+    paging_fell = (before.get('swap_io_mib_s') or 0) > 0 and (after.get('swap_io_mib_s') or 0) <= before['swap_io_mib_s'] / 2
+    ok = gained >= t['park_min_gain_gib'] * parked or paging_fell
+    return ('keep' if ok else 'revert'), round(gained, 2)
+
+
+def park(rows, path=None):
+    path = path or ledger_path()
+    parked = []
+    for row in rows:
+        session, cwd = claude_session(row['tree']) if row['agent'] == 'claude-code' else (None, None)
+        cwd = cwd or row['cwd']
+        resume = ('cd %s && claude --resume %s' % (cwd, session) if session
+                  else 'cd %s && %s' % (cwd, 'codex resume --last' if row['agent'] == 'codex' else 'claude --continue'))
+        if subprocess.run(['hc', 'kill', row['address']], capture_output=True, text=True, timeout=20,
+                          check=False).returncode:
+            continue
+        entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
+                 'session': session, 'resume': resume, 'idle_s': row['idle_s']}
+        orchestrator_log._append([entry], str(path))
+        parked.append(entry)
+    return parked
+
+
+def parked_rows(path=None):
+    rows = {}
+    try:
+        for line in (path or ledger_path()).read_text().splitlines():
+            row = json.loads(line)
+            if row.get('t') == 'parked':
+                rows[row['address']] = row
+            elif row.get('t') == 'resumed':
+                rows.pop(row['address'], None)
+    except (OSError, ValueError):
+        pass
+    return rows
+
+
+def cmd_auto(_args):
+    t = machine_allocator.thresholds()
+    before = memory_reading()
+    if not under_pressure(before, t):
+        print('no memory pressure (swap paging %s MiB/s); nothing parked' % before.get('swap_io_mib_s'))
+        return 0
+    try:
+        rows, _ = gather()
+    except RuntimeError as exc:
+        print('park skipped: %s' % exc)
+        return 0
+    batch = rows[:int(t['park_batch'])]
+    if not batch:
+        print('memory pressure, but no parkable session (all working, protected, holding capacity or idle under %s min)'
+              % t['park_idle_min'])
+        return 0
+    parked = park(batch)
+    time.sleep(float(os.environ.get('AGENT_PARK_SETTLE_S', t['park_settle_s'])))
+    after = memory_reading()
+    decision, gained = verdict(before, after, len(parked))
+    experiment = {'t': 'experiment', 'at': now_iso(), 'action': 'park', 'count': len(parked),
+                  'before': before, 'after': after, 'gained_gib': gained, 'verdict': decision}
+    orchestrator_log._append([experiment], str(ledger_path()))
+    for entry in parked:
+        print('parked %s (%s), idle %d min; resume: %s' % (entry['address'], entry['where'], entry['idle_s'] // 60,
+                                                             entry['resume']))
+    print('measured after %ss: free %s -> %s GiB, swap paging %s -> %s MiB/s: %s' % (
+        t['park_settle_s'], before.get('free_gib'), after.get('free_gib'), before.get('swap_io_mib_s'),
+        after.get('swap_io_mib_s'), decision))
+    if decision == 'revert':
+        # Go back on the POLICY, not the sessions: relaunching them under pressure would add the memory back.
+        # Park less eagerly next time (double the idle bar); the parked sessions stay resumable on demand.
+        new = int(t['park_idle_min']) * 2
+        orchestrator_log.set_threshold('park_idle_min', new, 'park of %d sessions freed %.2f GiB, under %s GiB each; '
+                                       'idle bar raised' % (len(parked), gained, t['park_min_gain_gib']))
+        print('tuned park_idle_min %s -> %s' % (t['park_idle_min'], new))
+    return 0
+
+
+def cmd_candidates(args):
+    rows, kept = gather()
+    if args.json:
+        print(json.dumps({'park': [{k: v for k, v in r.items() if k != 'tree'} for r in rows], 'kept': kept}, indent=1))
+        return 0
+    for row in rows:
+        print('park %s (%s): idle %d min' % (row['address'], row['where'], row['idle_s'] // 60))
+    for address, why in sorted(kept.items()):
+        print('keep %s: %s' % (address, why))
+    return 0
+
+
+def cmd_list(_args):
+    for address, row in sorted(parked_rows().items()):
+        print('%s | %s | %s' % (address, row['where'], row['resume']))
+    return 0
+
+
+def cmd_resume(args):
+    row = parked_rows().get(args.terminal)
+    if not row:
+        print('%s is not parked' % args.terminal, file=sys.stderr)
+        return 1
+    orchestrator_log._append([{'t': 'resumed', 'at': now_iso(), 'address': args.terminal}], str(ledger_path()))
+    print(row['resume'])
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('candidates')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_candidates)
+    sub.add_parser('auto').set_defaults(fn=cmd_auto)
+    sub.add_parser('list').set_defaults(fn=cmd_list)
+    p = sub.add_parser('resume')
+    p.add_argument('terminal')
+    p.set_defaults(fn=cmd_resume)
+    args = parser.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

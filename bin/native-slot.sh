@@ -65,12 +65,7 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || die 'reclaim-sim needs a UUID'
     engine reclaim-sim --udid "$1"
     ;;
-  jobs)
-    cores="$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
-    jobs=$(( cores / 2 )); [ "$jobs" -ge 1 ] || jobs=1
-    [ "$jobs" -le 4 ] || jobs=4
-    printf '%s\n' "$jobs"
-    ;;
+  jobs) engine jobs || echo 1 ;;  # from smoothed CPU idle (1-4); 1 when the probe fails
   whoami) printf 'session: %s\nworkspace: %s\n' "$(session)" "$(workspace)" ;;
   *) die 'usage: native-slot.sh run|list|claim-sim|release-sim|reclaim-sim|jobs|whoami' ;;
 esac
