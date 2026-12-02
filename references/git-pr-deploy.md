@@ -563,6 +563,23 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
 TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
 failure leaves a revert on main plus a report (`bin/config-land-check.test.py`).
 
+### Test a change to Simon's live tools in a throwaway instance
+
+DO test a config change to a tool Simon is using (Herdr mods, theme, layout or settings, Claude Code
+settings, sounds, shell setup) in a throwaway instance. Nothing touches his live environment before the
+change lands:
+- **Herdr:** a separate test home, `HERDR_APP_HOME=/tmp/h-<slug>`, kept short because of the socket path
+  limit, driven with `herdr-app do` and captured there.
+- **Claude Code:** a throwaway session with `--settings <file>`.
+- **A macOS default or sound:** read the current value first, and test against a copy or another key.
+
+A live test that happens by mistake is reverted at once and named in the hand-back. Landing, then
+`bin/agents-link.sh` install or repair, is the only way a change reaches his live tools. Evidence
+(2026-12-03): a theme session's test role mapping put a crown and eyes on workers in his live sidebar,
+and silenced built-in sounds went live before the change landed.
+TEST: no write under `~/.config/herdr-app`, `~/.claude/settings.json` or his defaults domains happens
+before the landing that carries it, outside `agents-link.sh`.
+
 ### Blockers first: the live checkout is activatable at every session start
 
 Simon, 2026-12-02: "fix that so there are not blockages, and blockages get dealt with first to remove

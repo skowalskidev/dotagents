@@ -9,7 +9,8 @@ Simon mentions is a markdown link with its full URL, on every mention
 
 WHAT IT BLOCKS: a Stop whose `last_assistant_message` (else the transcript's last assistant text)
 holds a bare `#NN` (two or more digits), an `owner/repo#N` or a ticket key `ABC-123` outside:
-fenced code, an inline code span, a markdown link `[label](https://...)` (its label included), an
+fenced code, an inline code span, a blockquote (`> ` lines: a drafted comment or reply for another
+surface, such as GitHub, that links ids itself), a markdown link `[label](https://...)` (its label included), an
 autolink `<https://...>` and a bare full URL. Commit shas never match. Standards and encodings that
 look like keys (UTF-8, SHA-256, ISO-8601, GPT-5, ...) are in NOT_TICKETS.
 
@@ -44,6 +45,7 @@ CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
 MD_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*<?[a-z][a-z0-9+.-]*://[^)\s]*>?(?:\s+\"[^\"]*\")?\s*\)", re.I)
 AUTOLINK = re.compile(r"<[a-z][a-z0-9+.-]*://[^>\s]+>", re.I)
 BARE_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s<>()\[\]]+", re.I)
+BLOCKQUOTE = re.compile(r"^[ \t]*>.*$", re.M)  # a draft for another surface (2026-12-03: 0.80 Stop blocks per request)
 
 PR_REF = re.compile(r"(?<![&#\w])#\d{2,}\b|\b[\w.-]+/[\w.-]+#\d+\b")
 TICKET = re.compile(r"(?<![\w/.-])([A-Z][A-Z0-9]{1,5})-\d+\b")
@@ -57,7 +59,7 @@ NOT_TICKETS = {
 
 def strip_exempt(text: str) -> str:
     """The text with every exempt region blanked: code, links (labels included) and URLs."""
-    for pattern in (FENCE, OPEN_FENCE, CODE_SPAN, MD_LINK, AUTOLINK, BARE_URL):
+    for pattern in (FENCE, OPEN_FENCE, CODE_SPAN, BLOCKQUOTE, MD_LINK, AUTOLINK, BARE_URL):
         text = pattern.sub(" ", text)
     return text
 
