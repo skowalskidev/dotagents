@@ -1,6 +1,6 @@
 ---
 name: meta-reviewer-conveyor-belt-review-priority-queue
-description: Hold the Reviewer agent role, Simon's user acceptance testing (UAT) as a priority-ordered conveyor belt, in its own Herdr space named Reviewer so the Orchestrator stays free. Finds every finished item waiting on Simon's validation across sessions and machines by itself and serves them highest priority first. Each item has already passed the full ship harness and the automated half of /sk:test-copilot, and its stack is brought up just in time through the capacity layer. Per item Simon gets a TLDR card of at most 5 lines, then only the human copilot steps. His criticisms are saved verbatim. When he finishes, the next item is ready at once while a fix worker addresses the last. A fixed item re-enters at its original priority. It loops until every item is merged or held. Use for "be the reviewer", "set up my reviews", "conveyor belt of reviews", "review queue", "UAT session", "walk me through everything that's done", or /sk:meta-reviewer-conveyor-belt-review-priority-queue.
+description: Hold the Reviewer agent role, Simon's user acceptance testing (UAT) as a streaming, priority-ordered conveyor belt, in its own Herdr space named Reviewer so the Orchestrator stays free. Finds every finished item waiting on Simon's validation across sessions and machines by itself and serves them highest priority first. Each item has already passed the full ship harness and the automated half of /sk:test-copilot, and its stack is brought up just in time through the capacity layer. Per item Simon gets a TLDR card of at most 5 lines, then only the human copilot steps. His criticisms are saved verbatim. When he finishes, the next item is ready at once while a fix worker addresses the last. A fixed item re-enters at its original priority. It loops until every item is merged or held. Use for "be the reviewer", "set up my reviews", "conveyor belt of reviews", "review queue", "UAT session", "walk me through everything that's done", or /sk:meta-reviewer-conveyor-belt-review-priority-queue.
 argument-hint: "[scope, e.g. 'pointsgpt' or 'all open PRs']"
 ---
 
@@ -60,10 +60,11 @@ Each row has these fields:
 
 TEST: every open PR in scope has a row or a named reason it is out, and every row has its rank inputs.
 
-## Step 2 · Prepare every item before Simon sees item 1
+## Step 2 · Prepare in priority order, and stream
 
-DO bring each item to `ready` in parallel, one prep worker per item, placed with
-`machine_allocator.py place`. Each worker reports to this Reviewer session, never to the Orchestrator:
+DO bring each item to `ready` with one prep worker per item, placed with `machine_allocator.py place`,
+dispatched in priority order so the top item is prepared first. Each worker reports to this Reviewer
+session, never to the Orchestrator:
 1. `/sk:ship-full-detailed-workflow` passes at the item's tier: review, CI, screenshots and the Deploy
    TLDR.
 2. The automated half of `/sk:test-copilot` is done:
@@ -75,8 +76,13 @@ DO bring each item to `ready` in parallel, one prep worker per item, placed with
    adds, and the judgement calls).
 4. The worker leaves its stack DOWN. The Reviewer owns bring-up timing (Step 3).
 
-DON'T show item 1 while any item is still `preparing`. Exception: when preparation exceeds 30
-minutes, start with the ready items in rank order; the rest join as they turn `ready`.
+DO stream: the moment the highest-priority item turns `ready`, alert Simon (`hc send` to his space and a
+push notification) and start him on it. The other items keep preparing in parallel and join the queue at
+their priority as they turn `ready`. Simon, 2026-12-03: "you can already put it in the queue and alert
+me ... such that I can start reviewing the 1st priority thing right away".
+DO log every transition with `orchestrator_log.py belt --item <#N> --event
+ready|served|finished|merged|held --priority <p>`; `KPIS.md` § Units reads the belt's idle wait,
+priority inversions and lead time from these rows.
 
 ## Step 3 · Serve the highest-ranked ready item; stage the next one just in time
 
@@ -96,7 +102,8 @@ Per item:
    - the goal;
    - before → after, with the screenshot pair;
    - what Simon is judging.
-3. **Human copilot steps:** one action per message, following `references/human-pacing.md`. Claude
+3. **Human copilot steps:** one action per message, following `references/human-pacing.md`, which
+   also owns walking each path first and naming every screen on it up to the `Expect:` line. Claude
    drives everything except the new inputs and the judgement calls, which stay under
    `/sk:test-copilot`'s rules.
 

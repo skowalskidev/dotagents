@@ -57,7 +57,8 @@ CONTRACTS: dict[str, dict] = {
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Defer ordinary admission, stack starts included, only below 20% CPU idle, above 1.5 load per core while idle is below 35%, or at swap paging of host_platform.SWAP_THRASH_MIB_S (4 MiB/s) or more; cpu reports the reading, and a run waiting under that pressure proceeds when it clears. Never defer on the memory pressure level, free RAM or swap in use: a memory warning or critical level with CPU headroom and no paging admits.",
-            "The first pressure deferral of a run stops every abandoned stack (the stack_sweep rules) once and prints each stop.",
+            "The first pressure deferral of a run stops every abandoned stack (the stack_sweep rules) once and prints each stop, and a memory (swap paging) deferral also runs session_park.py auto once.",
+            "Admission reads min(CPU idle now, its EWMA over recent probes) from host_platform.smoothed_idle, so one high sample never admits into a choked host; Linux reads /proc/stat, macOS iostat; leased commands start at nice HEAVY_NICE; jobs prints host_platform.build_jobs from that reading.",
             "Admit one supervised priority command under CPU contention for its own --max-min, including simulator stages. Ordinary non-priority work still defers.",
             "Check allowance priority every ten seconds; stop only the owned group on expiry or replacement. Preserve lease cleanup and all simulator, stack and ownership boundaries.",
             "Sample the host before taking a legacy bridge lock, poll a held lock for at most 3 seconds, then refuse naming each live holder's PID and command name, never its arguments.",
@@ -1096,6 +1097,7 @@ CONTRACTS: dict[str, dict] = {
             "A surface handed to the human is theirs alone until they reply: Claude only reads it, and any follow-up action there is announced as its own step first, never run while their step is open.",
             "A step the human hands back by name is the only one Claude drives; steps go out in plan order, and any skip or reorder is named with its reason.",
             "Every step ends with Reply \"done\"; Claude captures the surface, logs and state itself and judges the Expect line, never asking what they see; an uncapturable surface names 1 capture.",
+            "Claude walks each step's path first on the human's build and account state; the step names every screen passed by its visible title and control, and ends with an Expect line naming the goal screen.",
             "Owned here; /sk:test-copilot and /sk:work-hyperspeed point to it and do not restate it.",
         ],
     },
@@ -1387,12 +1389,13 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "skills/sk/skills/meta-reviewer-conveyor-belt-review-priority-queue/SKILL.md": {
-        "mission": "Simon spends his review time only on judging finished work, highest priority first: every item is fully shipped and machine-tested before he sees it, its stack is up when he reaches it, and fixes run behind him so he never waits.",
+        "mission": "Simon spends his review time only on judging finished work, highest priority first and starting as soon as the top item is ready: every item is fully shipped and machine-tested before he sees it, its stack is up when he reaches it, and fixes run behind him so he never waits.",
         "purpose": "Holds the Reviewer agent role: user acceptance testing as a priority-ordered conveyor belt over every finished item waiting on Simon's validation.",
         "criteria": [
             "Runs in its own session in a Herdr space named Reviewer (references/parallelization.md Agent roles), so the Orchestrator stays free; prep and fix workers report to it.",
             "Discovers every item waiting on Simon itself and ranks it by cost of delay (production blockers, money paths, unblockers, user-facing, age), writing each row's rank inputs.",
-            "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done; prepares every item in parallel before item 1 is shown.",
+            "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done; prepares items in priority order and streams: alerts Simon and starts him the moment the top item is ready while the rest keep preparing.",
+            "Logs every belt transition with orchestrator_log.py belt so KPIS.md's Review belt rows (idle wait, priority inversions, lead time by priority) are measured from one store.",
             "Serves the highest-priority ready or recheck row at each item boundary; a fixed item re-enters at its original priority; the current item is never preempted; an order line prints with each brief.",
             "Per item shows a TLDR card of at most 5 lines, then only the human copilot steps, one per message per references/human-pacing.md.",
             "Saves each criticism verbatim and never fixes mid-walk, except a blocker; when Simon finishes an item the next is already up and the previous item's fixes go to a background worker in the same reply.",
@@ -1564,6 +1567,15 @@ CONTRACTS: dict[str, dict] = {
             "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
             "No daemon: the watch is hc wait --output in the background while the task runs.",
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/obligations.py": {
+        "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
+        "purpose": "Reads the intent ledger's newest reconcile for open clauses with owner, when and within tags, and an event log of landings, READY reports and merges; lists what is due and the delegated-ask SLIs.",
+        "criteria": [
+            "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
+            "hooks/intent-ledger.sh shows due on every prompt and blocks Stop once per ledger snapshot while any is due; bin/config-land-check.py writes a landed event after each landing.",
+            "stats reports delegatedUnowned, firedUnactioned, openDelegated, openAgeHoursP90 and delegatedDoneLast24h for KPIS.md; kpi.py units reads it; no second ask store (the ledger is the record).",
         ],
     },
     "bin/orchestrator_log.py": {
@@ -3161,7 +3173,7 @@ CONTRACTS: dict[str, dict] = {
             "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
             "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
             "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
-            "A busy machine takes no new task: CPU idle under busy_idle_percent (load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured), swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, steal over 15%, or under 4 GiB available RAM; a loaded Mac ranks below an idle server; all eligible busy exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged to idle and load so concurrent calls never claim one slot.",
+            "Objective is completed work: a machine with headroom always wins; a CPU-saturated machine (idle under busy_idle_percent, load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured, or steal over 15%) still takes work when every eligible machine is saturated (saturated: true); a thrashing machine (swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, under 4 GiB available RAM) takes none; a saturated Mac and an idle server send the next 3 placements to the server; all eligible thrashing exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged 1 core and 4 GiB so concurrent calls never claim one slot.",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
             "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit.",
@@ -3352,6 +3364,16 @@ CONTRACTS: dict[str, dict] = {
             "SessionStart (startup or resume) unarms every pending task and lists OVERDUE tasks with their prompt and PENDING tasks to re-arm after a CronList check; UserPromptSubmit repeats both until done or re-armed.",
             "Catch-up is one run for the most recent missed time within 7 days (anacron, systemd Persistent=true, Desktop scheduled tasks); an older one-shot and a recurring task past 7 days expire quietly.",
             "Skips AGENT_DELEGATED_WORKER=1 and fails open: malformed input prints nothing and exits 0. bin/scheduled_tasks.test.py replays the 27 Nov 2026 missed 7am resume and covers restart-before-time, firing, delete, recurring catch-up, expiry and fail-open.",
+        ],
+    },
+    "bin/session_park.py": {
+        "mission": "Simon's machine keeps the memory for live work: finished or idle sessions step aside under pressure and come back on demand.",
+        "purpose": "Under memory pressure, park done or idle agent sessions oldest idle first, record their resume commands, measure the effect and tune the policy.",
+        "criteria": [
+            "Parks only a local claude-code or codex terminal whose status is done or idle for at least park_idle_min; never the Orchestrator, Reviewer, this session or one holding a heavy lease, simulator claim or stack lease; unreadable capacity state parks nothing (bin/session_park.test.py).",
+            "auto acts only at swap paging over busy_swap_mib_s or Linux PSI memory over busy_psi_memory, parks at most park_batch, records each resume command before reporting, measures after park_settle_s and records the experiment row.",
+            "A park that frees under park_min_gain_gib per session without halving paging doubles park_idle_min through orchestrator_log.set_threshold with its evidence; parked sessions stay resumable with resume <terminal>.",
+            "Runs only from a local-capacity memory deferral or an explicit call; no daemon, cron or LaunchAgent.",
         ],
     },
     "bin/session-reaper.py": {

@@ -1,0 +1,9 @@
+# Linux counterpart to dotfiles/Brewfile: the apt packages a remote agent box needs so the config's
+# contract suite and bin/config-land-check.py pass there (references/remote-machine-setup.md § Host platform).
+# Installed by dotfiles/cloud-setup.sh and /sk:setup-remote-machine-copilot:
+#   sudo apt-get install -y $(grep -v '^#' ~/.agents/dotfiles/apt-packages.txt)
+ruby # bin/ci-gate-list.py parses workflow YAML with it (ci-gate-list-counts-every-pr-run-step)
+python3-pil   # Pillow for the system python3 (pr-evidence-template-stacks-bands-above-ui, design-type-match)
+ffmpeg        # PR evidence videos
+zsh           # the zsh snippet contracts (node24-shell-runtime, agent-setups-preserve-provider-choice)
+bubblewrap    # the Codex sandbox on Ubuntu 24.04+ (AppArmor userns restriction)

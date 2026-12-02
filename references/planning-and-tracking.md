@@ -186,6 +186,28 @@ Durability tiers, most durable first: the ticket/tracker outlives everything; th
 the ticket before teardown (§ Promotion before teardown below). The survives-a-restart guarantee and
 the no-`/tmp` rule are process.md's, above.
 
+### Delegated and deferred asks: owner, trigger, evidence
+
+An Orchestrator takes many asks at once and passes them to other sessions and machines, and some wait on
+an event ("once the skill lands, start it"). Such an ask lives in no worker's own ledger, and the
+Orchestrator never archives, so the hand-back gates alone miss it. DO write every still-open clause in
+a reconcile as `-> open: <next step> | owner: <terminal or session> [| when: landed|ready|merged:<token>] [| within: <N>h]`.
+Close a delegated clause only with the owner's evidence (`-> done: <sha | #PR | link> | owner: <terminal>`).
+- `bin/obligations.py due` runs on every prompt (the intent-ledger submit hook) and at Stop. It lists
+  each clause whose trigger fired, that has no owner, or that is open past its `within:` (default 4 h),
+  and each delegated `done` with no evidence. The Stop hook blocks hand-back once per ledger snapshot
+  while any is listed.
+- Events: `bin/config-land-check.py` writes `landed` after each landing. The Orchestrator writes
+  `obligations.py event ready --text "<item>"` on a worker's READY and `event merged --text "#N"` on a merge.
+- Practice: Anthropic's long-running agents re-read a durable feature list and progress file each session
+  ([Anthropic](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)); Temporal
+  records every workflow step so it runs to completion ([Temporal](https://docs.temporal.io/temporal)).
+  The ledger is that record; the sweep re-reads it on every event.
+Simon, 2026-12-03: "manage everything to completion so that it does get done and not lost or forgotten".
+TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start it once done" sat open
+(the next prompt lists it and Stop blocks), and a clause delegated to a session and unchecked for 5 h
+(listed as overdue).
+
 ## Asked-for work ends built
 
 Owned by `rules/process.md` § "Run to completion". This section holds the detail.

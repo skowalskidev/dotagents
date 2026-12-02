@@ -89,6 +89,29 @@ class HardwareAndLoadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             host_platform.mac_idle_percent(runner=lambda *a, **k: Out())
 
+    def test_smoothed_idle_needs_a_sustained_recovery(self):
+        sys.path.insert(0, str(SOURCE.parent))
+        import host_platform
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ['AGENT_CPU_SAMPLES'] = str(Path(tmp) / 'cpu.json')
+            try:
+                self.assertEqual(host_platform.smoothed_idle(5, now=1000), 5)
+                spike = host_platform.smoothed_idle(90, now=1010)   # one high sample 10 s later
+                self.assertLess(spike, 35)                           # still under 35: no admission on a blip
+                for at in range(1020, 1130, 10):                     # idle stays high for ~2 minutes
+                    steady = host_platform.smoothed_idle(90, now=at)
+                self.assertGreater(steady, 80)
+                self.assertEqual(host_platform.smoothed_idle(10, now=1130), 10)  # a fall counts at once
+                self.assertEqual(host_platform.smoothed_idle(70, now=5000), 70)  # stale history expires
+            finally:
+                del os.environ['AGENT_CPU_SAMPLES']
+
+    def test_build_jobs_follow_idle_cores(self):
+        sys.path.insert(0, str(SOURCE.parent))
+        import host_platform
+        self.assertEqual([host_platform.build_jobs(i, 8) for i in (95, 40, 20, 0)], [4, 2, 1, 1])
+        self.assertEqual(host_platform.build_jobs(95, 4), 2)
+
     def test_load_fixture_replaces_the_probe(self):
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
             json.dump({'load_per_core': 9.9}, handle)

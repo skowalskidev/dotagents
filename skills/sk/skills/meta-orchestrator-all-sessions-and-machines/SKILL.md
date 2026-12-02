@@ -22,7 +22,10 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
    then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
 2. **Reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
-   `Other sessions working`.
+   `Other sessions working`. Each delegated or deferred clause carries `owner:` and, when it waits on an
+   event, `when:`; act first on every clause the `OBLIGATIONS DUE` hook line lists, and close one only on its
+   owner's sha, PR or link (`references/planning-and-tracking.md` § Delegated and deferred asks). Write
+   `obligations.py event ready|merged` when a worker reports READY or a PR merges.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
    --kind <k> --size <s> --json`, then a space on that machine named for the task (§ Herdr spaces), with
    a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
@@ -36,7 +39,15 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
    request hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).
-5. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
+5. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
+   it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
+   ready for me to look at". Write to him only when:
+   - an item is finished and READY for him to look at: its link, what to look at, how to try it;
+   - or it needs his decision or a human-only step.
+
+   Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
+   TEST: a worker progress message with no ready item and no ask produces no message to Simon.
+6. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
    when PRs moved.
 
 ## Boundaries

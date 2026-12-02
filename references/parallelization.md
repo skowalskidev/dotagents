@@ -201,12 +201,44 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   each machine's reason is printed); exit 75 = every eligible machine is busy: queue the task under `Not
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
-  machine has headroom; place the rest in priority order after it. DON'T start it on a busy machine. A busy
-  reason is CPU (idle now under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or
-  memory (swap paging at or over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB), and either
-  one is a no. TEST: a queued head starts without a human message once its machine's headroom returns.
+  machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
+  under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (swap paging at or
+  over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB). Exit 75 means every eligible
+  machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+- **The balancer's objective is completed work (throughput), not idle machines** (Simon, 2026-12-02: "it
+  would be fine for both the computers to be maxed out ... But it's not acceptable for one to be maxed out
+  while the other has a lot of headroom"). Invariant: never one machine saturated while another eligible one
+  has headroom. `place` ranks by headroom (least-loaded placement, the default scoring in
+  [Kubernetes NodeResourcesFit, LeastAllocated](https://kubernetes.io/docs/reference/scheduling/config/))
+  and `should-move --state queued` steals not-started work both ways
+  ([Dask work stealing](https://distributed.dask.org/en/latest/work-stealing.html)). CPU near 100% is
+  saturated but productive, so when every eligible machine is CPU-saturated `place` still places on the
+  least saturated (`saturated: true`). Thrash is past the throughput peak: paging time replaces work and
+  throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
+  1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
+  so a thrashing machine takes nothing new, and more work in progress there only raises time in system
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Respond to pressure in this
+  order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
+  3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
+  TEST: Mac saturated and server idle, the next 3 placements go to the server; both saturated and no thrash,
+  nothing queues or parks (`bin/machine_allocator.test.py`).
   TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
   at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
+- **Park idle sessions under memory pressure, automatically:** `session_park.py auto` (run by every
+  `local-capacity.py` memory deferral; the Orchestrator also runs it when `place` reports a local memory
+  reason) parks up to `park_batch` done or idle sessions idle at least `park_idle_min`, oldest first, never
+  the Orchestrator, Reviewer or a session holding a lease, simulator or stack, and records each resume
+  command (`session_park.py list`). Resume one on demand (the belt reaching its item, Simon opening it) with
+  `session_park.py resume <terminal>` and run what it prints. It measures memory after `park_settle_s`: kept
+  when it freed `park_min_gain_gib` per session or halved paging, else it doubles `park_idle_min`.
+  TEST: no parked row lacks a resume command; every park batch has an experiment row with its verdict.
+- **Act, measure, then keep or go back (the self-tuning loop):** for a balancing action whose effect is
+  measurable (park, move, split, a threshold), take the best option now, measure the same signal after,
+  and record before, after and verdict (`orchestrator_log.py` rows, `state/parked-sessions.jsonl`). Better:
+  keep it and record the threshold with `orchestrator_log.py set-threshold <key> <value> "<evidence>"`.
+  Worse or no gain: undo it where undoing is cheaper than keeping it, and move the threshold the other
+  way with its evidence. TEST: each threshold change in `state/allocator-thresholds.json` cites a measured
+  before and after.
 - **DO place an iOS or Android task in two stages:** `place --kind ios --stage code` for edits, unit and
   web tests, review, CI waits and PR work, which run on any machine (usually the server), and
   `place --kind ios --stage native` only for the simulator, emulator or Xcode step, which runs on the Mac
@@ -223,14 +255,14 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     boundary. Work logins never run personal tasks and personal logins never run work tasks, because
     billing stays separate even on a machine that runs both. Each placement names the login
     (agent + boundary) to start the session with.
-- **Busy, so no new task:** `busy_reason()`: CPU idle now under 15% (macOS `iostat` second sample, Linux
+- **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
   `/proc/stat` delta), swap paging at or over 4 MiB/s, Linux PSI memory some avg10 at or over 20, CPU steal
   over 15%, or available RAM under 4 GiB. The load average decides only where idle is unmeasured: it lags on
   Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
   at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
 - **Score:** `headroom()`, the scarcest resource: CPU (idle share, Linux PSI cpu) against memory (available
   share, paging against twice the thrash line, Linux PSI memory); the least relatively loaded machine wins,
-  ties go to the stronger one. Each placement books 2 cores (idle down, load up) and 4 GiB first (`charge()`), so `--count N`
+  ties go to the stronger one. Each placement books 1 core (idle down, load up) and 4 GiB first (`charge()`), so `--count N`
   spreads in proportion to capacity (a 16-core box takes about 4 of every 5 against a 4-core box).
   Strength comes from the audited hardware (cores and RAM, equal weights), never from how slow a
   machine runs today, so an overloaded Mac keeps its real capacity in the registry.

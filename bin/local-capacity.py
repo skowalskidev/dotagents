@@ -635,6 +635,10 @@ def cpu_idle_percent():
     try:
         if PRESSURE_FIXTURE is not None:
             value = json.loads(PRESSURE_FIXTURE.read_text()).get("idle", 100)
+        elif Path("/proc/stat").exists():
+            value = host_platform._linux_cpu(1.0)[1]  # Linux: /proc/stat delta over 1 s (no iostat there)
+            if value is None:
+                raise ValueError("invalid idle percent")
         else:
             value = host_platform.mac_idle_percent(runner=capacity_probe)
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
@@ -658,7 +662,7 @@ def sample_host():
         idle = cpu_idle_percent()
     else:
         pages, start = host_platform.swap_pages(), time.monotonic()
-        idle = cpu_idle_percent()
+        idle = host_platform.smoothed_idle(cpu_idle_percent())  # min(now, EWMA): a sustained recovery admits
         swap = host_platform.swap_rate_mib_s(pages, host_platform.swap_pages(), time.monotonic() - start)
     load, cores = simulator_pressure()
     return idle, load, cores, swap
@@ -1379,14 +1383,26 @@ def stack_sweep(apply, exclude=None, leases=None):
     return lines
 
 
-def reclaim_under_pressure(root):
+PARK = Path(__file__).resolve().with_name("session_park.py")
+
+
+def reclaim_under_pressure(root, memory=False):
     """The host deferred heavy work: stop the stacks the idle sweep proves abandoned (no live session in the
     workspace, quiet STACK_IDLE_MIN, no keep marker) now, instead of at the next session start, so their
-    Docker VM memory and CPU return to the waiting work. Held stacks are only named (watchdog). Never raises."""
+    Docker VM memory and CPU return to the waiting work. Held stacks are only named (watchdog). Under memory
+    pressure also run `session_park.py auto` once (parks done/idle sessions, measures, tunes). Never raises."""
     try:
-        return stack_sweep(True, leases=read_stack_leases(root))
+        lines = list(stack_sweep(True, leases=read_stack_leases(root)))
     except (GateError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        return ["stack sweep skipped: %s" % exc]
+        lines = ["stack sweep skipped: %s" % exc]
+    if memory and PARK.exists():
+        try:
+            out = subprocess.run([sys.executable, str(PARK), "auto"], capture_output=True, text=True,
+                                 timeout=120, check=False)
+            lines += [line for line in out.stdout.splitlines() if line.strip()]
+        except (OSError, subprocess.SubprocessError) as exc:
+            lines.append("session park skipped: %s" % type(exc).__name__)
+    return lines
 
 
 def read_stack_leases(root):
@@ -2088,7 +2104,15 @@ def terminate_group(child):
     OwnedGroup(child, start).terminate()
 
 
+HEAVY_NICE = 10  # leased heavy commands run below interactive work (the Orchestrator, Simon's apps): nice(1)
+
+
 def launch_granted(command, read_fd, legacy_fds=(), env=None):
+    """Start the granted command at nice HEAVY_NICE: full speed on an idle host, behind interactive work on a
+    busy one. Not `taskpolicy -b`/utility QoS: those throttle I/O and keep a build on efficiency cores even
+    when the host is idle."""
+    if os.path.exists("/usr/bin/nice"):
+        command = ["/usr/bin/nice", "-n", str(HEAVY_NICE), *command]
     return subprocess.Popen([sys.executable, "-c", GRANT_LAUNCHER, str(read_fd),
                              ",".join(str(fd) for fd in legacy_fds), *command],
                             pass_fds=(read_fd, *legacy_fds), start_new_session=True, env=env)
@@ -2448,7 +2472,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
             except Busy as exc:
                 if "deferred: " in str(exc) and not metrics.get("reclaimed"):
                     metrics["reclaimed"] = True
-                    for line in reclaim_under_pressure(root):
+                    for line in reclaim_under_pressure(root, memory="swap paging" in str(exc)):
                         print("capacity reclaim: %s" % line, file=sys.stderr)
                 remaining = deadline - time.monotonic()
                 if "token" in metrics or remaining <= 0:
@@ -2496,6 +2520,7 @@ def main(argv=None):
     parser.add_argument("--root", help="capacity state directory (tests or deliberate override)")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("status")
+    sub.add_parser("jobs", help="parallel jobs a build or test runner may use now, from smoothed CPU idle (1-4)")
     sub.add_parser("cpu", help="one read-only line: GO or DEFER from CPU idle and load (when idle confirms it); memory is never read; exit 75 on DEFER")
     sub.add_parser("watchdog", help="read-only runaway report: hot processes, unleased simulators, extra test browsers, idle stacks")
     stack_parser = sub.add_parser("stack-acquire", help="lease a local Docker dev stack before starting it")
@@ -2616,6 +2641,8 @@ def main(argv=None):
             line, reason = host_reading()
             print(line + ("" if reason is None else "; " + reason))
             return BUSY if reason else 0
+        elif args.action == "jobs":
+            print(host_platform.build_jobs(sample_host()[0]))
         elif args.action == "watchdog":
             reap_dead_leases(root)
             lines = [line for line in watchdog_lines(root) if line != "watchdog: clear"]

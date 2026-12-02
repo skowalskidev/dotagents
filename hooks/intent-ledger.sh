@@ -1054,6 +1054,12 @@ or Stop blocks once for the missing gate. A PASS names its tier and needs a rece
 every stage the tier requires; each Skill-tool run of a stage records one for the HEAD of the checkout
 the work runs in (a subagent's: the one its last Bash cd'd into).
   ~/.agents/hooks/intent-ledger.sh stages <tier> HEAD   lists the stages still missing there."
+  # Obligations (bin/obligations.py): an open ask clause whose trigger fired (a landing, a READY, a merge)
+  # or that names no owner is shown on every prompt until a reconcile marks it done.
+  due="$(python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
+  if [ -n "$due" ]; then
+    jq -cn --arg d "$due" --arg c "OBLIGATIONS DUE (act on each before replying; mark it done in a reconcile, or add its owner): a trigger fired or the ask has no owner. Simon's past asks must not wait for him to repeat them."       '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $d)}}'
+  fi
   jq -cn --arg c "GAUNTLET UPDATE: read the new ask in $target and the existing living plan. Apply \
 references/workflow-loops.md section Continuous request reconciliation before continuing: capture \
 every added requirement, preserve unfinished items and the return point, then refresh the dashboard. \
@@ -1469,6 +1475,19 @@ stop)
   ' "$LEDGER")"
   # Unreconciled work comes first: the turn is mid-task, so only the reconciliation below can block.
   if [ "$pending" != 1 ]; then
+    # Obligations: a fired trigger or an ownerless open ask blocks hand-back once per ledger snapshot.
+    due="$(python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
+    if [ -n "$due" ]; then
+      osnap="$(cksum < "$LEDGER")"
+      if [ "$(cat "$STATE/$SID.obligationgate" 2>/dev/null)" != "$osnap" ]; then
+        printf '%s\n' "$osnap" > "$STATE/$SID.obligationgate" 2>/dev/null || exit 0
+        jq -cn --arg l "$due" --arg r "Open asks are due in $LEDGER (a trigger fired, or no owner):" \
+          --arg t "Act on each now (start the agent, run the step, hand it to its owner), then append a reconcile whose \
+line for it reads done with evidence, or add | owner: <terminal> | when: <kind>:<token> to an ask still waiting. \
+This fires at most once per ledger snapshot." '{decision:"block",reason:($r + "\n" + $l + "\n" + $t)}'
+        exit 0
+      fi
+    fi
     # Runtime asks (references/planning-and-tracking.md § Runtime asks): a
     # deployed system's clause is met only by a production run after its deploy. While the newest
     # reconcile still lists one as `runtime: open`, block once per ledger snapshot, also on a

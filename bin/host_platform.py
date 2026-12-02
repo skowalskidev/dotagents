@@ -192,6 +192,54 @@ def _linux_cpu(interval=0.5):
 # the squeeze ends. USE method, sustained paging = memory saturation: https://www.brendangregg.com/usemethod.html
 SWAP_THRASH_MIB_S = 4
 
+# CPU smoothing: every idle probe (a lease admission, a lease wait retry every 10 s, a placement) appends its
+# reading here, and decisions read min(now, EWMA over the last SMOOTH_WINDOW_S). One-second iostat samples on the
+# thrashing Mac swung 5-49% idle within seconds, so a single high sample admitted work into a choked host. The
+# EWMA (time constant SMOOTH_TAU_S) plus the min means admission needs a SUSTAINED recovery (hysteresis), as the
+# Kubernetes HPA stabilization window does for scale-down. Sampling happens only while agent work is asking, so
+# no daemon runs (mainstream scrape intervals are 10-15 s: Prometheus/node_exporter, metrics-server).
+SMOOTH_WINDOW_S = 120
+SMOOTH_TAU_S = 30.0
+
+
+def samples_path():
+    return Path(os.environ.get('AGENT_CPU_SAMPLES') or
+                Path(os.environ.get('AGENT_HOME') or Path.home() / '.agents') / 'state' / 'cpu-samples.json')
+
+
+def smoothed_idle(idle, now=None):
+    """Record this idle reading and return min(idle, EWMA of recent readings). Never raises: an unwritable
+    state file returns the reading itself."""
+    import time
+    import math
+    now = time.time() if now is None else now
+    path = samples_path()
+    try:
+        rows = [r for r in json.loads(path.read_text()) if now - r[0] <= SMOOTH_WINDOW_S]
+    except (OSError, ValueError, TypeError, IndexError):
+        rows = []
+    rows.append([now, idle])
+    ewma, last = rows[0][1], rows[0][0]
+    for at, value in rows[1:]:
+        weight = 1 - math.exp(-max(0.0, at - last) / SMOOTH_TAU_S)
+        ewma, last = ewma + weight * (value - ewma), at
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(rows[-30:]))
+        tmp.replace(path)
+    except OSError:
+        return idle
+    return round(min(idle, ewma), 1)
+
+
+def build_jobs(idle, cores=None):
+    """Parallel jobs a build or test runner may use now: half the idle cores, 1 to 4 (xcodebuild -jobs,
+    vitest --maxWorkers, Gradle --max-workers). 8 cores at 90% idle -> 4; at 40% -> 2; under 25% -> 1."""
+    cores = cores or os.cpu_count() or 1
+    return max(1, min(4, int(cores * max(0.0, idle) / 100.0 / 2 + 0.5)))
+
+
 IOSTAT = ['/usr/sbin/iostat', '-d', '-C', '-n', '0', '-c', '2', '-w', '1']
 
 
@@ -283,6 +331,7 @@ def load():
     info = _meminfo() if linux else {}
     avg = os.getloadavg()
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
+    idle = smoothed_idle(idle) if idle is not None else None
     return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'mem_available_gib': _gib(info.get('MemAvailable')),
             'steal_percent': steal,

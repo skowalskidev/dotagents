@@ -3,7 +3,7 @@
 
 Standard library only. Each case builds a throwaway ~/.agents repo (HOME points at a temp dir) with
 a bare origin, a stub contract suite and a stub secret scan, so nothing touches the real config, its
-lock or the network. Covers: two landers serialize and both land; a waiter names the holder; the
+lock or the network. Covers: two landers validate in parallel and both land (merge queue); a waiter names the holder; the
 bounded wait ends non-zero; a killed holder releases the lock; a suite pass recorded for the same tree
 is reused and one for another or a stale tree is not; a suite timeout under load, or a suite exit 75,
 gets one retry and a real failure none.
@@ -145,30 +145,60 @@ def wait_for_holder(lock, pid, timeout=20):
     return False
 
 
-def test_two_landers_serialize_and_both_land():
+def test_two_landers_validate_in_parallel_and_both_land():
+    """Merge queue: both suites run at once without the lock; the lock covers only the re-check and push.
+    The later lander merges the earlier landing; disjoint files re-run only the cross-file criteria."""
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
         a, b = repo.worktree("alpha", "a.txt"), repo.worktree("beta", "b.txt")
         da, db = repo.digest(a), repo.digest(b)
-        log = Path(tmp) / "suite.log"
-        first = repo.popen(a, "--reviewed", da, STUB_SUITE_SLEEP="2", STUB_SUITE_LOG=str(log))
-        check(wait_for_holder(repo.lock, first.pid), "serialize: the first lander never recorded itself as holder")
-        second = repo.popen(b, "--reviewed", db, "--lock-wait", "60", STUB_SUITE_SLEEP="0", STUB_SUITE_LOG=str(log))
-        out_a, err_a = first.communicate(timeout=60)
-        out_b, err_b = second.communicate(timeout=60)
-        check(first.returncode == 0, f"serialize: first lander failed: {err_a}")
-        check(second.returncode == 0, f"serialize: second lander failed instead of queueing: {err_b}")
-        check(f"held by pid {first.pid} (config-update/alpha at {a})" in err_b,
-              f"serialize: the waiter did not name the holder, its branch and root: {err_b!r}")
-        check(" since " in err_b, f"serialize: the waiter did not say since when: {err_b!r}")
-        check(f"merged origin/main" in err_b, f"serialize: the second lander did not merge the first landing: {err_b!r}")
-        head_b = git(b, "rev-parse", "HEAD")
-        check(repo.origin_main() == head_b, "serialize: origin main is not the second lander's merged head")
-        check(git(repo.origin, "merge-base", "--is-ancestor", git(a, "rev-parse", "HEAD"), "main") == "",
-              "serialize: the first landing is missing from origin main")
+        log, calls = Path(tmp) / "suite.log", Path(tmp) / "calls"
+        first = repo.popen(a, "--reviewed", da, "--lock-wait", "60", STUB_SUITE_SLEEP="2", STUB_SUITE_LOG=str(log),
+                           STUB_SUITE_CALLS=str(calls))
+        second = repo.popen(b, "--reviewed", db, "--lock-wait", "60", STUB_SUITE_SLEEP="2", STUB_SUITE_LOG=str(log),
+                            STUB_SUITE_CALLS=str(calls))
+        out_a, err_a = first.communicate(timeout=90)
+        out_b, err_b = second.communicate(timeout=90)
+        check(first.returncode == 0, f"parallel: first lander failed: {err_a}")
+        check(second.returncode == 0, f"parallel: second lander failed: {err_b}")
         events = [ln.split()[0] for ln in log.read_text().splitlines()]
-        check(events == ["start", "end", "start", "end"], f"serialize: the two suites overlapped: {events}")
-        check(repo.lock.read_text() == "", "serialize: the released lock still names a holder")
+        check(events[:2] == ["start", "start"], f"parallel: the two suites did not overlap: {events}")
+        for wt in (a, b):
+            check(git(repo.origin, "merge-base", "--is-ancestor", git(wt, "rev-parse", "HEAD"), "main") == "",
+                  f"parallel: {wt.name}'s landing is missing from origin main")
+        later = err_a if "main moved" in err_a else err_b
+        check("re-running the cross-file criteria only" in later,
+              f"parallel: the later lander did not take the cheap re-check for disjoint files: {err_a!r} {err_b!r}")
+        cheap = [c for c in calls.read_text().splitlines() if "--only" in c]
+        check(len(cheap) == 1 and all(f"--only {c}" in cheap[0] for c in mod.CROSS_FILE_CRITERIA),
+              f"parallel: expected one cross-file re-run, got {cheap}")
+        check(repo.lock.read_text() == "", "parallel: the released lock still names a holder")
+
+
+def test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock():
+    """When main moved during validation in a file this diff also touches, the later lander re-runs the
+    whole suite on the merged tree before it pushes, and both landings survive."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        seed = repo.worktree("omega", "doc.md")
+        (seed / "doc.md").write_text("".join(f"rule {i}\n" for i in range(30)))
+        git(seed, "commit", "-q", "-am", "fix(omega): seed", "-m", "KPI: speed =, quality = (fixture)")
+        check(repo.run(seed, "--reviewed", repo.digest(seed)).returncode == 0, "overlap: seed landing failed")
+        a, b = repo.worktree("psi", "p.txt"), repo.worktree("rho", "r.txt")
+        for wt, line in ((a, 3), (b, 25)):
+            lines = (wt / "doc.md").read_text().splitlines(keepends=True)
+            lines.insert(line, f"{wt.name} line\n")
+            (wt / "doc.md").write_text("".join(lines))
+            git(wt, "commit", "-q", "-am", f"fix({wt.name}): add a rule", "-m", "KPI: speed =, quality = (fixture)")
+        calls = Path(tmp) / "calls"
+        procs = [repo.popen(wt, "--reviewed", repo.digest(wt), "--lock-wait", "60", STUB_SUITE_SLEEP="2",
+                            STUB_SUITE_CALLS=str(calls)) for wt in (a, b)]
+        errs = [p.communicate(timeout=90)[1] for p in procs]
+        check(all(p.returncode == 0 for p in procs), f"overlap: a lander failed: {errs}")
+        check(any("running the full suite on the merged tree" in e for e in errs),
+              f"overlap: no lander re-ran the full suite after main touched its file: {errs}")
+        final = git(repo.origin, "show", "main:doc.md")
+        check("psi line" in final and "rho line" in final, "overlap: a landing's line is missing from main")
 
 
 def test_timeout_ends_non_zero_and_names_holder():
@@ -404,7 +434,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_serialize_and_both_land, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
