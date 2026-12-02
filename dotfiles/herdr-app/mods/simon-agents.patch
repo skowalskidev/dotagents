@@ -5,13 +5,13 @@
  import { View, div, image, svg } from "gpui-kit";
  import { v_flex, h_flex } from "gpui-base";
 -import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
-+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, readTextFile, home } from "herdr";
++import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, watchFolder, readTextFile, home } from "herdr";
++import { roleFor, watchRoles } from "./roles.js";
  
 +// Agent roles get the remote cloud's treatment (see simon-spaces): role colour + icon, from the config's one source.
-+const ROLES_FILE = "/.agents/skills/sk/skills/meta-orchestrator-all-sessions-and-machines/agent-roles.json";
 +let roles = [];
-+readTextFile(home() + ROLES_FILE).then(text => { try { roles = JSON.parse(text ?? "{}").roles ?? []; } catch { roles = []; } }, () => {});
-+const roleOf = name => roles.find(r => r.space === name)?.role ?? null;
++watchRoles({ home, readTextFile, watchFolder }, r => { roles = r; });
++const roleOf = name => roleFor(roles, name);
 +
  function find(node, id) {
    if (node?.id === id) return node;

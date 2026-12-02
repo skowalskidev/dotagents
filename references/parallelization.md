@@ -369,11 +369,11 @@ reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/
 | Orchestrator | `Orchestrator` | `/sk:meta-orchestrator-all-sessions-and-machines` | dispatches, tracks, places; never implements |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | runs Simon's acceptance review belt; its prep and fix workers report to it |
 
-DO read the role list from `skills/sk/skills/meta-orchestrator-all-sessions-and-machines/agent-roles.json`
+DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.
 Herdr marks each role's space and agents the way it marks a remote one: its theme colour
-(`colors.<role>` in `dotfiles/herdr-app/themes/simon-dark.json`) on the name plus `mods/simon-spaces/<role>.svg`;
-workers keep the default look. TEST: the table and the JSON name the same roles and spaces.
+(`colors.<role>` in `dotfiles/herdr-app/themes/simon-dark.json`) on the name plus `mods/simon-spaces/<role>.svg`, read live through `dotfiles/herdr-app/mods/roles.js`;
+workers keep the default look. TEST: `contracts/agent_roles.test.py` (the table matches the JSON) and `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).
 
 - **DO name the orchestrator session's space `Orchestrator`** at its start: `herdr-app do space.rename`
   on its own space when the name differs. Simon, 2026-12-03: "the orchestrator agent should be named

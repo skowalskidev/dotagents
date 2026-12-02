@@ -1,0 +1,40 @@
+// node dotfiles/herdr-app/mods/roles.test.mjs: only a role's exact space gets its mark; a changed or removed
+// roles file drops the old marks (the fix for workers keeping crowns and eyes after a test mapping was removed).
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, watch } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseRoles, roleFor, watchRoles, ROLES_DIR } from "./roles.js";
+
+setTimeout(() => { console.error("roles.test: no roles update within 5 s (stale roles kept?)"); process.exit(1); }, 5000).unref();
+
+const here = dirname(fileURLToPath(import.meta.url));
+const real = parseRoles(readFileSync(join(here, "../../../contracts/agent_roles.json"), "utf8"));
+const workers = ["SRE walk fix", "Tabs pill fix", "Belt prep #1557", "orchestrator", "Orchestrator 2", "Reviewer queue", ""];
+assert.equal(roleFor(real, "Orchestrator"), "orchestrator");
+assert.equal(roleFor(real, "Reviewer"), "reviewer");
+for (const w of workers) assert.equal(roleFor(real, w), null, `worker ${JSON.stringify(w)} got a role`);
+for (const bad of [null, "", "{", "[]", '{"roles":{}}', '{"roles":[{"role":1,"space":"SRE walk fix"}]}'])
+  assert.deepEqual(parseRoles(bad), [], `bad file ${bad}`);
+
+// watchRoles re-reads on change and forgets roles when the file goes away.
+const home = mkdtempSync(join(tmpdir(), "roles-"));
+const dir = home + ROLES_DIR; mkdirSync(dir, { recursive: true });
+const file = join(dir, "agent_roles.json");
+writeFileSync(file, '{"roles":[{"role":"reviewer","space":"Tabs pill fix"}]}');
+const api = {
+  home: () => home,
+  readTextFile: async p => { try { return readFileSync(p, "utf8"); } catch { return null; } },
+  watchFolder: p => new Promise(res => { const w = watch(p, () => { w.close(); res([]); }); }),
+};
+const seen = [];
+const next = () => new Promise(res => { const n = seen.length; const t = setInterval(() => { if (seen.length > n) { clearInterval(t); res(seen.at(-1)); } }, 10); });
+let wait = next();
+watchRoles(api, r => seen.push(r));
+assert.equal(roleFor(await wait, "Tabs pill fix"), "reviewer");
+wait = next(); rmSync(file);
+assert.equal(roleFor(await wait, "Tabs pill fix"), null, "a removed file must clear the marks");
+rmSync(home, { recursive: true });
+console.log("roles.test: all passed");
+process.exit(0);

@@ -1543,9 +1543,9 @@ CONTRACTS: dict[str, dict] = {
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
             "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
             "placement defect its summary shows.",
-            "agent-roles.json beside it lists every agent role with its Herdr space name and skill; "
+            "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
             "references/parallelization.md § Agent roles and the simon-spaces and simon-agents Herdr mods read the "
-            "roles from it, so no space name is written into a mod.",
+            "roles from it (dotfiles/herdr-app/mods/roles.js, re-read on every change), so no space name is written into a mod.",
         ],
     },
     "bin/data_broker.py": {

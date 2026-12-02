@@ -89,6 +89,9 @@ HERDR_FILES="themes/simon-dark.json layouts/simon.json settings.json keys.json A
 # <shipped mod>:<Simon's clone>, each tracked as dotfiles/herdr-app/mods/<clone>.patch over a fresh clone's main.js:
 # the shipped file with its own names rewritten (mods/<shipped>/ and mod: "<shipped>"), as mod.clone does.
 HERDR_MODS="spaces:simon-spaces agents:simon-agents"
+# Shared mod modules: one tracked file in dotfiles/herdr-app/mods/, copied into each clone (a mod cannot
+# import from another mod's folder).
+HERDR_SHARED="roles.js"
 HD="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 HSRC="$A/dotfiles/herdr-app"
 herdr_fresh=0
@@ -133,6 +136,8 @@ herdr() {
   local f pair
   for pair in $HERDR_MODS; do clonemod "${pair%%:*}" "${pair#*:}"; done
   for f in $HERDR_FILES; do [ -e "$HSRC/$f" ] && copyin "$HSRC/$f" "$HD/$f"; done
+  for f in $HERDR_SHARED; do for pair in $HERDR_MODS; do
+    [ -e "$HSRC/mods/$f" ] && [ -f "$HSRC/mods/${pair#*:}.patch" ] && copyin "$HSRC/mods/$f" "$HD/mods/${pair#*:}/$f"; done; done
   # Which layout and theme are shown is Herdr's runtime state (layouts/.state/, never tracked), so a fresh
   # install selects them: the simon layout, simon-dark for dark mode and paper for light (AGENTS.local.md).
   # Only after this run set the look up, so a re-run never overrides a pick Simon made since.
@@ -157,6 +162,8 @@ capture() {
     cp "$HD/$f" "$out/$f"
   done
   mkdir -p "$out/mods"
+  for f in $HERDR_SHARED; do for pair in $HERDR_MODS; do
+    [ -e "$HD/mods/${pair#*:}/$f" ] && cp "$HD/mods/${pair#*:}/$f" "$out/mods/$f" && break; done; done
   for pair in $HERDR_MODS; do
     [ -d "$HD/mods/${pair#*:}" ] || continue
     sed -e "s#mods/${pair%%:*}/#mods/${pair#*:}/#g" -e "s#mod: \"${pair%%:*}\"#mod: \"${pair#*:}\"#g" \

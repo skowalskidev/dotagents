@@ -6,13 +6,13 @@
  import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 -import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 +import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile, home } from "herdr";
++import { roleFor, watchRoles } from "./roles.js";
  
 +// Agent roles (Orchestrator, Reviewer) come from the config's one source; each gets the remote cloud's
 +// treatment: its theme colour (themes/*.json colors.<role>) on the name plus its icon.
-+const ROLES_FILE = "/.agents/skills/sk/skills/meta-orchestrator-all-sessions-and-machines/agent-roles.json";
 +let roles = [];
-+readTextFile(home() + ROLES_FILE).then(text => { try { roles = JSON.parse(text ?? "{}").roles ?? []; } catch { roles = []; } }, () => {});
-+const roleOf = name => roles.find(r => r.space === name)?.role ?? null;
++watchRoles({ home, readTextFile, watchFolder }, r => { roles = r; });
++const roleOf = name => roleFor(roles, name);
 +
  function find(node, id) {
    if (node?.id === id) return node;
