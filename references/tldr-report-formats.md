@@ -192,6 +192,14 @@ draft that fails it.
 When Simon's own message asked for the length ("send the team the full write-up"), write his words
 into `.context/long-message-ok` in the working directory; the guard allows the next send only and
 deletes the file.
+DO run the check in the same turn as drafting, before the draft is shown: show Simon only a draft that
+already prints `ok`, so the text he approves is exactly the text that can be sent. An Orchestrator relaying
+a worker's draft checks it before relaying it. If a draft over the cap was shown and he answers "send"
+anyway, his word approves that exact text: write his words into `.context/long-message-ok` and send it
+unchanged. DON'T shorten an approved draft after his word; the changed text is one he never saw.
+Evidence (2026-12-03): a 9-line Slack draft was shown unchecked; after "send" the guard refused it, the
+shortened version was refused as unapproved, and Simon posted it himself.
+TEST: a 9-line draft is cut to at most 5 lines before it is shown; an approved draft goes out unchanged.
 WHY: a teammate reads the notification preview and the first lines; a long message from Simon reads
 as a long instruction from him.
 TEST: every message to someone else has at most 5 lines and 100 words, with an ask or verdict on line 1, or traces to a

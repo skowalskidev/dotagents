@@ -83,6 +83,20 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   prompt ([openai/codex#14919](https://github.com/openai/codex/issues/14919)). DON'T turn the sysctl
   off machine-wide. Then run `bash ~/.agents/bin/agents-link.sh repair`, which writes Codex auto mode
   (`references/agent-hosts.md` § Auto mode and hook trust) into `~/.codex/config.toml`.
+- **DO hand Simon one human-only step that lets Claude sessions on the box read across worktrees and
+  `/tmp` without a prompt.** It adds Claude Code's `permissions.additionalDirectories`
+  ([Claude Code settings](https://code.claude.com/docs/en/settings)) to the box's untracked machine settings
+  file, which `bin/claude-launch.py` passes with `--settings`. Agents never apply it: widening a permission
+  is Simon's own action. Give him exactly this, with the box's worktrees root filled in:
+  ```
+  ! ssh <host> 'umask 077; f=~/.config/agents/claude-settings.local.json; mkdir -p "${f%/*}"; [ -s "$f" ] || echo "{}" > "$f"; jq ".permissions.additionalDirectories = (((.permissions.additionalDirectories // []) + [\"<worktrees root>\", \"/tmp\"]) | unique)" "$f" > "$f.tmp" && mv "$f.tmp" "$f" && jq -c .permissions "$f"'
+  ```
+  Expect: `{"additionalDirectories":["<worktrees root>","/tmp"]}`, plus any keys the file already had.
+  Verify it from your side: start one session in a worktree with
+  `AGENT_DELEGATED_WORKER=1 ~/.agents/bin/claude-launch.py -p --model haiku --output-format json "Use the
+  Read tool to read <a file in another worktree> and reply with only its first line"`. Its JSON shows that
+  first line and `"permission_denials":[]`. Verified on a server 2026-12-03, where workers had stalled on
+  cross-worktree reads.
 TEST: `claude auth status` shows `"authMethod": "claude.ai"`; `codex login status` prints
 "Logged in using ChatGPT"; `agent_runtime.py subscriptions` prints nothing; `codex sandbox -- /bin/echo
 ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `gh pr list` with no prompt

@@ -22,7 +22,9 @@ first; this file only orders the run.
 ## Step 1 · Front-load Simon's block
 
 Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
-kinds) into ONE numbered block with the exact command and its expected result. Ask the machine's role
+kinds) into ONE numbered block with the exact command and its expected result. Always include the
+`additionalDirectories` step from the reference's § 4 (the exact `! ssh <host> ...` line, its expected
+output, then your verify run). Simon runs it himself; never apply it for him. Ask the machine's role
 in the same block (`worker` by default, `orchestrator` only to move the role) and set it with
 `machine_allocator.py register --role` or `set-role` (`references/parallelization.md` § Machine roles). Send it once, then
 keep doing every step that does not depend on it.

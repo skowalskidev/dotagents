@@ -86,6 +86,10 @@ have it learn first; one that already ended unlearned goes through the all-sessi
 turn, and a merged or landed event runs the same check for its owner). Keep only workers with
 an open item, with the reason in the plan (`references/parallelization.md` § Herdr spaces).
 
+DO run `python3 ~/.agents/bin/outbound_message.py check -` on every draft for someone else (Slack, email, PR
+comment) before showing it to Simon, and send the exact text he approves (`references/tldr-report-formats.md`
+§ message for anyone but Simon).
+
 ## Boundaries
 
 - Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
