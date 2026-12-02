@@ -17,6 +17,11 @@ machine is a worker, which takes dispatch and does not orchestrate (`references/
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
 
+DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
+review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
+topic; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
+"Report to your parent with hc send; never address Simon."
+
 ## Every turn
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,

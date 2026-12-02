@@ -1400,6 +1400,7 @@ CONTRACTS: dict[str, dict] = {
             "Brings stacks up one item ahead and down on finish through bin/local-capacity.py per dev-server-hygiene.md Just-in-time stacks for a review queue; adds no second capacity mechanism.",
             "Loops in re-check rounds until every row is merged (an accepted own PR follows git-pr-deploy.md Stated merges) or explicitly held, or Simon says stop.",
             "Keeps the queue, states and criticisms in a Review belt section of the session's one living plan, headed by the current item and next step; restates none of test-copilot, the ship harness or human-pacing.",
+            "Talks to Simon only about belt items; forwards a non-belt message from Simon, or a non-belt decision a worker raises, to the Orchestrator with hc send and replies one Forwarded to the Orchestrator line (references/parallelization.md Agent roles).",
         ],
     },
     "skills/sk/skills/test-automated-full-matrix/SKILL.md": {
@@ -1560,6 +1561,14 @@ CONTRACTS: dict[str, dict] = {
             "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
             "No daemon: the watch is hc wait --output in the background while the task runs.",
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/agent_roles.py": {
+        "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
+        "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
+        "criteria": [
+            "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
+            "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
         ],
     },
     "bin/obligations.py": {

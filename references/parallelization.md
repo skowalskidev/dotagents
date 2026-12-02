@@ -379,10 +379,24 @@ There are two, each in its own Herdr space named exactly for the role, and each 
 reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/blog/orchestrator-worker-agents-a-practical-comparison-of-common-agent-frameworks),
 [DataCamp, CrewAI vs LangGraph vs AutoGen](https://www.datacamp.com/tutorial/crewai-vs-langgraph-vs-autogen)).
 
+The roles live in ONE place, `contracts/agent_roles.json`: per role its Herdr space, skill, what it
+owns, which topics it routes down, and where everything else goes up. The skills, this section and the
+Herdr mods read it; `bin/agent_roles.py route <role> <topic>` answers handle, `up <role>` or
+`down <role>`. Simon, 2026-12-03: "every agent knows its roles ... they know to pass things up ... such
+that it enforces the hierarchy, and I can control everything from the orchestrator".
+
 | Agent role | Space name | Skill | Does |
 |---|---|---|---|
-| Orchestrator | `Orchestrator` | `/sk:meta-orchestrator-all-sessions-and-machines` | dispatches, tracks, places; never implements |
-| Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | runs Simon's acceptance review belt; its prep and fix workers report to it |
+| Orchestrator | `Orchestrator` | `/sk:meta-orchestrator-all-sessions-and-machines` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
+| Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
+| Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
+
+- **DO route by topic, both ways, forwarding Simon's words verbatim with `hc send`:** a review-belt
+  topic typed in the Orchestrator goes down to the Reviewer, which answers the Orchestrator on it; any
+  other topic typed in the Reviewer goes up to the Orchestrator, with one line back to Simon. A worker on
+  any machine reports only to its parent and never addresses Simon. TEST: `bin/agent_roles.test.py`:
+  a config ask typed in the Reviewer routes up to the Orchestrator, a review ask typed in the
+  Orchestrator routes down to the Reviewer, and a worker never talks to Simon.
 
 - **DO name the orchestrator session's space `Orchestrator`** at its start: `herdr-app do space.rename`
   on its own space when the name differs. Simon, 2026-12-03: "the orchestrator agent should be named
@@ -391,8 +405,18 @@ reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/
   reuses) a space named `Reviewer` on the orchestrator machine with the Reviewer skill, hands it the
   brief, and goes back to its own work. It never runs the belt itself. Simon: "this is gonna be
   another agent ... such that the orchestrator agent is not tied up".
+- **DO keep each role to its own topics with Simon (single responsibility).** The Reviewer talks to
+  him only about belt items: order line, card, human steps, criticisms, merge words, belt decisions.
+  The Orchestrator owns every other topic and every other question to Simon. The Reviewer forwards
+  a non-belt message from Simon with `hc send <orchestrator terminal>` and replies one line,
+  `Forwarded to the Orchestrator: <topic>`; a non-belt decision a belt worker raises goes the same
+  way, never to Simon. Simon, 2026-12-02: "the reviewer should have its own role and talk about its
+  own stuff ... the orchestrator should ask me about stuff".
+  **DON'T answer a non-belt question in the Reviewer, however quick** (the fix for a Reviewer that
+  researched a tooling question itself and asked Simon to keep or drop a mod).
 TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrator's plan holds no
-belt rows.
+belt rows; every Reviewer message to Simon names a belt item or is a `Forwarded to the Orchestrator:`
+line.
 
 ### Reports from a worker on another machine
 

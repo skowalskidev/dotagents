@@ -12,15 +12,19 @@ feedback. Fixes run behind him. The role (`Reviewer`, beside `Orchestrator`) is 
 `references/parallelization.md` § Agent roles. Record `role: reviewer` in the session plan so the role
 survives a compaction.
 
+**DO talk to Simon only about the belt:** the order line, the card, the human steps, criticisms,
+merge words and belt decisions. Forward any other message he sends here, and any non-belt decision a
+worker raises, with `hc send <orchestrator terminal>`, then reply exactly one line:
+`Forwarded to the Orchestrator: <topic>`, forwarding his words verbatim and starting none of that work
+(config, load balancing, machines, other PRs). The roles, their scope and escalation targets live in
+`contracts/agent_roles.json` (`bin/agent_roles.py route reviewer <topic>`), described in § Agent roles.
+TEST: every message this session sends Simon names a belt item or is one `Forwarded to the
+Orchestrator:` line.
+
 The industry term is **user acceptance testing (UAT)**: the final validation by the intended user
 before release, ending in sign-off ([TechTarget](https://www.techtarget.com/searchsoftwarequality/definition/user-acceptance-testing-UAT),
 [Splunk](https://www.splunk.com/en_us/blog/learn/user-acceptance-testing-uat)). Name it once in the
 first reply.
-
-DO talk to Simon here ONLY about the review belt. Anything else he says in this space (a new task, a
-config ask, a question about other work) is forwarded verbatim to the Orchestrator with `hc send`, and
-he gets one line back: "Sent to the Orchestrator." TEST: a non-belt message gets no answer here beyond
-that line.
 
 ## What it reuses (and does not restate)
 
