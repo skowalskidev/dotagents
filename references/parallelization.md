@@ -264,7 +264,13 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Respond to pressure in this
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). An overloaded machine (run queue
+  1.5 times its busy line with measured idle CPU under 5%) also takes nothing new, except Mac-only native work,
+  which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
+  `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
+  swap paging. Evidence (2026-12-03): the Mac at load 768 paging 14.7 MiB/s and the server at 1.98 per core
+  kept admitting work. TEST: the replay of those numbers queues general work and holds native work until
+  paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
   TEST: Mac saturated and server idle, the next 3 placements go to the server; both full and no thrash,
