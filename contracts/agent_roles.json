@@ -30,7 +30,7 @@
     }
   ],
   "forwarding": {
-    "up": "Forward Simon's words verbatim with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
+    "up": "Hand the escalation target ALL the context you hold plus Simon's words verbatim: write a file (his words verbatim, the asks, the evidence with links, the cause if known, owning sources to check), send its path with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
     "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic.",
     "worker": "Report to the parent with the hc send named in the task's reach (hc send $HC_TERMINAL_ID as the parent wrote it); never address Simon."
   }
