@@ -494,13 +494,16 @@ def start_post_merge(root, remote, sha, before):
     mode = os.environ.get("AGENT_LAND_POST_MERGE", "async")
     if mode == "off":
         return
-    cmd = [sys.executable, os.path.abspath(__file__), "--root", root, "--remote", remote,
+    # The run outlives the lander, whose worktree is removed once the landing is verified: it starts from
+    # the main checkout beside the common git dir, which stays.
+    home = os.path.dirname(common_dir(root))
+    cmd = [sys.executable, os.path.abspath(__file__), "--root", home, "--remote", remote,
            "--post-merge", sha, "--before", before]
     if mode == "sync":
-        subprocess.run(cmd, check=False)
+        subprocess.run(cmd, check=False, cwd=home)
         return
     log = open(os.path.join(common_dir(root), "agent-config-postmerge.log"), "a")
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    subprocess.Popen(cmd, cwd=home, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     print(f"post-merge full suite started for {sha[:12]} (background; auto-reverts and reports on failure)")
 
 

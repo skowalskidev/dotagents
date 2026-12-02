@@ -275,6 +275,40 @@ def test_suites_run_on_a_remote_linux_machine_unless_local():
             os.environ["AGENT_LAND_SUITE_HOST"] = old
 
 
+def test_the_post_merge_run_starts_from_the_main_checkout():
+    """The detached run outlives the lander, whose worktree is removed after the landing: it runs from the
+    main checkout, so it still finds the repo (2026-12-02: three runs started from removed worktrees crashed
+    on `cannot change to`, with no verdict and no revert)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("lander", "y.txt")
+        seen = []
+        class Shim:  # the real subprocess module, except the detached launch is recorded
+            def __getattr__(self, name):
+                return getattr(subprocess, name)
+
+            def Popen(self, cmd, **kw):
+                seen.append((cmd, kw))
+
+        real, saved = mod.subprocess, os.environ.get("AGENT_LAND_POST_MERGE")
+        mod.subprocess = Shim()
+        os.environ["AGENT_LAND_POST_MERGE"] = "async"
+        try:
+            mod.start_post_merge(str(wt), "origin", "a" * 40, "b" * 40)
+        finally:
+            mod.subprocess = real
+            if saved is None:
+                os.environ.pop("AGENT_LAND_POST_MERGE", None)
+            else:
+                os.environ["AGENT_LAND_POST_MERGE"] = saved
+        main = os.path.realpath(repo.config)
+        check(len(seen) == 1, f"post-merge root: expected one detached run, got {seen}")
+        cmd, kw = seen[0]
+        root = cmd[cmd.index("--root") + 1]
+        check(os.path.realpath(root) == main and os.path.realpath(kw.get("cwd") or "") == main,
+              f"post-merge root: ran from {root} (cwd {kw.get('cwd')}), not the main checkout {main}")
+
+
 def test_timeout_ends_non_zero_and_names_holder():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -508,7 +542,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
