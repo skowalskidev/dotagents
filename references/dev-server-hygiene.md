@@ -734,7 +734,10 @@ never stops a live owner's stack (the fix for a done session's android stack lef
 live ones while the watchdog said clear, 2026-12-03).
 
 DO stop a stack the machine's lease file holds only as its holder (`stack-release`) or through the
-machine's own engine once it proves the holder ended. A sweep run under any other root (a test fixture,
+machine's own engine once it proves the holder ended. Ownership comes from the lease record, never from a
+session's cwd: proven ended means the owner names a session whose transcript has not changed for
+`STACK_IDLE_MIN` and no live session works in the workspace; a label owner or one with no transcript is
+never proven ended. A sweep run under any other root (a test fixture,
 a `--root` override) keeps every machine-leased stack, and the capacity tests run offline (no host Docker,
 session park or lease file). TEST: `local-capacity.test.py` under a `docker` shim logs zero calls (the fix
 for a test deferral that stopped a live review worker's leased stack, 2026-12-02).

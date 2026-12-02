@@ -1313,13 +1313,45 @@ def session_owns_workspace(workspace, cwds):
         raise GateError("workspace ownership probe failed; idle stacks are unknown") from exc
 
 
+SESSION_OWNER = re.compile(r"[0-9a-f]{8}")  # a lease owner that names a session: its id's first 8 hex digits
+
+
+def owner_transcript_age(owner, now=None):
+    """Seconds since the newest Claude or Codex transcript of the session `owner` names changed, or None
+    when no transcript names it (a label owner such as "reviewer-t34", or an unknown id)."""
+    now = time.time() if now is None else now
+    fixture = host_fixture("transcripts", None)
+    if fixture is not None:
+        age = fixture.get(owner)
+        return None if age is None else float(age)
+    if not SESSION_OWNER.fullmatch(owner):
+        return None
+    home = Path.home()
+    paths = list((home / ".claude/projects").glob("*/%s*.jsonl" % owner))
+    paths += list((home / ".codex/sessions").glob("**/*%s*.jsonl" % owner))
+    times = []
+    for path in paths:
+        try:
+            times.append(path.stat().st_mtime)
+        except OSError:
+            pass
+    return now - max(times) if times else None
+
+
 def stack_lease_holds(lease, workspace, now=None):
-    """True when a stack lease protects its stack from the idle sweep: a keep-until marker still in the
-    future (the owner handed the stack to Simon), or an owner whose session is live. Raises GateError
-    when liveness is unresolved, which the caller treats as every stack active."""
+    """True when a stack lease protects its stack from every sweep and reclaim: ownership comes from the
+    lease record, never from where a session's cwd sits. A lease holds unless its owner is PROVEN ended:
+    the owner names a session whose transcript has not changed for STACK_IDLE_MIN and no live session
+    works in the workspace. A label owner, or one with no transcript found, is never proven ended; only
+    its holder releases it (stack-release), and the watchdog names it.
+    (the fix for a live review worker's leased stack swept twice while its session ran from another cwd)"""
     if not lease:
         return False
-    if lease.get("keep_until", 0) > (time.time() if now is None else now):
+    now = time.time() if now is None else now
+    if lease.get("keep_until", 0) > now:
+        return True
+    age = owner_transcript_age(lease["owner"], now)
+    if age is None or age < STACK_IDLE_MIN * 60:
         return True
     return owner_session_live(lease["owner"], workspace)
 

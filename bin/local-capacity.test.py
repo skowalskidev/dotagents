@@ -2766,6 +2766,7 @@ class StackTests(unittest.TestCase):
         self.host["activity"] = {"/w/held": time.time() - (gate.STACK_IDLE_MIN + 1) * 60}
         self.host["sessions"] = ["/w/alpha"]
         lease = {"owner": "t3c", "created": time.time()}
+        self.host["transcripts"] = {"t3c": (gate.STACK_IDLE_MIN + 1) * 60}  # holder proven ended
         with mock.patch.object(gate, "machine_stack_leases", return_value={"/w/held": lease}):
             lines = gate.stack_sweep(True, leases={})
             self.assertEqual(len(lines), 1, lines)
@@ -2795,6 +2796,21 @@ class StackTests(unittest.TestCase):
     def test_sweep_stops_an_unleased_stack_and_one_with_an_expired_marker_and_dead_owner(self):
         self.assertIn("stopped idle stack held", self.idle_with_lease(None)[0])
         lease = {"owner": "gone-owner", "created": time.time() - 7200, "keep_until": time.time() - 60}
+        self.host["transcripts"] = {"gone-owner": (gate.STACK_IDLE_MIN + 1) * 60}
+        self.assertIn("stopped idle stack held", self.idle_with_lease(lease)[0])
+
+    def test_a_live_lease_holds_whatever_cwd_its_session_runs_from(self):
+        """Ownership comes from the lease record: a holder whose session runs from another cwd (a worker
+        launched in the main checkout, a scratchpad, another repo) keeps its stack while its transcript is
+        fresh, and an owner with no transcript found is never proven ended. Only a stale transcript plus no
+        live session in the workspace lets the sweep reclaim it."""
+        lease = {"owner": "2982a4bc", "created": time.time() - 7200}
+        self.host["transcripts"] = {"2982a4bc": 30}  # live worker, cwd /elsewhere/other-session (idle_with_lease)
+        self.assertEqual(self.idle_with_lease(lease), [])
+        self.host["transcripts"] = {}  # no transcript names the owner: unknown, so held
+        self.assertEqual(self.idle_with_lease(lease), [])
+        self.calls.assert_not_called()
+        self.host["transcripts"] = {"2982a4bc": (gate.STACK_IDLE_MIN + 1) * 60}
         self.assertIn("stopped idle stack held", self.idle_with_lease(lease)[0])
 
     def test_a_lease_through_a_symlinked_path_protects_the_stack_docker_reports_by_real_path(self):
