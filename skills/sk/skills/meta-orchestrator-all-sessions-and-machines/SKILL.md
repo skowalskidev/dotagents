@@ -19,14 +19,20 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
 
 DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
 review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
-topic; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
+topic. When he asks what to test or review ("should i test something?"), or an item is ready for his testing
+or review, hand the item and his words to the Reviewer, switch Herdr focus to its space with
+`herdr-app do space.select '{"id":"<Reviewer space id>"}'` (the id from `herdr-app ls`), and reply with one
+line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
+the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
+answering a test or review question holds no test steps and issues the hand-off and the focus switch; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."
 
 ## Every turn
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
    then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
-2. **Reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
+2. **Read every link in the message first** (`references/planning-and-tracking.md` § Read every link
+   at intake), then **reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
    `Other sessions working`. Each delegated or deferred clause carries `owner:` and, when it waits on an
    event, `when:`; act first on every clause the `OBLIGATIONS DUE` hook line lists, and close one only on its
    owner's sha, PR or link (`references/planning-and-tracking.md` § Delegated and deferred asks). Write
@@ -68,11 +74,20 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
 obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
 
+DO end finished workers, learning first: every brief ends "When done, run your end-of-session learning,
+remove your worktree and report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
+verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
+have it learn first; one that already ended unlearned goes through the all-sessions pass on your next
+turn, and a merged or landed event runs the same check for its owner). Keep only workers with
+an open item, with the reason in the plan (`references/parallelization.md` § Herdr spaces).
+
 ## Boundaries
 
 - Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
   the allocator are yours.
-- Never take a worker's lease or kill its process; message the space instead (`hc send`, `SendMessage`).
+- Never take a live worker's lease or kill its process while it works; message it instead (`hc send`,
+  `SendMessage`). Ending a finished worker on its `done, preserved:` report, after the learning check, is the
+  one exception (`hc kill`, above).
 - Merges and closes follow the merge guard: Simon's own words, or `/sk:ship-finish-line-merge-or-close`
   in the worker that owns the PR.
 

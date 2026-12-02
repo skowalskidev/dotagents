@@ -236,6 +236,46 @@ def followup_for(root: Path, number: str, typed: list, pr: dict) -> dict | None:
     return None
 
 
+ORDER_VERB = re.compile(r"\b(?:merg\w*|land\w*|ship\w*|deploy\w*|approve\w*|auto[- ]?merge|go ahead|hold|wait|stop|cancel\w*)\b", re.I)
+PREV = Path(".context") / "decisions-prev.json"
+
+
+def is_question(prompt: str, quote: str) -> bool:
+    """True when the sentence holding the quote is a question: it ends with '?' (2026-12-03: "does it match the
+    other 2 tabs or should we go harder? ... ie the spacing" was logged as a merge order)."""
+    flat = " ".join(prompt.split())
+    at = flat.lower().find(quote.lower())
+    if at < 0:
+        return False
+    end = re.search(r"[.!?\n]", flat[at + len(quote) - 1:])
+    tail = flat[at + len(quote) - 1:][end.start()] if end else ""
+    return tail == "?" or quote.rstrip().endswith("?")
+
+
+def _prev_had_merge(root: Path) -> bool:
+    try:
+        return bool(json.loads((root / PREV).read_text()).get("merge"))
+    except (OSError, ValueError):
+        return False
+
+
+def _set_prev(root: Path, merge: bool) -> None:
+    (root / PREV).parent.mkdir(parents=True, exist_ok=True)
+    (root / PREV).write_text(json.dumps({"merge": merge}))
+
+
+def keep(prompt: str, item: dict, prev_merge: bool) -> bool:
+    """A decision stands only when it is an order: never from a question, and a merge with no order verb in its
+    quote (a clarifying fragment such as "no not X, the one you're working on now" or "ie the spacing") only
+    right after a message that itself logged a merge."""
+    quote = " ".join(str(item.get("quote") or "").split())
+    if is_question(prompt, quote):
+        return False
+    if item.get("action") in ("merge", "approve") and not ORDER_VERB.search(quote) and not prev_merge:
+        return False
+    return True
+
+
 def record(root: Path, payload: dict) -> None:
     prompt = str(payload.get("prompt") or "").strip()
     _record_finish_line(root, payload, prompt)
@@ -248,12 +288,16 @@ def record(root: Path, payload: dict) -> None:
                for d in state.values() if d["status"] == "pending"]
     got = _haiku("decision-extract", {"message": prompt[:2000], "previous_assistant": last_assistant_text(
         str(payload.get("transcript_path") or "")), "open_prs": prs, "pending": pending})
+    prev_merge, logged_merge = _prev_had_merge(root), False
     for item in (got.get("data") or {}).get("decisions", []) or []:
         if not isinstance(item, dict) or item.get("action") not in ACTIONS:
             continue
         quote = " ".join(str(item.get("quote") or "").split())
         if not quote or quote.lower() not in " ".join(prompt.split()).lower():
             continue  # a quote that is not in the typed message is not a decision
+        if not keep(prompt, item, prev_merge):
+            continue  # a question, or a fragment with no order verb outside a merge exchange
+        logged_merge = logged_merge or item["action"] in ("merge", "approve")
         target = re.sub(r"\D", "", str(item.get("target") or ""))
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": item["action"], "target": target, "target_text": str(item.get("target_text") or "")[:300],
@@ -261,6 +305,7 @@ def record(root: Path, payload: dict) -> None:
                       "condition": str(item.get("condition") or "now")[:80], "quote": quote[:300],
                       "supersedes": [str(x) for x in (item.get("supersedes") or [])][:10],
                       "open_before": [p["number"] for p in prs]})
+    _set_prev(root, logged_merge)
 
 
 def bind(root: Path, candidates: list) -> None:

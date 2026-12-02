@@ -106,7 +106,7 @@ KINDS = {
         "(the hand-back it may answer). DATA.open_prs lists open pull requests (number, title, branch). "
         "DATA.pending lists earlier logged decisions (id, action, target, target_text). ok=true when the message "
         "makes a decision about shipping work: merge/land/ship/deploy, hold/wait/stop/cancel, or an approval of "
-        "an option the previous reply offered; ok=false for questions, status chatter and other work. Reply also "
+        "an option the previous reply offered; ok=false for questions (a sentence ending in '?' is never an order, even 'should we go harder?'), status chatter and other work; a fragment with no merge/land/ship/deploy verb ('ie the spacing') is an order only when it refines a merge the developer gave in this same exchange. Reply also "
         "with data: {\"decisions\": [{\"action\": \"merge\"|\"hold\"|\"cancel\"|\"approve\", \"target\": "
         "\"<PR number digits when the message or the previous reply makes it certain, else empty>\", "
         "\"target_text\": \"<the work described, in the developer's words, when no number>\", \"exclude\": "
