@@ -2980,6 +2980,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every ask Simon makes survives verbatim, so no plan finishes with a point silently missing.",
         "purpose": "Records complete redacted asks, prompts gauntlet updates and checks reconciliation freshness at hand-back.",
         "criteria": [
+            "A prompt waits at most 1 s for the ledger lock (LOCK_TRIES) and then appends to its own side file; note, gate and receipt wait 10 s (AGENT_LOCK_TRIES), because a refusal there loses the record (bin/pr-landing-gate.test.py lock case).",
             "Records no ask for a submit carrying AGENT_SESSION_RESUMED=1: that prompt is an automated resume's, never Simon's words.",
             "The only hook that writes into a project, because the record has to sit beside the "
             "branch it describes. That inversion is the risk, so the refusals ARE the contract: "
