@@ -168,6 +168,13 @@ light = section(paired(PASSING), "Test matrix", "## Test matrix\n\nTier: light (
 light = section(light, "Prod data", "## Prod data\n\n" + skip)
 light = section(light, "Deploy safety", "## Deploy safety\n\n" + skip)
 check(gate.check_body(light, HTML_PAIR, 0) == [], f"A light PR with skip lines failed: {gate.check_body(light, HTML_PAIR, 0)}")
+# One composed BEFORE|AFTER image (pr-evidence.py shots) is the pair; one plain image is not (2026-12-03: a
+# composed pair was counted as one image and failed a Light PR).
+single = light.replace(AFTER_IMG, "")
+check("Screenshots" in rows(gate.check_body(single, HTML, 0)), "A Light PR with one plain image passed")
+composed = single.replace('alt="Settings">', 'alt="Settings before | after">')
+check("Screenshots" not in rows(gate.check_body(composed, HTML, 0)),
+      f"A Light PR with one composed before|after image failed: {gate.check_body(composed, HTML, 0)}")
 bare_skip = light.replace("Skipped (tier light): style-only change to one table cell", "Skipped (tier light): style")
 check({"Test matrix", "Prod data"} <= rows(gate.check_body(bare_skip, HTML, 0)),
       "A skip line with no trigger passed")
@@ -1082,6 +1089,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 2 and "HEAD here is feature/x, not fix/elsewhere" in r.stderr
           and "fix/elsewhere" not in ledger.read_text(),
           f"gate HEAD recorded another branch's head: {r.returncode} {r.stderr}")
+    # An agent-path write waits out a lock held past the prompt path's 1 s ceiling (2026-12-03: gate, note and
+    # receipt writes were refused while parallel suites slowed the disk).
+    import threading
+    held = Path(str(ledger) + ".lock")
+    held.mkdir()
+    threading.Timer(2.5, lambda: held.rmdir()).start()
+    r = subprocess.run(["bash", str(HOOK), "gate", "feature/x", "HEAD", "BLOCKED", "fixture: lock held 2.5 s"],
+                       text=True, capture_output=True, cwd=repo, env=env)
+    check(r.returncode == 0 and "fixture: lock held 2.5 s" in ledger.read_text(),
+          f"a gate write gave up on a lock held 2.5 s: {r.returncode} {r.stderr}")
 
     # The CLI reads the repo's top-level folders: a hosted web change in a repo with an iOS app needs the lines.
     serve(stub, PASSING, files=("src/auth/Gate.tsx",), roots=("ios", "src"))
