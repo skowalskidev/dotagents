@@ -556,8 +556,8 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
 - **Before landing:** `bin/config-land-check.py` runs `config-contract.test.py --affected <changed files>`:
   each criterion whose check names a changed file, plus the cross-file ones. A change to the suite runs
   them all.
-- **After landing:** the full suite runs once on the landed sha, detached, one at a time, at background
-  QoS. On a failure it reverts that landing on main through the same lander and reports, in
+- **After landing:** the full suite runs once on the landed sha, detached, one at a time, at low priority
+  (the suite's own utility QoS clamp on macOS, `nice` on Linux). On a failure it reverts that landing on main through the same lander and reports, in
   `<git-common-dir>/agent-config-postmerge.jsonl` and to the lander's terminal. Re-land the fix as a new
   unit.
 TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge

@@ -31,7 +31,7 @@ Checks, all on the exact HEAD that will be pushed:
     touches the reviewed lines, invalidates the review (the hash covers file headers and +/- lines,
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
   - the contract criteria the diff affects pass (hooks/config-contract.test.py --affected <files>);
-    the full suite runs after the landing on the landed sha (--post-merge, detached, background QoS)
+    the full suite runs after the landing on the landed sha (--post-merge, detached, low priority)
     and reverts the landing on main when it fails (trunk-based: each unit lands on its own).
     AGENT_LAND_PRELAND=full runs the full suite before landing instead. A clean full pass
     already recorded for this exact tree (`git rev-parse HEAD^{tree}`, in <git-common-dir>/
@@ -220,13 +220,13 @@ def record_suite_pass(root, tree, by):
 
 
 def qos_prefix():
-    """Background QoS for every suite run, so a landing never competes with Simon's foreground work:
-    macOS `taskpolicy -b` (background clamp), Linux `nice -n 10`. AGENT_LAND_QOS=off disables it."""
+    """Low priority for every suite run, so a landing never competes with Simon's foreground work. On macOS
+    the suite already re-execs itself under the utility QoS clamp (`taskpolicy -c utility`; the background
+    clamp starved under sustained load), so nothing is added there; Linux gets `nice -n 10`.
+    AGENT_LAND_QOS=off disables it."""
     import shutil
-    if os.environ.get("AGENT_LAND_QOS") == "off":
+    if os.environ.get("AGENT_LAND_QOS") == "off" or sys.platform == "darwin":
         return []
-    if shutil.which("taskpolicy"):
-        return ["taskpolicy", "-b"]
     return ["nice", "-n", "10"] if shutil.which("nice") else []
 
 
