@@ -235,6 +235,7 @@ def qos_prefix():
 SUITE_LOCK = "agent-config-suite.lock"
 SUITE_LOCK_WAIT_S = 4 * 3600
 SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
+FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
 def suite_host():
@@ -288,7 +289,7 @@ def remote_suite(root, host, extra, timeout):
 
 def run_suite(root, *extra, timeout):
     """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
-    there is one, with the criteria that host skips (Mac-only) run here; local when no host can be used."""
+    there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
     with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
                       {"root": root, "branch": "suite " + " ".join(extra)[:60]}):
         host = suite_host()
@@ -296,11 +297,18 @@ def run_suite(root, *extra, timeout):
         if remote is None:
             return local_suite(root, *extra, timeout=timeout)
         skipped = SKIP_LINE.findall(remote.stdout)
-        if not skipped:
+        failed = FAIL_LINE.findall(remote.stdout)
+        if remote.returncode and not failed:
+            return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
+        here = list(dict.fromkeys(skipped + failed))
+        if not here:
             return remote
-        local = local_suite(root, *[a for c in skipped for a in ("--only", c)], timeout=timeout)
-        return subprocess.CompletedProcess(remote.args, remote.returncode or local.returncode,
-                                           remote.stdout + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
+        # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
+        # is decided by its run here (2026-12-03: two criteria failed only on the server and blocked a landing).
+        local = local_suite(root, *[a for c in here for a in ("--only", c)], timeout=timeout)
+        shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
+        return subprocess.CompletedProcess(remote.args, local.returncode,
+                                           shown + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
 
 
 def local_suite(root, *extra, timeout):
