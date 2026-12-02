@@ -2717,6 +2717,11 @@ CONTRACTS: dict[str, dict] = {
             "un-negated \"push\" this turn (a turn holding a push word goes to the Haiku step, kind push-order, whose verdict decides; the keyword rule is "
             "the fallback); an inline prefix is denied. In the ~/.agents config repo a push "
             "to main passes only when bin/config-land-check.py verified every pushed head and it fast-forwards.",
+            "A push after a cd the scan cannot follow (a shell-variable target or `cd -`) is judged from the "
+            "command alone, never from the session's folder: named destinations that are no default branch "
+            "pass, a named default branch takes the default-branch rule above, and a bare, HEAD, --all, "
+            "--mirror or variable push denies with a message saying to cd to a literal path, use git -C or "
+            "name the branch (hooks/git-commit-guard.test.py variable-cd cases, both directions).",
             "A stall past the watchdog or a crash on a command naming merge or push declines; malformed "
             "input naming neither passes. hooks/git-commit-guard.test.py runs every false-block example "
             "(allowed) and every real hold (denied) with the judge off (the fallback); bin/haiku_judge.test.py drives the judged path with a stub.",
@@ -2921,6 +2926,9 @@ CONTRACTS: dict[str, dict] = {
             "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
             "Uses bin/kpi.py's check_segments, is_poll and STATEFUL, so reading or naming a test file is no check and the guard and the KPI metric agree.",
             "AGENT_RERUN_OK=1 reruns a flaky check; a single read of an output file and a sleep with no task output pass.",
+            "is_poll judges only code the shell runs: a heredoc body a program reads (python -, cat > file) is data, "
+            "so a loop written in it passes, while a heredoc a shell reads and a loop outside the heredoc still deny "
+            "(bin/kpi.test.py heredoc cases).",
             "Fails open outside a repo or on any error; state is per session under state/check-cache, pruned after 2 days.",
         ],
     },
@@ -3035,7 +3043,9 @@ CONTRACTS: dict[str, dict] = {
             "PostToolUse `push` records the repo, branch and head of a successful `git push` to a non-default "
             "branch in session state, and records nothing for main or master, a delete, tags, a repo inside "
             "the config repo, or a delegated worker. `gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]` "
-            "appends the result to the ledger (BLOCKED, N/A and a light or standard PASS need a reason; a standard or deep "
+            "appends the result to the ledger (HEAD run from a checkout on another branch reads refs/heads/<branch>, and is refused "
+            "with exit 2 naming both branches when this repo has none, so no gate records another repo's head; "
+            "BLOCKED, N/A and a light or standard PASS need a reason; a standard or deep "
             "PASS or BLOCKED is refused with exit 2 unless its reason holds 'All stages ran' or 'Not run:', a standard or deep PASS "
             "is refused with exit 2 when its reason holds 'Not run:' or names a stage run on an earlier head, while N/A and light "
             "keep their own rules). Stop blocks once per set of "

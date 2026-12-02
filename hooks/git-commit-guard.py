@@ -1034,6 +1034,39 @@ def _push_default(repo: str, args: list) -> str:
     return ""
 
 
+UNKNOWN_DIR_PUSH_DENY = ("Blocked: this push runs after a cd the guard cannot follow (a shell variable or `cd -`), so "
+                         "the branch it pushes is unknown. cd to a literal path, use `git -C <literal path> push`, or "
+                         "name the branch: `git push origin <branch>`.")
+
+
+def unknown_dir_push(args: list, payload: dict, allow_main: bool) -> str:
+    """A push whose directory the scan lost: "" when the command alone names destinations that are no default
+    branch (or a default one Simon ordered); otherwise why it is denied. The session's own folder says nothing about the folder the push runs
+    in, in either direction (a feature-branch session can reach a main checkout through a variable)."""
+    if any(a.dyn for a in args):
+        return UNKNOWN_DIR_PUSH_DENY
+    texts = [a.text for a in args]
+    opts, pos, k = [], [], 0
+    while k < len(texts):
+        t = texts[k]
+        if t in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            k += 2
+            continue
+        (opts if t.startswith("-") else pos).append(t)
+        k += 1
+    if {"--all", "--mirror"} & set(opts) or len(pos) <= 1:
+        return UNKNOWN_DIR_PUSH_DENY
+    strip = lambda ref: re.sub(r"^refs/heads/", "", ref.lstrip("+"))
+    for spec in pos[1:]:
+        src, _, dst = spec.lstrip("+").partition(":")
+        dst = strip(dst or src)
+        if dst == "HEAD" or (not dst and src == "HEAD"):
+            return UNKNOWN_DIR_PUSH_DENY
+        if dst in DEFAULT_BRANCHES:
+            return main_push_denial(dst, payload, allow_main)
+    return ""
+
+
 PUSH_WORD_RE = re.compile(r"\bpush(?:ed|es|ing)?\b", re.I)
 NEGATORS = {"don't", "dont", "do", "not", "never", "no", "without", "stop", "hold", "cancel", "won't", "shouldn't",
             "cannot", "can't", "wait"}
@@ -1048,8 +1081,11 @@ def _negated_before(text: str, at: int) -> bool:
 
 def push_denial(repo: str, args: list, payload: dict, allow_main: bool) -> str:
     target = _push_default(repo, args)
-    if not target:
-        return ""
+    return main_push_denial(target, payload, allow_main) if target else ""
+
+
+def main_push_denial(target: str, payload: dict, allow_main: bool) -> str:
+    """Why a push that writes the default branch `target` may not run; "" when Simon ordered it."""
     if not allow_main:
         return (f"Blocked: push to the default branch ({target}). Branch first (git switch -c <branch>) and "
                 "push there. A push to the default branch needs AGENT_ALLOW_MAIN_COMMIT in the environment "
@@ -2076,6 +2112,11 @@ def main() -> int:
             return deny(f"Blocked: {action[1]}.")
         if action[0] == "push":
             _, args, where = action
+            if where is None:  # after a cd the scan could not follow: judge the command, never the session's folder
+                why = unknown_dir_push(args, payload, allow_main)
+                if why:
+                    return deny(why)
+                continue
             if where and is_config_repo(where):
                 problem = ("the push carries a shell variable" if any(a.dyn for a in args)
                            else config_push_problem(where, [a.text for a in args]))
