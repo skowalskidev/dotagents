@@ -383,35 +383,8 @@ def keep(prompt: str, item: dict, prev_merge: bool) -> bool:
     return True
 
 
-def typed_only(prompt: str) -> str:
-    """Only what Simon typed: hooks/git-commit-guard.py own_text, the one home of that rule (system blocks, Herdr
-    relays, pasted content and quotes removed; a relayed peer note is "")."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_guard", BIN.parent / "hooks" / "git-commit-guard.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.own_text(prompt)
-
-
-def retire(root: Path, open_numbers: set) -> None:
-    """Stop announcing a pending merge whose PR is no longer open: merged marks it executed, closed cancels it."""
-    for d in replay(root).values():
-        if d["status"] != "pending" or d["action"] != "merge" or not d["pr"] or d["pr"] in open_numbers:
-            continue
-        try:
-            p = subprocess.run(["gh", "pr", "view", d["pr"], "--json", "state"], cwd=root, capture_output=True,
-                               text=True, timeout=6)
-            state = json.loads(p.stdout).get("state", "") if p.returncode == 0 else ""
-        except Exception:
-            state = ""
-        if state == "MERGED":
-            append(root, {"t": "executed", "pr": d["pr"]})
-        elif state == "CLOSED":
-            append(root, {"t": "cancel", "id": d["id"]})
-
-
 def record(root: Path, payload: dict) -> None:
-    prompt = typed_only(str(payload.get("prompt") or "")).strip()
+    prompt = str(payload.get("prompt") or "").strip()
     _record_finish_line(root, payload, prompt)
     state = replay(root)
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
@@ -497,7 +470,6 @@ def main(argv: list) -> int:
             event = payload.get("hook_event_name")
             if event == "UserPromptSubmit":
                 record(root, payload)
-                retire(root, {p["number"] for p in open_prs(root)})
                 bind(root, open_prs(root)) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
