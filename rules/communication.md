@@ -3,8 +3,8 @@
 ## Answer first: action line, issue bullets, one question block at the end
 
 Every message sent for Simon. Detail: `references/tldr-report-formats.md`.
-**DO make line 1 `Action needed: <the exact thing>` whenever ANYTHING waits on Simon, even on a status-only message and even if an earlier message
-asked: repeat it in every reply to Simon. `No action needed` only when nothing at all waits on him.
+**DO make line 1 `Action needed: <the exact thing>` whenever ANYTHING waits on Simon, even on a status-only message;
+repeat it in every reply to Simon. `No action needed` only when nothing at all waits on him.
 Then one bullet per distinct issue or outcome, then ONE end block
 (`Questions` or `Your call`) with each ask as a numbered step naming the exact thing and its
 link, URL or command, and a native-app repo's app build line.** Use AskUserQuestion for a fork.
@@ -13,10 +13,9 @@ per question and point he wrote, mid-run ones too, in his order, before status:*
 "you're right" or "correction: …"; **a check ask ("ensure it works", "see if X") ends with one bold
 `Yay: …`/`Nay: …` line.** Repeat there every answer given earlier in the turn, a subagent result or
 an artifact; answer a question-only message before any tool call. `references/tldr-report-formats.md` § Answer the prompt.
-**DO answer a background-event turn with no new outcome, decision or ask with nothing or one line
-naming the new fact.**
-**DO label an item waiting on Claude or CI
-`nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
+**DO answer a background-event turn with no new outcome, decision or ask with nothing or one line naming
+the new fact; worker progress is none (orchestrator skill).**
+**DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
 verdict on their report, then one fact per bullet; at most 5 lines, no preamble, no investigation
 narrative.** Tables: `references/tldr-report-formats.md` § Data table.
