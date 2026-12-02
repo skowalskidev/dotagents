@@ -33,7 +33,11 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
    approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
-   it under `Not started` and record the wait with `orchestrator_log.py wait`.
+   it under `Not started` and record the wait with `orchestrator_log.py wait`. When two tasks compete for
+   one machine or the config landing slot, the functional one (workflow, correctness, capacity,
+   follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
+   all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
+   queued, the functional one lands first.
 4. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>
    --output "DATA REQUEST:"` and `--output "REPORT TO ORCHESTRATOR:"` in the background (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data

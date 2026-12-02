@@ -47,8 +47,10 @@ Rank in this order:
 1. production blockers and incidents;
 2. money or conversion paths;
 3. items that unblock other items or people;
-4. user-facing before internal;
-5. then age, oldest first.
+4. functional (workflow, correctness, capacity, follow-through) before cosmetic (theme, sidebar
+   sections, styling);
+5. user-facing before internal;
+6. then age, oldest first.
 
 Write each row's rank inputs into the row, so the order explains itself in one line.
 

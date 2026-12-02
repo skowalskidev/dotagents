@@ -1391,7 +1391,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Holds the Reviewer agent role: user acceptance testing as a priority-ordered conveyor belt over every finished item waiting on Simon's validation.",
         "criteria": [
             "Runs in its own session in a Herdr space named Reviewer (references/parallelization.md Agent roles), so the Orchestrator stays free; prep and fix workers report to it.",
-            "Discovers every item waiting on Simon itself and ranks it by cost of delay (production blockers, money paths, unblockers, user-facing, age), writing each row's rank inputs.",
+            "Discovers every item waiting on Simon itself and ranks it by cost of delay (production blockers, money paths, unblockers, functional before cosmetic, user-facing, age), writing each row's rank inputs.",
             "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done; prepares items in priority order and streams: alerts Simon and starts him the moment the top item is ready while the rest keep preparing.",
             "Logs every belt transition with orchestrator_log.py belt so KPIS.md's Review belt rows (idle wait, priority inversions, lead time by priority) are measured from one store.",
             "Serves the highest-priority ready or recheck row at each item boundary; a fixed item re-enters at its original priority; the current item is never preempted; an order line prints with each brief.",
