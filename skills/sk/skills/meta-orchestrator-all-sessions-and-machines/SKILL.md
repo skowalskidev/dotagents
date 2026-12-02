@@ -65,6 +65,14 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
 obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
 
+DO relay Simon's merge or hold to the worker that owns the PR as a signed token, never as quoted text: run
+`python3 ~/.agents/bin/decision_ledger.py list` to find the decision his typed words logged, then
+`python3 ~/.agents/bin/decision_ledger.py forward <id> --repo <owner/name> | hc exec --on <machine> python3
+~/.agents/bin/decision_ledger.py receive` (no `--on` for a local worker), and tell the worker it was relayed.
+Its merge guard accepts the verified token and still honours a hold typed there. Relay a later hold the same
+way. Run `decision_ledger.py relay-key-sync` once per new machine. Evidence (2026-12-03): Simon repeated a
+merge order 4 times because a server worker's guard refused the relayed quote.
+
 ## Boundaries
 
 - Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
