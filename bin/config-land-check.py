@@ -445,6 +445,11 @@ def report(root, row, text):
         subprocess.run(["hc", "send", terminal, text], capture_output=True, text=True, timeout=30)
 
 
+def failed_criteria(suite):
+    """The criterion ids a suite run names as FAIL, at most 5."""
+    return [ln.split()[1] for ln in (suite.stdout + suite.stderr).splitlines() if ln.startswith("FAIL ")][:5]
+
+
 def post_merge(root, remote, sha, before, lock_wait):
     """The full suite on the landed tree; on a failure, revert that landing on main and report."""
     import tempfile
@@ -460,6 +465,13 @@ def post_merge(root, remote, sha, before, lock_wait):
             suite = run_suite(work, timeout=suite_timeout(*host_load()))
             if suite.returncode == EXIT_LOAD_TIMEOUT:
                 suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
+            elif suite.returncode and failed_criteria(suite):
+                # One rerun of only the failed criteria before a revert: a host-load flake passes on it, a
+                # real break fails again (2026-12-03: three reverts tonight, each failing only a capacity
+                # probe under memory thrash, would all have passed it).
+                first = failed_criteria(suite)
+                print(f"post-merge suite on {sha[:12]} failed {', '.join(first)}; rerunning those once")
+                suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
         except subprocess.TimeoutExpired:
             suite = subprocess.CompletedProcess([], EXIT_LOAD_TIMEOUT, "", "timed out under load")
         finally:
@@ -473,7 +485,7 @@ def post_merge(root, remote, sha, before, lock_wait):
                    f"post-merge suite on {sha[:12]} timed out under load twice; not reverted. Rerun: "
                    f"config-land-check.py --post-merge {sha} --before {before}")
             return 75
-    failing = [ln.split()[1] for ln in (suite.stdout + suite.stderr).splitlines() if ln.startswith("FAIL ")][:5]
+    failing = failed_criteria(suite)
     # The suite's own output, so a failure can be read from the log rather than guessed.
     print("\n".join((suite.stdout + suite.stderr).splitlines()[-40:]))
     if not failing:

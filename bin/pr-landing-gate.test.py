@@ -1089,6 +1089,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 2 and "HEAD here is feature/x, not fix/elsewhere" in r.stderr
           and "fix/elsewhere" not in ledger.read_text(),
           f"gate HEAD recorded another branch's head: {r.returncode} {r.stderr}")
+    # An agent-path write waits out a lock held past the prompt path's 1 s ceiling (2026-12-03: gate, note and
+    # receipt writes were refused while parallel suites slowed the disk).
+    import threading
+    held = Path(str(ledger) + ".lock")
+    held.mkdir()
+    threading.Timer(2.5, lambda: held.rmdir()).start()
+    r = subprocess.run(["bash", str(HOOK), "gate", "feature/x", "HEAD", "BLOCKED", "fixture: lock held 2.5 s"],
+                       text=True, capture_output=True, cwd=repo, env=env)
+    check(r.returncode == 0 and "fixture: lock held 2.5 s" in ledger.read_text(),
+          f"a gate write gave up on a lock held 2.5 s: {r.returncode} {r.stderr}")
 
     # The CLI reads the repo's top-level folders: a hosted web change in a repo with an iOS app needs the lines.
     serve(stub, PASSING, files=("src/auth/Gate.tsx",), roots=("ios", "src"))
