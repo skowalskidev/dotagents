@@ -18,11 +18,12 @@ Cost: file and PATH lookups only, no subprocess, no network.
   host_platform.py --load-json   load(): 1-minute load per core, available RAM, CPU steal, agent count
 
 hardware() and load() are what bin/machine_allocator.py reads on each machine, locally or over ssh.
-load() samples /proc/stat for 0.5 s on Linux; on macOS it reads the load average and makes one
-`ps -axo comm=` call, and reports RAM and steal as null (macOS admission reads CPU only, as in
-bin/local-capacity.py). AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them in tests.
+load() samples /proc/stat for 0.5 s on Linux and iostat for 2 s on macOS: CPU idle now, swap paging rate
+(swap_io_mib_s, both OSes), Linux PSI and swap in use. Load average is reported but lags; idle, PSI and paging
+react at once. AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them in tests.
 """
 import json
+import subprocess
 import os
 from pathlib import Path
 import platform
@@ -142,17 +143,97 @@ def _cpu_times():
     return [int(x) for x in first]
 
 
-def _steal_percent(interval=0.5):
+def swap_pages():
+    """(pages swapped in + out since boot, page size in bytes), or None where unreadable. Linux /proc/vmstat
+    pswpin + pswpout; macOS `vm_stat` Swapins + Swapouts. The delta over a sample is the paging rate."""
+    try:
+        if Path('/proc/vmstat').exists():
+            stats = dict(line.split()[:2] for line in Path('/proc/vmstat').read_text().splitlines())
+            return int(stats['pswpin']) + int(stats['pswpout']), os.sysconf('SC_PAGE_SIZE')
+        out = subprocess.run(['/usr/bin/vm_stat'], capture_output=True, text=True, timeout=5,
+                             check=False).stdout
+        import re
+        size = int(re.search(r'page size of (\d+) bytes', out).group(1))
+        counts = dict(re.findall(r'^(Swapins|Swapouts):\s+(\d+)\.', out, re.M))
+        return int(counts['Swapins']) + int(counts['Swapouts']), size
+    except (OSError, subprocess.TimeoutExpired, AttributeError, KeyError, ValueError):
+        return None
+
+
+def swap_rate_mib_s(before, after, seconds):
+    """Swap paging in MiB/s between two swap_pages() reads: the memory-saturation signal (USE method: sustained
+    swapping is saturation). None when either read failed."""
+    if before is None or after is None or seconds <= 0:
+        return None
+    return round((after[0] - before[0]) * after[1] / 1048576.0 / seconds, 1)
+
+
+def _linux_cpu(interval=0.5):
+    """(steal %, idle %, swap MiB/s) over one interval of /proc/stat: idle counts idle + iowait (fields 4, 5)."""
     import time
     try:
+        pages = swap_pages()
         a = _cpu_times()
         time.sleep(interval)
         b = _cpu_times()
     except (OSError, ValueError, IndexError):
-        return None
+        return None, None, None
+    swap = swap_rate_mib_s(pages, swap_pages(), interval)
     delta = [y - x for x, y in zip(a, b)]
     total = sum(delta)
-    return round(100.0 * delta[7] / total, 1) if total > 0 and len(delta) > 7 else 0.0
+    if total <= 0 or len(delta) <= 7:
+        return 0.0, None, swap
+    return round(100.0 * delta[7] / total, 1), round(100.0 * (delta[3] + delta[4]) / total, 1), swap
+
+
+# Swap paging (pages in + out) at or over this many MiB/s is memory thrash: the one line bin/local-capacity.py
+# admission and bin/machine_allocator.py placement both read. A thrashing 24 GiB Mac paged 7-17 MiB/s at 94% swap
+# (2026-12-03) while a machine with headroom pages ~0. Swap IN USE is not the signal: swap files persist after
+# the squeeze ends. USE method, sustained paging = memory saturation: https://www.brendangregg.com/usemethod.html
+SWAP_THRASH_MIB_S = 4
+
+IOSTAT = ['/usr/sbin/iostat', '-d', '-C', '-n', '0', '-c', '2', '-w', '1']
+
+
+def mac_idle_percent(runner=subprocess.run):
+    """The one macOS CPU idle reader: iostat's SECOND one-second sample (the first is the since-boot average).
+    Raises ValueError naming a fixed class on unexpected output; bin/local-capacity.py passes its bounded
+    probe runner and fails closed, load() reads None."""
+    result = runner(IOSTAT, capture_output=True, text=True, timeout=5, check=False)
+    if result.returncode:
+        raise ValueError("iostat exited %d" % result.returncode)
+    rows = [line.split() for line in result.stdout.splitlines() if line.strip()]
+    if len(rows) != 4 or rows[:2] != [["cpu"], ["us", "sy", "id"]]:
+        raise ValueError("iostat CPU header or two-sample output changed")
+    import math
+    for row in rows[2:]:
+        if len(row) != 3:
+            raise ValueError("invalid CPU sample")
+        values = [float(field) for field in row]
+        if any(not math.isfinite(v) or not 0 <= v <= 100 for v in values) or not 99 <= sum(values) <= 101:
+            raise ValueError("invalid CPU sample")
+    return values[2]
+
+
+def _mac_cpu():
+    """(idle %, swap MiB/s) on macOS, both over the same iostat interval."""
+    import time
+    pages, start = swap_pages(), time.monotonic()
+    try:
+        idle = mac_idle_percent()
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        idle = None
+    return idle, swap_rate_mib_s(pages, swap_pages(), time.monotonic() - start)
+
+
+def _psi_some10(resource):
+    """Linux pressure stall information: % of the last 10 s at least one task waited on `resource`
+    (cpu or memory). https://docs.kernel.org/accounting/psi.html. None where PSI is absent (macOS)."""
+    try:
+        line = Path('/proc/pressure/%s' % resource).read_text().splitlines()[0]
+        return float(dict(kv.split('=') for kv in line.split()[1:])['avg10'])
+    except (OSError, IndexError, KeyError, ValueError):
+        return None
 
 
 def _agent_count():
@@ -175,6 +256,23 @@ def _agent_count():
     return sum(1 for name in names if name in AGENT_NAMES)
 
 
+def _swap_used_percent(info):
+    """Swap in use as a percent of swap total: the memory-thrash signal. macOS reads `sysctl vm.swapusage`
+    ("total = 13312.00M  used = 11750.00M ..."), Linux /proc/meminfo. None when unmeasured or no swap."""
+    if info:
+        total, free = info.get('SwapTotal'), info.get('SwapFree')
+        return round(100 * (total - free) / total) if total and free is not None else None
+    try:
+        text = subprocess.run(['/usr/sbin/sysctl', '-n', 'vm.swapusage'], capture_output=True, text=True,
+                              timeout=5, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    import re
+    nums = dict(re.findall(r'(total|used) = ([0-9.]+)M', text))
+    total, used = float(nums.get('total', 0)), float(nums.get('used', 0))
+    return round(100 * used / total) if total else None
+
+
 def load():
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
@@ -184,9 +282,15 @@ def load():
     linux = Path('/proc/stat').exists()
     info = _meminfo() if linux else {}
     avg = os.getloadavg()
+    steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
     return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'mem_available_gib': _gib(info.get('MemAvailable')),
-            'steal_percent': _steal_percent() if linux else None,
+            'steal_percent': steal,
+            'cpu_idle_percent': idle,
+            'psi_cpu_some10': _psi_some10('cpu'),
+            'psi_memory_some10': _psi_some10('memory'),
+            'swap_used_percent': _swap_used_percent(info),
+            'swap_io_mib_s': swap_rate,
             'agents': _agent_count(), 'cores': cores,
             'ram_gib': _gib(info.get('MemTotal')) if linux else hardware()['ram_gib']}
 

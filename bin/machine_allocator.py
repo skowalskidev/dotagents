@@ -13,7 +13,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
            [--sub claude:work ...] [--runs work,personal]
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
-  place --boundary B [--kind general|ios|android] [--size small|big] [--agent claude|codex]
+  place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
         [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
                               machine(s) take the task, with the reason for every refused or busy
                               machine; exit 3 = refused, 75 = all busy
@@ -114,9 +114,17 @@ def apply_reservations(data, loads, now_ts):
         except (SystemExit, KeyError, TypeError):
             continue
         if load:
-            load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)
-            if load.get('mem_available_gib') is not None:
-                load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
+            charge(load, hw)
+
+
+def charge(load, hw):
+    """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
+    and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
+    load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)
+    if load.get('cpu_idle_percent') is not None:
+        load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
+    if load.get('mem_available_gib') is not None:
+        load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
 
 
 def reserve(placements, now_ts):
@@ -255,7 +263,9 @@ def hard_filter(machine, task):
     audit_data = machine.get('audit')
     if not audit_data:
         return 'no capability audit; run machine_allocator.py audit --name %s' % machine['name']
-    cap = KINDS[task['kind']]
+    # Only an iOS or Android task's native stage (simulator, emulator, Xcode build) needs the native machine;
+    # its code stage (edits, unit and web tests, review, CI waits, PR work) places like general work.
+    cap = None if task.get('stage') == 'code' else KINDS[task['kind']]
     if cap and not host_platform.has(cap, audit_data):
         return host_platform.reason(cap, audit_data)
     if task['boundary'] not in allowed_boundaries(machine):
@@ -269,12 +279,24 @@ def hard_filter(machine, task):
 
 
 def busy_reason(machine, load):
+    """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
+    only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
     os_name = machine['audit'].get('os', 'linux')
     limit = BUSY_LOAD_PER_CORE.get(os_name, 1.0)
-    if load['load_per_core'] >= limit:
+    if load.get('cpu_idle_percent') is None and load['load_per_core'] >= limit:
         return 'load %.2f per core over %.1f' % (load['load_per_core'], limit)
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
         return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+    t = thresholds()
+    idle = load.get('cpu_idle_percent')
+    if idle is not None and idle < t['busy_idle_percent']:
+        return 'CPU idle %.0f%% under %d%%' % (idle, t['busy_idle_percent'])
+    swap = load.get('swap_io_mib_s')
+    if swap is not None and swap >= t['busy_swap_mib_s']:
+        return 'swap paging %.1f MiB/s, at or over %s (memory thrash)' % (swap, t['busy_swap_mib_s'])
+    psi = load.get('psi_memory_some10')
+    if psi is not None and psi >= t['busy_psi_memory']:
+        return 'memory stall (PSI some) %.0f%% over %d%%' % (psi, t['busy_psi_memory'])
     if load.get('mem_available_gib') is not None and load['mem_available_gib'] < SLOT_RAM_GIB:
         return 'available RAM %.1f GiB under %d' % (load['mem_available_gib'], SLOT_RAM_GIB)
     return None
@@ -283,11 +305,32 @@ def busy_reason(machine, load):
 HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
 
 
+def headroom(load, hw, limit):
+    """One 0..1 headroom score from every live signal the host reports, the scarcest resource deciding:
+    CPU from idle now (load per core only when idle is unmeasured) and Linux PSI cpu; memory from available RAM,
+    swap paging against the thrash line and Linux PSI memory. An unmeasured signal (None) is skipped, never read
+    as zero."""
+    if load.get('cpu_idle_percent') is not None:
+        cpu = [load['cpu_idle_percent'] / 100.0]
+    else:
+        cpu = [max(0.0, 1.0 - load['load_per_core'] / limit)]
+    if load.get('psi_cpu_some10') is not None:
+        cpu.append(max(0.0, 1.0 - load['psi_cpu_some10'] / 100.0))
+    ram = []
+    if load.get('mem_available_gib') is not None and hw.get('ram_gib'):
+        ram.append(load['mem_available_gib'] / hw['ram_gib'])
+    if load.get('swap_io_mib_s') is not None:
+        ram.append(max(0.0, 1.0 - load['swap_io_mib_s'] / (2.0 * thresholds()['busy_swap_mib_s'])))
+    if load.get('psi_memory_some10') is not None:
+        ram.append(max(0.0, 1.0 - load['psi_memory_some10'] / 100.0))
+    return min(min(cpu), min(ram) if ram else 1.0)
+
+
 def saturated(machine, load):
-    """The busy line crossed on BOTH the 1-minute and the 5-minute average: a sustained squeeze, not a burst."""
+    """Busy now (busy_reason) AND the 5-minute average over the busy line: a sustained squeeze, not a burst."""
     limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
     five = load.get('load5_per_core')
-    return five is not None and load['load_per_core'] >= limit and five >= limit
+    return five is not None and five >= limit and busy_reason(machine, load) is not None
 
 
 def stretch(machine, load):
@@ -304,7 +347,16 @@ def stretch(machine, load):
 # https://sigs.k8s.io/descheduler). A running task moves only when long, at a clean checkpoint, and the source
 # has been saturated a while; then through the handoff skill (commit, push, brief), never a live-session copy.
 # The defaults below are tuned by evidence (orchestrator_log.py set-threshold), read from THRESHOLDS_FILE.
-THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900}
+# busy_swap_mib_s: swap paging at or over this marks a machine busy (memory thrash; host_platform.SWAP_THRASH_MIB_S).
+# Load average lags and swap I/O inflates it, so a thrashing Mac read 27.7 per core while three more iOS workers
+# were placed on it (2026-12-03: swap 11.75 of 13.3 GB, 39M swapouts). Swap IN USE was tried first and dropped:
+# swap files persist after a squeeze, so it would keep an idle machine busy for hours.
+# busy_idle_percent: CPU idle now (macOS iostat second sample, Linux /proc/stat delta) under this marks a machine
+# busy; the 1-minute load average lags (a 4-core server at 2x cores for 30 s read 1.45 per core while idle was
+# already 0%). busy_psi_memory: Linux PSI memory "some" avg10 at or over this is memory stall
+# (https://docs.kernel.org/accounting/psi.html); a 9.5 GiB hog on the 15 GiB server read 41.
+THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
+              'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15, 'busy_psi_memory': 20}
 
 
 def thresholds():
@@ -415,10 +467,7 @@ def place(machines, loads, task, count=1):
             busy.pop(machine['name'], None)
             strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
-            cpu_free = max(0.0, 1.0 - load['load_per_core'] / limit)
-            ram_free = (load['mem_available_gib'] / hw['ram_gib']
-                        if load.get('mem_available_gib') is not None and hw.get('ram_gib') else 1.0)
-            score = min(cpu_free, ram_free)
+            score = headroom(load, hw, limit)
             entry = (score, strength, machine, load)
             (free if task['size'] == 'small' or strength >= STRONG_STRENGTH else weak_free).append(entry)
         pool = free or weak_free
@@ -432,10 +481,7 @@ def place(machines, loads, task, count=1):
                                      'strength': round(strength, 3),
                                      'load_per_core': load['load_per_core'],  # the live reading it was picked at
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
-        hw = machine['audit']['hardware']
-        load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)
-        if load.get('mem_available_gib') is not None:
-            load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
+        charge(load, machine['audit']['hardware'])
     return result
 
 
@@ -568,27 +614,42 @@ def cmd_status(args):
     else:
         for row in rows:
             load = row['load'] or {}
-            print('%-16s %-8s slots=%s load/core=%s steal=%s agents=%s %s' % (
-                row['name'], row['boundary'], row['slots'], load.get('load_per_core'),
-                load.get('steal_percent'), load.get('agents'), row['busy'] or 'free'))
+            print('%-16s %-8s slots=%s idle=%s%% swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (
+                row['name'], row['boundary'], row['slots'], load.get('cpu_idle_percent'), load.get('swap_io_mib_s'),
+                load.get('load_per_core'), load.get('steal_percent'), load.get('agents'), row['busy'] or 'free'))
     return 0
 
 
+PLACE_RETRY_S = float(os.environ.get('AGENT_ALLOCATOR_PLACE_RETRY_S', 30))  # a waiting placement re-reads every machine's live load this often
+
+
 def cmd_place(args):
+    """Place now; with --wait-min, a busy answer (every eligible machine busy) re-reads live load every
+    PLACE_RETRY_S until a machine has headroom or the wait ends: queued work starts the moment headroom returns,
+    held by the waiting caller (a session-bound wait), never a daemon. A refusal never waits."""
     import fcntl
     import time
-    data = read_registry()
-    path = reservations_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path) + '.lock', 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # one placement at a time per registry
-        loads, _ = live_loads(data)
-        now_ts = time.time()
-        apply_reservations(data, loads, now_ts)
-        task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent}
-        result = place(data['machines'], loads, task, args.count)
-        if not args.dry_run:
-            reserve(result['placements'], now_ts)
+    deadline = time.monotonic() + 60 * (getattr(args, 'wait_min', 0) or 0)
+    while True:
+        data = read_registry()
+        path = reservations_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path) + '.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # one placement at a time per registry
+            loads, _ = live_loads(data)
+            now_ts = time.time()
+            apply_reservations(data, loads, now_ts)
+            task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
+                    'stage': getattr(args, 'stage', 'all')}
+            result = place(data['machines'], loads, task, args.count)
+            if not args.dry_run:
+                reserve(result['placements'], now_ts)
+        remaining = deadline - time.monotonic()
+        if result['placements'] or not result['busy'] or remaining <= 0:
+            break
+        print('waiting for headroom: %s' % '; '.join('%s %s' % kv for kv in sorted(result['busy'].items())),
+              file=sys.stderr)
+        time.sleep(min(PLACE_RETRY_S, remaining))
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -625,7 +686,8 @@ def cmd_recommend(args):
 def cmd_should_move(args):
     data = read_registry()
     loads, _ = live_loads(data)
-    task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent}
+    task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
+                'stage': getattr(args, 'stage', 'all')}
     handoff = args.handoff_s
     if handoff is None:
         import orchestrator_log
@@ -669,8 +731,14 @@ def main(argv=None):
     p.add_argument('--size', default='small', choices=('small', 'big'))
     p.add_argument('--agent', default='claude', choices=('claude', 'codex'))
     p.add_argument('--count', type=int, default=1)
+    p.add_argument('--stage', default='all', choices=('all', 'code', 'native'),
+                   help='code: the non-native stages of an ios/android task (edits, tests, review, CI, PR) place '
+                        'anywhere; native: the simulator/emulator step only')
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
+    p.add_argument('--wait-min', type=float, default=0,
+                   help='when every eligible machine is busy, re-read live load every %ds for up to this many '
+                        'minutes and place as soon as one has headroom (exit 75 if none did)' % PLACE_RETRY_S)
     p.set_defaults(fn=cmd_place)
     p = sub.add_parser('should-move', help='exit 0 and name the target when moving a task off a saturated machine '
                        'beats staying; exit 1 to stay')
