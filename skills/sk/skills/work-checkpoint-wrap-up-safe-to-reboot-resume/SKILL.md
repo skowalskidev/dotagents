@@ -1,6 +1,6 @@
 ---
 name: work-checkpoint-wrap-up-safe-to-reboot-resume
-description: Checkpoint all in-flight work so a computer RESTART (which wipes /tmp) and a later resume lose nothing — everything resume-critical moved out of /tmp and session memory into durable homes (pushed git branches, the Linear ticket, the .context plan), background agents/monitors/servers stopped cleanly, and a single RESUME BRIEF written that says exactly where to pick up. Use when stopping for the day, resuming later (e.g. Monday), about to reboot or shut down, or handing a long task across a break. Triggers "I'm done for today", "resuming Monday/later", "I'll restart my computer", "wrap up so it's safe to reboot", "checkpoint this so I can resume", or the explicit /sk:work-checkpoint-wrap-up-safe-to-reboot-resume.
+description: Checkpoint all in-flight work so a computer RESTART (which wipes /tmp) and a later resume lose nothing — everything resume-critical moved out of /tmp and session memory into durable homes (pushed git branches, the Linear ticket, the .context plan), background agents/monitors/servers stopped cleanly, and a single RESUME BRIEF written that says exactly where to pick up. Use when stopping for the day, resuming later (e.g. Monday), about to reboot or shut down, or handing a long task across a break. Also the Orchestrator's shift handover when Simon steps away and wants to keep everything going, in two modes (the Mac stays on, or the lid closes and the Mac goes offline). Triggers "I'm done for today", "resuming Monday/later", "I'll restart my computer", "wrap up so it's safe to reboot", "checkpoint this so I can resume", "I'm stepping away", "going to sleep", "closing the lid", or the explicit /sk:work-checkpoint-wrap-up-safe-to-reboot-resume.
 ---
 
 # Checkpoint & wrap up — safe to reboot, clean to resume
@@ -60,3 +60,47 @@ worktree's `.context/intent-ledger.md` — one verdict per in-flight ask.
 DO make the RESUME BRIEF the last message, so it is the first thing seen on return.
 TEST: you can restate the whole resume as "check out `<branch>@<sha>`, read `<ticket/plan>`, do `<next
 action>`" — all durable, zero `/tmp`, zero memory.
+
+## Stepping away: the Orchestrator's shift handover, two modes
+
+When Simon says he is stepping away, sleeping or closing the lid, the Orchestrator runs this instead of
+Steps 1-5 for the whole fleet. Simon, 2026-12-03: "stepping away wrap up, but the current machine stays on
+or ... the current machine is going to be offline, i.e. the lid closed". Ask which mode only when he did
+not say; "lid closed", "offline" or "travelling" means mode B.
+
+The practice is an on-call shift handover: written down, never from memory, covering active work,
+pending follow-ups and what done means ([GitLab on-call handover](https://handbook.gitlab.com/handbook/engineering/infrastructure/team/ops/on-call-handover),
+[incident.io handoffs](https://incident.io/blog/on-call-best-practices-guide-2026)). Each worker also keeps
+a durable progress record it re-reads ([Anthropic, long-running agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)).
+
+**Both modes:**
+1. **Brief every live worker** with `hc send`, one brief each:
+   - its full remaining scope and Simon's asks verbatim;
+   - its standing authority and limits: merges per `references/git-pr-deploy.md` § Stated merges (its
+     own PR at its bar, nothing in a hold), no production write or paid call without his word, reports
+     to its parent;
+   - what done looks like: the sha, PR link or pass table to report.
+2. **Record one obligation per open item** in a reconcile:
+   `-> open: <next step> | owner: <terminal> | when: <event> | within: <N>h`
+   (`references/planning-and-tracking.md` § Delegated and deferred asks). On his return, answer with
+   each item done with its evidence, or still open with its owner.
+
+**Mode A, the Mac stays on:** keep it awake while each Mac worker runs, with
+`caffeinate -i -w <worker pid>` per worker. Each one ends on its own when that worker exits, so it is never
+a standing job.
+
+**Mode B, lid closed, the Mac goes offline:** a closed MacBook sleeps unless it is on power with an
+external display, keyboard and mouse ([Apple, closed-display mode](https://support.apple.com/en-us/102505);
+[Apple Community](https://discussions.apple.com/thread/251772570)). So mode B never relies on the Mac
+staying up:
+- **Move every task that does not need the Mac to the server:** `machine_allocator.py place --stage
+  code`, started as a child with `hc run --bg --on <server> --outlive-parent
+  ~/.agents/bin/claude-launch.py "<brief>"` (`references/parallelization.md` § Herdr spaces).
+- **Checkpoint Mac-only work** (simulator and Xcode steps) with Steps 2-3 above: commit and push, and
+  record the exact resume step in its obligation.
+- **Stop and release Mac stacks and the simulator** (Step 4 and `references/dev-server-hygiene.md`).
+
+TEST: either mode sends one brief per live worker (in `hc` history) and records one obligation per open
+item; mode A starts one `caffeinate -w` per Mac worker; mode B leaves no running Mac-only work, and each
+Mac-only task has an obligation naming its resume step.
+

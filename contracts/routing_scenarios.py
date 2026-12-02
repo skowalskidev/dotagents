@@ -236,6 +236,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "I'm done for today, wrap up so I can resume Monday", "expect": "work-checkpoint-wrap-up-safe-to-reboot-resume"},
     {"phrase": "I'll restart my computer, checkpoint this so it's safe to reboot", "expect": "work-checkpoint-wrap-up-safe-to-reboot-resume"},
     {"phrase": "wrap up so I can pick up cleanly later", "expect": "work-checkpoint-wrap-up-safe-to-reboot-resume"},
+    {"phrase": "I'm stepping away, keep everything going", "expect": "work-checkpoint-wrap-up-safe-to-reboot-resume"},
+    {"phrase": "going to sleep and closing the lid", "expect": "work-checkpoint-wrap-up-safe-to-reboot-resume"},
     #
     # The third group is the test phase. A verdict's evidence is a committed test rather than a
     # file:line, so he reaches for the skill in test language too. Neither phrase appears verbatim in

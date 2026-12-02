@@ -58,6 +58,7 @@ def main() -> int:
             "Action needed: say merge for **#1497**",
             "See o/r#12 for the other half.",
             "Linked [#1497](https://github.com/o/r/pull/1497) but not #1445.",
+            "> quoted line\nOutside the quote #1499 stays bare.",
         ]
         must_pass = [
             "PR status\nMerged\n- [#1297 Fix links](https://github.com/o/r/pull/1297): a9a8619, deploy verified\n"
@@ -69,6 +70,8 @@ def main() -> int:
             "The PR is https://github.com/o/r/pull/1497 and <https://github.com/o/r/pull/1445>.",
             "Uses UTF-8, SHA-256, ISO-8601 and GPT-5 under UTC-8.",
             "Step #1 then #2.",
+            "Draft for the PR:\n> Fixed the paywall, see #1278 and POI-2103.\n\nPosting it now.",
+            "Reply quoted:\n> merge #1706",
             "Color &#160; entity and a heading\n## Done",
             "",
         ]
