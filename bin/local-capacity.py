@@ -665,7 +665,34 @@ def sample_host():
         idle = host_platform.smoothed_idle(cpu_idle_percent())  # min(now, EWMA): a sustained recovery admits
         swap = host_platform.swap_rate_mib_s(pages, host_platform.swap_pages(), time.monotonic() - start)
     load, cores = simulator_pressure()
+    if PRESSURE_FIXTURE is None:
+        idle = min(100.0, idle + background_cpu_percent(cores))
     return idle, load, cores, swap
+
+
+BACKGROUND_PRIORITY = 4  # darwin's background-QoS band: Spotlight (mdworker), Photos analysis, Time Machine
+
+
+def background_cpu_percent(cores):
+    """Machine CPU % used by processes in macOS's background QoS band (scheduling priority at or below
+    BACKGROUND_PRIORITY), which the scheduler throttles behind user work, so it is capacity a heavy step can
+    take. 0 off macOS or when ps fails: then no credit is given and admission reads raw idle.
+    (2026-12-02: mediaanalysisd at ~170% CPU, priority 4, held a review walk's admission until it timed out)"""
+    if sys.platform != "darwin" or not cores:
+        return 0.0
+    try:
+        result = capacity_probe(["/bin/ps", "-axo", "pri=,pcpu="], capture_output=True, text=True, timeout=5,
+                                check=False)
+        if result.returncode:
+            return 0.0
+        total = 0.0
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and int(fields[0]) <= BACKGROUND_PRIORITY:
+                total += float(fields[1])
+        return max(0.0, total / cores)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return 0.0
 
 
 def host_reading(priority_allowance=False, sample=None):
@@ -1108,6 +1135,8 @@ def watchdog_lines(root, snapshot=None):
 
 
 def docker_json_lines(args):
+    if os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        raise FileNotFoundError("offline test run: no docker CLI")  # reads as "no docker": nothing observed
     result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=10, check=False)
     if result.returncode:
         raise ValueError("docker %s failed" % args[0])
@@ -1286,13 +1315,45 @@ def session_owns_workspace(workspace, cwds):
         raise GateError("workspace ownership probe failed; idle stacks are unknown") from exc
 
 
+SESSION_OWNER = re.compile(r"[0-9a-f]{8}")  # a lease owner that names a session: its id's first 8 hex digits
+
+
+def owner_transcript_age(owner, now=None):
+    """Seconds since the newest Claude or Codex transcript of the session `owner` names changed, or None
+    when no transcript names it (a label owner such as "reviewer-t34", or an unknown id)."""
+    now = time.time() if now is None else now
+    fixture = host_fixture("transcripts", None)
+    if fixture is not None:
+        age = fixture.get(owner)
+        return None if age is None else float(age)
+    if not SESSION_OWNER.fullmatch(owner):
+        return None
+    home = Path.home()
+    paths = list((home / ".claude/projects").glob("*/%s*.jsonl" % owner))
+    paths += list((home / ".codex/sessions").glob("**/*%s*.jsonl" % owner))
+    times = []
+    for path in paths:
+        try:
+            times.append(path.stat().st_mtime)
+        except OSError:
+            pass
+    return now - max(times) if times else None
+
+
 def stack_lease_holds(lease, workspace, now=None):
-    """True when a stack lease protects its stack from the idle sweep: a keep-until marker still in the
-    future (the owner handed the stack to Simon), or an owner whose session is live. Raises GateError
-    when liveness is unresolved, which the caller treats as every stack active."""
+    """True when a stack lease protects its stack from every sweep and reclaim: ownership comes from the
+    lease record, never from where a session's cwd sits. A lease holds unless its owner is PROVEN ended:
+    the owner names a session whose transcript has not changed for STACK_IDLE_MIN and no live session
+    works in the workspace. A label owner, or one with no transcript found, is never proven ended; only
+    its holder releases it (stack-release), and the watchdog names it.
+    (the fix for a live review worker's leased stack swept twice while its session ran from another cwd)"""
     if not lease:
         return False
-    if lease.get("keep_until", 0) > (time.time() if now is None else now):
+    now = time.time() if now is None else now
+    if lease.get("keep_until", 0) > now:
+        return True
+    age = owner_transcript_age(lease["owner"], now)
+    if age is None or age < STACK_IDLE_MIN * 60:
         return True
     return owner_session_live(lease["owner"], workspace)
 
@@ -1355,8 +1416,27 @@ def held_quiet_stack_lines(root, stacks=None, now=None):
     return lines
 
 
+MACHINE_ROOT = True  # main() clears it when the command runs on any root but the machine's own
+
+
+def stop_refusal():
+    """Why this process may not stop a real stack, or None. Only the machine's own capacity engine, on the
+    machine's own state root and outside a test run, stops a stack (`LOCAL_CAPACITY_OFFLINE`, set by the
+    capacity tests and inherited by every child process they start, or a --root override refuses).
+    (the fix for test runs whose deferral path stopped a live session's leased stack three times)"""
+    if os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+        return "a test run (LOCAL_CAPACITY_OFFLINE) never stops a real stack"
+    if not MACHINE_ROOT:
+        return "a command on a --root other than the machine's state never stops a real stack"
+    return None
+
+
 def stop_stack(project):
-    """Do what `supabase stop` does without --no-backup: stop and prune containers and network, keep volumes."""
+    """Do what `supabase stop` does without --no-backup: stop and prune containers and network, keep volumes.
+    Refuses (GateError) under stop_refusal(): callers report it as a stack that did not stop."""
+    refusal = stop_refusal()
+    if refusal:
+        raise GateError(refusal)
     label = "label=%s=%s" % (SUPABASE_LABEL, project)
     ids = docker_json_lines(["ps", "-q", "--filter", label]).split()
     if ids:
@@ -1365,17 +1445,41 @@ def stop_stack(project):
     docker_json_lines(["network", "prune", "-f", "--filter", label])
 
 
+def machine_stack_leases():
+    """The machine's own stack leases (the default capacity root), whatever root the caller runs with.
+    {} when that file does not exist; GateError when it is unreadable (the sweep then stops nothing)."""
+    root = root_path(None)
+    if not (root / "stacks.json").is_file():
+        return {}
+    return read_stack_leases(root)
+
+
 def stack_sweep(apply, exclude=None, leases=None):
+    """Name (apply=False) or stop (apply=True) idle stacks. A stack the machine's lease file holds is
+    stopped only when the caller's own `leases` carries that same lease, i.e. the caller is the machine's
+    capacity engine and idle_stacks has proven the holder ended. A sweep run under any other root (a test
+    fixture, a --root override) never stops a leased stack: only its holder does (stack-release).
+    (the fix for a test-suite deferral that stopped a live session's leased stack, reading an empty temp root)"""
     idle, unknown = idle_stacks(observe_stacks(), exclude, leases)
     if unknown:
         return ["idle stacks unknown (%s); nothing stopped" % unknown]
+    if apply and idle:
+        try:
+            machine = machine_stack_leases()
+        except (GateError, OSError) as exc:
+            return ["idle stacks unknown (machine stack leases unreadable: %s); nothing stopped" % exc]
+        given = {canonical_workspace(ws): lease for ws, lease in (leases or {}).items()}
     lines = []
     for workspace, project, quiet in idle:
+        if apply and workspace in machine and machine[workspace] != given.get(workspace):
+            lines.append("kept stack %s (%s): leased by %s in the machine lease file; only its holder stops it"
+                         % (project, workspace, machine[workspace]["owner"]))
+            continue
         if apply:
             try:
                 stop_stack(project)
                 lines.append("stopped idle stack %s (%s): no live session, quiet %d min; data volumes kept" % (project, workspace, quiet))
-            except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            except (GateError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
                 lines.append("idle stack %s (%s) did not stop: %s" % (project, workspace, exc))
         else:
             lines.append("idle stack %s (%s): no live session, quiet %d min; stop it: local-capacity.py stack-sweep --apply"
@@ -2583,6 +2687,8 @@ def main(argv=None):
     priority_parser.add_argument("--workspace", action="append", help="session checkout; defaults to current directory, repeat for every worker checkout and its nested linked worktrees")
     args = parser.parse_args(argv)
     root = root_path(args.root or (os.environ.get("LOCAL_CAPACITY_RUN_ROOT") if args.action == "stage" else None))
+    global MACHINE_ROOT
+    MACHINE_ROOT = root.resolve() == root_path(None).resolve()
     global SIMCTL_FIXTURE, PRESSURE_FIXTURE, HOST_FIXTURE
     try:
         if args.root and os.environ.get("LOCAL_CAPACITY_SIMCTL_JSON"):
