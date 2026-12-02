@@ -859,6 +859,9 @@ SYSTEM_BLOCK_RE = re.compile(r"<(system-reminder|task-notification|agent-message
                              r"\b[^>]*>[\s\S]*?</\1>", re.I)
 # Pasted material: a fenced block, or a `>` quote line.
 PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*$", re.M)
+# A Herdr relay (`<hc from=...>` another session's or worker's note) and a pasted block are never Simon's words
+# (2026-12-03: a worker's "Merge order: merge #1634" report logged an order he never gave).
+RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1>", re.I)
 # A turn that opens with another session's attribution is that session's note relayed, not Simon's words.
 PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
                             r"|another claude session sent a message"
@@ -933,7 +936,7 @@ def skill_merge_order(text: str) -> str:
 def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed; "" for a relayed note."""
     order = skill_merge_order(text or "")
-    text = PASTED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or "")).strip()
+    text = PASTED_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or ""))).strip()
     if order:
         return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) else text
