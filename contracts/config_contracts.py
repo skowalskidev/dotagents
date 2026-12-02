@@ -2716,6 +2716,11 @@ CONTRACTS: dict[str, dict] = {
             "un-negated \"push\" this turn (a turn holding a push word goes to the Haiku step, kind push-order, whose verdict decides; the keyword rule is "
             "the fallback); an inline prefix is denied. In the ~/.agents config repo a push "
             "to main passes only when bin/config-land-check.py verified every pushed head and it fast-forwards.",
+            "A push after a cd the scan cannot follow (a shell-variable target or `cd -`) is judged from the "
+            "command alone, never from the session's folder: named destinations that are no default branch "
+            "pass, a named default branch takes the default-branch rule above, and a bare, HEAD, --all, "
+            "--mirror or variable push denies with a message saying to cd to a literal path, use git -C or "
+            "name the branch (hooks/git-commit-guard.test.py variable-cd cases, both directions).",
             "A stall past the watchdog or a crash on a command naming merge or push declines; malformed "
             "input naming neither passes. hooks/git-commit-guard.test.py runs every false-block example "
             "(allowed) and every real hold (denied) with the judge off (the fallback); bin/haiku_judge.test.py drives the judged path with a stub.",
