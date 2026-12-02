@@ -382,6 +382,10 @@ CRITERIA: list[tuple[str, str]] = [
      "KPIS.md names ask coverage, quality of results and speed of delivery with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+    ("agent-roles-have-one-source-and-mark-only-role-spaces",
+     "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
+     "Agent roles table names the same roles and spaces; dotfiles/herdr-app/mods/roles.test.mjs passes under node: "
+     "only a role's exact space is marked (workers such as 'SRE walk fix' never are) and a removed file clears every mark."),
     ("check-cache-guard-refuses-polls-and-identical-reruns",
      "hooks/check-cache-guard.py is wired on Bash PreToolUse and its suite passes both ways: a loop polling "
      "a background task's output and a check rerun on identical inputs are refused; an edit, a new file, "
@@ -3702,6 +3706,20 @@ def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
         check("KPIS.md" in read(rel), f"{rel} no longer steers by KPIS.md.")
     result = run(["python3", str(ROOT / "bin/kpi.test.py")])
     check(result.returncode == 0, f"bin/kpi.test.py failed:\n{result.stdout[-1500:]}")
+
+
+def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
+    import re
+    roles = json.loads(read("contracts/agent_roles.json"))["roles"]
+    from_json = {(r["role"], r["space"]) for r in roles if r.get("space")}   # the worker row has no space
+    section = read("references/parallelization.md").split("### Agent roles", 1)[1].split("\n### ", 1)[0]
+    from_table = {(m.group(1).lower(), m.group(2)) for m in re.finditer(r"^\| (\w+) \| `([^`]+)` \|", section, re.M)}
+    check(from_json == from_table, f"agent_roles.json {sorted(from_json)} differs from the Agent roles table {sorted(from_table)}")
+    node = shutil.which("node")
+    check(node is not None, "node is needed for dotfiles/herdr-app/mods/roles.test.mjs")
+    if node:
+        result = run([node, str(ROOT / "dotfiles/herdr-app/mods/roles.test.mjs")])
+        check(result.returncode == 0, f"roles.test.mjs failed:\n{(result.stdout + result.stderr)[-1500:]}")
 
 
 def check_check_cache_guard_refuses_polls_and_identical_reruns() -> None:
