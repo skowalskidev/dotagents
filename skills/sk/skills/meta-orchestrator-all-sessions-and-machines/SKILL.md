@@ -65,6 +65,10 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
 obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
 
+DO end finished workers: every brief ends "When done, remove your worktree and report `done, preserved:
+<sha | PR link>`"; on that report verify the sha or PR, then `hc kill <machine/tN>`. Keep only workers with
+an open item, with the reason in the plan (`references/parallelization.md` § Herdr spaces).
+
 ## Boundaries
 
 - Never edit product code or run a build yourself: send it to a worker. Reading, `gh`, `hc`, the plan and
