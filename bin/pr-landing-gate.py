@@ -890,6 +890,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing.append(f"Visible sections: {collapsed} collapsed <details> in body_html (add open)")
     missing += check_images(body, body_html)
     missing += check_mobile(body)
+    missing += check_phone_images(body)
     if unresolved:
         missing.append(f"Review threads: {unresolved} unresolved")
     return missing
@@ -935,6 +936,40 @@ def check_images(body, body_html):
 
 PHONE = re.compile(r"\b(?:phone|mobile|iphone|android|390\s*[x\u00d7]|ios)\b", re.I)
 NO_MOBILE = re.compile(r"^\s*(?:[-*]\s*)?\**No mobile surface\**\s*:\s*\S", re.I | re.M)
+
+
+PHONE_W = 300           # a phone frame shown at a phone's own display width
+PHONE_PAIR_W = 600      # a before/after pair of phone frames side by side
+PHONE_MAX = 400
+PAIR = re.compile(r"\bbefore\b.*\bafter\b|\bpair\b", re.I)
+EVIDENCE_MARK = "<!-- pr-evidence -->"
+IMG_ATTRS = re.compile(r"<img\b([^>]*)>", re.I)
+
+
+def check_phone_images(body):
+    """FAIL rows for a phone image shown too wide (2026-12-03: "the mobile ones are too wide"): a Markdown phone
+    image renders at the full body width, and an <img> phone image wider than PHONE_MAX (a before/after pair:
+    2 x PHONE_MAX) does too. And a body with images but no EVIDENCE_MARK was not sized by pr-evidence.py."""
+    mask = prose_mask(body)
+    rows = []
+    for m in MD_IMAGE.finditer(mask):
+        alt = m.group(1)
+        if alt.strip() and PHONE.search(alt) and not re.search(r"\bdesktop\b", alt, re.I):
+            rows.append(f"Phone images: \"{alt[:50]}\" is a Markdown image, shown full width; size it "
+                        f"(python3 ~/.agents/bin/pr-evidence.py size-images BODY.md: {PHONE_W} px, a pair {PHONE_PAIR_W})")
+    for m in IMG_ATTRS.finditer(mask):
+        alt = (re.search(r'\balt="([^"]*)"', m.group(1)) or [None, ""])[1]
+        width = re.search(r'\bwidth="?(\d+)', m.group(1))
+        if not PHONE.search(alt) or re.search(r"\bdesktop\b", alt, re.I):
+            continue
+        limit = 2 * PHONE_MAX if PAIR.search(alt) else PHONE_MAX
+        if not width or int(width.group(1)) > limit:
+            rows.append(f"Phone images: \"{alt[:50]}\" shows at {width.group(1) + ' px' if width else 'full width'}, "
+                        f"over {limit} px")
+    if posted_images(body) and EVIDENCE_MARK not in body:
+        rows.append("Evidence: images posted without bin/pr-evidence.py (no pr-evidence marker); compose and size them "
+                    "through /sk:ship-screenshot-changes, which runs pr-evidence.py shots and size-images")
+    return rows
 
 
 def check_mobile(body):
