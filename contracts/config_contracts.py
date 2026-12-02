@@ -1385,6 +1385,17 @@ CONTRACTS: dict[str, dict] = {
             "Feeds the edge-case hunt's rows that need a human's eyes into the walk plan as scenarios; Simon's reported bug is one row of its class, never the whole hunt. Method lives in testing-strategy.md.",
         ],
     },
+    "skills/sk/skills/test-acceptance-review-conveyor-belt/SKILL.md": {
+        "mission": "Simon spends his review time only on judging finished work: every item is fully shipped and machine-tested before he sees it, and fixes run behind him so he never waits.",
+        "purpose": "Runs user acceptance testing as a conveyor belt over every finished item waiting on Simon's validation.",
+        "criteria": [
+            "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done, with its stack up; prepares every item in parallel before item 1 is shown.",
+            "Per item shows a TLDR card of at most 5 lines (what, goal, before/after, what to judge), then only the human copilot steps, one per message per references/human-pacing.md.",
+            "Saves each criticism verbatim to the item's row and never fixes mid-walk, except a blocker; when Simon finishes an item it shows the next card and dispatches the previous item's fixes to a background worker in the same reply.",
+            "Loops back at the end of the row to re-check only the fixed criticisms until every row is accepted or held; an accepted own PR follows git-pr-deploy.md Stated merges.",
+            "Keeps the queue, states and criticisms in the session's one living plan; restates none of test-copilot, the ship harness or human-pacing.",
+        ],
+    },
     "skills/sk/skills/test-automated-full-matrix/SKILL.md": {
         "mission": "Every feature a finished diff added ends with a verdict — a written test and a "
                    "Claude-judged read against its intent and a user's eyes — posted to the PR, with "
