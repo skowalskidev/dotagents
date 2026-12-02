@@ -162,7 +162,7 @@ push a remote default branch without my own 'push'. `references/git-pr-deploy.md
 unless he says keep it off: `references/git-pr-deploy.md` § A merge word runs the Deploy TLDR.
 
 **DEFAULT: push each finished commit to its tracking branch when it backs an open PR or is shared for
-review or testing** (a teammate's PR counts); no PR outside the harness: commit only. "wait"/"hold"
+review or testing** (a teammate's PR counts); no PR outside the harness: commit only. A bare "wait"/"hold"
 pauses it. Merge remote, never rebase/force: `references/git-pr-deploy.md` § Git, PRs, integration.
 TEST: `git rev-list --count @{u}..HEAD` is 0 at every check-in on such a branch.
 
@@ -180,7 +180,7 @@ DO treat a project's contract registry or acceptance criteria as authoritative: 
 your change though a suite is green. Why: `references/contracts-and-outcomes.md`.
 
 ### Checkpoint before a risky change
-Before a change touching more than about three files, commit the good state or branch first. Detail:
+Before a change touching more than about three files, commit the good state or branch first:
 `references/planning-and-tracking.md` § Checkpoint before a risky change.
 
 ### Self-verify every visual deliverable before handing back — the default

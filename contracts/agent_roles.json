@@ -6,7 +6,10 @@
       "space": "Orchestrator",
       "skill": "meta-orchestrator-all-sessions-and-machines",
       "owns": ["config changes", "load balancing and placement", "machines", "PR work and merges", "Herdr spaces", "every task not owned by another role"],
-      "routes_down": {"review belt": "reviewer"},
+      "routes_down": {"review belt": "reviewer", "what to test": "reviewer", "what should i test": "reviewer",
+                      "should i test": "reviewer", "test something": "reviewer", "ready to test": "reviewer",
+                      "ready for testing": "reviewer", "to review": "reviewer", "ready for review": "reviewer",
+                      "put me through to the reviewer": "reviewer"},
       "escalates_to": null,
       "talks_to_simon": true
     },
@@ -31,7 +34,7 @@
   ],
   "forwarding": {
     "up": "Hand the escalation target ALL the context you hold plus Simon's words verbatim: write a file (his words verbatim, the asks, the evidence with links, the cause if known, owning sources to check), send its path with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
-    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic.",
+    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic. For the Reviewer (what to test or review, or an item ready for his testing): hand it the item and his words, switch Herdr focus to its space (herdr-app do space.select '{\"id\":\"<Reviewer space id>\"}'), and reply one line; never walk him through tests yourself.",
     "worker": "Report to the parent with the hc send named in the task's reach (hc send $HC_TERMINAL_ID as the parent wrote it); never address Simon."
   }
 }

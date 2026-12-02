@@ -113,6 +113,18 @@ front, because the ones that get forgotten are always the same ones:
 Decide these at planning time. Retrofitting discoverability onto a shipped feature is how a good
 feature stays unused.
 
+## Read every link at intake
+
+DO open and read every link Simon pastes or forwards (a doc, a design canvas, a thread, a PR, an artifact)
+before planning, including each link inside a file a message points to. Use the signed-in Chrome
+(`references/browser-debugging.md`) when it needs his login, and the `Artifact` read action for a
+claude.ai artifact. Name any link you cannot open as a blocker in the first reply. A delegating
+Orchestrator puts each link's content or its path into the worker's brief. The intent-ledger submit
+hook lists every URL in a prompt as `LINKS TO READ NOW`. Simon, 2026-12-03: "it's crazy that you didn't
+read it when i gave it to you", after a design canvas with 7 open decisions sat unread for 3 hours
+after its handoff.
+TEST: every URL in an ask has a read before the plan, or a named blocker in the first reply.
+
 ## Capture the inputs the code cannot show you — ask now, and make each ticket ask too
 
 Why front-load (moved from `rules/process.md`): assume Simon may hand the session over and walk away.

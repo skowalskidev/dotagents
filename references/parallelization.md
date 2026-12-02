@@ -526,6 +526,55 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   worker alive past its dispatcher's turn. Name the launcher, never bare `claude`: `claude` is a shell
   function, and `hc run` would exec the binary without the machine settings or the own-repo folder trust
   (`agent_runtime.py trust_own_claude_project`).
+- **DO keep workers from waiting unseen on a permission prompt.** Agents never answer a prompt or widen a
+  permission themselves: that is Simon's own action.
+  - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the
+    `<hc>... is blocked (permission)` note). Read its screen (`hc read <addr>`) in that turn, and tell
+    Simon in one line: the exact prompt text and the command that opens it, `hc attach <machine/tN>`. A
+    worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
+  - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
+    directory it needs as `--add-dir <dir>` on the launch. Its brief says:
+    - run each command from that cwd, with no `cd <dir> &&` prefix;
+    - write any multi-line program to a scratch file and run it, never inline (`python3 - <<EOF`,
+      `node -e`);
+    - ask the parent for a settings or machine fact rather than reading `~/.claude/settings.json`.
+
+    Those shapes caused most of the approval prompts on the server on 2026-12-03 (`cd <worktree> && python3
+    - <<EOF`, `node -e`, `git -C <worktree> diff`).
+  - Simon, 2026-12-03: "ensure remote etc agents are not blocked by permissions"; a server worker had sat
+    on a prompt for an hour.
+
+  TEST: a worker blocked on a prompt produces a one-line note to Simon, with the prompt and `hc attach`,
+  within the parent's next turn; a launched worker's routine steps (read, edit, test, commit, push in its
+  worktree) trigger no prompt.
+- **DO end a worker the moment its work is done and preserved.** Workers are ephemeral, the way
+  Kubernetes cleans up a finished Job ([Kubernetes, TTL for finished Jobs](https://kubernetes.io/docs/concepts/workloads/controllers/ttlafterfinished/))
+  and GitHub runs one job per ephemeral runner ([GitHub, ephemeral runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)).
+  - **The worker:** before its final report it runs its end-of-session learning
+    (`references/session-performance.md` § End-of-session learning, recorded with `intent-ledger.sh note
+    learning`), removes its own worktree (`/sk:meta-cleanup-worktrees`, its branch pushed, landed or merged)
+    and says `done, preserved: <sha | PR link>, learned: <session id>`.
+  - **The parent, on that report:** check that the sha or PR is on its remote and that nothing of the
+    worker's is open (no prep step, no unpushed commit, no question to Simon). Then check its learning with
+    `python3 ~/.agents/bin/session_learning.py covered <session id>`:
+    - **Recorded:** end the terminal with `hc kill <machine/tN>`. Herdr keeps it in `hc ls --all` history,
+      so nothing is lost.
+    - **Not recorded:** `hc send` the worker to run its learning first, and end it after.
+  - **A merge or landing** (an `obligations.py` `merged` or `landed` event) triggers the same check for the
+    session that owned that PR or branch.
+  - **A session that ended without a learning record:** the parent's next turn runs the all-sessions pass
+    over the unlearned ones (`session_learning.py pending`, then `references/session-performance.md` §
+    Analyse every session at once) before removing anything of theirs. Simon, 2026-12-03: "ensure all the
+    learnings etc from the sessions after merging are automatically learned ... and self improvement
+    automatically".
+  - **What stays:** only a worker with an open item. Its plan row names the reason and its owner, e.g.
+    `kept: unpushed commit on <branch>`.
+  - Simon, 2026-12-03: "i see a lot of idle remote workers in the interface" (17 finished server sessions,
+    3-20 h old).
+
+  TEST: a finished worker with merged work and a learning record is ended on its done report; one with
+  no learning record runs its learning first; one with unpushed work is kept with its reason in the plan; `hc ls` shows no finished worker older than its done
+  report.
   Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon opens to work in
   himself; it has no parent. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
   start. Bare `ssh` stays for one-off machine admin: installs, version and config checks. DON'T run an

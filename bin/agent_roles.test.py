@@ -25,6 +25,11 @@ check(ar.route(roles, "reviewer", "load balancing on the server") == "up orchest
 check(ar.route(roles, "orchestrator", "start the review belt on these PRs") == "down reviewer",
       "a review-belt ask typed in the Orchestrator must go down to the Reviewer")
 check(ar.route(roles, "orchestrator", "update the config") == "handle", "the Orchestrator handles config")
+for ask in ("should i test something?", "what should I test now", "is anything ready for review", "put me through to the reviewer"):
+    check(ar.route(roles, "orchestrator", ask) == "down reviewer",
+          f"a test or review question typed in the Orchestrator must go down to the Reviewer: {ask!r}")
+check(ar.route(roles, "orchestrator", "the test suite is flaky on main") == "handle",
+      "a config or CI test topic stays with the Orchestrator")
 check(ar.route(roles, "reviewer", "next item on the review belt, here are my criticisms") == "handle",
       "the Reviewer handles its belt")
 check(roles["worker"]["talks_to_simon"] is False and roles["worker"]["escalates_to"] == "parent",

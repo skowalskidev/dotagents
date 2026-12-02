@@ -91,7 +91,7 @@ config repairs. The project-repository restrictions below do not cancel that sco
   merge it in (fast-forward or a merge commit, never a rebase of a shared branch, per § Force-pushing a
   shared PR branch); `git push origin HEAD:<branch>`, never `--force`; then say in one line that the
   remote has the new head (`<short sha>`). The default-branch guard in `hooks/git-commit-guard.py` still blocks `origin main`/`master`,
-  and a PR branch push passes it. Stop pushing on my "wait"/"hold". TEST: `git rev-list --count
+  and a PR branch push passes it. Stop pushing on a bare "wait"/"hold" (§ Read hold and wait in context). TEST: `git rev-list --count
   @{u}..HEAD` prints 0 right after each commit on such a branch (the fix for a reviewer testing a stale
   draft PR head while seven finished commits sat local).
 - **DO check the pushed range covers every file the change touched, before every push.** List the files
@@ -281,6 +281,20 @@ DO rewrite an open PR's body and re-shoot its evidence after a base merge that c
 touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR changes.
 
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
+
+### Read hold and wait in context
+
+DO read "hold" and "wait" from their context before parking anything. A pause is a bare "hold"/"wait", or
+one naming what to stop ("hold the merge", "wait on #N until the reviewer replies"). With a time or accuracy
+qualifier ("hold on, take the time you need", "wait, do it properly"), or inside a "take it to the finish
+line" ask, the word means keep working carefully: no parking, no hold label, no held-until comment. When
+unsure, keep working and say which reading you took in one line, per his proceed-with-the-recommended
+preference. Never park work on the word alone. The merge guard still treats a hold as no merge, which is
+the safe side. Evidence (2026-12-03): a finish-line worker parked a PR on "hold", and Simon corrected it:
+"hold did NOT mean pause. He meant please complete it accurately and take the time you need". The
+session had to undo the parking and the held-until comment.
+TEST: a "hold on, take your time" message in a finish-line task leaves the work running with a one-line
+reading, and no hold label or parked state is written.
 
 ### Stated merges: say which PR you are merging and merge it
 
@@ -562,6 +576,23 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   unit.
 TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
 failure leaves a revert on main plus a report (`bin/config-land-check.test.py`).
+
+### Test a change to Simon's live tools in a throwaway instance
+
+DO test a config change to a tool Simon is using (Herdr mods, theme, layout or settings, Claude Code
+settings, sounds, shell setup) in a throwaway instance. Nothing touches his live environment before the
+change lands:
+- **Herdr:** a separate test home, `HERDR_APP_HOME=/tmp/h-<slug>`, kept short because of the socket path
+  limit, driven with `herdr-app do` and captured there.
+- **Claude Code:** a throwaway session with `--settings <file>`.
+- **A macOS default or sound:** read the current value first, and test against a copy or another key.
+
+A live test that happens by mistake is reverted at once and named in the hand-back. Landing, then
+`bin/agents-link.sh` install or repair, is the only way a change reaches his live tools. Evidence
+(2026-12-03): a theme session's test role mapping put a crown and eyes on workers in his live sidebar,
+and silenced built-in sounds went live before the change landed.
+TEST: no write under `~/.config/herdr-app`, `~/.claude/settings.json` or his defaults domains happens
+before the landing that carries it, outside `agents-link.sh`.
 
 ### Blockers first: the live checkout is activatable at every session start
 
