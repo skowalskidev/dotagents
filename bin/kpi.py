@@ -70,8 +70,18 @@ def check_segments(cmd):
     return out
 
 
+# A status read a waiter repeats: a PR, a run, a worker's screen, the fleet, a remote ref.
+STATUS_READ = re.compile(r"\bgh (pr|run) (view|checks|list|status)\b|\bgh api\b|\bhc (read|ls)\b|\bherdr-app ls\b"
+                         r"|\bgit (fetch|ls-remote)\b")
+SLEEP_LOOP = re.compile(r"\b(until|while|for)\b[\s\S]*\bsleep\b")
+
+
 def is_poll(cmd):
-    return bool(TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
+    """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
+    read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
+    `hc wait <t> --output <text>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`."""
+    return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
+                or (STATUS_READ.search(cmd) and SLEEP_LOOP.search(cmd)))
 STOP_BLOCK = re.compile(r"Stop hook (feedback|blocking error)")
 # A reply that corrects delivered work: the rework signal of DORA's change-fail and rework rates.
 # A reply saying an ask was missed or has to be repeated: the ask-coverage SLI (KPIS.md).
