@@ -1550,32 +1550,11 @@ CONTRACTS: dict[str, dict] = {
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
             "references/parallelization.md § Agent roles and the simon-spaces and simon-agents Herdr mods read the "
-            "roles from it (dotfiles/herdr-app/mods/roles.js, re-read on every change), so no space name is written into a mod; "
+            "roles from it (the Dark Night repo's mods/roles.js, through the agent_roles key in dotfiles/herdr-app/settings.json, re-read on every change), so no space name is written into a mod; "
             "simon-agents lists the role agents in a Team section at the top whatever their status, and simon-toast shows "
             "only a role agent's finished or needs-you toast; simon-agents plays Herdr's own default sounds for a role agent "
             "on the events Herdr uses (done while not looking, blocked) and none for workers or sub-agents (Herdr's "
             "built-in alert sounds play sounds/silent.mp3); no macOS banner.",
-        ],
-    },
-    "bin/herdr-workspace-shot.sh": {
-        "mission": "The Dark Night README shows Simon's real Herdr look and never anything real from his work.",
-        "purpose": "Photographs the simon layout, its mods, the Dark Night theme and the role marks on a staged "
-                   "workspace with neutral names, for the theme repo's assets/workspace.png.",
-        "criteria": [
-            "Runs a throwaway Herdr window with its own HERDR_APP_HOME and its own hc session (HC_SESSION), so none "
-            "of Simon's spaces, terminals or machines exist in it; the stand-in remote is a local sh -c machine.",
-            "Shoots only while the Orchestrator space is shown, every machine is connected and no overlay is up; "
-            "otherwise it writes no image and exits 1.",
-            "Removes the window, both hc sessions, the machine entry and its temporary home on every exit.",
-        ],
-    },
-    "bin/herdr-demo-agent.sh": {
-        "mission": "The workspace image shows working, idle and done agents without running a real agent.",
-        "purpose": "A stand-in coding agent: reports its status to Herdr over OSC 7501 as claude-code and prints a "
-                   "short neutral session.",
-        "criteria": [
-            "Takes the status (working, idle, done) as its first argument and prints only fixed neutral text.",
-            "Starts in HOME so the pane header shows ~ and no private path.",
         ],
     },
     "bin/data_broker.py": {
@@ -3295,18 +3274,20 @@ CONTRACTS: dict[str, dict] = {
             "check changes nothing and exits 1 on any drift; repair prints only what it fixed and is "
             "silent when nothing drifted; hooks/config-status.sh runs repair at session start.",
             "Refuses an AGENT_HOME that is not a git checkout; touches no third-party skill.",
-            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each dotfiles/herdr-app file in only when missing, "
+            "When ~/.config/herdr-app (HERDR_APP_HOME) exists, copies each personal dotfiles/herdr-app file (settings.json, keys.json, AGENTS.local.md) in only when missing, "
             "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
-            "file that differs: check reports it; install clones each shipped mod in HERDR_MODS (spaces, agents) and applies its tracked "
-            "patch; herdr-capture <root> copies the live files and regenerates the patches; no Herdr runtime file is ever "
-            "copied. install, the explicit setup step, sets a differing live file aside with a timestamp before copying, and on a run that set the look up selects the simon layout with dark-night (dark) and paper (light), Herdr runtime state outside the tracked files; a re-run selects nothing. Patches are taken against a fresh clone (the shipped main.js with its own names rewritten). bin/agents-link.test.sh covers copy, drift, no-overwrite, install replace, selection once, mod drift and capture.",
-            "The Dark Night theme lives in its own repo (DARK_NIGHT_REPO, cloned to DARK_NIGHT_DIR, default ~/dev/dark-night-herdr): "
-            "install clones it and copies themes/dark-night.json in like any Herdr file; herdr-theme-sync, run detached by "
-            "hooks/config-status.sh at session start, pushes a live theme that differs to the repo with palette.md regenerated "
-            "and scripts/screenshot.sh plus bin/herdr-workspace-shot.sh (the whole look on a staged neutral workspace in its "
-            "own window and hc session, shot only when the Orchestrator space shows with no overlay) run on the home machine, and copies the repo theme over the live one on any other; one "
-            "sync at a time. bin/agents-link.test.sh covers the clone, the push of a changed colour with the preview step, "
-            "no-op on an unchanged theme, and the pull on another machine.",
+            "file that differs: check reports it; herdr-capture <root> copies the live personal files back; no Herdr runtime "
+            "file is ever copied. install, the explicit setup step, sets a differing live file aside with a timestamp before "
+            "copying, and on a run that set the look up also selects paper for light mode (the repo installer selects the simon "
+            "layout and dark-night); a re-run selects nothing. bin/agents-link.test.sh covers copy, drift, no-overwrite, install "
+            "replace, selection once and capture.",
+            "The whole Herdr look (theme, layout, the three mods, icons, sounds, the look's settings keys) lives in the Dark "
+            "Night repo (DARK_NIGHT_REPO, cloned to DARK_NIGHT_DIR, default ~/dev/dark-night-herdr): install clones it and runs "
+            "its scripts/install.sh; check and repair run install.sh --check and only report. herdr-theme-sync, run detached by "
+            "hooks/config-status.sh at session start, runs the repo's capture.sh on the home machine and, when anything changed "
+            "(a mod line included), regenerates palette.md, runs screenshot.sh and workspace.sh, commits and pushes; any other "
+            "machine pulls and installs; one sync at a time. bin/agents-link.test.sh covers the clone and install, a changed mod "
+            "line and colour landing in the repo with both screenshot steps, no-op when unchanged, and the pull elsewhere.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",

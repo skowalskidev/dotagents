@@ -384,8 +384,8 @@ CRITERIA: list[tuple[str, str]] = [
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
     ("agent-roles-have-one-source-and-mark-only-role-spaces",
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
-     "Agent roles table names the same roles and spaces; dotfiles/herdr-app/mods/roles.test.mjs passes under node: "
-     "only a role's exact space is marked (workers such as 'SRE walk fix' never are) and a removed file clears every mark."),
+     "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
+     "(the Dark Night repo, tested there by mods/roles.test.mjs) at that file through agent_roles."),
     ("check-cache-guard-refuses-polls-and-identical-reruns",
      "hooks/check-cache-guard.py is wired on Bash PreToolUse and its suite passes both ways: a loop polling "
      "a background task's output and a check rerun on identical inputs are refused; an edit, a new file, "
@@ -3715,11 +3715,9 @@ def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
     section = read("references/parallelization.md").split("### Agent roles", 1)[1].split("\n### ", 1)[0]
     from_table = {(m.group(1).lower(), m.group(2)) for m in re.finditer(r"^\| (\w+) \| `([^`]+)` \|", section, re.M)}
     check(from_json == from_table, f"agent_roles.json {sorted(from_json)} differs from the Agent roles table {sorted(from_table)}")
-    node = shutil.which("node")
-    check(node is not None, "node is needed for dotfiles/herdr-app/mods/roles.test.mjs")
-    if node:
-        result = run([node, str(ROOT / "dotfiles/herdr-app/mods/roles.test.mjs")])
-        check(result.returncode == 0, f"roles.test.mjs failed:\n{(result.stdout + result.stderr)[-1500:]}")
+    settings = json.loads(read("dotfiles/herdr-app/settings.json"))
+    check(settings.get("agent_roles") == "~/.agents/contracts/agent_roles.json",
+          "dotfiles/herdr-app/settings.json must point agent_roles at ~/.agents/contracts/agent_roles.json")
 
 
 def check_check_cache_guard_refuses_polls_and_identical_reruns() -> None:
