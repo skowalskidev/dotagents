@@ -91,7 +91,7 @@ config repairs. The project-repository restrictions below do not cancel that sco
   merge it in (fast-forward or a merge commit, never a rebase of a shared branch, per § Force-pushing a
   shared PR branch); `git push origin HEAD:<branch>`, never `--force`; then say in one line that the
   remote has the new head (`<short sha>`). The default-branch guard in `hooks/git-commit-guard.py` still blocks `origin main`/`master`,
-  and a PR branch push passes it. Stop pushing on my "wait"/"hold". TEST: `git rev-list --count
+  and a PR branch push passes it. Stop pushing on a bare "wait"/"hold" (§ Read hold and wait in context). TEST: `git rev-list --count
   @{u}..HEAD` prints 0 right after each commit on such a branch (the fix for a reviewer testing a stale
   draft PR head while seven finished commits sat local).
 - **DO check the pushed range covers every file the change touched, before every push.** List the files
@@ -281,6 +281,20 @@ DO rewrite an open PR's body and re-shoot its evidence after a base merge that c
 touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR changes.
 
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
+
+### Read hold and wait in context
+
+DO read "hold" and "wait" from their context before parking anything. A pause is a bare "hold"/"wait", or
+one naming what to stop ("hold the merge", "wait on #N until the reviewer replies"). With a time or accuracy
+qualifier ("hold on, take the time you need", "wait, do it properly"), or inside a "take it to the finish
+line" ask, the word means keep working carefully: no parking, no hold label, no held-until comment. When
+unsure, keep working and say which reading you took in one line, per his proceed-with-the-recommended
+preference. Never park work on the word alone. The merge guard still treats a hold as no merge, which is
+the safe side. Evidence (2026-12-03): a finish-line worker parked a PR on "hold", and Simon corrected it:
+"hold did NOT mean pause. He meant please complete it accurately and take the time you need". The
+session had to undo the parking and the held-until comment.
+TEST: a "hold on, take your time" message in a finish-line task leaves the work running with a one-line
+reading, and no hold label or parked state is written.
 
 ### Stated merges: say which PR you are merging and merge it
 

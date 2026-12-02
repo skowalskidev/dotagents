@@ -576,6 +576,27 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   worker alive past its dispatcher's turn. Name the launcher, never bare `claude`: `claude` is a shell
   function, and `hc run` would exec the binary without the machine settings or the own-repo folder trust
   (`agent_runtime.py trust_own_claude_project`).
+- **DO keep workers from waiting unseen on a permission prompt.** Agents never answer a prompt or widen a
+  permission themselves: that is Simon's own action.
+  - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the
+    `<hc>... is blocked (permission)` note). Read its screen (`hc read <addr>`) in that turn, and tell
+    Simon in one line: the exact prompt text and the command that opens it, `hc attach <machine/tN>`. A
+    worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
+  - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
+    directory it needs as `--add-dir <dir>` on the launch. Its brief says:
+    - run each command from that cwd, with no `cd <dir> &&` prefix;
+    - write any multi-line program to a scratch file and run it, never inline (`python3 - <<EOF`,
+      `node -e`);
+    - ask the parent for a settings or machine fact rather than reading `~/.claude/settings.json`.
+
+    Those shapes caused most of the approval prompts on the server on 2026-12-03 (`cd <worktree> && python3
+    - <<EOF`, `node -e`, `git -C <worktree> diff`).
+  - Simon, 2026-12-03: "ensure remote etc agents are not blocked by permissions"; a server worker had sat
+    on a prompt for an hour.
+
+  TEST: a worker blocked on a prompt produces a one-line note to Simon, with the prompt and `hc attach`,
+  within the parent's next turn; a launched worker's routine steps (read, edit, test, commit, push in its
+  worktree) trigger no prompt.
 - **DO end a worker the moment its work is done and preserved.** Workers are ephemeral, the way
   Kubernetes cleans up a finished Job ([Kubernetes, TTL for finished Jobs](https://kubernetes.io/docs/concepts/workloads/controllers/ttlafterfinished/))
   and GitHub runs one job per ephemeral runner ([GitHub, ephemeral runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)).
