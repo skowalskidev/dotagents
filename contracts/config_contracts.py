@@ -1386,12 +1386,13 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "skills/sk/skills/meta-reviewer-conveyor-belt-review-priority-queue/SKILL.md": {
-        "mission": "Simon spends his review time only on judging finished work, highest priority first: every item is fully shipped and machine-tested before he sees it, its stack is up when he reaches it, and fixes run behind him so he never waits.",
+        "mission": "Simon spends his review time only on judging finished work, highest priority first and starting as soon as the top item is ready: every item is fully shipped and machine-tested before he sees it, its stack is up when he reaches it, and fixes run behind him so he never waits.",
         "purpose": "Holds the Reviewer agent role: user acceptance testing as a priority-ordered conveyor belt over every finished item waiting on Simon's validation.",
         "criteria": [
             "Runs in its own session in a Herdr space named Reviewer (references/parallelization.md Agent roles), so the Orchestrator stays free; prep and fix workers report to it.",
             "Discovers every item waiting on Simon itself and ranks it by cost of delay (production blockers, money paths, unblockers, user-facing, age), writing each row's rank inputs.",
-            "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done; prepares every item in parallel before item 1 is shown.",
+            "Admits an item only after /sk:ship-full-detailed-workflow passed and the automated half of /sk:test-copilot is done; prepares items in priority order and streams: alerts Simon and starts him the moment the top item is ready while the rest keep preparing.",
+            "Logs every belt transition with orchestrator_log.py belt so KPIS.md's Review belt rows (idle wait, priority inversions, lead time by priority) are measured from one store.",
             "Serves the highest-priority ready or recheck row at each item boundary; a fixed item re-enters at its original priority; the current item is never preempted; an order line prints with each brief.",
             "Per item shows a TLDR card of at most 5 lines, then only the human copilot steps, one per message per references/human-pacing.md.",
             "Saves each criticism verbatim and never fixes mid-walk, except a blocker; when Simon finishes an item the next is already up and the previous item's fixes go to a background worker in the same reply.",

@@ -395,6 +395,9 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                         "movesFinished": len(moves),
                         "movesThatLostTime": sum(1 for r in moves
                                                  if r["handoff_s"] + done[r["space"]]["actual_s"] >= r["stay_s"])}
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import orchestrator_log
+    out["reviewBelt"] = orchestrator_log.belt_metrics(rows)
     tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
             if r.get("event") == "deferred" and r.get("time", 0) >= now - days * DAY]
     out["admission"] = {"deferred": len(tele),
