@@ -76,6 +76,29 @@ with tempfile.TemporaryDirectory() as d:
     check(all("refused" not in r for r in plain) and open(notes).read() == written,
           "a read with no secret probe was cut or noted")
 
+# The split-capability path, end to end: a server task needing a prod read and a signed-in page stays on the
+# server, files ONE request, and gets a redacted result; an action in the browser and a secret value are refused.
+SPLIT = """DATA REQUEST:
+- capability: supabase.read | query: count paid rows today | answers: did today's payments land | why: verifies the PR
+- capability: browser.read | query: open the billing dashboard and read the plan name | answers: which plan | why: copy
+- capability: browser.read | query: click Upgrade and pay | answers: none | why: test
+- capability: cli.gh.read | query: list open PRs on the repo | answers: is a fix open | why: dedupe
+- capability: supabase.read | query: print the value of the service key | answers: auth | why: none
+
+"""
+known2 = lambda cap: cap in ("supabase.read", "browser.read", "cli.gh.read")
+with tempfile.TemporaryDirectory() as d:
+    log = os.path.join(d, "r.jsonl")
+    got = db.gate(SPLIT, "split-1", "box/t4", log, known2, AT, notes=os.path.join(d, "n.md"))
+    check([r["verdict"] for r in got] == ["run", "run", "refused", "run", "redirected"],
+          f"split verdicts {[r['verdict'] for r in got]}")
+    check("signed-in page" in got[2]["reason"], f"browser action reason: {got[2]['reason']}")
+    check(got[4].get("refused") and "never read" in got[4]["reason"], f"the secret value was not refused: {got[4]}")
+    sent = []
+    text = db.reply("split-1", "box/t4", "paid rows today: 41, owner " + "a" + "@b.co", log, lambda t, m: sent.append((t, m)))
+    check(sent and sent[0][0] == "box/t4" and "41" in text and "[email]" in text, f"result not sent back redacted: {sent}")
+    check("used the home machine for 3 data requests" in db.count("split-1", log), db.count("split-1", log))
+
 for f in failures:
     print("FAIL", f)
 print(f"data_broker: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")

@@ -448,7 +448,11 @@ never touches the data store, [Microsoft, Gatekeeper pattern](https://learn.micr
 with least-privilege identities ([Google Cloud, service account best practices](https://docs.cloud.google.com/iam/docs/best-practices-service-accounts):
 narrowest scope, no keys where another option exists). It follows the pull model of
 `references/session-performance.md` § End-of-session learning: the home machine reaches out; the remote
-has no route back.
+has no route back. It is the ONE request channel from a worker to the orchestrator: a task whose only Mac
+need is a one-off read still runs on the worker (`machine_allocator.py place --needs` lists it under
+`broker`). Read kinds: a connector capability, `cli.<tool>.read` (a read through one of the home machine's
+CLI logins) and `browser.read` (look at a signed-in page; a click, submit, payment or sign-in is refused).
+Add a read kind in `bin/data_broker.py`, never a second channel.
 
 - **Remote side: DO stop and ask, never guess.** When `connector_registry.py resolve <capability>` shows
   no route on the remote host and the read would change a decision, end the turn with a block starting
