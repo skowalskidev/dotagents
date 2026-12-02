@@ -192,7 +192,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   work|personal|shared --sub claude:work --sub codex:personal`. Registering runs the capability audit
   (`bin/host_platform.py --audit-json`: OS, iOS simulator, Android emulator and SDK, Chrome, Playwright
   browsers, Chrome for Testing, Docker, cores, RAM, free disk, GPU, plus `inventory`: CLI logins by
-  credential-file presence, signed-in Chrome profiles, the connector capabilities the machine's registry
+  a non-empty credential file or folder, signed-in Chrome profiles, the connector capabilities the machine's registry
   resolves; names only, never values). Every `status` or `place` re-audits a machine on an event: a changed
   core or RAM count (a resized VPS), an audit older than this config's `AUDIT_VERSION` (a config pull added a
   field; retried at most hourly until the machine pulls) or one over a day old. `place` reads only the audit,
@@ -215,8 +215,9 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
   near 1 per core, and a web Playwright e2e ran on the Mac at 22:06). `place` tiers, first match wins: 0 a
   worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker for a big task
-  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 a full worker that
-  does not thrash; 5 the orchestrator past its busy line, not thrashing (`saturated: true`). Inside a tier the
+  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 every machine past
+  its line and not thrashing, the most CPU left first (`saturated: true`), so a worker at 100% loses to a Mac at
+  86%. Inside a tier the
   most headroom wins, so several workers share load. The orchestrator has NO extra CPU cap (Simon: "There
   shouldn't be a cap ... still allow it to be to 100"): once workers are full it fills to 100% under the same
   thrash guard as any machine. Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
