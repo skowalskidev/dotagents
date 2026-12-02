@@ -573,9 +573,11 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   a new space only for a task with none. DON'T start a duplicate.
 - **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
   Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
-  `hc run --bg --name <slug> --cwd <absolute worktree> [--on <machine>] --outlive-parent
-  ~/.agents/bin/claude-launch.py "<brief>"` (Codex: `~/.agents/bin/codex-launch.py`), with `--on` from
-  `machine_allocator.py place`. The brief goes in `run`, since a send to a booting agent can be dropped.
+  `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree> [--on <machine>]
+  "<brief>"`, with `--on` from `machine_allocator.py place`. It runs `hc run --bg ... --outlive-parent` with
+  the launcher of the first provider in Simon's standing order (`references/agent-hosts.md` § Standing
+  worker-provider order), falling back when that agent does not start; a remote terminal's address is
+  `<machine>/t<n>`. The brief goes in `run`, since a send to a booting agent can be dropped.
   A child shows nested under its parent in Simon's sidebar, and the parent gets automatic notes (blocked,
   errored, exited) across machines. It reports with the `hc send` named in its task's `reach`, and the
   parent collects with `hc wait --children any|all` instead of polling. `--outlive-parent` keeps a long
