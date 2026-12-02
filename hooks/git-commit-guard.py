@@ -859,6 +859,9 @@ SYSTEM_BLOCK_RE = re.compile(r"<(system-reminder|task-notification|agent-message
                              r"\b[^>]*>[\s\S]*?</\1>", re.I)
 # Pasted material: a fenced block, or a `>` quote line.
 PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*$", re.M)
+# A Herdr relay (`<hc from=...>` another session's or worker's note) and a pasted block are never Simon's words
+# (2026-12-03: a worker's "Merge order: merge #1634" report logged an order he never gave).
+RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1>", re.I)
 # A turn that opens with another session's attribution is that session's note relayed, not Simon's words.
 PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
                             r"|another claude session sent a message"
@@ -933,7 +936,7 @@ def skill_merge_order(text: str) -> str:
 def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed; "" for a relayed note."""
     order = skill_merge_order(text or "")
-    text = PASTED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or "")).strip()
+    text = PASTED_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or ""))).strip()
     if order:
         return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) else text
@@ -1910,7 +1913,16 @@ def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
         found = decision_ledger.decision_for(decision_ledger.root_of(where or os.getcwd()), number,
                                              [t for t, _, _ in window], pr)
         if not found:
-            return False, ""
+            # A decision Simon typed in the Orchestrator, relayed to this worker as a verified token
+            # (decision_ledger.py forward/receive), never as relayed text. A later typed hold here still wins.
+            got = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str((pr or {}).get("url", "")))
+            relayed = decision_ledger.relayed_for(number, got.group(1)) if got else None
+            if not relayed:
+                return False, ""
+            for text, asked, _ in window:
+                if holds(text, number) and _hold_scope_covers(text, asked, number):
+                    return False, f"the user's message (\"{' '.join(text.split())[:80]}\") holds merging"
+            return True, ""
         quote = " ".join(found["quote"].lower().split())
         at = max(i for i, (t, _, _) in enumerate(window) if quote in " ".join(t.lower().replace("\u2019", "'").split()))
         for text, asked, _ in window[at + 1:]:

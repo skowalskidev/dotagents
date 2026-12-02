@@ -166,7 +166,7 @@ class LoadAndCapacity(unittest.TestCase):
         mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0)
         box = dict(IDLE_LINUX, cpu_idle_percent=3, psi_memory_some10=0.0)  # worker full: under worker_full_idle_percent
         result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
-        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertEqual(result['placements'][0]['name'], 'mac')  # both past their lines: more CPU left wins
         self.assertTrue(result['saturated'])
         self.assertEqual(set(result['busy']), {'mac', 'box'})
         thrash = alloc.place([MAC, LINUX], {'mac': dict(mac, swap_io_mib_s=10.0), 'box': dict(box, mem_available_gib=1)}, task())
@@ -286,6 +286,17 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertTrue(result['fallback'])
         self.assertFalse(result['spill'])
+
+    def test_past_every_line_the_machine_with_cpu_left_wins_and_an_offline_mac_brokers_nothing(self):
+        # Codex judge 2026-12-03: worker at 100%, Mac at 86% -> the Mac's remaining CPU takes the next task
+        result = alloc.place([MAC, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=14, swap_io_mib_s=0.0),
+                                            'box': dict(IDLE_LINUX, cpu_idle_percent=0)}, task())
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertTrue(result['saturated'])
+        mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': [], 'logins': ['gh'], 'browser_profiles': 1}))
+        offline = alloc.place([mac, LINUX], {'mac': None, 'box': IDLE_LINUX}, dict(task(), needs=['login:gh:read']))
+        self.assertEqual(offline['placements'], [])
+        self.assertIn('login:gh:read', offline['refused']['box'])
 
     def test_steal_is_saturation_and_low_ram_is_thrash(self):
         self.assertIn('steal', alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))

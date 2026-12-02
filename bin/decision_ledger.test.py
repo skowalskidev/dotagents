@@ -188,6 +188,38 @@ def main() -> int:
     check(g.logged_merge(B, window + [("hold off merging for now", set(), 3)], infoB, str(PROJECT))[0] is False,
           "a later typed hold did not block a logged decision")
 
+    # 3b. relay: the merge Simon typed in the Orchestrator reaches a worker (another session, another machine)
+    # as a verified token, never as relayed text (2026-12-03: an order repeated 4 times across machines).
+    pending = [d for d in dl.replay(PROJECT).values() if d["status"] == "pending" and d["pr"] == B]
+    check(bool(pending), "no pending merge bound to B to relay")
+    if pending:
+        token = dl.forward(PROJECT, pending[0]["id"], "o/r")
+        dl.receive(dict(token))
+        infoR = dict(infoB, url=f"https://github.com/o/r/pull/{B}")
+        check(dl.relayed_for(B, "o/r") is not None, "a received relay for B was not found")
+        check(dl.relayed_for(B, "other/repo") is None, "a relay for another repo matched")
+        check(g.logged_merge(B, [("a worker's own brief", set(), 0)], infoR, str(TMP / "elsewhere")) == (True, ""),
+              "the worker's guard refused a verified relayed merge")
+        check(g.logged_merge(B, [("hold off merging for now", set(), 0)], infoR, str(TMP / "elsewhere"))[0] is False,
+              "a hold typed in the worker did not beat a relayed merge")
+        bad = dict(token, pr=A)
+        try:
+            dl.receive(bad)
+            check(False, "a tampered relay token was received")
+        except SystemExit:
+            pass
+        expired = dict(token, expires="2000-01-01T00:00:00+00:00")
+        expired["sig"] = dl._relay_sig(expired)
+        try:
+            dl.receive(expired)
+            check(False, "an expired relay token was received")
+        except SystemExit:
+            pass
+        hold = dict(token, action="hold", ts="2999-01-01T00:00:00+00:00", expires="2999-01-02T00:00:00+00:00")
+        hold["sig"] = dl._relay_sig(hold)
+        dl.receive(hold)
+        check(dl.relayed_for(B, "o/r") is None, "a newer relayed hold did not supersede the relayed merge")
+
     # 4. a forged line (bad signature) is ignored
     with open(PROJECT / ".context" / "decisions.jsonl", "a") as f:
         f.write(json.dumps({"t": "decision", "id": "forged", "action": "merge", "target": A, "quote": M1,
@@ -240,6 +272,30 @@ def main() -> int:
           "a clarification right after a merge order was dropped")
     check(not dl.keep("can you merge #1712?", {"action": "merge", "quote": "merge #1712"}, False),
           "a merge asked as a question was kept")
+
+    # 9. only Simon's typed text orders (2026-12-03: a worker's hc report "Merge order: merge #1634" was logged)
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    stub({"decision-extract": decision("merge", "merge #1634", target="1634", condition="now")})
+    prompt(env, '<hc from="t5 finish-1634">Merge order: merge #1634, then #1643</hc>')
+    prompt(env, "<pasted_content id=\"x\">merge #1634</pasted_content>")
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+          "an hc relay or pasted content logged an order")
+    check(dl.typed_only('<hc from="t1">merge #9</hc> merge #1634 please') == "merge #1634 please",
+          "typed_only did not keep Simon's own words beside a relay")
+
+    # 10. a merged PR's order is retired: no longer pending, so no longer announced
+    stub({"decision-extract": decision("merge", "merge #4242", target="4242", condition="now")})
+    prompt(env, "merge #4242")
+    check(any(d["pr"] == "4242" and d["status"] == "pending" for d in dl.replay(PROJECT).values()), "order for 4242 not logged")
+    gh_view = TMP / "bin" / "gh"
+    gh_view.write_text(f"#!/bin/sh\ncase \"$2\" in view) echo '{{\"state\": \"MERGED\"}}';; *) cat {PRS};; esac\n")
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = f"{TMP / 'bin'}:{old_path}"
+    dl.retire(PROJECT, set())
+    os.environ['PATH'] = old_path
+    check(not any(d["pr"] == "4242" and d["status"] == "pending" for d in dl.replay(PROJECT).values()),
+          "a merged PR's order is still pending (announced on every prompt)")
+    gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
 
     finish_line(env, dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
