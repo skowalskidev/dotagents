@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""The home machine answers a remote worker's reads through its own connectors, so remote machines stay
-credential-free (references/connectors-setup.md § Remote data requests).
+"""The home machine answers a remote worker's one-off reads through its own connectors, CLI logins and signed-in
+browser, so a task whose only Mac need is a read still runs on the worker (machine_allocator.py place --needs
+brokers it) and remote machines stay credential-free (references/connectors-setup.md § Remote data requests).
+This is the ONE request channel from a worker to the orchestrator; add a read kind here, never a second channel.
+
+Read kinds (capability field): a connector capability (supabase.read, the connector_registry.py route),
+browser.read (a signed-in page read in the orchestrator's browser: look, never click, submit, pay or sign in) and
+cli.<tool>.read (a read through one of its CLI logins, e.g. cli.gh.read).
 
 A remote session that needs a connector it lacks ends its turn with:
 
@@ -28,6 +34,8 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "data-requests.jsonl")
 HEADER = "DATA REQUEST:"
 QUIET = (20, 35)  # production quiet window, minutes past each hour
@@ -45,12 +53,14 @@ SECRET_VALUE = re.compile(
     r"|\blist\b[^.;]{0,30}\bsecrets?\b", re.I)
 REDIRECT = ("a secret's value, digest or hash is never read, compared or listed; the home machine answers the "
             "question from code or the non-secret owner instead (e.g. the owning service's own config-drift row)")
-CREDENTIAL_ASK = re.compile(r"\b(token|api[ _-]?key|password|secret|credential|private key|\.env)\b", re.I)
+CREDENTIAL_ASK = re.compile(r"\b(tokens?|api[ _-]?keys?|passwords?|secrets?|credentials?|private keys?|\.env)\b"
+                            r"|export-credentials|--show-token|\bauth\s+(token|status\s+(-t|--show-token))", re.I)
 REDACT = [
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
     (re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA)[A-Za-z0-9_-]{8,}\b"), "[secret]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[secret]"),
     (re.compile(r"\b[0-9a-f]{40,}\b", re.I), "[secret]"),
+    (re.compile(r"(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])"), "[secret]"),  # AWS secret access key shape
     (re.compile(r"(?<![\w.])\+?\d[\d\s().-]{8,}\d\b"), "[phone]"),
 ]
 
@@ -98,6 +108,8 @@ def verdict(req: dict, known=lambda cap: True, now=None) -> tuple:
         return "refused", "a credential is never sent to a remote machine"
     if WRITE_CAP.search(cap) or WRITE_QUERY.search(query):
         return "refused", "read-only: a write runs only on Simon's own ask, from the home machine"
+    if kind_reason(req):
+        return "refused", kind_reason(req)
     if not known(cap):
         return "refused", f"no route for {cap} on the home machine either"
     if QUIET[0] <= now.minute <= QUIET[1]:
@@ -105,7 +117,35 @@ def verdict(req: dict, known=lambda cap: True, now=None) -> tuple:
     return "run", "read-only; run it through connector_registry.py on this machine"
 
 
+BROWSER_ACTION = re.compile(r"\b(click|submit|buy|purchase|pay|checkout|sign[ -]?(in|up)|log[ -]?in|fill|type|upload"
+                            r"|accept|confirm|subscribe)\b", re.I)
+CLI_READ = re.compile(r"^cli\.([a-z0-9-]+)\.read$")
+# A CLI read is allowed only as a known read subcommand (an allowlist: write verbs are too many to block).
+CLI_READ_VERB = re.compile(r"\b(list|ls|view|show|status|get|describe|diff|checks|logs?|search|info|whoami)\b", re.I)
+CLI_WRITE_VERB = re.compile(r"\b(merge|close|reopen|create|delete|remove|rm|edit|set|push|approve|comment|review|"
+                            r"export|configure|login|logout|deploy|apply|run|rerun|cancel|lock|unlock|transfer|sync|"
+                            r"upload|put|patch|post)\b|-X\s*(?!GET)\w+|--method\s+(?!GET)\w+", re.I)
+
+
+def kind_reason(req: dict):
+    """A refusal reason for a browser or CLI read that would act rather than read, else None."""
+    cap, query = req.get("capability", ""), req.get("query", "")
+    if cap == "browser.read" and BROWSER_ACTION.search(query):
+        return "browser.read only looks at a signed-in page; an action (click, submit, pay, sign in) needs Simon's own ask"
+    if CLI_READ.match(cap) and (CLI_WRITE_VERB.search(query) or not CLI_READ_VERB.search(query)):
+        return "cli reads run only a read subcommand (list, view, status, get, diff, logs ...); anything else needs Simon's own ask"
+    return None
+
+
 def registry_knows(cap: str) -> bool:
+    """A browser read and a CLI read are known when this machine has the browser or that CLI's login; a connector
+    capability when connector_registry.py resolves it."""
+    import host_platform
+    if cap == "browser.read":
+        return bool(host_platform.probe()["capabilities"].get("chrome"))
+    m = CLI_READ.match(cap)
+    if m:
+        return m.group(1) in host_platform.inventory()["logins"]
     p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "connector_registry.py"),
                         "resolve", cap], capture_output=True, text=True, timeout=30)
     return p.returncode == 0 and bool(p.stdout.strip())
