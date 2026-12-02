@@ -53,6 +53,8 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import re
+import shlex
 import os
 import signal
 import subprocess
@@ -230,7 +232,78 @@ def qos_prefix():
     return ["nice", "-n", "10"] if shutil.which("nice") else []
 
 
+SUITE_LOCK = "agent-config-suite.lock"
+SUITE_LOCK_WAIT_S = 4 * 3600
+SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
+
+
+def suite_host():
+    """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
+    registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
+    memory to Simon's work (2026-12-03: 6-7 parallel suites on the Mac at load 235 made timing tests fail and a
+    post-merge run revert a correct landing). None runs locally."""
+    chosen = os.environ.get("AGENT_LAND_SUITE_HOST", "")
+    if chosen == "local":
+        return None
+    if chosen:
+        return chosen
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import machine_allocator
+        for m in machine_allocator.read_registry().get("machines", []):
+            if not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux":
+                return m["ssh"]
+    except Exception:  # noqa: BLE001 - no registry: run here
+        pass
+    return None
+
+
+def remote_suite(root, host, extra, timeout):
+    """Run the suite for root's HEAD on host: a git bundle of the commits the host lacks goes over ssh into
+    ~/.agents there, a detached worktree runs it, then both are removed. None when the host cannot be used."""
+    try:
+        theirs = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host,
+                                 "git -C ~/.agents rev-parse HEAD"], capture_output=True, text=True, timeout=20)
+        base = theirs.stdout.strip() if theirs.returncode == 0 else ""
+        if theirs.returncode == 255:
+            return None
+        have = base and subprocess.run(["git", "-C", root, "cat-file", "-e", f"{base}^{{commit}}"],
+                                       capture_output=True).returncode == 0
+        bundle = subprocess.run(["git", "-C", root, "bundle", "create", "-", f"{base}..HEAD" if have else "HEAD"],
+                                capture_output=True, timeout=120).stdout
+        args = " ".join(shlex.quote(a) for a in extra)
+        script = ("set -u; b=$(mktemp); cat > \"$b\"; cd ~/.agents && git fetch -q \"$b\" HEAD:refs/land/suite "
+                  "&& w=$(mktemp -d) && git worktree add -q --detach \"$w\" refs/land/suite "
+                  f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
+                  "git worktree remove --force \"$w\" 2>/dev/null; git update-ref -d refs/land/suite; rm -f \"$b\"; exit $rc")
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, script], input=bundle,
+                           capture_output=True, timeout=timeout)
+        if r.returncode == 255:
+            return None
+        out, err = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+        return subprocess.CompletedProcess(["ssh", host], r.returncode, out, err)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def run_suite(root, *extra, timeout):
+    """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
+    there is one, with the criteria that host skips (Mac-only) run here; local when no host can be used."""
+    with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
+                      {"root": root, "branch": "suite " + " ".join(extra)[:60]}):
+        host = suite_host()
+        remote = remote_suite(root, host, extra, timeout) if host else None
+        if remote is None:
+            return local_suite(root, *extra, timeout=timeout)
+        skipped = SKIP_LINE.findall(remote.stdout)
+        if not skipped:
+            return remote
+        local = local_suite(root, *[a for c in skipped for a in ("--only", c)], timeout=timeout)
+        return subprocess.CompletedProcess(remote.args, remote.returncode or local.returncode,
+                                           remote.stdout + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
+
+
+def local_suite(root, *extra, timeout):
     """Run the suite in its own process group, so a timeout kills its child suites too and returns at
     once instead of waiting on a grandchild that still holds the output pipes."""
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
