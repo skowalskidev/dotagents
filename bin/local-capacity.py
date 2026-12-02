@@ -5,8 +5,9 @@ At most HEAVY_SLOTS owners hold a heavy lease at once, one lease per owner, and 
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
 by `prioritize` reserves one slot while absent; other owners use spare slots. Session workers share
 that owner. One supervised priority command may progress through CPU contention within the
-heavy-slot cap. Only CPU decides admission: memory pressure is never read, because swap on the SSD
-absorbs it and a memory-warning gate refused builds with ample CPU headroom.
+heavy-slot cap. CPU idle and swap PAGING decide admission. Free memory and swap in use are never read:
+macOS keeps little memory free and swap files persist, and a memory-warning gate refused builds with
+ample headroom; active paging is thrash.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -21,6 +22,7 @@ or stack start.
 """
 
 from capacity_probes import probe as capacity_probe
+import host_platform
 
 import argparse
 import fcntl
@@ -49,6 +51,7 @@ THIRD_SLOT = "lease-3.json"
 SLOTS = (LEASE_SLOT, SECOND_SLOT, THIRD_SLOT)
 assert len(SLOTS) == HEAVY_SLOTS
 MIN_IDLE_PERCENT = 20  # admission defers while current CPU idle is below this (iostat, second sample)
+MAX_SWAP_MIB_S = host_platform.SWAP_THRASH_MIB_S  # swap paging that defers heavy work (memory thrash)
 LOAD_PER_CORE = 1.5  # high load is above this many 1-minute load units per logical core
 # High load defers only while CPU idle is also below this. macOS counts threads blocked in
 # uninterruptible I/O, Spotlight and mobileassetd bursts and zombies in the load average, so it
@@ -627,25 +630,13 @@ def simulator_pressure():
 
 
 def cpu_idle_percent():
-    """Current CPU idle % from iostat's second one-second sample, never its uptime average."""
+    """Current CPU idle % from iostat's second one-second sample, never its uptime average
+    (host_platform.mac_idle_percent, the one reader, run through the bounded capacity probe)."""
     try:
         if PRESSURE_FIXTURE is not None:
             value = json.loads(PRESSURE_FIXTURE.read_text()).get("idle", 100)
         else:
-            result = capacity_probe(["/usr/sbin/iostat", "-d", "-C", "-n", "0", "-c", "2", "-w", "1"],
-                                    capture_output=True, text=True, timeout=5, check=False)
-            if result.returncode:
-                raise ValueError("iostat exited %d" % result.returncode)
-            rows = [line.split() for line in result.stdout.splitlines() if line.strip()]
-            if len(rows) != 4 or rows[:2] != [["cpu"], ["us", "sy", "id"]]:
-                raise ValueError("iostat CPU header or two-sample output changed")
-            for row in rows[2:]:
-                if len(row) != 3:
-                    raise ValueError("invalid CPU sample")
-                values = [float(field) for field in row]
-                if any(not math.isfinite(v) or not 0 <= v <= 100 for v in values) or not 99 <= sum(values) <= 101:
-                    raise ValueError("invalid CPU sample")
-            value = values[2]
+            value = host_platform.mac_idle_percent(runner=capacity_probe)
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
             raise ValueError("invalid idle percent")
         return value
@@ -660,16 +651,26 @@ def cpu_idle_percent():
 
 
 def sample_host():
-    """One bounded probe set per decision; do not resample when evaluating an allowance."""
-    idle = cpu_idle_percent()
+    """One bounded probe set per decision; do not resample when evaluating an allowance.
+    (idle %, 1-minute load, cores, swap paging MiB/s or None) - paging is read over the iostat interval."""
+    if PRESSURE_FIXTURE is not None:
+        swap = json.loads(PRESSURE_FIXTURE.read_text()).get("swap_mib_s")
+        idle = cpu_idle_percent()
+    else:
+        pages, start = host_platform.swap_pages(), time.monotonic()
+        idle = cpu_idle_percent()
+        swap = host_platform.swap_rate_mib_s(pages, host_platform.swap_pages(), time.monotonic() - start)
     load, cores = simulator_pressure()
-    return idle, load, cores
+    return idle, load, cores, swap
 
 
 def host_reading(priority_allowance=False, sample=None):
     """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention."""
-    idle, load, cores = sample_host() if sample is None else sample
+    idle, load, cores, *rest = sample_host() if sample is None else sample
+    swap = rest[0] if rest else None
     reasons = []
+    if not priority_allowance and swap is not None and swap >= MAX_SWAP_MIB_S:
+        reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
     if not priority_allowance and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))
     if not priority_allowance and load > LOAD_PER_CORE * cores and idle < LOAD_CONFIRM_IDLE_PERCENT:
@@ -1376,6 +1377,16 @@ def stack_sweep(apply, exclude=None, leases=None):
             lines.append("idle stack %s (%s): no live session, quiet %d min; stop it: local-capacity.py stack-sweep --apply"
                          % (project, workspace, quiet))
     return lines
+
+
+def reclaim_under_pressure(root):
+    """The host deferred heavy work: stop the stacks the idle sweep proves abandoned (no live session in the
+    workspace, quiet STACK_IDLE_MIN, no keep marker) now, instead of at the next session start, so their
+    Docker VM memory and CPU return to the waiting work. Held stacks are only named (watchdog). Never raises."""
+    try:
+        return stack_sweep(True, leases=read_stack_leases(root))
+    except (GateError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return ["stack sweep skipped: %s" % exc]
 
 
 def read_stack_leases(root):
@@ -2435,6 +2446,10 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                             code = BUSY
                 break
             except Busy as exc:
+                if "deferred: " in str(exc) and not metrics.get("reclaimed"):
+                    metrics["reclaimed"] = True
+                    for line in reclaim_under_pressure(root):
+                        print("capacity reclaim: %s" % line, file=sys.stderr)
                 remaining = deadline - time.monotonic()
                 if "token" in metrics or remaining <= 0:
                     raise

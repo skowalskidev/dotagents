@@ -300,16 +300,22 @@ whose 75 under host contention let later steps read missing output for about 20 
 TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`, `claim-sim`,
 `stack-acquire`) defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
 `iostat -d -C -n 0 -c 2 -w 1` sample), the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`) while
-CPU idle is also below 35% (`LOAD_CONFIRM_IDLE_PERCENT`); the exit-75 reason carries the reading.
-DON'T read or gate on memory pressure, compressor share or free RAM, at any level: swap on the SSD
-absorbs memory pressure, so only CPU decides (the fix for an `npm run build` deferred at
-`kern.memorystatus_vm_pressure_level` 2 with CPU headroom). DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,
+CPU idle is also below 35% (`LOAD_CONFIRM_IDLE_PERCENT`), or swap paging (pages in + out over the
+same iostat interval: `vm_stat` on macOS, `/proc/vmstat` on Linux) is at or over 4 MiB/s
+(`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too); the exit-75 reason carries the reading.
+A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
+that memory back without a human. DON'T gate on the memory pressure level, compressor share, free RAM or
+swap IN USE: macOS keeps little RAM free, swap files persist after a squeeze, and
+`kern.memorystatus_vm_pressure_level` read 1 (normal) at 94% swap while paging 7-17 MiB/s (the fix for an
+`npm run build` deferred at pressure level 2 with CPU headroom; paging is the thrash signal, USE method:
+https://www.brendangregg.com/usemethod.html). DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,
 Spotlight and mobileassetd bursts and zombies, so load read 118 to 208 on 8 cores at 51 to 66% idle and
 refused every heavy step, the prioritized one included, for hours. Use the session-priority allowance below for a prioritized foreground command, a
 simulator run included; a stack start takes ordinary admission for every owner. WHY: load is
 a lagging one-minute average that reads low while the CPU is pegged and high long after, so idle is the
 saturation measure and load only adds a signal while idle confirms it. TEST: load 200 at 57% idle prints
-`GO`; load 200 at 10% idle prints `DEFER`; memory warning or critical with CPU headroom admits. Simulator admission additionally defers when any device is Booted, Booting or
+`GO`; load 200 at 10% idle prints `DEFER`; memory warning or critical with CPU headroom and no paging admits;
+10 MiB/s paging defers and the run proceeds once paging clears. Simulator admission additionally defers when any device is Booted, Booting or
 Shutting Down outside the lease. A failed CPU, load or `simctl` probe is unknown, never permission
 to proceed, and exits 75 like every other deferral (the fix for an unreadable `simctl` that exited 1 with no retry). TEST:
 a rejected command has not started and the small work remains runnable.
@@ -643,7 +649,7 @@ counts; a lease counts for 15 minutes (`STACK_START_GRACE_MIN`) before its conta
 Supabase with `-x` excluding every service the task does not use. WHY: the `supabase start` docs (supabase/cli
 `docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services". TEST: a third `stack-acquire` exits 75 naming the two running
 stacks.
-DO admit a stack start on CPU and load alone, for every owner; memory pressure never defers it. WHY: a
+DO admit a stack start on CPU, load and swap paging, for every owner; the memory pressure level never defers it. WHY: a
 prioritized session's stack start deferred about 40 minutes at memory warning with 68% CPU idle.
 TEST: any owner at memory warning with CPU headroom is granted; CPU contention and a third stack over
 `max_stacks()` exit 75 for every owner.

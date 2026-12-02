@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -171,13 +172,20 @@ class LoadAndCapacity(unittest.TestCase):
             with self.subTest(load=load):
                 self.assertEqual(alloc.place([LINUX], {'box': load}, task())['placements'], [])
 
-    def test_swap_nearly_full_marks_a_thrashing_machine_busy(self):
-        # 2026-12-03: the Mac thrashed (swap 11.75 of 13.3 GB) while new work kept landing on it
-        thrash = dict(IDLE_MAC, swap_used_percent=88)
+    def test_swap_paging_marks_a_thrashing_machine_busy_and_swap_in_use_does_not(self):
+        # 2026-12-03: the Mac paged 7-17 MiB/s at 94% swap while new work kept landing on it
+        thrash = dict(IDLE_MAC, swap_io_mib_s=10.0, swap_used_percent=94)
         result = alloc.place([MAC], {'mac': thrash}, task())
         self.assertEqual(result['placements'], [])
         self.assertIn('memory thrash', result['busy']['mac'])
-        self.assertEqual(alloc.place([MAC], {'mac': dict(IDLE_MAC, swap_used_percent=40)}, task())['placements'][0]['name'], 'mac')
+        # after the squeeze: swap files still 94% used, paging 0 -> takes work again
+        after = dict(IDLE_MAC, swap_io_mib_s=0.0, swap_used_percent=94)
+        self.assertEqual(alloc.place([MAC], {'mac': after}, task())['placements'][0]['name'], 'mac')
+
+    def test_measured_idle_overrides_an_inflated_macos_load_average(self):
+        # macOS counts I/O-blocked threads: load 2.5/core at 60% idle is not busy; load 0.2/core at 5% idle is
+        self.assertIsNone(alloc.busy_reason(MAC, dict(IDLE_MAC, load_per_core=2.5, cpu_idle_percent=60)))
+        self.assertIn('CPU idle 5%', alloc.busy_reason(MAC, dict(IDLE_MAC, cpu_idle_percent=5)))
 
     def test_an_ios_code_stage_places_off_the_mac_and_the_native_stage_stays(self):
         loads = {'mac': BUSY_MAC, 'box': IDLE_LINUX}
@@ -185,6 +193,24 @@ class LoadAndCapacity(unittest.TestCase):
         native = alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='native'))
         self.assertEqual(native['placements'], [])  # the Mac is busy: the simulator step queues, never goes to Linux
         self.assertIn('box', native['refused'])
+
+    def test_headroom_ranks_a_loaded_mac_below_an_idle_server(self):
+        # live readings, 2026-12-03: the Mac thrashing (Activity Monitor: idle 0-5%, swap 13 GB) and the server idle;
+        # then the same server under 8x `yes` and under a 9.5 GiB memory hog (ground truth loads)
+        mac_now = dict(IDLE_MAC, load_per_core=100.0, cpu_idle_percent=20, swap_io_mib_s=10.0)
+        box_idle = dict(IDLE_LINUX, load_per_core=0.22, cpu_idle_percent=92, psi_cpu_some10=6.6,
+                        psi_memory_some10=0.0, mem_available_gib=8.3, swap_io_mib_s=0.0)
+        box_cpu = dict(box_idle, load_per_core=1.45 * 0.6, cpu_idle_percent=0, psi_cpu_some10=83)
+        box_mem = dict(box_idle, cpu_idle_percent=10, psi_memory_some10=41, mem_available_gib=1.7)
+        hw = {'ram_gib': 16, 'cores': 4}
+        self.assertLess(alloc.headroom(mac_now, {'ram_gib': 24}, 1.5), alloc.headroom(box_idle, hw, 1.0))
+        result = alloc.place([MAC, LINUX], {'mac': mac_now, 'box': box_idle}, task())
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertIn('memory thrash', result['busy']['mac'])
+        for load, why in ((box_cpu, 'CPU idle 0%'), (box_mem, 'CPU idle 10%')):
+            self.assertIn(why, alloc.busy_reason(LINUX, load))
+        self.assertIn('memory stall', alloc.busy_reason(LINUX, dict(box_mem, cpu_idle_percent=50)))
+        self.assertIsNone(alloc.busy_reason(LINUX, box_idle))
 
     def test_count_spreads_in_proportion_to_capacity(self):
         big = machine('big', 'linux', LINUX_CAPS, 16, 64, 'work', [WORK_CLAUDE])
@@ -275,6 +301,34 @@ class Cli(unittest.TestCase):
             codes = [subprocess.run(cmd, capture_output=True, text=True, env=env).returncode for _ in range(3)]
             self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
             self.assertEqual(codes, [0, 0, 75])
+
+    def test_reservations_charge_measured_idle_too(self):
+        # with CPU idle measured, idle (not the lagging load average) decides: each reserved session books 2 cores
+        load = dict(IDLE_LINUX, load_per_core=0.1, cpu_idle_percent=60)
+        alloc.charge(load, {'cores': 4})
+        self.assertEqual(load['cpu_idle_percent'], 10.0)
+        self.assertIn('CPU idle 10%', alloc.busy_reason(LINUX, load))
+
+    def test_a_waiting_placement_queues_on_a_loaded_mac_and_starts_when_headroom_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [MAC]}))
+            fixture = Path(tmp) / 'probe.json'
+            hot = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=10.0, cores=8, ram_gib=24)
+            fixture.write_text(json.dumps({'mac': {'load': hot}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
+            cmd = [sys.executable, str(SOURCE), 'place', '--boundary', 'personal', '--dry-run']
+            now = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            self.assertEqual(now.returncode, 75, now.stdout + now.stderr)  # queues: never starts on the hot Mac
+            self.assertIn('busy mac: CPU idle 5%', now.stdout)
+            waiter = subprocess.Popen(cmd + ['--wait-min', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True, env=dict(env, AGENT_ALLOCATOR_PLACE_RETRY_S='0.2'))
+            time.sleep(0.6)
+            fixture.write_text(json.dumps({'mac': {'load': dict(hot, cpu_idle_percent=70, swap_io_mib_s=0.0)}}))
+            out, err = waiter.communicate(timeout=30)
+            self.assertEqual(waiter.returncode, 0, out + err)
+            self.assertIn('waiting for headroom', err)
+            self.assertIn('place on mac', out)
 
     def test_record_flags_busy_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
