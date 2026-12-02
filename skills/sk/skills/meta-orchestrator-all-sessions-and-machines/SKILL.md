@@ -65,8 +65,11 @@ topic; handle everything else, including what the Reviewer and workers pass up. 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
 obligations, then mode A (the Mac stays on) or mode B (lid closed: move work to the server).
 
-DO end finished workers: every brief ends "When done, remove your worktree and report `done, preserved:
-<sha | PR link>`"; on that report verify the sha or PR, then `hc kill <machine/tN>`. Keep only workers with
+DO end finished workers, learning first: every brief ends "When done, run your end-of-session learning,
+remove your worktree and report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
+verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
+have it learn first; one that already ended unlearned goes through the all-sessions pass on your next
+turn, and a merged or landed event runs the same check for its owner). Keep only workers with
 an open item, with the reason in the plan (`references/parallelization.md` § Herdr spaces).
 
 ## Boundaries
