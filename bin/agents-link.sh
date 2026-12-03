@@ -19,6 +19,7 @@
 # its folder. A live file that differs is reported by check and never overwritten (it may hold newer edits).
 #   agents-link.sh herdr-capture <root>   copy the live personal Herdr files into <root>/dotfiles/herdr-app
 #   agents-link.sh herdr-theme-sync       commit live look changes locally (home) or take the published repo
+#   agents-link.sh herdr-theme-status     report unpublished home look changes without network or writes
 # Cost: builtin tests only (one cmp per plugin manifest), no network; safe on every session start.
 set -u
 
@@ -129,6 +130,20 @@ look() {
   fi
 }
 
+theme_status() {
+  [ -d "$THEME_DIR/.git" ] || return 0
+  python3 "$A/bin/config_home.py" is-home >/dev/null 2>&1 || return 0
+  if [ -n "$(git -C "$THEME_DIR" status --porcelain)" ]; then
+    fixed "local look changes awaiting capture; publication waits for an explicit push"; return 0
+  fi
+  local ahead
+  ahead="$(git -C "$THEME_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)" || {
+    fixed "local look publication status unknown (no upstream)"; return 0;
+  }
+  [ "$ahead" = 0 ] || fixed "local look commit waiting for push"
+  return 0
+}
+
 # herdr-theme-sync: capture and commit home edits locally, never publish from a startup hook.
 # Other machines pull the published look, then install. Publication needs Simon's explicit push.
 # hooks/config-status.sh runs it detached at session start; one sync at a time.
@@ -144,12 +159,7 @@ theme_sync() {
   fi
   HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/capture.sh" >/dev/null || { echo "theme sync: capture failed" >&2; return 1; }
   if [ -z "$(git -C "$THEME_DIR" status --porcelain)" ]; then
-    local ahead
-    ahead="$(git -C "$THEME_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)" || {
-      fixed "local look publication status unknown (no upstream)"; return 0;
-    }
-    [ "$ahead" = 0 ] || fixed "local look commit waiting for push"
-    return 0
+    theme_status; return 0
   fi
   python3 "$THEME_DIR/scripts/palette.py" || { echo "theme sync: palette.py failed" >&2; return 1; }
   local shot ws
@@ -186,11 +196,12 @@ capture() {
   echo "captured Simon's personal Herdr files into $out (the look goes to $THEME_DIR with herdr-theme-sync); read the diff before landing"
 }
 
-case "$MODE" in install|check|repair) ;; herdr-capture|herdr-theme-sync) ;;
-  *) echo "usage: agents-link.sh install|check|repair|herdr-capture <root>|herdr-theme-sync" >&2; exit 2 ;; esac
+case "$MODE" in install|check|repair) ;; herdr-capture|herdr-theme-sync|herdr-theme-status) ;;
+  *) echo "usage: agents-link.sh install|check|repair|herdr-capture <root>|herdr-theme-sync|herdr-theme-status" >&2; exit 2 ;; esac
 [ -e "$A/.git" ] || { echo "agents-link: $A is not the config repo" >&2; exit 1; }
 if [ "$MODE" = herdr-capture ]; then capture "${2:?usage: agents-link.sh herdr-capture <root>}"; exit 0; fi
 if [ "$MODE" = herdr-theme-sync ]; then [ -d "$HD" ] || exit 0; theme_sync; exit $?; fi
+if [ "$MODE" = herdr-theme-status ]; then theme_status; exit $?; fi
 
 link "$A/CLAUDE.md" "$C/CLAUDE.md"
 link "$A/settings.json" "$C/settings.json"

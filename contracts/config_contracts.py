@@ -3398,7 +3398,7 @@ CONTRACTS: dict[str, dict] = {
             "hooks/config-status.sh at session start, runs the repo's capture.sh on the home machine and, when anything changed "
             "(a mod line included), regenerates palette.md and previews, and commits locally without pulling or pushing. Other "
             "machines pull and install; publication requires an explicit push. Tests prove the startup route leaves the remote "
-            "unchanged, pending commits are reported, local capture survives remote drift, and the pull elsewhere still works.",
+            "unchanged, herdr-theme-status surfaces pending commits in the real SessionStart context, local capture survives remote drift, and the pull elsewhere still works.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",

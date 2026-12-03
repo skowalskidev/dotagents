@@ -15,6 +15,7 @@ linkfix="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
 # Detached, because a sync retakes the preview in a throwaway Herdr window (seconds). The log lives
 # outside the repo so a sync never leaves the checkout dirty.
 synclog="${XDG_STATE_HOME:-$HOME/.local/state}/agents"
+look_status="$(bash "$REPO/bin/agents-link.sh" herdr-theme-status 2>&1)"
 [ -d "$HOME/.config/herdr-app" ] && mkdir -p "$synclog" \
   && ( bash "$REPO/bin/agents-link.sh" herdr-theme-sync >>"$synclog/herdr-theme-sync.log" 2>&1 & )
 
@@ -70,6 +71,10 @@ ${adopt}
 In the end-of-session learning of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
   fi
 fi
+[ -n "$look_status" ] && msg="${msg}
+
+LOCAL LOOK (publication is held):
+${look_status}"
 # Subscription logins: one line per CLI that lost its subscription (logged out, expired or API-key
 # billing). Offline status reads, bin/agent_runtime.py subscriptions; silent when both are signed in.
 subs="$("$REPO/bin/agent_runtime.py" subscriptions 2>/dev/null)"

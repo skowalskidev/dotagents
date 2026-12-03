@@ -1291,7 +1291,7 @@ admission limits, and save preflight plus in-run CPU, load/core and memory-press
 the intended generated load separately from unrelated work. Mark an arm INVALID when unrelated
 contention crosses those ceilings, samples are missing, or the two arms exceed that matching tolerance.
 Retain its raw result for diagnosis, exclude it from performance verdicts and rerun both arms under
-matched clean conditions. A large p95 under unrelated host pressure proves no application regression.
+matched clean conditions. A contaminated p95 cannot establish whether an application regression exists.
 TEST: every performance verdict cites valid matched arms; INVALID rows never contribute to its metric.
 Basis: [Google Benchmark's variance guidance](https://google.github.io/benchmark/reducing_variance.html);
 [Playwright's network scope](https://playwright.dev/docs/network#missing-network-events-and-service-workers)

@@ -134,4 +134,21 @@ echo "live mod line 3" > "$HD/mods/simon-agents.patch"
 TEST_IS_HOME=1 bash "$LINK" herdr-theme-sync >"$T/diverged.out" 2>&1; rc=$?
 check "home capture works with unpublished commits and remote drift" '[ $rc -eq 0 ] && [ "$(git -C "$DARK_NIGHT_DIR" show HEAD:mods/simon-agents.patch)" = "live mod line 3" ] && [ "$(git -C "$DNR" show main:mods/simon-agents.patch)" != "live mod line 3" ]'
 
+# Exercise the real SessionStart hook, including its detached sync, in this isolated HOME.
+cp "$LINK" "$A/bin/agents-link.sh"
+printf 'pass\n' > "$A/bin/settings_split.py"
+remote_before="$(git -C "$DNR" rev-parse main)"
+TEST_IS_HOME=1 XDG_STATE_HOME="$T/state" bash "$HERE/../hooks/config-status.sh" > "$T/startup.out"
+check "session start surfaces held look commits to the agent" 'grep -q "LOCAL LOOK" "$T/startup.out" && grep -q "local look commit waiting for push" "$T/startup.out"'
+python3 - "$T/state/agents/herdr-theme-sync.log" "$TMPDIR/agents-herdr-theme-sync.lock" <<'PY'
+import pathlib,sys,time
+log,lock=map(pathlib.Path,sys.argv[1:]);deadline=time.monotonic()+10
+while time.monotonic()<deadline:
+    if log.exists() and 'local look commit waiting for push' in log.read_text() and not lock.exists():
+        sys.exit(0)
+    time.sleep(.05)
+sys.exit(1)
+PY
+check "session-start capture finishes without publishing" '[ $? -eq 0 ] && [ "$(git -C "$DNR" rev-parse main)" = "$remote_before" ]'
+
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
