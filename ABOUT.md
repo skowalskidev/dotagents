@@ -3,6 +3,9 @@
 This private configuration provides Simon's cross-project skills, rules, hooks and reference guides.
 `README.md` covers installation and the inventory; `AGENTS.md` covers maintenance instructions.
 
+Worker briefs, relays and known vendor dashboards share a connector-first check. Dashboard fallback
+requires recorded API failures; ordinary browsing and app previews remain available.
+
 ## Claude and Codex
 
 Both agents use the same rules, references and skills in this repository, and the same local connector registry through one loader.

@@ -2954,6 +2954,9 @@ def check_automatic_config_repair_lifecycle() -> None:
 def check_connector_capability_before_auth() -> None:
     """Catch conflicting auth shortcuts and weakened evidence routes in the owning instructions."""
     connectors = (ROOT / 'rules/connectors.md').read_text()
+    check('a suggestion is never a route' in connectors, 'Relays must resolve before choosing a route')
+    result = run([sys.executable, str(ROOT / 'bin/connector_fallback.test.py')])
+    check(result.returncode == 0, 'Connector-first dispatch/navigation regressions:\n' + result.stdout + result.stderr)
     discovery, gate = connectors.split('## The auth-gate protocol', 1)
     for required in ('tools and connected apps/plugins', 'native MCP status',
                      'route record in the registry roots', 'read-only check',

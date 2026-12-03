@@ -126,6 +126,8 @@ provider name, an exact capability, or a prefix such as `slack`), in this order:
 4. Proven (`ok`) before untested, then the file's declared preference, then the most recent success.
 Within the same serving rank, local-key routes rank before vault pointers unless the provider's
 `storeOrder` is `["vault", "local"]`.
+A BLOCKED route (another Claude
+login, an on-demand write path) and an open circuit (failed within 24 h) come last, after every other route failed.
 Each route line ends with `key in <secret.path> as <secret.var>`, or for a vault pointer
 `key in Supabase Vault <project> as "<name>" via <provider/route>; load: connector_registry.py run ...`
 (`--json`: `secret: {store, path, var[]}` or `secret: {store, via, project, name, env}`). Load a key
@@ -136,6 +138,16 @@ DO record the outcome of every attempt, success and failure, with the failure re
 reason names a human-only cause (another login, missing consent) keeps the next session from trying it
 first. TEST: after a failed route, the next `resolve` in the same boundary lists it after every
 untried route for 24 h.
+
+DO apply `bin/connector_fallback.py` before a dashboard/browser fallback in a worker brief, relay or
+navigation. Include the provider's complete resolver output (text or `--json`) and the sentence
+`All <provider> API routes failed.` in a fallback brief. Each `api` or `env` route needs a recorded
+failure newer than its success, less than 24 hours old, with a reason for this project. A claim in
+the brief alone clears nothing. A dashboard navigation checks the same recorded outcomes.
+DO declare additional exact vendor dashboard hostnames in the provider's optional `dashboardHosts`
+list in its private registry record; no URLs, wildcards or app-preview hosts. Built-in public vendor
+defaults live in the shared checker. Documentation hosts and unrelated previews pass.
+TEST: `bin/connector_fallback.test.py` pins rejected relays, recorded-failure fallbacks and preview navigation.
 
 ### Migrating legacy manifests
 

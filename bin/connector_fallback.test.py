@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Offline dispatch/navigation regression tests; temporary registry, no keys or live services."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import connector_fallback as fallback
+import connector_registry as registry
+import worker_launch
+
+
+class ConnectorFirstTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.cwd = self.base / 'project'
+        self.cwd.mkdir()
+        self.root = self.base / 'registry'
+        (self.root / 'projects').mkdir(parents=True)
+        (self.root / 'index.json').write_text(json.dumps({'boundary': 'personal', 'match': [str(self.cwd)]}))
+        (self.root / 'projects' / 'sample.json').write_text(json.dumps({'match': [str(self.cwd)]}))
+        self.ident = self.base / 'identity.json'
+        self.ident.write_text(json.dumps({'connectorRoots': {'personal': str(self.root)}}))
+        self.env = patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(self.ident),
+                                         'AGENT_CONNECTOR_ROOTS': 'personal=' + str(self.root)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.record = {'provider': 'revenuecat', 'scope': 'shared-account',
+                       'capabilities': ['revenuecat.read'], 'routes': [
+                           {'id': 'local', 'name': 'vendor-local', 'kind': 'api'},
+                           {'id': 'vault', 'name': 'vendor-vault', 'kind': 'api'}]}
+        self.save()
+        self.brief = 'API route first, then open RevenueCat dashboard webhook deliveries in the signed-in Chrome browser.'
+
+    def save(self):
+        (self.root / 'revenuecat.json').write_text(json.dumps(self.record))
+
+    def failures(self):
+        for route in ('local', 'vault'):
+            registry.record('revenuecat', route, 'fail', str(self.cwd), reason='requested read unavailable')
+
+    def output(self, as_json=False):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            registry.main(['resolve', 'revenuecat', '--cwd', str(self.cwd)] + (['--json'] if as_json else []))
+        return out.getvalue()
+
+    def hook(self, tool, data):
+        result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] /
+                                'hooks/connector-first-guard.py')], input=json.dumps({
+                                    'tool_name': tool, 'tool_input': data, 'cwd': str(self.cwd)}),
+                                capture_output=True, text=True, cwd=self.cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] if result.stdout else 'allow'
+
+    def test_worker_dispatch_blocks_before_launch_with_control(self):
+        args = type('Args', (), {'brief': self.brief, 'cwd': str(self.cwd), 'name': 'fixture',
+                               'on': None, 'parent': None, 'wait': 0})()
+        run = unittest.mock.Mock()
+        rc, result = worker_launch.launch(args, run=run)
+        self.assertEqual(rc, 2)
+        self.assertIn('Connector-first', result['error'])
+        run.assert_not_called()
+        # Removing this guard restores the original hc dispatch on the same bad brief.
+        run.return_value = subprocess.CompletedProcess([], 0, '', '')
+        with patch.object(fallback, 'brief_problem', return_value=None), patch.object(
+                worker_launch, 'started', return_value=(True, '')):
+            rc, _ = worker_launch.launch(args, run=run)
+        self.assertEqual(rc, 0)
+        self.assertEqual(run.call_args.args[0][:2], ['hc', 'run'])
+
+    def test_brief_requires_resolver_and_actual_failures(self):
+        self.assertIsNotNone(fallback.brief_problem(self.brief, str(self.cwd)))
+        claim = self.brief + '\n' + self.output() + '\nAll revenuecat API routes failed.'
+        self.assertIsNotNone(fallback.brief_problem(claim, str(self.cwd)))
+        registry.record('revenuecat', 'local', 'fail', str(self.cwd), reason='unavailable')
+        self.assertIn('vault', fallback.brief_problem(claim, str(self.cwd)))
+        self.failures()
+        self.assertIsNotNone(fallback.brief_problem(self.brief, str(self.cwd)))
+        for as_json in (False, True):
+            full = self.brief + '\n' + self.output(as_json) + '\nAll revenuecat API routes failed.'
+            self.assertIsNone(fallback.brief_problem(full, str(self.cwd)))
+
+    def test_success_stale_and_other_project_failures_do_not_clear(self):
+        self.failures()
+        registry.record('revenuecat', 'vault', 'ok', str(self.cwd))
+        self.assertIsNotNone(fallback.navigation_problem('https://app.revenuecat.com', str(self.cwd)))
+        self.failures()
+        health = json.loads((self.root / 'health.json').read_text())
+        health['revenuecat/vault'].pop('lastSuccess', None)
+        health['revenuecat/vault']['lastFailure']['project'] = 'other'
+        (self.root / 'health.json').write_text(json.dumps(health))
+        self.assertIsNotNone(fallback.navigation_problem('https://app.revenuecat.com', str(self.cwd)))
+        health['revenuecat/vault']['lastFailure'].update(at='2000-01-01T00:00:00Z', project='sample')
+        (self.root / 'health.json').write_text(json.dumps(health))
+        self.assertIsNotNone(fallback.navigation_problem('https://app.revenuecat.com', str(self.cwd)))
+
+    def test_browser_tool_names_and_app_preview(self):
+        for tool in ('mcp__claude-in-chrome__navigate', 'mcp__chrome-devtools__navigate_page',
+                     'mcp__chrome_devtools__new_page', 'mcp__playwright__browser_navigate'):
+            self.assertEqual(self.hook(tool, {'url': 'https://app.revenuecat.com/projects'}), 'deny')
+            for url in ('http://localhost:3000', 'http://127.0.0.1:55221/app',
+                        'https://preview.example.test', 'https://www.revenuecat.com/docs',
+                        'https://app.revenuecat.com.evil.test', 'https://example.test/?next=https://app.revenuecat.com'):
+                self.assertEqual(self.hook(tool, {'url': url}), 'allow', url)
+        self.failures()
+        self.assertEqual(self.hook('mcp__claude-in-chrome__navigate', {'url': 'https://app.revenuecat.com'}), 'allow')
+
+    def test_hc_send_launch_and_agent_briefs(self):
+        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(self.brief)}), 'deny')
+        self.assertEqual(self.hook('Bash', {'command': 'hc run --bg claude ' + shlex.quote(self.brief)}), 'deny')
+        self.assertEqual(self.hook('Agent', {'prompt': self.brief}), 'deny')
+        self.assertEqual(self.hook('Bash', {'command': 'python3 worker_launch.py --name x --cwd ' +
+                                         shlex.quote(str(self.cwd)) + ' ' + shlex.quote(self.brief)}), 'deny')
+        self.failures()
+        full = self.brief + '\n' + self.output() + '\nAll revenuecat API routes failed.'
+        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 ' + shlex.quote(full)}), 'allow')
+
+    def test_file_backed_relay_and_browser_launches(self):
+        brief = self.base / 'brief.txt'
+        brief.write_text(self.brief)
+        self.assertEqual(self.hook('Bash', {'command': 'hc send t9 "$(cat ' + str(brief) + ')"'}), 'deny')
+        for cmd in ('test-browser.sh launch https://app.revenuecat.com',
+                    'open -a "Google Chrome for Testing" https://app.revenuecat.com',
+                    'npx playwright open https://app.revenuecat.com',
+                    'node -e "page.goto(\'https://app.revenuecat.com\')"'):
+            self.assertEqual(self.hook('Bash', {'command': cmd}), 'deny', cmd)
+        script = self.base / 'walk.py'
+        script.write_text('from playwright.sync_api import sync_playwright\npage.goto("https://app.revenuecat.com")\n')
+        self.assertEqual(self.hook('Bash', {'command': 'python3 ' + str(script)}), 'deny')
+        for cmd in ('rg app.revenuecat.com .', 'echo https://app.revenuecat.com',
+                    'test-browser.sh launch http://localhost:3000'):
+            self.assertEqual(self.hook('Bash', {'command': cmd}), 'allow', cmd)
+
+    def test_private_host_mapping_unknown_provider_and_no_api_routes(self):
+        self.record['dashboardHosts'] = ['console.vendor.test']
+        self.save()
+        self.assertIsNotNone(fallback.navigation_problem('https://console.vendor.test', str(self.cwd)))
+        self.assertIsNone(fallback.navigation_problem('https://unknown.vendor.test', str(self.cwd)))
+        self.record['routes'][0]['kind'] = self.record['routes'][1]['kind'] = 'browser'
+        self.save()
+        self.assertIsNone(fallback.navigation_problem('https://console.vendor.test', str(self.cwd)))
+
+    def test_wrong_boundary_and_negative_brief_pass(self):
+        (self.root / 'index.json').write_text(json.dumps({'boundary': 'work'}))
+        self.assertIsNone(fallback.brief_problem(self.brief, str(self.cwd)))
+        (self.root / 'index.json').write_text(json.dumps({'boundary': 'personal'}))
+        self.assertIsNone(fallback.brief_problem("Do not open RevenueCat dashboard. Resolve connectors first.", str(self.cwd)))
+
+    def test_url_only_negative_opener_and_unrelated_preview(self):
+        for brief in ('Inspect https://app.revenuecat.com/projects/x',
+                      'Do not use an improvised API. Open RevenueCat dashboard in Chrome.'):
+            self.assertIsNotNone(fallback.brief_problem(brief, str(self.cwd)), brief)
+        for brief in ('Read RevenueCat API. Open http://localhost:3000 in browser.',
+                      'Read RevenueCat API and open http://localhost:3000 in browser.',
+                      'Read RevenueCat documentation in browser at https://www.revenuecat.com/docs'):
+            self.assertIsNone(fallback.brief_problem(brief, str(self.cwd)), brief)
+        self.assertEqual(self.hook('Bash', {'command': 'echo open https://app.revenuecat.com'}), 'allow')
+        self.assertEqual(self.hook('Bash', {'command': 'echo open https://app.revenuecat.com; '
+                                         'test-browser.sh launch https://app.revenuecat.com'}), 'deny')
+
+    def test_remote_worker_uses_dispatch_checkout_not_remote_path(self):
+        args = type('Args', (), {'brief': self.brief, 'cwd': '/home/worker/remote-project', 'name': 'fixture',
+                               'on': 'remote', 'parent': None, 'wait': 0})()
+        run = unittest.mock.Mock()
+        with patch.object(worker_launch.Path, 'cwd', return_value=self.cwd):
+            rc, _ = worker_launch.launch(args, run=run)
+        self.assertEqual(rc, 2)
+        run.assert_not_called()
+        cmd = 'python3 worker_launch.py --name x --on remote --cwd /home/worker/remote-project ' + shlex.quote(self.brief)
+        self.assertEqual(self.hook('Bash', {'command': cmd}), 'deny')
+
+    def test_malformed_hook_and_offline_python_pass(self):
+        self.assertEqual(self.hook('mcp__claude-in-chrome__navigate', {'url': 'https://[bad'}), 'allow')
+        script = self.base / 'offline.py'
+        script.write_text('text = "playwright https://app.revenuecat.com"\nprint(text)\n')
+        self.assertEqual(self.hook('Bash', {'command': 'python3 ' + str(script)}), 'allow')
+
+    def test_invalid_dashboard_mapping_rejected(self):
+        for hosts in ('console.vendor.test', ['https://console.vendor.test'], ['*.vendor.test']):
+            self.record['dashboardHosts'] = hosts
+            self.save()
+            self.assertTrue(registry.load_all()[0]['errors'])
+
+
+if __name__ == '__main__':
+    unittest.main()

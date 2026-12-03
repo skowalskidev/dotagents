@@ -266,6 +266,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Reject a vendor dashboard/browser brief before launch when bin/connector_fallback.py reports missing resolver output or recorded API failures.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
             "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
             "With no workerProviderOrder, start workers on the chat's own provider.",
@@ -2795,6 +2796,25 @@ CONTRACTS: dict[str, dict] = {
             "Denies a url, reload, back or forward navigate_page whose initScript is missing or lacks the keeper's GLOBAL marker; the reason names the label command and references/browser-debugging.md § Tab labels and stale tabs.",
             "Allows a labelled navigation and touches its owner's heartbeat; allows about:blank, other tools and a malformed payload (fail open).",
             "hooks/test-browser-label-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
+    "hooks/connector-first-guard.py": {
+        "mission": "Agents use available connector routes before sending a dashboard fallback to a worker or opening a vendor dashboard.",
+        "purpose": "PreToolUse advisory-deny adapter over bin/connector_fallback.py.",
+        "criteria": [
+            "Check Bash dispatch and browser launches, Agent/Task briefs, and browser navigation through the shared owner; malformed payloads and unrelated tools pass.",
+            "Deny with resolver and record commands; grant no login, spend or production-write permission.",
+            "HOOK_ROUTING pins browser-tool names and preview navigation; bin/connector_fallback.test.py tests actual decisions with an isolated registry.",
+        ],
+    },
+    "bin/connector_fallback.py": {
+        "mission": "A browser fallback occurs only after registered API routes have failed, without disrupting app previews or ordinary browsing.",
+        "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
+        "criteria": [
+            "Read same-boundary providers and outcomes through connector_registry.py; api/env routes require project-matched failures newer than success and less than 24 hours old.",
+            "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
+            "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
+            "Share checks between worker_launch.py and connector-first-guard.py; never open a key or connect to a vendor service.",
         ],
     },
     "hooks/outbound-message-guard.py": {
