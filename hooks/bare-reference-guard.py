@@ -2,7 +2,7 @@
 """Optional final-message link advice. Never blocks or requests another assistant turn.
 
 Stop is silent unless BARE_REFERENCE_ADVISORY=1. With that setting, print at most
-one plain advisory line and exit 0. No decision, additionalContext, marker or
+one diagnostic line on stderr and exit 0. No decision, additionalContext, marker or
 transcript read: last_assistant_message is the sole source of final text.
 
 --check <file|-> explicitly measures a draft, prints ok or one advisory line,
@@ -126,7 +126,7 @@ def main() -> int:
     if isinstance(payload, dict):
         refs = bare_references(final_message(payload))
         if refs:
-            print(advice(refs))
+            print(advice(refs), file=sys.stderr)
     return 0
 
 

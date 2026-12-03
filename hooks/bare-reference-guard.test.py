@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import shlex
 
 HOOK = Path(__file__).with_name("bare-reference-guard.py")
 spec = importlib.util.spec_from_file_location("bare_reference_guard", HOOK)
@@ -30,11 +32,12 @@ class AdvisoryTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(HOOK)] + (["--check", "-"] if cli else []),
                                 input=data, text=True, capture_output=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
-        self.assertLessEqual(len(result.stdout.splitlines()), 1)
-        self.assertNotIn('"decision"', result.stdout)
-        self.assertNotIn("additionalContext", result.stdout)
-        return result.stdout
+        self.assertEqual(result.stderr if cli else result.stdout, "")
+        output = result.stdout if cli else result.stderr
+        self.assertLessEqual(len(output.splitlines()), 1)
+        self.assertNotIn('"decision"', output)
+        self.assertNotIn("additionalContext", output)
+        return output
 
     def test_silent_by_default(self):
         self.assertEqual(self.invoke(), "")
@@ -122,6 +125,27 @@ class AdvisoryTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(HOOK)], input="not JSON", text=True,
                                 capture_output=True, env=env)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_codex_adapter_does_not_continue_for_opt_in_advice(self):
+        runtime_spec = importlib.util.spec_from_file_location(
+            "link_advice_runtime", HOOK.parent.parent / "bin" / "agent_runtime.py")
+        runtime = importlib.util.module_from_spec(runtime_spec)
+        with mock.patch.object(sys, "path", [str(HOOK.parent.parent / "bin"), *sys.path]):
+            runtime_spec.loader.exec_module(runtime)
+        payload = {"cwd": str(HOOK.parent.parent), "last_assistant_message": "#1745"}
+        settings = {"hooks": {"Stop": [{"hooks": [{"type": "command",
+                    "command": shlex.join([sys.executable, str(HOOK)])}]}]}}
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.dict(os.environ, {"BARE_REFERENCE_ADVISORY": "1", "CODEX_HOME": temp,
+                                            "AGENT_CODEX_BOUNDARY": "personal"}), \
+                mock.patch.object(runtime, "project", return_value=(None, None, "personal")), \
+                mock.patch.object(runtime, "subscription_home", return_value=Path(temp)), \
+                mock.patch.object(runtime, "read_json", return_value=settings), \
+                mock.patch.object(runtime, "adapted_payloads", return_value=[payload]):
+            os.environ.pop("AGENT_CODEX_MANIFEST", None)
+            os.environ.pop("AGENT_DELEGATED_WORKER", None)
+            result, code = runtime.hook("Stop", payload)
+            self.assertEqual((result, code), ({}, 0))
 
     def test_check_cli_is_advisory_too(self):
         self.assertIn("#1745", self.invoke("#1745", cli=True))

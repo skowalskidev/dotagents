@@ -572,12 +572,13 @@ One linked mention covers the same id elsewhere in that message. Ignore code spa
 code blocks, quoted hook/tool text and markdown link labels when looking for bare references.
 
 DEFAULT: link guidance is a DO, never a Stop gate. `hooks/bare-reference-guard.py` is silent unless
-`BARE_REFERENCE_ADVISORY=1`; that one setting enables at most one plain advisory line, exits 0,
+`BARE_REFERENCE_ADVISORY=1`; that one setting enables at most one diagnostic line on stderr, exits 0,
 and requests no rewrite or further assistant turn. It reads only `last_assistant_message`, never
 an earlier message or the transcript. A missing final-message field stays silent. No marker is written.
 [Claude Code's hook reference](https://code.claude.com/docs/en/hooks#stop-decision-control) documents
 omitting `decision` to allow Stop; `additionalContext` continues the conversation, so this advisory
-uses neither field. A Stop hook does not rewrite the delivered answer.
+uses neither field. Stderr also avoids the native Codex adapter mapping stdout to Stop feedback.
+A Stop hook does not rewrite the delivered answer.
 
 TEST: a linked id plus a bare repeat passes, code-only merge words pass, and every hook invocation
 exits 0 without a blocking decision. `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`
