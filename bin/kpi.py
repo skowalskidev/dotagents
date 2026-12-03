@@ -92,7 +92,7 @@ def shell_code(cmd):
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
     read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
-    `hc wait <t> --output <text>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
+    `hc wait <t>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
     shell_code, so a heredoc a program reads as data never counts."""
     cmd = shell_code(cmd)
     return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))

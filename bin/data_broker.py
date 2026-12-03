@@ -24,7 +24,7 @@ that only probed a secret's value: answered from code or the non-secret owner). 
 read (a digest, a hash compared to guesses, a listing with digests, a printed key) is cut out, refused and
 noted in the task's notes.md (--notes); the rest of the read is gated as usual. Every existing gate
 stays: read-only, spend approval for a billable read, a secret never echoed. Watch the remote space with
-`hc wait <terminal> --output "DATA REQUEST:"` in the background while the task runs: no daemon.
+`hc wait <terminal>` (status) in the background while the task runs, then `hc read` for the line: no daemon.
 """
 import argparse
 import datetime as dt

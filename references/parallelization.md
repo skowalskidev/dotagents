@@ -525,11 +525,13 @@ line.
 `hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
 terminal. DO use the pull path the data broker already uses: the worker prints one line starting
 `REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output. For
-each remote task it dispatched, the Orchestrator keeps
-`hc wait <machine>/<tN> --output "REPORT TO ORCHESTRATOR:"` running in the background and reads the
-space (`hc read`) on a hit, the same way as `DATA REQUEST:` (`references/connectors-setup.md`
-§ Remote data requests). TEST: every remote dispatch row has a background wait on its report line, ended
-with the task.
+each remote task it dispatched, the Orchestrator keeps `hc wait <machine>/<tN>` running in the background
+(it ends when the worker's turn ends, it blocks, errors or exits) and reads the terminal (`hc read`) for the
+report line, the same way as `DATA REQUEST:` (`references/connectors-setup.md` § Remote data requests).
+DON'T wait on an agent with `--output "<marker>"`: Herdr's own help says `--output` is "for programs, not
+agents"; the agent's screen redraws its brief, which names the marker, so the wait ends at once (2026-12-03:
+`--output "DONE"` ended at turn 0 on a Codex worker told to reply DONE). TEST: every remote dispatch row has
+a background status wait, ended with the task.
 
 ### Split or whole: the self-learning default
 

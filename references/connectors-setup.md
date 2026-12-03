@@ -466,7 +466,9 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   `- capability: <cap> | query: <the read> | answers: <the question it settles> | why: <the decision>`.
   DON'T ask for a credential, a key or a token, and DON'T continue on an assumed answer.
 - **Home side: DO watch each remote space you dispatched while its task runs:** `hc wait
-  <machine>/<tN> --output "DATA REQUEST:"` as a background wait, ended with the task. No daemon.
+  <machine>/<tN>` as a background wait (it ends when the worker's turn ends or it blocks), then `hc read` for a
+  `DATA REQUEST:` line; never `--output` on an agent (`references/parallelization.md` § Reports from a worker
+  on another machine). Ended with the task. No daemon.
 - **DO gate, run, redact, reply:** `hc read` the screen into `bin/data_broker.py gate --task <id>
   --terminal <machine>/<tN>`. `run` reads go through `connector_registry.py` on the home machine with
   every existing gate (prod read-only, spend approval for a billable read, never echo a secret); `deferred`
