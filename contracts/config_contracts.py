@@ -1584,6 +1584,14 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/public_repo_scan.py": {
+        "mission": "Simon's public theme repo takes the sync's changes with no ask, and none of his work or personal names, paths, hosts or accounts ever reach it.",
+        "purpose": "Scans a PR on a repo in SCANNED_REPOS (secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed; the merge guard requires it for an unasked stated merge there.",
+        "criteria": [
+            "A clean PR's head is recorded as pass and a stated merge of it is allowed; an unscanned head or a failed scan is held by hooks/git-commit-guard.py (stated_merge), naming the scan command.",
+            "A home path, a registry machine or ssh host, the hostname or a private or Tailscale IP in the diff or in a changed image is a hold that names each hit (bin/public_repo_scan.test.py).",
+        ],
+    },
     "bin/agent_roles.py": {
         "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",

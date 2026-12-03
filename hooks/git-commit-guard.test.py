@@ -717,7 +717,33 @@ def stated_failures(only: str) -> tuple:
                 failures.append(f"stated-merge case {i}: allowed={got}, expected {expect}")
     finally:
         g._gh_json = real
-    return failures, len(cases)
+    # Simon's public theme repo merges unasked only on a head the public-repo scan passed (2026-12-03: "yes
+    # ofc you can automerge all of those"); a head carrying a work string is held.
+    import tempfile
+    theme = dict(base, url="https://github.com/skowalskidev/dark-night-herdr/pull/12")
+    old_home = os.environ.get("AGENT_HOME")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["AGENT_HOME"] = tmp
+        record = Path(tmp) / "state" / "public-repo-scan.jsonl"
+        record.parent.mkdir(parents=True)
+        theme_cases = [("", False), ("fail", False), ("pass", True)]
+        try:
+            for i, (result, expect) in enumerate(theme_cases):
+                record.write_text(json.dumps({"repo": "skowalskidev/dark-night-herdr", "pr": "12", "head": head,
+                                              "result": result}) + "\n" if result else "")
+                g._gh_json = lambda args, where, slug, pr=theme: {"login": "me"} if args[:2] == ["api", "user"] else pr
+                path = transcript(f"stated-theme-{i}", [("open-human", "keep the theme in sync"), ("handback", "Merging #12 now.")])
+                got = g.stated_merge("12", g.typed_messages(str(path))[0], str(path), ["--match-head-commit", head],
+                                     "skowalskidev/dark-night-herdr", None)[0]
+                if got != expect:
+                    failures.append(f"stated-merge theme case {result or 'unscanned'}: allowed={got}, expected {expect}")
+        finally:
+            g._gh_json = real
+            if old_home is None:
+                os.environ.pop("AGENT_HOME", None)
+            else:
+                os.environ["AGENT_HOME"] = old_home
+    return failures, len(cases) + 3
 
 
 def main() -> int:
