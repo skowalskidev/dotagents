@@ -172,6 +172,17 @@ if [ "$tool" = "Bash" ]; then
         deny "Blocked: shell calls to model APIs are denied in every repo. The only API route is the pal MCP, inside its declared boundary, with Simon's per-call yes (rules/spend-approval.md). Workers and reviews stay on the subscription." ;;
     esac
   fi
+  # A route's quietWindow covers every shell route to its provider too (its API hosts, its CLI, its key
+  # variable), not only its MCP tools; bin/connector_registry.py quiet-command owns the match. The
+  # prefilter (a URL, a secret-shaped variable, an interpreter or a provider CLI) keeps the registry
+  # read off plain commands such as ls or git.
+  if printf '%s' "$cmd" | grep -qE '://|[A-Z][A-Z0-9_]*(TOKEN|KEY|SECRET|PASSWORD)' \
+     || is_cmd curl || is_cmd wget || is_cmd node || is_cmd python3 || is_cmd npx || is_cmd deno \
+     || is_cmd bun || is_cmd tsx || is_cmd psql || is_cmd sh || is_cmd bash || is_cmd supabase \
+     || is_cmd firebase || is_cmd gcloud || is_cmd aws || is_cmd stripe || is_cmd vercel || is_cmd wrangler; then
+    _quiet="$(printf '%s' "$cmd" | AGENT_IDENTITY_FILE="$ID_FILE" "$PY" "$REGISTRY" quiet-command --cwd "$dir" 2>/dev/null || true)"
+    [ -n "$_quiet" ] && deny "Blocked by quiet window: $_quiet"
+  fi
   if is_cmd codex; then
     case "$cmd" in
       *codex-work*) deny "Subscription-only Codex: the old API home is retired. Use ~/.agents/bin/codex-launch.py with the existing ChatGPT login." ;;

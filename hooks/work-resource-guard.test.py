@@ -293,7 +293,9 @@ def main() -> int:
             {"dbq": {"provider": "dbq", "scope": "shared-account", "routes": [
                 {"id": "dbq", "name": "dbq", "kind": "mcp-http", "readOnly": True,
                  "quietWindow": {"minutes": [20, 35], "reason": "the hourly monitor sweeps then",
-                                 "tools": ["execute_sql", "list_tables"]}}]},
+                                 "tools": ["execute_sql", "list_tables"], "hosts": ["api.dbq.example"],
+                                 "clis": ["supabase"]},
+                 "secret": {"path": "~/.config/keys/dbq.env", "var": ["DBQ_ACCESS_TOKEN"]}}]},
              "dbx": {"provider": "dbx", "scope": "shared-account", "routes": [
                  {"id": "dbx", "name": "dbx", "kind": "mcp-http"}]}})})
         inside, outside = "2026-11-20T21:25:00Z", "2026-11-20T21:36:00Z"
@@ -307,6 +309,21 @@ def main() -> int:
         for name, tool_name, now, expected in quiet_cases:
             if fires(work, quiet, "", tool_name, now=now) != expected:
                 failures.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + name)
+        # Every shell route to the provider is covered too (the fix for a production logs-API curl at :34
+        # inside a project's quiet window, which only the MCP tool was guarded against).
+        logs = "curl -s https://api.dbq.example/v1/projects/abc/analytics/endpoints/logs.all"
+        shell_cases = [
+            ("a logs-API curl inside the window", logs, inside, True),
+            ("the same curl after the window ends", logs, "2026-11-20T21:40:00Z", False),
+            ("the provider CLI inside the window", "supabase functions logs --project-ref abc", inside, True),
+            ("a script reading the route's key variable", "DBQ_ACCESS_TOKEN=$(cat k) node read-logs.mjs", inside, True),
+            ("connector_registry.py run, which enforces the window itself",
+             "python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- node read-logs.mjs", inside, False),
+            ("an unrelated curl inside the window", "curl -s https://example.com/status", inside, False),
+        ]
+        for name, command, now, expected in shell_cases:
+            if fires(work, quiet, command, now=now) != expected:
+                failures.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + name)
         payload = json.dumps({"tool_name": "mcp__dbq__execute_sql", "tool_input": {}})
         reason = subprocess.run(["/bin/bash", str(GUARD)], input=payload, capture_output=True, text=True, env={
             **os.environ, "CLAUDE_PROJECT_DIR": str(work), "AGENT_IDENTITY_FILE": str(quiet),
@@ -319,13 +336,13 @@ def main() -> int:
             failures.append(
                 "FALSE POSITIVE: personal-shared linear-api blocked in a PERSONAL repo under dev/vs-code-projects/")
 
-    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + 6
+    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + 12
     for f in failures:
         print(f"FAIL  {f}")
     print(f"\n{total - len(failures)} pass / {len(failures)} fail "
           f"(MUST_FIRE {len(MUST_FIRE)}, MUST_NOT_FIRE {len(MUST_NOT_FIRE)}, "
           f"pal scenarios {len(PAL_SCENARIOS)} x 2, jq-missing, read-only route and shared-linear cases 5, "
-          f"quiet-window cases 6)")
+          f"quiet-window cases 12)")
     return 1 if failures else 0
 
 

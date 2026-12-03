@@ -482,6 +482,10 @@ class RegistryTests(unittest.TestCase):
                 reg.validate_quiet_window({'id': 'r', 'quietWindow': window})
         reg.validate_quiet_window({'id': 'r', 'quietWindow': {'minutes': [55, 5], 'reason': 'sweep',
                                                                'projects': ['alpha'], 'tools': ['execute_sql']}})
+        reg.validate_quiet_window({'id': 'r', 'quietWindow': {'minutes': [20, 35], 'hosts': ['api.example.com'],
+                                                             'clis': ['examplecli']}})
+        with self.assertRaises(reg.RegistryError):
+            reg.validate_quiet_window({'id': 'r', 'quietWindow': {'minutes': [20, 35], 'hosts': []}})
 
     def test_quiet_window_covers_both_ends_wraps_the_hour_and_filters_project_and_tool(self):
         window = {'minutes': [20, 35]}

@@ -21,11 +21,13 @@ A route is a connector record (the fields references/connectors-setup.md documen
 optional `capabilities`, `scope` (shared-account | per-project), `serves` (projects it is known to
 serve) and optional `requires` ({"claudeAccount": <email or identity-overlay key>}).
 
-A route's optional `quietWindow` ({"minutes": [start, end], "reason", "projects"?, "tools"?}) names
-minutes of every hour, UTC, both inclusive, when the route must not be used: e.g. a project's own
-monitor sweeps then and shares the provider's rate limit. `run` refuses with exit 75 inside it (or
-sleeps it out with --wait), and hooks/work-resource-guard.sh denies the route's MCP tools through
-`guard-facts`. `projects` limits it to sessions in those projects; `tools` to those MCP tools.
+A route's optional `quietWindow` ({"minutes": [start, end], "reason", "projects"?, "tools"?, "hosts"?,
+"clis"?}) names minutes of every hour, UTC, both inclusive, when the route must not be used: e.g. a
+project's own monitor sweeps then and shares the provider's rate limit. `run` refuses with exit 75 inside
+it (or sleeps it out with --wait), and hooks/work-resource-guard.sh denies the route's MCP tools through
+`guard-facts` and every other shell route to the provider through `quiet-command`: a command naming one
+of `hosts` (e.g. the provider's API host), invoking one of `clis`, or naming the route's key
+variable. `projects` limits it to sessions in those projects; `tools` to those MCP tools.
 No window, no change.
 
 A route's `secret` is hybrid: `store: local` (the default) names a key file and variable names,
@@ -48,6 +50,9 @@ Usage:
                                                       exit 75 inside the route's quietWindow (--wait sleeps it out)
   connector_registry.py quiet-check MCP_TOOL [--cwd DIR]   exit 75 naming the resume minute while the MCP
                                                       tool's route is in its quietWindow, else exit 0
+  connector_registry.py quiet-command [--cwd DIR] < CMD   exit 75 naming the resume minute while a shell
+                                                      command reaches a route in its quietWindow (its hosts,
+                                                      clis or key variable), else exit 0
   connector_registry.py list [--json]                 every provider, capability and route, per root
   connector_registry.py validate DIR                   exit 1 unless THIS engine reads every file in a candidate root
   connector_registry.py migrate --from DIR [--write] [--provider-map JSON]
@@ -83,7 +88,7 @@ VIA = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.@-]+$')  # provider/route of the
 VAULT_API = os.environ.get('AGENT_VAULT_API', 'https://api.supabase.com/v1/projects/')
 QUIET_NOW_ENV = 'AGENT_QUIET_NOW'  # an ISO time standing in for now: tests and dry checks of a window
 QUIET_EXIT = 75  # EX_TEMPFAIL: retry later, the same code bin/local-capacity.py uses for "wait and resume"
-QUIET_KEYS = ('minutes', 'reason', 'projects', 'tools', '_comment')
+QUIET_KEYS = ('minutes', 'reason', 'projects', 'tools', 'hosts', 'clis', '_comment')
 
 
 class RegistryError(ValueError):
@@ -283,7 +288,7 @@ def validate_quiet_window(route):
         raise RegistryError(where + ' covers the whole hour, so the route could never run')
     if not isinstance(window.get('reason', ''), str):
         raise RegistryError(where + '.reason must be text')
-    for key in ('projects', 'tools'):
+    for key in ('projects', 'tools', 'hosts', 'clis'):
         values = window.get(key)
         if values is not None and not (isinstance(values, list) and values
                                        and all(isinstance(v, str) and v.strip() for v in values)):
@@ -805,6 +810,53 @@ def mcp_quiet(tool_name, cwd, remote=None, roots=None, identity=None, at=None):
                          window, resume, at, hint='Do other work meanwhile; never reach the same data another way.')
 
 
+CLI_WORD = r'(?:^|[\s;&|(`$])(?:\S*/)?%s(?=\s|$)'
+RUN_CALL = re.compile(r'connector_registry\.py\s+run\b')
+
+
+def command_marks(route):
+    """[(kind, text)] a shell command names to reach ROUTE: its window's hosts and clis, its key variables."""
+    window = route.get('quietWindow') or {}
+    marks = [('host', h) for h in window.get('hosts') or []] + [('cli', c) for c in window.get('clis') or []]
+    secret = secret_location(route) or {}
+    if secret.get('store') == 'local':  # the variable, never the file: one key file often serves many routes
+        marks += [('key variable', v) for v in secret.get('var') or []]
+    return marks
+
+
+def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None):
+    """The deny message for a shell COMMAND that reaches a route inside its quietWindow, else ''.
+
+    The routes are this session's boundary's (the project's own and same-boundary shared ones). A
+    `connector_registry.py run` call is left to `run`, which enforces the window itself (--wait sleeps it out).
+    """
+    if not command or RUN_CALL.search(command):
+        return ''
+    roots = load_all(identity) if roots is None else roots
+    try:
+        _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
+    except RegistryError:
+        return ''
+    project = manifest.get('project')
+    at = at or quiet_now()
+    for root in roots:
+        if not in_session(root, boundary):
+            continue
+        for route in flat_routes(root):
+            window = route.get('quietWindow')
+            resume = quiet_resume(window, at, project)
+            if resume is None:
+                continue
+            for kind, text in command_marks(route):
+                hit = (re.search(CLI_WORD % re.escape(text), command) if kind == 'cli'
+                       else text and text in command)
+                if hit:
+                    return quiet_message('This command reaches %s (its %s %s)' % (
+                        route.get('_label') or route['id'], kind, text), window, resume, at,
+                        hint='Do other work meanwhile; never reach the same data another way.')
+    return ''
+
+
 # ---------------------------------------------------------------------------- key loading (run)
 
 def vault_reader(root, secret):
@@ -1185,6 +1237,8 @@ def main(argv=None):
     cmd = sub.add_parser('quiet-check')
     cmd.add_argument('tool', help='mcp__<server>__<tool>')
     cmd.add_argument('--cwd', default=os.getcwd())
+    cmd = sub.add_parser('quiet-command')
+    cmd.add_argument('--cwd', default=os.getcwd())
     cmd = sub.add_parser('cli-profile')
     cmd.add_argument('cli')
     cmd.add_argument('--cwd', default=os.getcwd())
@@ -1252,6 +1306,12 @@ def run(args):
             print(message)
             return QUIET_EXIT
         print('clear: ' + args.tool + ' has no quiet window in effect')
+        return 0
+    if args.command == 'quiet-command':
+        message = command_quiet(sys.stdin.read(), args.cwd)
+        if message:
+            print(message)
+            return QUIET_EXIT
         return 0
     if args.command == 'cli-profile':
         print(cli_profile(args.cli, args.cwd))
