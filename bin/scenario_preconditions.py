@@ -207,7 +207,7 @@ def reviewer_has_active_item(cwd):
             text = path.read_text()
         except OSError:
             continue
-        reviewer = bool(re.search(r'(?im)^\s*(?:[-*]\s*)?role:\s*reviewer\s*$', text))
+        reviewer = bool(re.search(r'(?im)^\s*(?:[-*]\s*)?role:\s*reviewer\b', text))
         for block in re.findall(r'^```dashboard-state\s*\n(.*?)^```\s*$', text, re.M | re.S):
             try:
                 state = json.loads(block)

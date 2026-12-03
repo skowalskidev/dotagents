@@ -97,6 +97,8 @@ class ScenarioHandoffGuard(unittest.TestCase):
             self.assertEqual(self.stop(), {})
         self.plan.write_text('role: builder\n\n## Review belt\n\nCurrent: fixture-item\n')
         self.assertEqual(self.stop(), {})
+        self.plan.write_text('role: reviewer (Herdr space "Reviewer", terminal fixture). Brief: current item\n\n## Review belt\n\nCurrent: fixture-item\n')
+        self.assertEqual(self.stop().get('decision'), 'block')
         self.plan.write_text('```dashboard-state\n{"role":"reviewer"}\n```\n\n## Review belt\n\nCurrent: fixture-item\n')
         self.assertEqual(self.stop().get('decision'), 'block')
 
