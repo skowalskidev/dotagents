@@ -108,7 +108,24 @@ class ScenarioPreconditions(unittest.TestCase):
     def test_no_switch_scenario_needs_no_production_mirror(self):
         self.table['signed-in-free']['switches'] = {}
         self.observed['mirror'] = 'not-applicable'
+        self.assertTrue(self.check_state())
+        self.observed['sources']['runtime']['mirror_absence_evidence'] = 'source/settings: no scenario switches'
         self.assertEqual(self.check_state(), [])
+        for mirror in ('skipped', 'failed', None):
+            self.observed['mirror'] = mirror
+            self.assertIn('production switch mirror failed or skipped', self.check_state())
+
+    def test_no_billing_project_requires_explicit_provider_absence_evidence(self):
+        self.table['signed-in-free'].update(tier=None, stripe_active=None)
+        self.assertTrue(self.check_state())
+        for name in ('entitlement', 'stripe'):
+            self.observed['sources'][name].update(not_applicable=True,
+                        absence_evidence='source/package: no billing or entitlement integration')
+        self.assertEqual(self.check_state(), [])
+        # A billing scenario cannot borrow the no-billing project's N/A evidence.
+        self.table['signed-in-free']['stripe_active'] = False
+        self.observed['sources']['stripe'].pop('active')
+        self.assertIn('stripe subscription mismatch', self.check_state())
 
     def test_unknown_table_and_stale_future_preflights_fail(self):
         self.assertTrue(self.check_state('unknown'))

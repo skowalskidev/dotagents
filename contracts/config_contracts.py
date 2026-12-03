@@ -38,6 +38,7 @@ CONTRACTS: dict[str, dict] = {
             "Read one per-session scenario table for tier, fresh or existing account, switches and provider state.",
             "Require fresh entitlement, runtime and Stripe test reads for the exact account, step and mutation revision; include RevenueCat when named.",
             "Stop on failed switch mirror, incomplete reads, live-mode providers or mismatches without making network calls or changing data.",
+            "Permit a provider absent from the project only with explicit null requirements and fresh code evidence; failed or skipped mirrors always stop.",
             "Replay the four wrong-setup failures with passing paid, free and guest controls in scenario_preconditions.test.py.",
         ],
     },

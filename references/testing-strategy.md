@@ -777,6 +777,10 @@ and `stripe_active` (boolean). Add `revenuecat_active` when that provider partic
 project tier names. A returning paid-member scenario requires an existing paid account; a fresh
 guest never substitutes for it. Keep fixture aliases, collectors and reset commands in the project's
 playbook or auto-memory per `project-instructions.md`, never in generic config.
+DO set `tier` or `stripe_active` to explicit `null` only when the project has no entitlement model
+or Stripe integration. Require a fresh source observation with `not_applicable: true` and
+`absence_evidence` naming the inspected code. A guest with no Stripe customer in a billing project
+still needs the provider read; N/A is never an escape for unavailable credentials or a failed lookup.
 
 **DO assert ACTUAL state immediately before every handed step or walk and every capture run**, using
 `bin/scenario_preconditions.py`. Start a new step preflight, then read the entitlement row, the live
@@ -802,7 +806,9 @@ cannot authorize the next step. Keep parallel walks on separate accounts when th
 shape documented by `bin/scenario_preconditions.py`. Each source (`runtime`, `entitlement`, `stripe`,
 and relevant `revenuecat`) carries its read timestamp, matching account/environment/revision and
 `complete: true`; providers also prove `test_mode: true`. The runtime read supplies `switches` and
-the mirror result. Never write credentials into either file. The checker reads evidence; the project's
+the mirror result. With zero required switches, `mirror: not-applicable` also needs the runtime
+source's `mirror_absence_evidence`; `failed` and `skipped` always stop, even with an empty switch map.
+Never write credentials into either file. The checker reads evidence; the project's
 collector must perform the real reads, never synthesize a passing observation from the expected row.
 Run before sending the step or starting the walk/capture:
 
