@@ -1713,8 +1713,11 @@ REFERENT_RE = re.compile(r"\b(?:both|all|them|these|those|it|this|that|the prs|y
                          r"|(?:the\s+)?(?:\d+|two|three)\s+(?:prs|pull requests))\b", re.I)
 # A whole reply that only says yes ("yes", "yep do it", "go ahead"): an order for the PRs the hand-back it answers
 # asked a merge word for, only while that ask is the newest hand-back (AskList.fresh).
-AFFIRM_RE = re.compile(r"^\W*(?:yes|yep|yeah|yup|ok(?:ay)?|sure|go(?: ahead)?|do it|please do|yes please)"
-                       r"(?:\W+(?:do it|go ahead|please|merge))?\W*$", re.I)
+# A short affirmative answering a merge ask (2026-12-03: "put it back ofc" answered "type merge #1712 so I can put
+# #1712 back in the queue" and was refused).
+_AFFIRM = (r"yes|yep|yeah|yup|ok(?:ay)?|sure|go(?: ahead| for it)?|do it|please do|yes please|put (?:it|them) back"
+           r"|of course|ofc|absolutely|sounds good|merge it|please")
+AFFIRM_RE = re.compile(rf"^\W*(?:{_AFFIRM})(?:\W+(?:{_AFFIRM}|merge|thanks|thx))*\W*$", re.I)
 QUESTION_RE = re.compile(r"^\W*(?:(?:so|ok|okay|and|but|then)\W+)?(?:should|shall|can|could|would|is|are|was|what|why|how|which|who|does|did"
                          r"|do (?:we|you|i))\b", re.I)
 # A sentence that defines or generalises merging ("a deploy/merge means merge", "merging is", "a merge should",
@@ -1768,8 +1771,8 @@ def orders(text: str, number: str, asked: set) -> bool:
     while the message names #N, or names no PR and answers a hand-back that asked a merge word for #N. A
     referent counts only in an imperative aimed at it (_referent_order)."""
     text = text.translate(APOSTROPHES)
-    if number in asked and getattr(asked, "fresh", True) and AFFIRM_RE.match(text.strip()):
-        return True
+    if number in asked and len(asked) == 1 and getattr(asked, "fresh", True) and AFFIRM_RE.match(text.strip()):
+        return True  # a bare affirmative orders only an ask that named exactly one PR
     covered = names_pr(text, number) or (not PR_REF_RE.search(text) and number in asked)
     return any(_gives_order(s) and (names_pr(s, number) or (covered and _referent_order(s)))
                for s in re.split(r"(?<=[.!?;])\s+|\n+", text) if s.strip())
@@ -1991,11 +1994,33 @@ def stated_merge(number: str, window: list, transcript: str, words: list, slug: 
         (pr.get("mergeStateStatus") != "CLEAN", f"its merge state is {pr.get('mergeStateStatus')}, not CLEAN"),
         (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
         (any(HOLD_LABEL_RE.search(x) for x in labels), "it carries a hold label"),
-        (pinned_head(words) != str(pr.get("headRefOid") or "").lower(), "the command does not pin its head sha"))
+        (pinned_head(words) != str(pr.get("headRefOid") or "").lower(), "the command does not pin its head sha"),
+        (not public_scan_passed(str(pr.get("url", "")), str(pr.get("headRefOid") or "")),
+         "its public-repo scan has not passed on this head (run bin/public_repo_scan.py --repo <owner/name> "
+         f"--pr {number})"))
         if bad]
     if problems:
         return False, f"the stated merge of #{number} is not at its bar: {'; '.join(problems)}"
     return True, ""
+
+
+def public_scan_passed(url: str, head: str) -> bool:
+    """True unless the PR is on one of Simon's public repos that merge with no ask (bin/public_repo_scan.py
+    SCANNED_REPOS) and its head has no recorded passing scan: no work or personal name, path, host or account,
+    images included, reaches a public repo through an unasked merge."""
+    import importlib.util
+    from pathlib import Path
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/", url)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "public_repo_scan", Path(__file__).resolve().parent.parent / "bin" / "public_repo_scan.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except (OSError, ImportError, SyntaxError):
+        return not got  # cannot load the scanner: a scanned repo stays held
+    if not got or got.group(1) not in mod.SCANNED_REPOS:
+        return True
+    return mod.passed(got.group(1), head)
 
 
 def pinned_head(words: list) -> str:

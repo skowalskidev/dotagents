@@ -318,6 +318,15 @@ then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head
 no wait; Simon stops it by saying hold. The guard (`stated_merge`) checks the stated line, that the PR is
 the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested reviews and hold labels,
 that the command pins its head, and that Simon's newest word on it is no hold.
+DO merge a PR on Simon's own public theme repo (`skowalskidev/dark-night-herdr`, `SCANNED_REPOS` in
+`bin/public_repo_scan.py`) the same way, without asking: one the theme sync opened, or one a session
+opened. First run `python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>` on it. That
+runs the secret and identity scan over its commits, then checks for this machine's home path and
+hostname, every registry machine name and ssh host, and private or Tailscale IPs, in the diff and in every
+changed image's bytes and metadata. The guard merges only a head that scan passed. A hold names each hit;
+fix the PR, rescan, and merge. Simon, 2026-12-03: "yes ofc you can automerge all of those".
+TEST: `hooks/git-commit-guard.test.py` (stated-merge): a scanned-clean theme PR merges, while an unscanned
+head or a failed scan is held; `bin/public_repo_scan.test.py` flags a home path or private IP.
 DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
 changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
 Simon's word. The own-config exception (`bin/config-land-check.py`) and § Monitoring-only changes are
@@ -908,12 +917,20 @@ column); with none, take the store's current live version. Record the table: ver
 be made additive; a forced update blocks people mid-task and is the last resort.
 
 **DO walk the old build against the new backend before the PR is called ready**, per
-`references/testing-strategy.md` § Old app builds against the new backend.
+`references/testing-strategy.md` § Old app builds against the new backend, whenever the diff changes a
+contract an old build calls: a native-web bridge call, a server route or function, a database schema or
+migration, or a shared schema file.
+**DO replace the walk with a code read and one batched pre-release test when no such contract changes**
+(Simon, 17 Nov 2026: per-version walks are "excessive"; the iPhone PRs merge on the code read
+and are tested together on one TestFlight build). Record in `## Deploy safety`: `Installed builds: code
+read, no <bridge call or server contract> change (<what the read covered>); batched <TestFlight or
+internal test> of <which PRs> before release`. That line stands in for the version table, old-build and
+waits-for lines; `bin/pr-landing-gate.py` refuses it when a changed file matches its `CONTRACT_PATH`.
 
 **DO record in the PR's `## Deploy safety` section, unprompted:**
 - the version table;
-- `Old build <version> against the new backend: PASS` per walked version with its evidence path, or
-  `Installed builds: not reached, <why>`;
+- `Old build <version> against the new backend: PASS` per walked version with its evidence path,
+  `Installed builds: not reached, <why>`, or, with no contract change, the code-read line above;
 - `Waits for the new build:` each behaviour old builds must not get yet and the signal gating it, or `none`.
 **DO order the Deploy TLDR backend first, then the app build's release;** never release an app build
 that needs a backend change not yet live.
@@ -933,7 +950,8 @@ records the gate BLOCKED rather than PASS. A Light PR (`references/testing-strat
 change) records the not-reached line alone, with no version table or waits-for line, and only when its
 diff reaches an installed build; it has no merge-train or rollback row.
 TEST: every PR touching a surface a shipped build calls carries the version table, one PASS line per
-walked version or a not-reached reason, the waits-for list and a backend-first Deploy TLDR; every PR in
+walked version or a not-reached reason (or, with no contract change, the code-read line alone; a bridge
+or server contract change with only a code read fails), the waits-for list and a backend-first Deploy TLDR; every PR in
 a native-app repo carries the app build line in its Deploy TLDR and its hand-back; a removed,
 renamed or newly required field an in-use build relies on is a finding fixed before hand-back.
 Sources (checked 2026-11-16). Term tally, "backward compatible": Google AIP-180, Stripe, Fowler (3);

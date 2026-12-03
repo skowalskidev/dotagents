@@ -588,6 +588,50 @@ def test_a_timeout_under_load_retries_once():
         check(repo.origin_main() == before, "timeout: a suite that never finished pushed")
 
 
+def test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not():
+    """Pre-land reruns only the failed criteria once; landing proceeds only if each passes (2026-12-03)."""
+    calls = []
+    real_run, real_note = mod.run_suite, mod.note
+    try:
+        mod.note = lambda *a, **k: None
+        def flaky(root, *extra, timeout):
+            calls.append(extra)
+            if "--only" in extra:
+                return subprocess.CompletedProcess(["s"], 0, "PASS  cap\n1 pass / 0 fail\n", "")
+            return subprocess.CompletedProcess(["s"], 1, "PASS  a\nFAIL  cap\nFAIL sub-check text\n", "")
+        mod.run_suite = flaky
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            mod.contract_suite(str(repo.config), "t" * 40, affected=["x"])
+        check(calls[-1] == ("--only", "cap"), f"preland rerun: wrong rerun call {calls}")
+        def broken(root, *extra, timeout):
+            return subprocess.CompletedProcess(["s"], 1, "FAIL  cap\n", "")
+        mod.run_suite = broken
+        refused = False
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Repo(tmp)
+                mod.contract_suite(str(repo.config), "t" * 40, affected=["x"])
+        except SystemExit:
+            refused = True
+        check(refused, "preland rerun: a repeat failure must refuse the landing")
+        def empty(root, *extra, timeout):  # a rerun that runs nothing never counts as a pass
+            if "--only" in extra:
+                return subprocess.CompletedProcess(["s"], 0, "0 pass / 0 fail\n", "")
+            return subprocess.CompletedProcess(["s"], 1, "FAIL  cap\n", "")
+        mod.run_suite = empty
+        refused = False
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Repo(tmp)
+                mod.contract_suite(str(repo.config), "t" * 40, affected=["x"])
+        except SystemExit:
+            refused = True
+        check(refused, "preland rerun: a rerun that ran nothing must not pass")
+    finally:
+        mod.run_suite, mod.note = real_run, real_note
+
+
 def test_load_timeout_criteria_are_retried_alone():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -615,7 +659,7 @@ def main():
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_a_timeout_under_load_retries_once,
-             test_load_timeout_criteria_are_retried_alone]
+             test_load_timeout_criteria_are_retried_alone, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not]
     for test in tests:
         try:
             test()

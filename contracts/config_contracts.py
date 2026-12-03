@@ -139,7 +139,7 @@ CONTRACTS: dict[str, dict] = {
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Validates without the landing lock (merge queue) and holds the flock on agent-config-land.lock in the shared Git directory only for the re-check against main as it is now and the push; parallel landers validate at once and push one at a time.",
-            "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through a git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides, and locally when no host can be used (AGENT_LAND_SUITE_HOST=local).",
+            "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through a git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides; a pre-land run reruns its failed criteria once by name and proceeds only when each reports PASS, and locally when no host can be used (AGENT_LAND_SUITE_HOST=local).",
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
             "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
@@ -1584,12 +1584,27 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/public_repo_scan.py": {
+        "mission": "Simon's public theme repo takes the sync's changes with no ask, and none of his work or personal names, paths, hosts or accounts ever reach it.",
+        "purpose": "Scans a PR on a repo in SCANNED_REPOS (secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed; the merge guard requires it for an unasked stated merge there.",
+        "criteria": [
+            "A clean PR's head is recorded as pass and a stated merge of it is allowed; an unscanned head or a failed scan is held by hooks/git-commit-guard.py (stated_merge), naming the scan command.",
+            "A home path, a registry machine or ssh host, the hostname or a private or Tailscale IP in the diff or in a changed image is a hold that names each hit (bin/public_repo_scan.test.py).",
+        ],
+    },
     "bin/agent_roles.py": {
         "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
         "criteria": [
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
+        ],
+    },
+    "bin/routing_check.py": {
+        "mission": "A change Simon asks for runs through the skill its route requires, checked rather than remembered.",
+        "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
+        "criteria": [
+            "A config edit with no /sk:agent-config-update invocation (Skill tool or a read of its SKILL.md) is flagged; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
         ],
     },
     "bin/obligations.py": {
@@ -3114,7 +3129,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/work-resource-guard.sh": {
         "mission": "Work and personal service credentials never cross, model-API keys included; inference stays on the shared subscription and the pal MCP is the only API route.",
-        "purpose": "Enforces the work/personal boundary on Bash and MCP tools, and each MCP route's registry policy (write gates, quiet windows).",
+        "purpose": "Enforces the work/personal boundary on Bash and MCP tools, and each route's registry policy (write gates, quiet windows on MCP tools and shell routes).",
         "criteria": [
             "Allow the shared Codex subscription in either project boundary. Allow the pal MCP only when one boundary declares pal and it is the repo's own; deny it when undeclared, in both roots, jq is missing or a record is unreadable. Deny every shell call to a model-API host in every repo.",
             "Data-driven from the connector registry through bin/connector_registry.py, not hard-coded; the loader runs only for MCP tools and bare CLI profile checks.",
@@ -3133,6 +3148,7 @@ CONTRACTS: dict[str, dict] = {
             "unpinned, not just when the wrong profile is named explicitly.",
             "Reads shared-account routes too, so a shared route's boundary is enforced "
             "exactly like a project route's, and never leaks a secret value.",
+            "Denies a Bash command inside a route's registry quietWindow when it names one of the window's hosts, invokes one of its clis or names the route's key variable, leaving connector_registry.py run to its own window check; a plain command (no URL, secret-shaped variable, interpreter or provider CLI) never reads the registry.",
             "Denies every tool (reads included) of an MCP route inside its registry quietWindow, naming the window, its "
             "reason and the UTC minute to resume, from guard-facts --tool; outside the window, for an unlisted tool or "
             "for a route with no window the decision is unchanged.",

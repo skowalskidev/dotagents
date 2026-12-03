@@ -1370,8 +1370,10 @@ every tier, whenever `references/git-pr-deploy.md` § Deploy safety check 4 appl
 5. **Record** `Old build <version> against the new backend: PASS`, with the run logs and screenshot
    pairs, in the PR's `## Deploy safety` section.
 NUMBER: stop and report after 3 fix cycles on the same break (§ Pre-merge end-to-end on a local stack).
-**DON'T substitute a walk of the new build, a code read or a contract test for this run:** the new
-build sends the new shapes, so it cannot show what an old build breaks on.
+**DON'T substitute a walk of the new build, a code read or a contract test for this run when the diff
+changes a contract old builds call:** the new build sends the new shapes, so it cannot show what an old
+build breaks on. With no such change, the code read and batched pre-release test of
+`references/git-pr-deploy.md` § Deploy safety check 4 replace it.
 **DO record a blocker, never PASS, when the old build's source cannot be found or built.** The walk
 touches zero production rows and makes zero paid calls, as in § Pre-merge end-to-end on a local stack.
 TEST: every PR check 4 applies to holds one PASS line per picked version with base and head run logs
