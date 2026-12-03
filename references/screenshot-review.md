@@ -24,17 +24,19 @@ in the batch is committed, and pushed when the branch backs a PR. Plan the post 
 seed data) from the start; start no AFTER capture before the last fix round lands. When a UI-affecting
 change moves the head after capture, re-capture only the surfaces that change touched.
 DON'T dispatch the capture in the initial verification fan-out beside review, matrix or prod-data
-agents: their fixes change the screen and force a full retake. A BEFORE capture from the base branch,
-which cannot change, may run early; an interim screenshot Simon explicitly asks to see is never
+agents: their fixes change the screen and force a full retake. A BEFORE capture from the base branch's pinned snapshot may run early; recheck runtime equivalence
+if the base moves; an interim screenshot Simon explicitly asks to see is never
 published as final.
 TEST: every published AFTER capture records a source revision equal to the final head or carries
 unchanged-point reuse proof, and no AFTER capture started before the last fix commit (the fix for a
 capture dispatched beside review and matrix agents, retaken in full after their fixes moved a card
 and changed its copy).
 
-DO compare the base with the current head in the PR body, on every refresh: BEFORE is the base branch
-at the PR's merge-base (what production shows today), AFTER is the PR's current head. Recapture BEFORE
-from a worktree at `git merge-base origin/<base> HEAD` (or production, when that is the base state);
+DO compare the base with the current head in the PR body, on every refresh: the comparison targets are the base
+and current PR head. Capture BEFORE from a local production build at the merge-base or a later base
+commit. Reuse older raw takes only with § Reuse captures after revision drift; preserve actual capture
+labels and keep the current comparison targets separate. For fresh BEFORE use a worktree at
+`git merge-base origin/<base> HEAD`;
 pass that commit as `pr-evidence.py --before-sha`, which refuses a PR commit.
 DON'T reuse a previous AFTER as the new BEFORE, and DON'T let a follow-up's own delta (old head vs new
 head) replace the body's base-vs-head pair: show that delta to Simon in chat, or in a PR comment
@@ -53,6 +55,34 @@ behaviour or base moves (requested changes land, a base merge changes code it to
 renumbered, scope moves). The body rewrite and its trigger: `/sk:ship-pr` § Rewrite the body when the PR changes.
 TEST: every current point has final-source capture proof or explicit unchanged-point reuse proof;
 zero points depict a superseded state as the current result.
+
+### Reuse captures after revision drift
+
+DO label media with the actual capture SHA, even when the PR head or base has since moved. Keep the
+review target SHA separate. Compare each take's capture revision with that target over the full
+runtime footprint (app, assets, build configuration, dependencies and any backend it exercises).
+Record `git diff --no-renames --name-only <capture> <target> -- <runtime paths>` and its changed-file list. Reuse when that
+runtime diff is empty, or its only changes are test files proven not to supply runtime data. Preserve
+the original source SHA, fixture/archive checksum and recording environment. Never relabel old bytes
+as a fresh capture. A test seed or fixture change invalidates reuse when it changes the recorded state.
+DO apply the same proof before re-shooting BEFORE when main moves: check the site/runtime tree first.
+Re-record only takes whose runtime or fixture state changed, retain the other raw pairs and proofs,
+then rebuild the ONE comparison and timestamp index. A final refresh is not a full retake by default.
+`compare` validates this proof using each scenario's `before_sha`, `after_sha` and `runtime_paths`,
+keeps actual SHAs in the clip bars, and records target/reuse details in the receipt and written table.
+
+DO record final takes from the production build/static export served locally, with production-shaped
+fixtures, rather than a development server. Dev-only loader or full-page-return blanks are not UI
+regressions until reproduced there. Capture the production build and fix genuine blanks; never waive
+the raw blank-frame gate to hide a development-preview artifact. Record build mode and artifact SHA.
+DO let the PR worker write the exact scenario script and fixture tarball with checksums; the Mac worker
+resets and records that bundle, returning clips, step/tap logs and capture SHAs. Assign ONE writer per
+PR-body section before dispatch. The recorder returns evidence to that writer rather than racing a
+second body edit. Use the shared capacity leases: under Mac memory pressure queue, never compete,
+and state the queue/recording constraint in the hand-back without asking the reviewer to operate it.
+TEST: a moved head/base with identical runtime reuses original labels; a changed runtime invalidates
+only its affected takes; capture mode, bundle identity, writer and any memory queue appear in take notes
+and the hand-back.
 
 ## Visible surfaces, and when none exists
 
@@ -252,7 +282,11 @@ The landing gate rejects missing/duplicate video evidence, missing verdicts and 
 ### Compose once
 
 DO write a JSON manifest with `scenarios`; each item has `name`, `kind`, `before`, `after`, `expected`,
-`observed`, `verdict` (PASS or BLOCKED), and `steps` in order. File paths are relative to the manifest.
+`observed`, `verdict` (PASS or BLOCKED), actual capture `before_sha` / `after_sha`, and `steps` in order.
+File paths are relative to the manifest. Set `runtime_paths` on the manifest or scenario to the full
+runtime footprint; the conservative default is the entire repository (`["."]`). Test-only drift is
+accepted only with unchanged fixture state. The CLI before-sha names the current comparison base;
+per-scenario capture SHAs may be older only with the recorded runtime-equivalence proof.
 Each step has `caption`, `before: [start_seconds, end_seconds]`, `after: [start_seconds, end_seconds]`.
 Intervals start at zero, are contiguous and cover the whole raw clip. Record semantic boundaries
 from the driver's step log, never guess equal percentages. For taps supply `before_taps` and

@@ -144,7 +144,9 @@ for the flow, surface mode for the rest.
 
 DO record separate raw base/head inputs for each scenario, with matching viewport, reset seed and
 steps, per `~/.agents/references/screenshot-review.md` § Record useful walkthroughs. Save touches and
-step boundaries while driving. Keep each caveat with its scenario. Compose and publish only through
+step boundaries while driving. Apply § Reuse captures after revision drift for actual SHA labels,
+base/head reuse proofs, production-static recording, script/fixture handoff, one section writer and
+memory-pressure queues. Keep each caveat with its scenario. Compose and publish only through
 § Verification run videos: ONE review replaces all separately posted scenario and run clips.
 TEST: each affected scenario appears in the single comparison and its written verdict table, or has
 an explicit blocked reason. Raw inputs remain local diagnostics.

@@ -192,6 +192,15 @@ def test_video(tmp: Path):
 
 def test_compare(tmp: Path):
     """Real encoded synthetic pairs catch missing title/bars, left/right swaps, order and time drift."""
+    repo = Path(FIXTURE["repo"])
+    (repo / "tests").mkdir()
+    (repo / "tests" / "capture.test.py").write_text("# test-only follow-up\n")
+    subprocess.run(["git", "-C", str(repo), "add", "--", "tests/capture.test.py"], check=True, capture_output=True)
+    msg = tmp / "test-followup-message.txt"
+    msg.write_text("test-only follow-up\n")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-F", str(msg)],
+                   check=True, capture_output=True)
+    target_head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     before, after = tmp / "compare-b.mp4", tmp / "compare-a.mp4"
     clip(before, "240x360", 1)
     blanking_clip(after, "240x360", 1.5, "0xd0ead0", 10, 11)
@@ -201,6 +210,8 @@ def test_compare(tmp: Path):
                    steps=[dict(caption="Open", before=[0, .5], after=[0, .5]),
                           dict(caption="Result", before=[.5, 1], after=[.5, 1.5])])
               for kind in ("UNCHANGED", "CHANGED", "AFFECTED")]
+    for scene in scenes:
+        scene.update(before_sha=FIXTURE["base"], after_sha=FIXTURE["pr_commit"])
     taps = tmp / "compare-taps.json"
     taps.write_text(json.dumps([dict(t=.15, x=120, y=100), dict(t=.7, x=120, y=100)]))
     scenes[1].pop("no_taps")
@@ -217,7 +228,9 @@ def test_compare(tmp: Path):
     receipt = json.loads(Path(str(out) + ".json").read_text())
     check([c["kind"] for c in receipt["chapters"]] == ["CHANGED", "AFFECTED", "UNCHANGED"], "comparison order wrong")
     check([c["start"] for c in receipt["chapters"]] == [3, 4.5, 6], "comparison chapter starts drifted")
-    check(receipt["before_sha"] == FIXTURE["base"] and receipt["after_head"] == FIXTURE["pr_commit"], "comparison shas wrong")
+    check(receipt["before_sha"] == FIXTURE["base"] and receipt["after_head"] == target_head, "comparison target shas wrong")
+    check(all(c["after_source"]["capture_sha"] == FIXTURE["pr_commit"] and c["after_source"]["reuse"] == "test files only"
+              for c in receipt["chapters"]), "reused capture was relabelled as the new head")
     first = frame_at(out, .2, tmp / "compare-title.png")
     check(band_holds(first, 0, w, 0, h, RUN), "comparison opening title card missing")
     frame = frame_at(out, 3.2, tmp / "compare-step.png")
@@ -242,6 +255,51 @@ def test_compare(tmp: Path):
     manifest.write_text(json.dumps(dict(scenarios=scenes)))
     check("max-seconds" in raw_engine(*args, "--max-seconds", "4").stderr, "comparison duration budget did not fail")
     check("--max-mb" in raw_engine(*args, "--max-mb", ".0001").stderr, "comparison upload budget did not fail")
+
+
+def test_capture_reuse(tmp: Path):
+    """Actual Git tree proof distinguishes test-only and empty runtime drift from a changed app."""
+    spec = importlib.util.spec_from_file_location("capture_engine", ENGINE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    repo, capture = FIXTURE["repo"], FIXTURE["pr_commit"]
+    target = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    proof = module.capture_provenance(repo, capture, target, ["app.txt"])
+    check(proof["capture_sha"] == capture and proof["reuse"] == "runtime tree identical", "empty runtime proof relabelled capture")
+    base_proof = module.capture_provenance(repo, FIXTURE["base"], target, ["app.txt"])
+    check(base_proof["changed_files"] == [], "base drift with an unchanged app forced a retake")
+    (Path(repo) / "app.txt").write_text("changed runtime\n")
+    subprocess.run(["git", "-C", repo, "add", "--", "app.txt"], check=True, capture_output=True)
+    msg = tmp / "runtime-message.txt"
+    msg.write_text("runtime change\n")
+    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-F", str(msg)],
+                   check=True, capture_output=True)
+    target = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    for source, destination, paths, label in ((capture, target, ["app.txt"], "changed runtime"),
+                                             (capture, target, ["missing"], "missing footprint"),
+                                             (capture, target, [":(exclude)*"], "pathspec exclusion"),
+                                             (capture, "bad-target", ["app.txt"], "failed git diff")):
+        try:
+            module.capture_provenance(repo, source, destination, paths)
+        except SystemExit:
+            pass
+        else:
+            check(False, "capture reuse accepted " + label)
+    renamed_from = target
+    subprocess.run(["git", "-C", repo, "mv", "app.txt", "tests/app.txt"], check=True, capture_output=True)
+    msg.write_text("move runtime into tests\n")
+    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-F", str(msg)],
+                   check=True, capture_output=True)
+    renamed_to = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    renamed_paths = subprocess.run(["git", "-C", repo, "-c", "diff.renames=true", "diff", "--name-only", renamed_from, renamed_to],
+                                   capture_output=True, text=True, check=True).stdout.splitlines()
+    check(renamed_paths == ["tests/app.txt"], "rename-detection control did not reproduce the hidden old runtime path")
+    try:
+        module.capture_provenance(repo, renamed_from, renamed_to, ["."])
+    except SystemExit:
+        pass
+    else:
+        check(False, "runtime removal hidden by a rename into tests was accepted")
 
 
 def still_clip(path: Path):
@@ -330,6 +388,8 @@ def make_repo(root: Path) -> None:
     run = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
     root.mkdir()
     run("init", "-q", "-b", "main")
+    (root / "app.txt").write_text("stable runtime\n")
+    run("add", "--", "app.txt")
     run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
     run("checkout", "-q", "-b", "pr")
     run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first follow-up")
@@ -481,6 +541,7 @@ def main() -> int:
         test_compare(tmp)
         test_run(tmp)
         test_blank_gate(tmp)
+        test_capture_reuse(tmp)
         if os.environ.get("PR_EVIDENCE_TEST_ARTIFACTS"):
             dest = Path(os.environ["PR_EVIDENCE_TEST_ARTIFACTS"])
             dest.mkdir(parents=True, exist_ok=True)

@@ -566,6 +566,7 @@ def comparison_plan(manifest: Path, ffprobe: str, fps: int) -> list[dict]:
         if scene.get("before_blank") and len(str(scene["before_blank"]).split()) < 3:
             die("before_blank needs the three-word-or-longer reason for the blank-screen fix")
         scene["sizes"] = sizes
+        scene["runtime_paths"] = scene.get("runtime_paths", data.get("runtime_paths", ["."]))
         if not scene.get("steps"):
             die("comparison needs paired step intervals, including arrival and final outcome")
         ends = [0.0, 0.0]
@@ -593,6 +594,30 @@ def comparison_text(draw, text: str, y: int, width: int, size: int = TITLE_PX) -
     draw.text((PAD_X, y), text, font=f, fill=TEXT_RGB)
 
 
+def capture_provenance(repo: str, capture: str, target: str, paths: list[str]) -> dict:
+    """Keep the actual capture revision; prove reuse with Git, never substitute the review head label."""
+    source = _git(repo, "rev-parse", "--verify", "--quiet", str(capture) + "^{commit}")
+    if not source:
+        die("each scenario needs actual before_sha and after_sha capture commits")
+    if not isinstance(paths, list) or not paths or any(
+        not isinstance(p, str) or not p or p.startswith(("/", ":", "-")) or ".." in Path(p).parts for p in paths
+    ):
+        die("runtime_paths must be nonempty repository-relative paths without Git pathspec magic")
+    for path in paths:
+        if not _git(repo, "ls-files", "--", path):
+            die(f"runtime path has no tracked files: {path}")
+    result = subprocess.run(["git", "-C", repo, "diff", "--no-renames", "--name-only", source, target, "--", *paths],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        die("cannot prove runtime equivalence: git diff failed")
+    changed = result.stdout.splitlines()
+    tests = re.compile(r"(?:^|/)(?:__tests__|tests?)/|(?:^|/)[^/]+\.(?:test|spec)\.[^/]+$")
+    if source != target and any(not tests.search(p) for p in changed):
+        die("runtime changed since capture; re-record only the affected takes, preserving the others")
+    return dict(capture_sha=source, target_sha=target, runtime_paths=paths, changed_files=changed,
+                reuse="fresh" if source == target else "test files only" if changed else "runtime tree identical")
+
+
 def cmd_compare(args) -> int:
     """One PR review: align every step, stack bands above UI, then concatenate in review order."""
     ffmpeg, ffprobe = need("ffmpeg"), need("ffprobe")
@@ -602,6 +627,12 @@ def cmd_compare(args) -> int:
     if _git(args.repo, "status", "--porcelain", "--untracked-files=no"):
         die("comparison needs a clean tracked head; commit capture-source changes first")
     scenes = comparison_plan(Path(args.manifest).resolve(), ffprobe, args.fps)
+    for scene in scenes:
+        for side, target in (("before", record["before_sha"]), ("after", record["after_head"])):
+            proof = capture_provenance(args.repo, scene[side + "_sha"], target, scene["runtime_paths"])
+            if side == "before" and not _ancestor(args.repo, proof["capture_sha"], record["base"]):
+                die("BEFORE capture must come from the base branch, never a PR commit")
+            scene[side + "_source"] = proof
     total = args.title_seconds + sum(s["duration"] for s in scenes)
     if total > args.max_seconds:
         die(f"comparison is {total:.1f}s, exceeds --max-seconds {args.max_seconds}; keep coverage and declare a larger budget")
@@ -645,6 +676,7 @@ def cmd_compare(args) -> int:
             chapters.append(dict(name=scene["name"], kind=scene["kind"], start=cursor,
                                  end=cursor + scene["duration"], expected=scene["expected"],
                                  observed=scene["observed"], verdict=scene["verdict"],
+                                 before_source=scene["before_source"], after_source=scene["after_source"],
                                  steps=[s["caption"] for s in scene["steps"]]))
             cursor += scene["duration"]
             for step in scene["steps"]:
@@ -654,7 +686,7 @@ def cmd_compare(args) -> int:
                     label = Image.new("RGB", (width, band_h), colour)
                     d = ImageDraw.Draw(label)
                     comparison_text(d, f"{scene['kind']}  {scene['name']}", 16, width)
-                    sha = record["before_sha" if i == 0 else "after_head"][:12]
+                    sha = scene[side + "_source"]["capture_sha"][:12]
                     comparison_text(d, f"{side.upper()} {sha} | {step['caption']}", 82, width, SUB_PX)
                     path = tmp / f"band-{i}.png"
                     label.save(path)
@@ -717,11 +749,13 @@ def cmd_compare(args) -> int:
         millis = round(seconds * 1000)
         return f"{millis // 60000:02}:{(millis % 60000) / 1000:06.3f}"
     md = [f"## Verification runs (head {record['after_head'][:12]})", "",
-          "| Scenario | Kind | Steps | Expected | Observed | Verdict | Time |",
-          "|---|---|---|---|---|---|---|"]
+          "| Scenario | Kind | Steps | Expected | Observed | Verdict | Time | Before capture | After capture | Reuse |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
     for c in chapters:
         md.append("| " + " | ".join(map(cell, (c["name"], c["kind"], "; ".join(c["steps"]), c["expected"],
-                                              c["observed"], c["verdict"], timestamp(c["start"])))) + " |")
+                                              c["observed"], c["verdict"], timestamp(c["start"]),
+                                              c["before_source"]["capture_sha"][:12], c["after_source"]["capture_sha"][:12],
+                                              c["before_source"]["reuse"] + "; " + c["after_source"]["reuse"]))) + " |")
     md += ["", "Playback: NOT VERIFIED", "", "Findings: fill from review", "Fixed during review: fill from review",
            "Not covered: fill from plan", "Sources: https://playwright.dev/docs/videos", "",
            "Optional comparison proof. Captions are in the label bars; verdicts above carry the decision.", "",
