@@ -164,6 +164,11 @@ DO send ONE message to each live session your work affects, at the moment it doe
 PR it is building on changed; you hold or released a lease, port, simulator or stack it is waiting on;
 a handoff or decision it is blocked on; a "don't touch X" warning; a landed config repair or lesson
 that changes how it should work. First line states the fact; then the evidence path and what to do.
+DO resolve every recipient immediately before a live-session send: use `hc ls` to find its current
+address, then `hc get <address>` to match its task name and workspace with the intended owner.
+Send only to that verified address; a remembered number, similar title or relayed address is not
+identity proof. When the match is missing or ambiguous, resolve it before sending.
+TEST: each send has a current address/task/workspace match; zero messages go to a guessed neighbour.
 DO send a machine-wide hold (pause heavy CPU, stop landings or suites, an incident freeze) and its
 lift to EVERY live session on that machine, listed by `ListAgents` and `hc ls` at the moment of sending,
 never a named subset: a session the hold missed keeps running the work it stops. TEST: the sent list

@@ -1156,6 +1156,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Independent work runs at once without two agents touching one file, and every delegated edit is verified on disk.",
         "purpose": "Fanning work out across agents without collisions or lost edits.",
         "criteria": [
+            "Each live-session send resolves the current address and confirms task and workspace identity; remembered terminal numbers and relayed suggestions never substitute for the recipient check.",
             "Every code worker's first brief carries the project's local CI gate commands verbatim and names the auto-memory files on its area.",
             "Inspect delegated diffs on disk without routine test execution; no per-feature, per-commit or per-worker-batch checks override the shared policy.",
             "Own setup persistence and model consistency: the top tier orchestrates on either provider, Fable designs, the mid tier resolved live at dispatch implements, all by tier with no pinned version; scope historical Claude benchmarks honestly.",
