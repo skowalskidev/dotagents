@@ -93,6 +93,27 @@ class AdvisoryTests(unittest.TestCase):
             ):
                 self.assertEqual(self.invoke(enabled=True, payload=payload), "")
 
+    def test_shared_transcript_reader_remains_compatible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            transcript = Path(temp) / "transcript.jsonl"
+            rows = [
+                {"type": "assistant", "message": {"content": "Earlier #1745"}},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "text", "text": "Final message"},
+                    {"type": "text", "text": "second block"}]}},
+                {"type": "assistant", "isSidechain": True, "message": {"content": "Worker text"}},
+                {"type": "user", "message": {"content": "Tool output #1746"}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}},
+            ]
+            transcript.write_text("\n".join(json.dumps(row) for row in rows))
+            payload = {"transcript_path": str(transcript)}
+            self.assertEqual(guard.last_message(payload), "Final message\nsecond block")
+            self.assertEqual(guard.final_message(payload), "")
+            self.assertEqual(self.invoke(enabled=True, payload=payload), "")
+            for message in ("Payload wins", ""):
+                self.assertEqual(guard.last_message({**payload, "last_assistant_message": message}), message)
+            self.assertEqual(guard.last_message({"transcript_path": str(transcript.with_name("missing"))}), "")
+
     def test_delegated_and_bad_payloads(self):
         self.assertEqual(self.invoke(enabled=True, delegated=True), "")
         for payload in ([], None, 1, "#1745"):

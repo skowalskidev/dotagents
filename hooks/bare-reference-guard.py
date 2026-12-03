@@ -71,10 +71,39 @@ def bare_references(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(0) for m in sorted(matches, key=lambda m: m.start())))
 
 
-def last_message(payload: dict) -> str:
-    """No transcript fallback: transcripts can lag or hold earlier hook/tool text."""
+def final_message(payload: dict) -> str:
+    """Advisory input only: never fall back to a transcript."""
     text = payload.get("last_assistant_message")
     return text if isinstance(text, str) else ""
+
+
+# Shared transcript reader used by other hooks. The advisory uses final_message instead.
+def last_message(payload: dict) -> str:
+    text = payload.get("last_assistant_message")
+    if isinstance(text, str):
+        return text
+    path = payload.get("transcript_path")
+    if not path:
+        return ""
+    last = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get("type") != "assistant" or entry.get("isSidechain"):
+                    continue
+                content = (entry.get("message") or {}).get("content")
+                parts = [content] if isinstance(content, str) else [
+                    c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
+                joined = "\n".join(p for p in parts if p)
+                if joined.strip():
+                    last = joined
+    except OSError:
+        return ""
+    return last
 
 
 def advice(refs: list[str]) -> str:
@@ -95,7 +124,7 @@ def main() -> int:
     except ValueError:
         return 0
     if isinstance(payload, dict):
-        refs = bare_references(last_message(payload))
+        refs = bare_references(final_message(payload))
         if refs:
             print(advice(refs))
     return 0

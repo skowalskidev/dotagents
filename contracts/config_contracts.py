@@ -2814,7 +2814,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "BARE_REFERENCE_ADVISORY=1 opts in to at most one plain advisory line; every hook and --check call exits 0, with no blocking decision, additionalContext, transcript read or state marker.",
             "One linked mention covers the same PR/issue number or ticket key anywhere in the message; code spans, code blocks, quoted hook/tool output, markdown link labels and URLs are exempt.",
-            "Only last_assistant_message is inspected; a missing, empty or malformed final field stays silent even when a transcript path is present. Delegated workers and malformed payloads pass silently.",
+            "The advisory inspects only last_assistant_message through final_message; missing, empty or malformed text stays silent. The shared last_message transcript reader retains its behavior for other hooks. Delegated workers and malformed payloads pass silently.",
             "hooks/bare-reference-guard.test.py pins opt-in advice, silent defaults, message-wide links, exempt text, final-message isolation and never-blocking output; the Stop HOOK_ROUTING case retains activation.",
         ],
     },
