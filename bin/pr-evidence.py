@@ -502,10 +502,13 @@ def cmd_size_images(args) -> int:
             local += 1  # a local path still awaiting upload; --attach rewrites only the Markdown form
             continue
         wide = bool(re.search(r"\bdesktop\b", alt, re.I))
+        phone = gate.PHONE.search(alt) is not None and not wide
         desktop += wide
         sized += 1
+        width = (args.desktop_width if wide else
+                 gate.PHONE_PAIR_W if phone and gate.PAIR.search(alt) else gate.PHONE_W if phone else args.width)
         edits.append((m.start(), m.end(), f'<img src="{html.escape(url, quote=True)}" '
-                      f'width="{args.desktop_width if wide else args.width}" alt="{html.escape(alt, quote=True)}">'))
+                      f'width="{width}" alt="{html.escape(alt, quote=True)}">'))
     for m in WRITTEN_IMG.finditer(mask):
         alt = text[m.start(3):m.end(3)]
         if '"' in alt and "<img" not in alt:  # one tag on its line; two would read as one alt
@@ -513,6 +516,8 @@ def cmd_size_images(args) -> int:
             edits.append((m.start(3), m.end(3), html.escape(html.unescape(alt), quote=True)))
     for a, b, new in sorted(edits, reverse=True):
         text = text[:a] + new + text[b:]
+    if gate.EVIDENCE_MARK not in text and (sized or gate.posted_images(text)):
+        text = text.rstrip("\n") + "\n\n" + gate.EVIDENCE_MARK + "\n"  # the landing gate's proof this tool sized it
     path.write_text(text)
     print(f"size-images: {sized} sized ({desktop} desktop at {args.desktop_width}, the rest at {args.width}), "
           f"{repaired} alt repaired, {local} local left for upload: {path}")

@@ -205,6 +205,9 @@ an event ("once the skill lands, start it"). Such an ask lives in no worker's ow
 Orchestrator never archives, so the hand-back gates alone miss it. DO write every still-open clause in
 a reconcile as `-> open: <next step> | owner: <terminal or session> [| when: landed|ready|merged:<token>] [| within: <N>h]`.
 Close a delegated clause only with the owner's evidence (`-> done: <sha | #PR | link> | owner: <terminal>`).
+DO close a clause this session did itself as `-> done: <what proves it>` with NO `owner:` tag, even when its
+open line named this session: `obligations.py` reads any owned `done` as delegated and holds it until a sha,
+#PR or link appears (the fix for a self-verified check, tagged with its own terminal, held due).
 - `bin/obligations.py due` runs on every prompt (the intent-ledger submit hook) and at Stop. It lists
   each clause whose trigger fired, that has no owner, or that is open past its `within:` (default 4 h),
   and each delegated `done` with no evidence. The Stop hook blocks hand-back once per ledger snapshot

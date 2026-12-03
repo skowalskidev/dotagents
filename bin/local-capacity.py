@@ -696,11 +696,13 @@ def background_cpu_percent(cores):
 
 
 def host_reading(priority_allowance=False, sample=None):
-    """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention."""
+    """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention only.
+    Swap paging is a hard gate even under a priority: a thrashing machine completes less work with every job added
+    (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work)."""
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
     reasons = []
-    if not priority_allowance and swap is not None and swap >= MAX_SWAP_MIB_S:
+    if swap is not None and swap >= MAX_SWAP_MIB_S:
         reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
     if not priority_allowance and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))

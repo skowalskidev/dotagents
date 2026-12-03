@@ -139,8 +139,9 @@ CONTRACTS: dict[str, dict] = {
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Validates without the landing lock (merge queue) and holds the flock on agent-config-land.lock in the shared Git directory only for the re-check against main as it is now and the push; parallel landers validate at once and push one at a time.",
+            "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through a git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides, and locally when no host can be used (AGENT_LAND_SUITE_HOST=local).",
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
-            "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached, one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal).",
+            "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
             "Two branches that edit one file at different lines both survive the second landing, and a same-line clash exits non-zero and pushes nothing (bin/config-land-check.test.py), so a landing never overwrites another lander's change.",
             "bin/config-land-check.test.py drives serialization, the named holder, the timeout, a killed holder, a conflicting main, a kept review after a main edit elsewhere in a touched file, the same-tree pass reuse, the other-tree and stale passes, and both load-timeout retries against a temp repo with stub checks; hooks/git-commit-guard.test.py drives its refusals.",
@@ -235,6 +236,15 @@ CONTRACTS: dict[str, dict] = {
             "Report absent cost and API timing as unknown, and preserve optional raw events.",
             "Detect no-work finals contradicted by edit or commit events; compare dispatched acceptance and owned Git state, then write continuation evidence for the existing dispatcher without launching a worker here.",
             "Mark every worker AGENT_DELEGATED_WORKER=1 so shared hooks leave the supervisor's plan and ledger alone.",
+        ],
+    },
+    "bin/worker_launch.py": {
+        "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
+        "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
+        "criteria": [
+            "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
+            "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
+            "With no workerProviderOrder, start workers on the chat's own provider.",
         ],
     },
     "bin/codex-launch.py": {
@@ -541,6 +551,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "A Deep or Hotfix PR whose changed files touch a payment path fails without a ### Price match table (cohort, displayed, submitted and provider line-item columns, PASS and amounts on every row) or a reasoned does-not-apply (references/testing-strategy.md § Price match on every payment walk).",
             "Own the PR body's section headings in SECTIONS; /sk:ship-pr, references/tldr-report-formats.md and the ship harness name this file instead of restating them.",
             "Match a heading with any emoji or punctuation prefix and any case; ignore headings inside code fences; a summary row under another heading never counts.",
             "Fail when the first heading is not TLDR with a table whose header names Before, After and Why in that order and a **Do:** line, or the Deploy TLDR does not follow it, or either journey heading is missing.",
@@ -548,7 +559,7 @@ CONTRACTS: dict[str, dict] = {
             "Fail a Test matrix that names no tier, or with no results table or no number beside each of COVERED, GAP, NEEDS-DRIVING and SKIPPED.",
             "Accept a Light or Standard PR's `Skipped (tier light|standard): <trigger>` line, trigger of three or more words, in place of the matrix, prod-data and deploy-safety legs.",
             "Fail a Test matrix with no Real-environment walk line (a Light PR may omit it), or one recording FAIL, or one with no PASS, reasoned doesn't-apply or skip line.",
-            "A PR is Light only when its Test matrix's first named tier is light, it names no deep tier, and no changed file is ios/ or android/ code or a PAYMENT_PATH file; a Light PR needs no Prod data or Deploy safety heading, no merge-train or rollback row, no Base-vs-head column (its rows still need PASS or INTENDED), and posts at least LIGHT_PAIR images when its Screenshots section posts any.",
+            "A PR is Light only when its Test matrix's first named tier is light, it names no deep tier, and no changed file is ios/ or android/ code or a PAYMENT_PATH file; a Light PR needs no Prod data or Deploy safety heading, no merge-train or rollback row, no Base-vs-head column (its rows still need PASS or INTENDED), and posts at least LIGHT_PAIR images when its Screenshots section posts any, one composed image whose alt names before and after counting as two.",
             "Subtract the project entry's installedBuilds.pathsIgnore globs (local overlay, validated like monitoringOnly.paths) from the files that reach installed builds; an unreadable overlay or malformed value ignores nothing and prints a note on stderr.",
             "--feedback-count prints the PR's reviews plus review comments plus non-bot issue comments, exiting 2 on a failed read.",
             "A Hotfix PR fails on more than HOTFIX_MAX_FILES product file or any migration, schema or SQL file; it needs the Root cause, Mainstream practice (link or departs) and Judge lines, the Fails without the change column, the Happy and Paid paths lines, Check/Smoke/Rollback in its Deploy TLDR, and Value safety or the walk when it touches a payment, auth or native file; no Prod data, merge train or Part verdicts.",
@@ -2980,6 +2991,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every ask Simon makes survives verbatim, so no plan finishes with a point silently missing.",
         "purpose": "Records complete redacted asks, prompts gauntlet updates and checks reconciliation freshness at hand-back.",
         "criteria": [
+            "A prompt waits at most 1 s for the ledger lock (LOCK_TRIES) and then appends to its own side file; note, gate and receipt wait 10 s (AGENT_LOCK_TRIES), because a refusal there loses the record (bin/pr-landing-gate.test.py lock case).",
             "Records no ask for a submit carrying AGENT_SESSION_RESUMED=1: that prompt is an automated resume's, never Simon's words.",
             "The only hook that writes into a project, because the record has to sit beside the "
             "branch it describes. That inversion is the risk, so the refusals ARE the contract: "
@@ -3097,6 +3109,7 @@ CONTRACTS: dict[str, dict] = {
             "Ignore short acknowledgements and automated background notifications; strip <cross-session-message>, <task-notification> and <system-reminder> blocks (the set hooks/intent-ledger.sh strips) and open no plan when nothing remains, while a real ask behind a banner still initializes. Preserve AGENT_INTAKE_GATE=off as the manual kill switch; give a delegated worker (AGENT_DELEGATED_WORKER=1) only a boundary notice, never a plan or routing instruction.",
             "Run tests only with isolated session-root/workspace paths; stale former gate markers cannot affect authorization or rearm work.",
             "Append bin/monitoring_only.py pending's line naming open monitoring-only PRs: one gh call per session, only where the overlay declares the paths, silent when none or on any error.",
+            "The QUICK PATH line exempts a skill Simon names in his message: that skill runs the same turn whatever the task's size.",
         ],
     },
     "hooks/work-resource-guard.sh": {
@@ -3194,6 +3207,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "Places nothing on a thrashing machine or an overloaded one (run queue 1.5 times its busy line with measured idle CPU under 5%), except Mac-only native work on an overloaded Mac; with every machine so, the task queues for a --wait-min caller.",
             "Each registry machine carries one role label, orchestrator or worker, and validate_roles requires exactly one orchestrator; show prints every machine with its role and exits 1 when that fails; role prints this machine's (its local entry); set-role moves the orchestrator role; the labels are never master or slave (bin/machine_allocator.test.py).",
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
             "move_decision (the CLI's move check) moves a task off a machine only when it is busy now (busy_reason) and its 5-minute load is over the busy line, "
@@ -3379,7 +3393,6 @@ CONTRACTS: dict[str, dict] = {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
         "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit extracts decisions with one Haiku step, Stop binds them to new PRs and surfaces the merge once, PostToolUse marks a PR merge executed, and the merge guard reads it.",
         "criteria": [
-            "forward signs a decision this ledger logged from a typed prompt (bound to a PR) into a relay token; receive verifies it on the worker machine; relayed_for lets the worker guard merge only that PR and repo while the newest unexpired relay is a merge; relayed text is never an order (git-pr-deploy.md Relayed merge orders).",
             "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
             "UserPromptSubmit runs the extractor only when a decision word is present or an order still waits for its PR; each decision records action, target (a PR number, else the described work), exclusions, condition and a quote that must appear verbatim in the typed message.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",

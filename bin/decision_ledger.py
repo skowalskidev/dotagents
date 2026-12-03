@@ -26,15 +26,6 @@ TRUST: only this engine, from a typed prompt, writes decisions. Every line carri
 state/, mode 600) and a line that fails it is ignored; the guard also re-finds the quote in the typed
 messages. A determined agent can read the key, so this blocks a mistake or a copied line, not an attacker.
 
-RELAY (a decision Simon typed in the Orchestrator reaching the worker it dispatched, on any machine): the
-Orchestrator runs `forward <id> --repo <owner/name>` on a decision in ITS ledger (so only one the hook logged
-from his typed prompt), which prints a token signed with the relay key (state/decision-relay.key, mode 600,
-the same file on each of his registered machines: `relay-key-sync`). On the worker's machine `receive` reads
-the token on stdin, verifies it and appends it to state/decision-relays.jsonl; the worker's merge guard then
-accepts relayed_for(#N, repo): the newest valid, unexpired relay for that PR and repo is a merge. A relayed
-hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order; only a verified token is
-(2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
-
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
 Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id>  [--root DIR].
 Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
@@ -140,104 +131,6 @@ def replay(root: Path) -> dict:
                     d["status"] = "executed"
         elif t == "cancel" and e.get("id") in out:
             out[e["id"]]["status"] = "cancelled"
-    return out
-
-
-# ------------------------------------------------------------------ relay across sessions and machines
-RELAY_TTL_H = 24
-
-
-def _home() -> Path:
-    return Path(os.environ.get("DECISION_LEDGER_HOME") or Path.home() / ".agents" / "state")
-
-
-def _relay_key() -> bytes:
-    path = _home() / "decision-relay.key"
-    try:
-        return path.read_bytes()
-    except OSError:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(os.urandom(32))
-        return path.read_bytes()
-
-
-def _relay_sig(token: dict) -> str:
-    body = json.dumps({k: v for k, v in token.items() if k != "sig"}, sort_keys=True, ensure_ascii=False)
-    return hmac.new(_relay_key(), body.encode(), hashlib.sha256).hexdigest()
-
-
-def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H) -> dict:
-    """A signed token carrying one decision from this ledger to a worker session. Only a decision the hook logged
-    from a typed prompt (HMAC-valid in this ledger) and bound to a PR can be forwarded: a merge still pending, or a
-    hold or cancel."""
-    d = replay(root).get(decision_id)
-    if not d:
-        raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
-    if not d.get("pr"):
-        raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
-    if d["action"] in ("merge", "approve") and d["status"] != "pending":
-        raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
-    stamp = dt.datetime.now(dt.timezone.utc)
-    token = {"t": "relay", "id": decision_id, "action": "hold" if d["action"] in ("hold", "cancel") else "merge",
-             "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "ts": stamp.isoformat(timespec="seconds"),
-             "expires": (stamp + dt.timedelta(hours=ttl_h)).isoformat(timespec="seconds")}
-    token["sig"] = _relay_sig(token)
-    return token
-
-
-def receive(token: dict) -> dict:
-    """Verify a forwarded token on the worker's machine and keep it; SystemExit names a bad one."""
-    if not isinstance(token, dict) or token.get("t") != "relay" or not hmac.compare_digest(str(token.get("sig", "")), _relay_sig(token)):
-        raise SystemExit("relay token signature does not verify (run decision_ledger.py relay-key-sync on the home machine)")
-    if dt.datetime.fromisoformat(token["expires"]) < dt.datetime.now(dt.timezone.utc):
-        raise SystemExit("relay token expired")
-    path = _home() / "decision-relays.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(token, ensure_ascii=False) + "\n")
-    return token
-
-
-def relayed_for(number: str, repo: str) -> dict | None:
-    """The newest valid, unexpired relay for #N on repo, when it is a merge; None when there is none or the newest
-    is a hold."""
-    try:
-        lines = (_home() / "decision-relays.jsonl").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
-    newest = None
-    stamp = dt.datetime.now(dt.timezone.utc)
-    for line in lines:
-        try:
-            t = json.loads(line)
-            if (t.get("pr") != str(number) or str(t.get("repo", "")).lower() != repo.lower()
-                    or not hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
-                    or dt.datetime.fromisoformat(t["expires"]) < stamp):
-                continue
-        except Exception:
-            continue
-        if newest is None or t["ts"] >= newest["ts"]:
-            newest = t
-    return newest if newest and newest["action"] == "merge" else None
-
-
-def relay_key_sync() -> list:
-    """Copy this machine's relay key to every registered remote machine (mode 600), never printing it."""
-    key = _relay_key()
-    out = []
-    try:
-        registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
-    except (OSError, ValueError):
-        return ["registry unreadable"]
-    for m in registry.get("machines", []):
-        if m.get("local") or not m.get("ssh"):
-            continue
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", m["ssh"],
-                            "umask 077; mkdir -p ~/.agents/state && cat > ~/.agents/state/decision-relay.key"],
-                           input=key, capture_output=True, timeout=30)
-        out.append(f"{m['name']}: {'synced' if r.returncode == 0 else 'failed'}")
     return out
 
 
@@ -383,8 +276,35 @@ def keep(prompt: str, item: dict, prev_merge: bool) -> bool:
     return True
 
 
+def typed_only(prompt: str) -> str:
+    """Only what Simon typed: hooks/git-commit-guard.py own_text, the one home of that rule (system blocks, Herdr
+    relays, pasted content and quotes removed; a relayed peer note is "")."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_guard", BIN.parent / "hooks" / "git-commit-guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.own_text(prompt)
+
+
+def retire(root: Path, open_numbers: set) -> None:
+    """Stop announcing a pending merge whose PR is no longer open: merged marks it executed, closed cancels it."""
+    for d in replay(root).values():
+        if d["status"] != "pending" or d["action"] != "merge" or not d["pr"] or d["pr"] in open_numbers:
+            continue
+        try:
+            p = subprocess.run(["gh", "pr", "view", d["pr"], "--json", "state"], cwd=root, capture_output=True,
+                               text=True, timeout=6)
+            state = json.loads(p.stdout).get("state", "") if p.returncode == 0 else ""
+        except Exception:
+            state = ""
+        if state == "MERGED":
+            append(root, {"t": "executed", "pr": d["pr"]})
+        elif state == "CLOSED":
+            append(root, {"t": "cancel", "id": d["id"]})
+
+
 def record(root: Path, payload: dict) -> None:
-    prompt = str(payload.get("prompt") or "").strip()
+    prompt = typed_only(str(payload.get("prompt") or "")).strip()
     _record_finish_line(root, payload, prompt)
     state = replay(root)
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
@@ -432,8 +352,12 @@ def bind(root: Path, candidates: list) -> None:
             append(root, {"t": "bind", "id": d["id"], "pr": pr})
 
 
-def ready(root: Path) -> list:
-    return [d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]]
+def ready(root: Path, session: str = "") -> list:
+    """Pending bound merges to surface. Given a session, only those logged from that session's own prompts: the
+    store is per project, and another session reading one as its own order is the failure this prevents
+    (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
+    return [d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
+            and not (session and d.get("session") and d["session"] != session)]
 
 
 def surface_text(decisions: list) -> str:
@@ -470,15 +394,16 @@ def main(argv: list) -> int:
             event = payload.get("hook_event_name")
             if event == "UserPromptSubmit":
                 record(root, payload)
+                retire(root, {p["number"] for p in open_prs(root)})
                 bind(root, open_prs(root)) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                out = surface_text(ready(root))
+                out = surface_text(ready(root, str(payload.get("session_id") or "")))
                 if out:
                     print(out)
             elif event == "Stop":
                 bind(root, open_prs(root))
-                todo = [d for d in ready(root) if d["surfaced"] == 0]
+                todo = [d for d in ready(root, str(payload.get("session_id") or "")) if d["surfaced"] == 0]
                 if todo and not payload.get("stop_hook_active"):
                     for d in todo:
                         append(root, {"t": "surfaced", "id": d["id"]})
@@ -497,16 +422,6 @@ def main(argv: list) -> int:
         return 0
     if argv[0] == "cancel" and len(argv) > 1:
         append(root, {"t": "cancel", "id": argv[1]})
-        return 0
-    if argv[0] == "forward" and len(argv) > 1 and "--repo" in argv:
-        print(json.dumps(forward(root, argv[1], argv[argv.index("--repo") + 1]), ensure_ascii=False))
-        return 0
-    if argv[0] == "receive":
-        t = receive(json.loads(sys.stdin.read() or "{}"))
-        print(f"received {t['action']} #{t['pr']} on {t['repo']} (decision {t['id']}, until {t['expires']})")
-        return 0
-    if argv[0] == "relay-key-sync":
-        print("\n".join(relay_key_sync()))
         return 0
     print(__doc__)
     return 2

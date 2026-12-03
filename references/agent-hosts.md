@@ -71,6 +71,18 @@ billing is unaffected, and the guard's default block stays for every switch Simo
 Record the real Claude `orchestrator_model` and add `"worker_provider": "openai"` to the spec; never put an
 OpenAI placeholder in `orchestrator_model`. TEST: the resolved spec names the actual chat model as orchestrator.
 
+**Standing worker-provider order.** Simon's named-host ask written down once: `workerProviderOrder` in
+`identity.local.json` (e.g. `["openai", "anthropic"]`), an ordered provider list with fallback, the shape a
+model router uses (OpenRouter provider routing `order` with fallbacks allowed by default,
+https://openrouter.ai/docs/features/provider-routing; LiteLLM router `fallbacks`,
+https://docs.litellm.ai/docs/routing). `agent_setup.py` then treats a listed provider like
+`AGENT_ALLOW_CROSS_PROVIDER=1` for every worker and delegated review (a spec without `worker_provider` takes
+the first), and `bin/worker_launch.py` starts each worker on the first provider whose Herdr terminal shows
+that agent, closing a failed one and recording the fallback in `agent-worker-provider.jsonl` in the config
+repo's Git directory. No key: workers inherit the chat. Evidence (2026-12-03): Simon said "use openai sub
+where possible because claude quota is lower"; delegated reviews were refused ("no cross-provider worker or
+reviewer") and ran on Claude. TEST: `bin/agent_setup.test.py` and `bin/worker_launch.test.py`.
+
 Put `-p` or `--print` first for the local print extension; use `--profile` for native profile
 selection. Other invocations, including `exec`, `mcp` and Conductor's `app-server`, pass through.
 
