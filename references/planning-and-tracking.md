@@ -49,6 +49,11 @@ explicitly dropped is simply no longer in the document, and the plan still reads
   verdict is a dropped requirement, not an omission.
 - **Run that check again after every revision.** Revisions are where things fall out, and the later
   the revision the less anyone remembers what the original asked for.
+- **DO trace every derived acceptance criterion to one source quote or recorded user decision before
+  dispatch.** Label an agent assumption as an assumption, never as the ask. Compare each criterion
+  with the source for contradictions, including intentional overlap, clipping or scrolling states.
+  TEST: zero source-free criteria presented as requirements; a generic “nothing clipped at rest”
+  criterion cannot override a requested overlay. Re-check the mapping after every correction.
 
 ## Check every decided rule against the goal it serves
 

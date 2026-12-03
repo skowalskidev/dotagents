@@ -1194,6 +1194,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees the whole shape before work starts, and no ask is silently dropped between the plan and the hand-back.",
         "purpose": "Plan first, track every ask, verify foundations, scope a feature fully.",
         "criteria": [
+            "Every derived acceptance criterion cites a source quote or user decision before dispatch; agent assumptions remain labelled and generic layout checks cannot contradict intentional source behaviour.",
             "Names the durability tiers — the ticket outlives all, .context/ survives a restart but "
             "dies with the worktree — and promotes decisions and human input to the ticket before teardown.",
             "A feature is scoped across discoverability and docs, not just its mechanism.",
