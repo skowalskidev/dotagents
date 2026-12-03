@@ -86,6 +86,55 @@ def hold_lock(root, ready, done):
     os.close(fd)
 
 
+class PlatformProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.root = self.base / "capacity"
+        self.platform = self.base / "platform.json"
+        self.platform.write_text(json.dumps({"os": "linux", "capabilities": {"ios-simulator": False}}))
+        environment = mock.patch.dict(os.environ, {
+            "AGENT_HOST_PLATFORM_FIXTURE": str(self.platform),
+            "LOCAL_CAPACITY_LEGACY_SLOT_DIR": str(self.base / "legacy"),
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        fixture = mock.patch.object(gate, "SIMCTL_FIXTURE", None)
+        fixture.start()
+        self.addCleanup(fixture.stop)
+
+    def test_linux_web_admission_never_runs_simctl(self):
+        with mock.patch.object(gate, "pid_start", return_value="fixture-start"), \
+                mock.patch.object(gate.subprocess, "run", side_effect=AssertionError("unexpected subprocess")) as run:
+            token = gate._acquire(self.root, "linux-web", os.getpid(), None, sample=(90, 0, 8, None))
+            self.assertEqual(gate.read_state(self.root)["token"], token)
+            self.assertEqual(gate.observe_booted(), [])
+            gate.release(self.root, token)
+        run.assert_not_called()
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_linux_native_admission_names_mac_handoff_without_a_probe(self):
+        with mock.patch.object(gate.subprocess, "run", side_effect=AssertionError("unexpected subprocess")) as run:
+            with self.assertRaisesRegex(gate.GateError, "not available on this host.*Mac host"):
+                gate._acquire(self.root, "linux-native", os.getpid(), SIM, sample=(90, 0, 8, None))
+            with self.assertRaisesRegex(gate.GateError, "Mac host"):
+                gate.claim_sim(self.root, SIM, "linux-native")
+        run.assert_not_called()
+        self.assertFalse(self.root.exists())
+
+    def test_capable_mac_still_reads_simctl_and_fails_closed_on_error(self):
+        self.platform.write_text(json.dumps({"os": "macos", "capabilities": {"ios-simulator": True}}))
+        result = subprocess.CompletedProcess([], 0, json.dumps({"devices": {"iOS": [
+            {"udid": SIM, "state": "Booted"}]}}))
+        with mock.patch.object(gate.subprocess, "run", return_value=result) as run:
+            self.assertEqual(gate.observe_booted(), [SIM])
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/xcrun", "simctl", "list", "devices", "--json"])
+        with mock.patch.object(gate.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(gate.ProbeFailed, "simulator probe failed"):
+                gate.observe_booted()
+
+
 class GateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

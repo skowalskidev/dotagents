@@ -559,7 +559,16 @@ def pid_start(pid):
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
+def require_simulator_host():
+    if SIMCTL_FIXTURE is None and not host_platform.has("ios-simulator"):
+        raise GateError(host_platform.reason("ios-simulator") + "; continue web checks here and hand native stages to a Mac host")
+
+
 def probe_devices():
+    # Generic web/build admission also reads simulator pressure. A host without the
+    # capability has no local iOS devices; it must never run a macOS-only probe.
+    if SIMCTL_FIXTURE is None and not host_platform.has("ios-simulator"):
+        return {}
     try:
         if SIMCTL_FIXTURE is not None:
             data = json.loads(SIMCTL_FIXTURE.read_text())
@@ -830,6 +839,7 @@ def handoff(root, owner, keep_workspace=None):
 def claim_sim(root, udid, owner, keep_previous=False):
     if not UDID.fullmatch(udid) or not OWNER.fullmatch(owner):
         raise GateError("claim-sim needs a UUID simulator ID and a safe owner label")
+    require_simulator_host()
     udid = udid.upper()
     warning = copied_owner_warning(root, owner)
     if warning:
@@ -1882,6 +1892,8 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         raise GateError("pid must be positive")
     if simulator is not None and not UDID.fullmatch(simulator):
         raise GateError("simulator must be a UDID")
+    if simulator is not None:
+        require_simulator_host()
     if bridge_paths(root) and not allow_bridge:
         raise GateError("legacy lock bridge is active; use foreground run so its lock remains held")
     # Sample once before locking: iostat waits one interval. Unknown probes fail closed. A runner samples

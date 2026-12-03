@@ -152,10 +152,16 @@ non-interactively.
 `uname` or `xcrun` check. A missing capability is "not available on this host": skip the step with
 the printed reason and hand iOS work to a Mac host as a named remaining step, never as passed.
 - **Mac-only, skipped on Linux with a reason** (config-contract `REQUIRES`): the iOS simulator walks
-  and captures, `bin/native-slot.sh` heavy leases (BSD `lockf`, `xcrun simctl`), the capacity tests
+  and captures, the capacity tests
   of `session-performance-and-capacity`, launchd jobs, Homebrew and the `dotfiles/Brewfile`, and the
   zsh snippets (`node24-shell-runtime`, `agent-setups-preserve-provider-choice`; `apt install zsh`
   makes them run). The Android emulator needs `android-emulator` (VM-x/AMD-V or `/dev/kvm`).
+DO keep web verification on a capable Linux host and hand native stages to the Mac; a hybrid run is
+valid. The shared `bin/local-capacity.py` gates simulator probes with `host_platform.has("ios-simulator")`
+before invoking `xcrun`, so ordinary web admission needs no macOS probe or config approval. An explicit
+simulator run or claim on an incapable host stops with the capability reason and Mac handoff.
+TEST: `bin/local-capacity.test.py` `PlatformProbeTests` admits Linux web work without `xcrun`, rejects
+Linux simulator work and still probes simulator state on a capable Mac.
 - **DO install `dotfiles/apt-packages.txt` on every Linux box** (the Brewfile's Linux counterpart: `ruby`,
   `python3-pil`, `ffmpeg`, `zsh`, `bubblewrap`, each with the criterion it serves):
   `sudo apt-get install -y $(sed 's/#.*//' ~/.agents/dotfiles/apt-packages.txt)`. `dotfiles/cloud-setup.sh`
