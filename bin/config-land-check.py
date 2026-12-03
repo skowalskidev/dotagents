@@ -327,6 +327,24 @@ def local_suite(root, *extra, timeout):
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
+def rerun_failed_once(root, suite, what, budget):
+    """Rerun only the criteria a pre-land run named as failed, once, as post-merge does: a load flake passes,
+    a real break fails again. Passes only when every one of them reports PASS on the rerun (2026-12-03: three
+    landings in a row failed on timing tests in criteria their diffs did not touch, under Mac load)."""
+    failed = list(dict.fromkeys(FAIL_LINE.findall(suite.stdout)))
+    note(f"{what} failed {', '.join(failed)}; rerunning those once")
+    try:
+        again = run_suite(root, *[a for c in failed for a in ("--only", c)], timeout=budget)
+    except subprocess.TimeoutExpired:
+        return suite
+    passed = set(re.findall(r"^PASS  ([a-z0-9-]+)$", again.stdout, re.M))
+    if again.returncode == 0 and set(failed) <= passed:
+        note(f"rerun passed: {', '.join(failed)} (a flake on the first run)")
+        return again
+    return subprocess.CompletedProcess(again.args, again.returncode or 1, suite.stdout + "\n[rerun]\n" + again.stdout,
+                                       suite.stderr + again.stderr)
+
+
 def contract_suite(root, tree, affected=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
@@ -361,6 +379,8 @@ def contract_suite(root, tree, affected=None):
             suite = run_suite(root, "--last-failed", timeout=budget)
         except subprocess.TimeoutExpired:
             fail(f"the retry of {what}'s timed-out criteria timed out under load")
+    if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and FAIL_LINE.findall(suite.stdout):
+        suite = rerun_failed_once(root, suite, what, budget)
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
         fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
