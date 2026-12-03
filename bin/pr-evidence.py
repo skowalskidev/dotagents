@@ -537,7 +537,7 @@ def _git(repo: str, *args: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-COMPARISON_ORDER = ("CHANGED", "AFFECTED", "UNCHANGED")
+COMPARISON_ORDER = landing_gate().COMPARISON_ORDER
 
 
 def comparison_plan(manifest: Path, ffprobe: str, fps: int) -> list[dict]:

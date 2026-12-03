@@ -224,6 +224,7 @@ CAUSE_LINE = re.compile(r"\bcause\W{0,3}:\**\s*([a-z][a-z ]*)", re.I)
 VIDEO = re.compile(r"<video\s|^\s*https://github\.com/user-attachments/assets/\S+\s*$", re.I | re.M)
 # references/screenshot-review.md § Verification run videos: the labels each run block and the section carry.
 RUN_LABELS = ("Findings:", "Fixed during review:", "Not covered:", "Sources:")
+COMPARISON_ORDER = ("CHANGED", "AFFECTED", "UNCHANGED")
 # references/testing-strategy.md § Regression check: a row's result, and the file statuses that need a row.
 REGRESSION_OK = re.compile(r"\b(?:PASS|INTENDED)\b")
 # The column holding each row's proof: a base-vs-head test or screenshot comparison, never empty.
@@ -628,10 +629,10 @@ def check_comparison_video(body, runs, head=None, order=()):
             if any(not values.get(c.lower()) for c in required):
                 errors.append(prefix + "scenario row has an empty evidence cell")
             kind = values.get("kind")
-            if kind not in ("CHANGED", "AFFECTED", "UNCHANGED"):
+            if kind not in COMPARISON_ORDER:
                 errors.append(prefix + "scenario tag must be CHANGED, AFFECTED or UNCHANGED")
             else:
-                kinds.append(("CHANGED", "AFFECTED", "UNCHANGED").index(kind))
+                kinds.append(COMPARISON_ORDER.index(kind))
             if values.get("verdict") != "PASS":
                 errors.append(prefix + "scenario verdict is not PASS; resolve or disclose blocked evidence")
             if not re.fullmatch(r"\d{2,}:\d{2}(?:\.\d+)?", values.get("time", "")):
@@ -644,7 +645,7 @@ def check_comparison_video(body, runs, head=None, order=()):
                 times.append(stamp)
         if not kinds or kinds[0] != 0 or kinds != sorted(kinds):
             errors.append(prefix + "order scenarios CHANGED, then AFFECTED, then UNCHANGED")
-        for index, tag in enumerate(("CHANGED", "AFFECTED", "UNCHANGED")):
+        for index, tag in enumerate(COMPARISON_ORDER):
             if index not in kinds and not re.search(r"Not covered[^\n]*\b" + tag + r"\b\s*:\s*\S+(?:\s+\S+){2,}", runs, re.I):
                 errors.append(prefix + tag + " needs a scenario row or a reasoned Not covered exclusion")
     if not re.search(r"\bPlayback\W{0,3}:\**\s*PASS\b", runs):
