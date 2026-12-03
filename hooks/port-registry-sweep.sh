@@ -87,8 +87,9 @@ ${out}
 
 Before ANY native build, native test run or simulator boot:
 ~/.agents/bin/native-slot.sh run --for \"<what>\" [--udid <id>] -- <command>
-Exit 75 means the heavy step was deferred and the command did not start. Register each simulator
-you create or boot with \`native-slot.sh claim-sim <udid>\`; keep the same lease through shutdown.
+Exit 75 means the heavy step was deferred and the command did not start. Boot, use and shut down each
+simulator inside that \`run --udid <udid>\` (a \`claim-sim <udid>\` only directly before it); a claim with
+no run holds the one-simulator cap with no lease and blocks every session.
 Never kill another session's build or shut down its simulator while its owner has a live session.
 A \`watchdog:\` or \`idle stack\` line names its owner and the exact stop command; act on your own only,
 except a printed \`reclaim-sim\` command, which marks an ended owner.

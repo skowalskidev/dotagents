@@ -164,6 +164,11 @@ DO send ONE message to each live session your work affects, at the moment it doe
 PR it is building on changed; you hold or released a lease, port, simulator or stack it is waiting on;
 a handoff or decision it is blocked on; a "don't touch X" warning; a landed config repair or lesson
 that changes how it should work. First line states the fact; then the evidence path and what to do.
+DO send a machine-wide hold (pause heavy CPU, stop landings or suites, an incident freeze) and its
+lift to EVERY live session on that machine, listed by `ListAgents` and `hc ls` at the moment of sending,
+never a named subset: a session the hold missed keeps running the work it stops. TEST: the sent list
+equals the live list for that machine (the fix for a heavy-CPU pause sent to two sessions while a third
+ran a full suite and three land checks through it).
 DO use `notify_when_idle: true` to hear when a session finishes instead of polling it.
 DON'T poll `ListAgents`, send "are you done?" messages, or message a session nothing changed for: a
 delivered message is a full turn of usage on the receiver.
@@ -264,7 +269,13 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Respond to pressure in this
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). An overloaded machine (run queue
+  1.5 times its busy line with measured idle CPU under 5%) also takes nothing new, except Mac-only native work,
+  which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
+  `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
+  swap paging. Evidence (2026-12-03): the Mac at load 768 paging 14.7 MiB/s and the server at 1.98 per core
+  kept admitting work. TEST: the replay of those numbers queues general work and holds native work until
+  paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
   TEST: Mac saturated and server idle, the next 3 placements go to the server; both full and no thrash,
@@ -484,7 +495,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.
 Herdr marks each role's space and agents the way it marks a remote one: its theme colour
-(`colors.<role>` in the Dark Night theme, `themes/dark-night.json` in its repo) on the name plus `mods/simon-spaces/<role>.svg`, read live through `dotfiles/herdr-app/mods/roles.js`;
+(`colors.<role>` in the Dark Night theme) on the name plus its icon, from the mods in the Dark Night repo, which read this file live through `agent_roles` in `dotfiles/herdr-app/settings.json`;
 workers keep the default look. The Agents list shows the role agents in their own **Team** section at
 the top whatever their status, and only a role agent's finished or needs-you alert shows a toast and plays a
 sound; a worker's stays silent in the list (`dotfiles/herdr-app/AGENTS.local.md` item 5). TEST: criterion `agent-roles-have-one-source-and-mark-only-role-spaces` checks the table matches the JSON and runs `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).
@@ -568,9 +579,11 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   a new space only for a task with none. DON'T start a duplicate.
 - **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
   Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
-  `hc run --bg --name <slug> --cwd <absolute worktree> [--on <machine>] --outlive-parent
-  ~/.agents/bin/claude-launch.py "<brief>"` (Codex: `~/.agents/bin/codex-launch.py`), with `--on` from
-  `machine_allocator.py place`. The brief goes in `run`, since a send to a booting agent can be dropped.
+  `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree> [--on <machine>]
+  "<brief>"`, with `--on` from `machine_allocator.py place`. It runs `hc run --bg ... --outlive-parent` with
+  the launcher of the first provider in Simon's standing order (`references/agent-hosts.md` § Standing
+  worker-provider order), falling back when that agent does not start; a remote terminal's address is
+  `<machine>/t<n>`. The brief goes in `run`, since a send to a booting agent can be dropped.
   A child shows nested under its parent in Simon's sidebar, and the parent gets automatic notes (blocked,
   errored, exited) across machines. It reports with the `hc send` named in its task's `reach`, and the
   parent collects with `hc wait --children any|all` instead of polling. `--outlive-parent` keeps a long

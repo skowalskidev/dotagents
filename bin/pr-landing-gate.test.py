@@ -122,6 +122,7 @@ Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and requ
 
 ## Screenshots
 No mobile surface: test fixture, a desktop-only settings page.
+<!-- pr-evidence -->
 
 ### Settings
 <img src="https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000000" width="800" alt="Settings">
@@ -167,6 +168,13 @@ light = section(paired(PASSING), "Test matrix", "## Test matrix\n\nTier: light (
 light = section(light, "Prod data", "## Prod data\n\n" + skip)
 light = section(light, "Deploy safety", "## Deploy safety\n\n" + skip)
 check(gate.check_body(light, HTML_PAIR, 0) == [], f"A light PR with skip lines failed: {gate.check_body(light, HTML_PAIR, 0)}")
+# One composed BEFORE|AFTER image (pr-evidence.py shots) is the pair; one plain image is not (2026-12-03: a
+# composed pair was counted as one image and failed a Light PR).
+single = light.replace(AFTER_IMG, "")
+check("Screenshots" in rows(gate.check_body(single, HTML, 0)), "A Light PR with one plain image passed")
+composed = single.replace('alt="Settings">', 'alt="Settings before | after">')
+check("Screenshots" not in rows(gate.check_body(composed, HTML, 0)),
+      f"A Light PR with one composed before|after image failed: {gate.check_body(composed, HTML, 0)}")
 bare_skip = light.replace("Skipped (tier light): style-only change to one table cell", "Skipped (tier light): style")
 check({"Test matrix", "Prod data"} <= rows(gate.check_body(bare_skip, HTML, 0)),
       "A skip line with no trigger passed")
@@ -231,8 +239,14 @@ no_journey = ("Real-environment walk: does not apply, the diff changes no user j
               "field in the purchase helper.")
 
 
-def walk_body(line):
-    return PASSING.replace(WALK_LINE, line)
+PRICE_TABLE = ("\n\n### Price match\n\n| Cohort and arm | Displayed | Submitted | Provider line item | Verdict |\n"
+               "| --- | --- | --- | --- | --- |\n"
+               "| free, ladder99 | $99.99/yr | 9999 yearly ladder99 | unit_amount 9999, no coupon | PASS |\n"
+               "| MeAgain dealt, deal49 | $49.99/yr | 4999 yearly deal49 | unit_amount 4999, coupon none | PASS |\n")
+
+
+def walk_body(line, price=True):
+    return PASSING.replace(WALK_LINE, line) + (PRICE_TABLE if price else "")
 
 
 def walk_missing(line, changed, body=None):
@@ -268,6 +282,25 @@ standard = walk_body(cannot_run).replace("Tier: deep (a member's search limit an
                                          "Tier: standard (one feature's logic past the Light size).")
 check(not any("touches" in m for m in walk_missing(None, NATIVE_FILES, standard)),
       "A Standard PR was held to the deep walk rule")
+# references/testing-strategy.md § Price match on every payment walk (the fix for a PR #1745 walk that passed while
+# the paywall showed $99.99 and the provider charged a $19.99 legacy SKU).
+no_price = walk_body(browser_walk, price=False)
+check(any("no ### Price match table" in m for m in walk_missing(None, PAYMENT_FILES, no_price)),
+      "A deep payment walk with no provider line-item comparison passed")
+check(any("no ### Price match table" in m for m in walk_missing(None, NATIVE_FILES, walk_body(sim_walk, price=False))),
+      "A deep native purchase walk with no provider line-item comparison passed")
+no_item = walk_body(browser_walk).replace("Provider line item", "Notes").replace("unit_amount 9999, no coupon", "ok")
+check(any("no provider line item column" in m for m in walk_missing(None, PAYMENT_FILES, no_item)),
+      "A Price match table without the provider line item column passed")
+mismatch = walk_body(browser_walk).replace("unit_amount 9999, no coupon | PASS", "unit_amount 1999, no coupon | FAIL")
+check(any("a row records a FAIL" in m for m in walk_missing(None, PAYMENT_FILES, mismatch)),
+      "A Price match row recording the legacy SKU mismatch passed")
+price_na = no_price + ("\n\n### Price match\n\nDoes not apply: the diff changes only the refund webhook's log line and "
+                       "no price, amount or charge.\n")
+check(walk_missing(None, PAYMENT_FILES, price_na) == [], "A reasoned Price match does-not-apply failed")
+check(not any("Price match" in m for m in walk_missing(None, ("site/web/app/display/Card.tsx",),
+                                                         walk_body(browser_walk, price=False))),
+      "A deep PR touching no payment path was held to Price match")
 check(gate.walk_trigger(("site/web/app/display/Card.tsx",)) is None, "A 'display' path counted as a payment path")
 
 # A matrix section missing one count label names that label.
@@ -291,7 +324,7 @@ check(rows(broken) == {"Images"} and "show as text" in broken[0] and "size-image
       f"An <img> GitHub showed as text did not fail alone, naming the fix: {broken}")
 escaped = PASSING.replace('alt="Settings">', 'alt="Step &quot;Add your cards&quot; before and after">')
 check(gate.check_body(escaped, HTML, 0) == [], "An escaped alt that rendered failed")
-md_shot = PASSING + "\n![Mobile before and after](https://github.com/user-attachments/assets/1)\n"
+md_shot = PASSING + "\n![Settings before and after](https://github.com/user-attachments/assets/1)\n"
 check(rows(gate.check_body(md_shot, HTML, 0)) == {"Images"}, "A Markdown image missing from body_html passed")
 check(gate.check_body(md_shot, HTML + '<img src="x">', 0) == [], "A rendered Markdown image failed")
 coded = PASSING + "\n`![x](https://h/x)` and `<img>`\n```\n<img src=\"y\">\n```\n<!-- <img> -->\n![](https://h/video)\n"
@@ -696,6 +729,7 @@ Tier: light (one CSS rule on a static marketing page). Skipped (tier light): ful
 
 ## Screenshots
 No mobile surface: test fixture, a desktop marketing page.
+<!-- pr-evidence -->
 
 ![Before, 1440 px](https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222)
 ![After, 1440 px](https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333)
@@ -1080,6 +1114,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 2 and "HEAD here is feature/x, not fix/elsewhere" in r.stderr
           and "fix/elsewhere" not in ledger.read_text(),
           f"gate HEAD recorded another branch's head: {r.returncode} {r.stderr}")
+    # An agent-path write waits out a lock held past the prompt path's 1 s ceiling (2026-12-03: gate, note and
+    # receipt writes were refused while parallel suites slowed the disk).
+    import threading
+    held = Path(str(ledger) + ".lock")
+    held.mkdir()
+    threading.Timer(2.5, lambda: held.rmdir()).start()
+    r = subprocess.run(["bash", str(HOOK), "gate", "feature/x", "HEAD", "BLOCKED", "fixture: lock held 2.5 s"],
+                       text=True, capture_output=True, cwd=repo, env=env)
+    check(r.returncode == 0 and "fixture: lock held 2.5 s" in ledger.read_text(),
+          f"a gate write gave up on a lock held 2.5 s: {r.returncode} {r.stderr}")
 
     # The CLI reads the repo's top-level folders: a hosted web change in a repo with an iOS app needs the lines.
     serve(stub, PASSING, files=("src/auth/Gate.tsx",), roots=("ios", "src"))
@@ -1144,7 +1188,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 1 and "touches native app code" in r.stdout,
           f"CLI passed a deep native PR whose walk was an N/A for another reason: {r.returncode} {r.stdout}")
-    serve(stub, with_native.replace(WALK_LINE, sim_walk), files=NATIVE_FILES, roots=("ios", "src"))
+    serve(stub, with_native.replace(WALK_LINE, sim_walk) + PRICE_TABLE, files=NATIVE_FILES, roots=("ios", "src"))
     r = cli()
     check(r.returncode == 0, f"CLI failed a deep native PR with a simulator walk: {r.stdout}{r.stderr}")
 
@@ -1241,6 +1285,17 @@ check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "b
 check(gate.check_mobile("No mobile surface: a desktop Chrome extension does not run in mobile Chrome.\n" + DESK + "\n" + CLIP) == [],
       "a stated reason must pass the mobile check")
 check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")
+
+# Phone images at phone width, sized by pr-evidence.py (2026-12-03: "the mobile ones are too wide").
+BARE = "## Screenshots\n![Before (main), phone 393 px](https://github.com/user-attachments/assets/a)\n"
+check(any(r.startswith("Phone images") for r in gate.check_phone_images(BARE + gate.EVIDENCE_MARK)),
+      "a bare full-width Markdown phone image must fail")
+check(any(r.startswith("Evidence:") for r in gate.check_phone_images(BARE)), "images without the pr-evidence marker must fail")
+SIZED = ('## Screenshots\n<img src="https://github.com/user-attachments/assets/a" width="300" alt="Before (main), phone">\n'
+         '<img src="https://github.com/user-attachments/assets/b" width="600" alt="Home, phone, before and after">\n' + gate.EVIDENCE_MARK)
+check(gate.check_phone_images(SIZED) == [], f"pr-evidence-sized phone images must pass: {gate.check_phone_images(SIZED)}")
+WIDE = SIZED.replace('width="300"', 'width="800"')
+check(any("over 400 px" in r for r in gate.check_phone_images(WIDE)), "a phone image at 800 px must fail")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))

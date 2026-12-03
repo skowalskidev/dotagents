@@ -42,7 +42,10 @@ if log:
     with open(log, "a") as f:
         f.write(f"end {os.getcwd()} {time.time()}\\n")
 exits = os.environ.get("STUB_SUITE_EXITS", "").split(",")
-sys.exit(int(exits[n]) if n < len(exits) and exits[n] else 0)
+code = int(exits[n]) if n < len(exits) and exits[n] else 0
+if code == 1 and not os.environ.get("STUB_SUITE_SILENT"):
+    print("FAIL  stub-criterion", file=sys.stderr)  # the real suite names each failing criterion
+sys.exit(code)
 """
 
 
@@ -89,7 +92,7 @@ class Repo:
             import socket
             home_id.write_text(json.dumps({"configHomeHost": socket.gethostname().split(".")[0]}))
         env.update(HOME=str(self.home), AGENT_IDENTITY_FILE=str(home_id), AGENT_LAND_SKIP_REMOTES="1",
-                   AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off",
+                   AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off", AGENT_LAND_SUITE_HOST="local",
                    AGENT_LAND_PRELAND="full")
         env.pop("HC_TERMINAL_ID", None)
         env.update(extra)
@@ -149,7 +152,8 @@ def wait_for_holder(lock, pid, timeout=20):
 
 
 def test_two_landers_validate_in_parallel_and_both_land():
-    """Merge queue: both suites run at once without the lock; the lock covers only the re-check and push.
+    """Merge queue: landers validate without the landing lock, one suite at a time; the landing lock covers only
+    the re-check and push.
     The later lander merges the earlier landing; disjoint files re-run only the cross-file criteria."""
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -165,7 +169,10 @@ def test_two_landers_validate_in_parallel_and_both_land():
         check(first.returncode == 0, f"parallel: first lander failed: {err_a}")
         check(second.returncode == 0, f"parallel: second lander failed: {err_b}")
         events = [ln.split()[0] for ln in log.read_text().splitlines()]
-        check(events[:2] == ["start", "start"], f"parallel: the two suites did not overlap: {events}")
+        # One suite at a time per machine (SUITE_LOCK): landers still validate without the landing lock, but their
+        # suites never overlap (2026-12-03: parallel suites at load 235 made timing tests fail).
+        check(all(events[i] == "start" and events[i + 1] == "end" for i in range(0, len(events), 2)),
+              f"parallel: two suites overlapped: {events}")
         for wt in (a, b):
             check(git(repo.origin, "merge-base", "--is-ancestor", git(wt, "rev-parse", "HEAD"), "main") == "",
                   f"parallel: {wt.name}'s landing is missing from origin main")
@@ -229,13 +236,13 @@ def test_a_post_merge_failure_reverts_the_landing_and_reports():
         wt = repo.worktree("breaks-main", "z.txt")
         calls = Path(tmp) / "calls"
         r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="",
-                     AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1")
+                     AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1,1")
         landed = git(wt, "rev-parse", "HEAD")
         out = r.stdout + r.stderr
         check(r.returncode == 0, f"revert: the landing itself must succeed: {out!r}")
         ran = calls_of(calls)
-        check(len(ran) == 2 and ran[0].startswith("--affected") and ran[1] == "",
-              f"revert: expected an affected pre-land run then one full post-merge run, got {ran}")
+        check(len(ran) == 3 and ran[0].startswith("--affected") and ran[1] == "" and ran[2] == "--last-failed",
+              f"revert: expected an affected pre-land run, one full post-merge run and one rerun, got {ran}")
         tip = repo.origin_main()
         check(tip != landed and git(repo.origin, "merge-base", "--is-ancestor", landed, tip) == "",
               "revert: no revert commit on top of the landing")
@@ -245,6 +252,128 @@ def test_a_post_merge_failure_reverts_the_landing_and_reports():
         common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         rows = [json.loads(x) for x in (common / "agent-config-postmerge.jsonl").read_text().splitlines()]
         check(rows and rows[-1]["result"] == "fail" and rows[-1]["revert"], f"revert: no fail row: {rows}")
+
+
+def test_a_criterion_the_host_fails_is_decided_here():
+    """The host's FAIL and SKIP criteria re-run here; the run here decides (2026-12-03: another Ruby and no system
+    fonts on the server failed two criteria that pass on the Mac)."""
+    calls = []
+    host_out = "PASS  a\nFAIL  fonts\n      -> system fonts missing\nSKIP  sim: needs macos\n2 pass / 1 fail\n"
+    real_remote, real_local, real_host = mod.remote_suite, mod.local_suite, mod.suite_host
+    try:
+        mod.suite_host = lambda: "box"
+        mod.remote_suite = lambda root, host, extra, timeout: subprocess.CompletedProcess(["ssh"], 1, host_out, "")
+        def local(root, *extra, timeout):
+            calls.append(extra)
+            return subprocess.CompletedProcess(["here"], 0, "PASS  fonts\nPASS  sim\n2 pass / 0 fail\n", "")
+        mod.local_suite = local
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            r = mod.run_suite(str(repo.config), "--affected", "x", timeout=60)
+        check(r.returncode == 0, f"host-fail: a criterion passing here still failed the run: {r.stdout}")
+        check(calls == [("--only", "sim", "--only", "fonts")], f"host-fail: wrong criteria re-run here: {calls}")
+        check("\nFAIL  fonts" not in r.stdout and "HOST-FAIL fonts" in r.stdout, f"host-fail: output still names a FAIL: {r.stdout}")
+        mod.local_suite = lambda root, *e, timeout: subprocess.CompletedProcess(["here"], 1, "FAIL  fonts\n", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            check(mod.run_suite(str(repo.config), timeout=60).returncode == 1, "host-fail: a failure here must fail")
+    finally:
+        mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
+
+
+def test_suites_run_on_a_remote_linux_machine_unless_local():
+    """suite_host: AGENT_LAND_SUITE_HOST=local runs here; a named host wins; otherwise the first registered remote
+    Linux machine with ssh."""
+    old = os.environ.get("AGENT_LAND_SUITE_HOST")
+    try:
+        os.environ["AGENT_LAND_SUITE_HOST"] = "local"
+        check(mod.suite_host() is None, "suite_host: 'local' did not run here")
+        os.environ["AGENT_LAND_SUITE_HOST"] = "box"
+        check(mod.suite_host() == "box", "suite_host: a named host was not used")
+        os.environ.pop("AGENT_LAND_SUITE_HOST")
+        import types
+        fake = types.SimpleNamespace(read_registry=lambda: {"machines": [
+            {"name": "mac", "local": True, "ssh": None, "audit": {"os": "darwin"}},
+            {"name": "srv", "ssh": "srv-ssh", "audit": {"os": "linux"}}]})
+        sys.modules["machine_allocator"] = fake
+        check(mod.suite_host() == "srv-ssh", f"suite_host: the remote Linux machine was not chosen: {mod.suite_host()}")
+    finally:
+        sys.modules.pop("machine_allocator", None)
+        if old is None:
+            os.environ.pop("AGENT_LAND_SUITE_HOST", None)
+        else:
+            os.environ["AGENT_LAND_SUITE_HOST"] = old
+
+
+def test_the_post_merge_run_starts_from_the_main_checkout():
+    """The detached run outlives the lander, whose worktree is removed after the landing: it runs from the
+    main checkout, so it still finds the repo (2026-12-02: three runs started from removed worktrees crashed
+    on `cannot change to`, with no verdict and no revert)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("lander", "y.txt")
+        seen = []
+        class Shim:  # the real subprocess module, except the detached launch is recorded
+            def __getattr__(self, name):
+                return getattr(subprocess, name)
+
+            def Popen(self, cmd, **kw):
+                seen.append((cmd, kw))
+
+        real, saved = mod.subprocess, os.environ.get("AGENT_LAND_POST_MERGE")
+        mod.subprocess = Shim()
+        os.environ["AGENT_LAND_POST_MERGE"] = "async"
+        try:
+            mod.start_post_merge(str(wt), "origin", "a" * 40, "b" * 40)
+        finally:
+            mod.subprocess = real
+            if saved is None:
+                os.environ.pop("AGENT_LAND_POST_MERGE", None)
+            else:
+                os.environ["AGENT_LAND_POST_MERGE"] = saved
+        main = os.path.realpath(repo.config)
+        check(len(seen) == 1, f"post-merge root: expected one detached run, got {seen}")
+        cmd, kw = seen[0]
+        root = cmd[cmd.index("--root") + 1]
+        check(os.path.realpath(root) == main and os.path.realpath(kw.get("cwd") or "") == main,
+              f"post-merge root: ran from {root} (cwd {kw.get('cwd')}), not the main checkout {main}")
+
+
+def test_a_post_merge_failure_that_passes_its_rerun_is_kept():
+    """A named failure gets one rerun of only the failed criteria; a pass there keeps the landing (2026-12-03:
+    three landings were reverted on a capacity probe that fails only under memory thrash)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("flaky-main", "w.txt")
+        calls = Path(tmp) / "calls"
+        r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="",
+                     AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1,0")
+        landed = git(wt, "rev-parse", "HEAD")
+        out = r.stdout + r.stderr
+        ran = calls_of(calls)
+        check(ran[-1:] == ["--last-failed"] and len(ran) == 3, f"rerun: expected one --last-failed rerun, got {ran}")
+        check(repo.origin_main() == landed, f"rerun: a failure that passed its rerun was reverted: {out!r}")
+        check("rerunning those once" in out and "post-merge suite passed" in out, f"rerun: no report: {out!r}")
+
+
+def test_a_post_merge_exit_naming_no_criterion_is_never_reverted():
+    """A suite that ends non-zero without naming a failing criterion (a crash, a kill, an empty selection) says
+    nothing about the landing: report it unknown with the output, keep main as landed (2026-12-02: three
+    landings, one a reference-only edit, were reverted on such exits)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("crashes-suite", "x.txt")
+        r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(Path(tmp) / "calls"),
+                     AGENT_LAND_PRELAND="", AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1",
+                     STUB_SUITE_SILENT="1")
+        landed = git(wt, "rev-parse", "HEAD")
+        out = r.stdout + r.stderr
+        check(repo.origin_main() == landed, f"no-criterion: main moved off the landing: {out!r}")
+        check("auto-revert" not in git(repo.origin, "log", "-1", "--format=%s", "main"), "no-criterion: reverted")
+        check("no failing criterion; not reverted" in out, f"no-criterion: no report: {out!r}")
+        common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        rows = [json.loads(x) for x in (common / "agent-config-postmerge.jsonl").read_text().splitlines()]
+        check(rows and rows[-1]["result"] == "unknown" and rows[-1]["exit"] == 1, f"no-criterion: row {rows}")
 
 
 def test_timeout_ends_non_zero_and_names_holder():
@@ -480,7 +609,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,

@@ -106,6 +106,9 @@ STATE="$HOME/.agents/.intent-ledger"
 CFG_ROOT="${AGENT_HOME:-$HOME/.agents}"
 LOGDIR="$HOME/.agents/logs"
 LOCK_TRIES=20   # x 50ms = a 1s ceiling, because this sits on the user-prompt path
+# note, gate and receipt run off the prompt path and lose their record on a refusal: 10 s rides out
+# heavy disk I/O (2026-12-03: parallel suites made the 1 s ceiling refuse them).
+AGENT_LOCK_TRIES=200
 # Identical to dotfiles/secret-scan.sh's fallback gate. contracts/config_contracts.py pins the sync;
 # a divergent copy of a secret regex is exactly the drift one-owner-per-concern exists to stop.
 CRED_RE='(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|sk-ant-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})'
@@ -175,10 +178,11 @@ mark_unrecorded() { # a real prompt of a known session could not be read or reco
 LOCK=""
 acquire() {
   LOCK="$1.lock"
+  tries="${2:-$LOCK_TRIES}"
   i=0
   while ! mkdir "$LOCK" 2>/dev/null; do
     i=$((i + 1))
-    if [ "$i" -gt "$LOCK_TRIES" ]; then
+    if [ "$i" -gt "$tries" ]; then
       # A lock older than 2 min belonged to a process that died holding it. Break it; the
       # alternative is a ledger permanently unwritable after one crash.
       if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
@@ -1158,7 +1162,7 @@ note)
     echo "note: refusing: a design note holds one \"board: <absolute path>\" line per board, or \"design source: none, <why in 3+ words>\"." >&2
     rm -f "$snap"; exit 2
   fi
-  acquire "$LEDGER" || { rm -f "$snap"; echo "note: could not acquire the ledger lock" >&2; exit 2; }
+  acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { rm -f "$snap"; echo "note: could not acquire the ledger lock" >&2; exit 2; }
   header_if_new "$LEDGER"
   { printf '\n## %s · %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind"; cat "$src"; printf '\n'; } \
     >> "$LEDGER"
@@ -1292,7 +1296,7 @@ skill)
   st="$(stage_name "$(jf '.tool_input.skill')")" || exit 0
   rec="$(receipt_record "$st" "$(work_checkout)")" || exit 0
   resolve || exit 0
-  acquire "$LEDGER" || exit 0
+  acquire "$LEDGER" "$AGENT_LOCK_TRIES" || exit 0
   header_if_new "$LEDGER"
   printf '%s\n' "$rec" >> "$LEDGER" 2>/dev/null
   exit 0
@@ -1306,7 +1310,7 @@ receipt)
   rdir="${3:-$PWD}"
   rec="$(receipt_record "$st" "$rdir")" || { echo "receipt: $rdir is not a git checkout with a commit" >&2; exit 2; }
   resolve || { echo "receipt: no ledger for this session (see the session's ledger notice)" >&2; exit 2; }
-  acquire "$LEDGER" || { echo "receipt: could not lock the ledger" >&2; exit 2; }
+  acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "receipt: could not lock the ledger" >&2; exit 2; }
   header_if_new "$LEDGER"
   printf '%s\n' "$rec" >> "$LEDGER" 2>/dev/null
   echo "receipt: $st recorded on $(git -C "$rdir" rev-parse --short HEAD)"
@@ -1446,7 +1450,7 @@ Use \"Not run: $miss\"." >&2; exit 2
   [ -n "$tier" ] && reason="$tier${reason:+ $reason}"
   [ -n "$LIGHT_WAIVED" ] && reason="$reason; stood in for by the open PR: $LIGHT_WAIVED"
   if [ "$status" = PASS ]; then design_check || exit 1; landing_check "$branch" "$sha" || exit 1; fi
-  acquire "$LEDGER" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }
+  acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }
   header_if_new "$LEDGER"
   {
     printf '\n## %s · session %s · gate\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID"

@@ -149,12 +149,15 @@ TEST: every background wait states its condition and a timeout below the tool's 
 timeout verdict, and its first output was read within 2 minutes of launch.
 
 **DO run a poll's status command once in the FOREGROUND and see it print a recognised state before
-launching the background loop.** Inside the loop, exit non-zero with the command's error when the status
+launching the background loop; the loop then runs that exact command, copied verbatim, extraction
+included.** To wait on a web page, poll the data the page renders from (the JSON or API request in its
+network log), never its HTML: a client-rendered page holds no content for `curl`, and a redirect
+without `-L` returns none either. Inside the loop, exit non-zero with the command's error when the status
 command fails or prints nothing: `s=$(<status cmd>) && [ -n "$s" ] || { echo "status failed: $s" >&2;
 exit 1; }`.
 **DON'T read a failing or empty status command as "still waiting".** An unsupported CLI field, a typo'd
 flag or a missing id makes every iteration fail the same way, and the loop sleeps to its cap. (the fix
-for a merge wait that read an unsupported CLI field and polled empty output to its cap.)
+for a merge wait that read an unsupported CLI field and polled empty output to its cap, and for a listing wait whose loop grepped HTML its probe never read.)
 TEST: every background poll was preceded by one foreground run of its status command that printed a
 recognised state, and its loop body exits non-zero when that command fails.
 
@@ -317,6 +320,11 @@ equally unambiguous to someone who has not read the code, it wins.
 flat global menu. The group list is data in `contracts/skill_naming.py` and the config suite fails on
 a skill that matches no group.
 
+**DO title anything the public sees (a gallery card, a store listing, a README or recipe H1) with the
+product's name alone;** an internal file, layout, config or account name stays out of it, in brackets
+too. TEST: the public title holds no identifier that only appears in the repo's file names or config.
+(the fix for a theme's gallery card that read "Name (internal-layout-name)" because its recipe H1 did.)
+
 #### Use the industry's name
 
 `rules/communication.md` owns telling Simon the standard term; `rules/engineering-standards.md` owns
@@ -375,6 +383,9 @@ Examples moved here from the rule (each still binding):
 - Soft archive, why: we keep the record of what users created and then chose to remove, for analytics,
   recovery and understanding behaviour. A hard delete throws that signal away and is unrecoverable;
   retaining it invisibly costs almost nothing.
+- Reuse an existing asset: before generating or retaking an image, fixture or build output, search the
+  repo for it and the script that makes it; reuse, move or rename that one. TEST: no second copy of an
+  asset the repo already produces (the fix for retaking a screenshot the repo held with its repro script).
 
 That is not tidiness for its own sake. This file used to carry its own copy of that rule, and by
 2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"

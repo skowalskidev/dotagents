@@ -13,15 +13,12 @@
 # Codex reads ~/.agents/skills natively; machine-local work plugins (work/sk-*) get a link there.
 # Outside links: ~/.gitignore_global, ~/.zsh-work-codex.zsh, and each installed host's global
 # instruction file (below). A real file there is reported and left alone, never moved.
-# Herdr app (only when its home exists): Simon's own files in dotfiles/herdr-app/ are COPIED into
-# ~/.config/herdr-app (HERDR_APP_HOME), never linked: Herdr reloads live only on a write to the real
-# file in its folder (measured 2026-12-02: an edit through a symlinked theme did not reload, the same
-# edit to a real file did). A missing file is copied in; a live file that differs is reported by check
-# and never overwritten (it may hold newer edits): `agents-link.sh herdr-capture <worktree>` copies
-# the live files back into a config-update worktree. each cloned mod (simon-spaces, simon-agents) is a patch
-# over its shipped mod (no Herdr code in this public repo): install clones it with herdr-app and applies it.
-#   agents-link.sh herdr-capture <root>   copy the live Herdr files and mod patch into <root>/dotfiles/herdr-app
-#   agents-link.sh herdr-theme-sync       push a live Dark Night theme edit to its repo (home) or take the repo's
+# Herdr app (only when its home exists): the look comes from the Dark Night repo (cloned to ~/dev/dark-night-herdr,
+# installed by its scripts/install.sh); Simon's personal Herdr files in dotfiles/herdr-app/ are COPIED into
+# ~/.config/herdr-app (HERDR_APP_HOME), never linked: Herdr reloads live only on a write to the real file in
+# its folder. A live file that differs is reported by check and never overwritten (it may hold newer edits).
+#   agents-link.sh herdr-capture <root>   copy the live personal Herdr files into <root>/dotfiles/herdr-app
+#   agents-link.sh herdr-theme-sync       push a live look change to the Dark Night repo (home) or take the repo's
 # Cost: builtin tests only (one cmp per plugin manifest), no network; safe on every session start.
 set -u
 
@@ -83,25 +80,23 @@ plugin() {
   done
 }
 
-# Simon's own Herdr files, relative to dotfiles/herdr-app and ~/.config/herdr-app. Never Herdr's generated
-# or runtime files (AGENTS.md, *.d.ts, icons/, data/, telemetry/, frame/, shared.json, installed.json,
-# seen.json, view.json, window.json, layouts/.state/, herdr-app.sock).
-HERDR_FILES="layouts/simon.json settings.json keys.json AGENTS.local.md mods/simon-spaces/cloud.svg mods/simon-spaces/orchestrator.svg mods/simon-spaces/reviewer.svg sounds/silent.mp3 sounds/herdr-done.mp3 sounds/herdr-blocked.mp3"
-# <shipped mod>:<Simon's clone>, each tracked as dotfiles/herdr-app/mods/<clone>.patch over a fresh clone's main.js:
-# the shipped file with its own names rewritten (mods/<shipped>/ and mod: "<shipped>"), as mod.clone does.
-HERDR_MODS="spaces:simon-spaces agents:simon-agents toast:simon-toast"
-# Shared mod modules: one tracked file in dotfiles/herdr-app/mods/, copied into each clone (a mod cannot
-# import from another mod's folder).
-HERDR_SHARED="roles.js"
+# Herdr: the look (theme, layout, mods, icons, sounds, the look's settings keys) lives in the Dark Night repo,
+# which installs and captures it itself (scripts/install.sh, scripts/capture.sh). This repo keeps only Simon's
+# personal Herdr files, relative to dotfiles/herdr-app and ~/.config/herdr-app. Never Herdr's generated or
+# runtime files (AGENTS.md, *.d.ts, icons/, data/, telemetry/, frame/, shared.json, installed.json, seen.json,
+# view.json, window.json, layouts/.state/, herdr-app.sock).
+HERDR_FILES="settings.json keys.json AGENTS.local.md"
 HD="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 HSRC="$A/dotfiles/herdr-app"
+THEME_REPO="${DARK_NIGHT_REPO:-https://github.com/skowalskidev/dark-night-herdr.git}"
+THEME_DIR="${DARK_NIGHT_DIR:-$HOME/dev/dark-night-herdr}"
 herdr_fresh=0
 
 # copyin <src> <dst>: copy a missing file in. A differing live file: check and repair report it and never
 # overwrite it (it may hold newer edits); install, the explicit setup step, sets it aside with a timestamp
 # and copies the saved one in (a fresh Herdr writes its own default settings.json before install runs).
 copyin() {
-  local src="$1" dst="$2" fix="${3:-agents-link.sh herdr-capture <config-update worktree>}"
+  local src="$1" dst="$2"
   [ -e "$dst" ] && cmp -s "$src" "$dst" && return
   drift=1
   if [ -e "$dst" ] && [ "$MODE" = install ]; then
@@ -109,114 +104,80 @@ copyin() {
     fixed "set the live $dst aside and copied the saved one in"; return
   fi
   if [ -e "$dst" ]; then
-    say "differs: $dst (live edits? $fix)"; return
+    say "differs: $dst (live edits? agents-link.sh herdr-capture <config-update worktree>)"; return
   fi
   if [ "$MODE" = check ]; then say "missing: $dst"; return; fi
   mkdir -p "${dst%/*}"; cp "$src" "$dst"; fixed "copied $dst"; herdr_fresh=1
 }
 
-# clonemod <shipped> <clone>: install clones the shipped mod (Herdr must run) and applies the patch;
-# check and repair report a missing or changed clone. The mods come first: mod.clone refuses a taken name
-# (an asset file copied into mods/<clone>/ first would block it).
-clonemod() {
-  local from="$1" mod="$HD/mods/$2" patch="$HSRC/mods/$2.patch"
-  [ -f "$patch" ] || return 0
-  if [ ! -d "$mod" ]; then
-    drift=1
-    if [ "$MODE" != install ]; then say "missing: $mod (agents-link.sh install clones it)"; return 0; fi
-    herdr-app do mod.clone "{\"name\":\"$from\",\"as\":\"$2\"}" >/dev/null 2>&1 \
-      && patch -s -p1 -d "$mod" < "$patch" && fixed "cloned $from as $mod and applied its patch" && herdr_fresh=1 \
-      || fixed "could not clone the $from mod (is Herdr running?); rerun agents-link.sh install"
-  elif ! patch --dry-run -R -s -f -p1 -d "$mod" < "$patch" >/dev/null 2>&1; then
-    drift=1; say "differs: $mod (live edits? agents-link.sh herdr-capture <config-update worktree>)"
-  fi
-}
-
-# Dark Night, the Herdr theme, lives in its own public repo. install clones it beside Simon's other repos
-# and copies the theme in like any Herdr file; herdr-theme-sync keeps the live theme and the repo in step.
-THEME_REPO="${DARK_NIGHT_REPO:-https://github.com/skowalskidev/dark-night-herdr.git}"
-THEME_DIR="${DARK_NIGHT_DIR:-$HOME/dev/dark-night-herdr}"
-THEME="themes/dark-night.json"
-
-theme() {
+# The look: install clones the Dark Night repo and runs its installer (backs up what it replaces, clones and
+# patches the mods through a running Herdr); check and repair only report what differs, because a live
+# difference is an edit herdr-theme-sync takes to the repo, never one to overwrite.
+look() {
   if [ ! -d "$THEME_DIR/.git" ]; then
     drift=1
     [ "$MODE" = install ] || { say "missing: $THEME_DIR (agents-link.sh install clones $THEME_REPO)"; return 0; }
     git clone -q "$THEME_REPO" "$THEME_DIR" || { fixed "could not clone $THEME_REPO; rerun agents-link.sh install"; return 0; }
     fixed "cloned $THEME_REPO into $THEME_DIR"
   fi
-  copyin "$THEME_DIR/$THEME" "$HD/$THEME" "agents-link.sh herdr-theme-sync"
+  local out
+  if [ "$MODE" = install ]; then
+    out="$(HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/install.sh" 2>&1)" || drift=1
+    printf '%s\n' "$out" | grep -q -E 'installed|cloned|replaced|set the look' && { herdr_fresh=1; fixed "$out"; }
+  elif ! out="$(HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/install.sh" --check 2>&1)"; then
+    drift=1; say "$out (live edits go to the repo with agents-link.sh herdr-theme-sync)"
+  fi
 }
 
-# herdr-theme-sync: the home machine is where Simon edits the theme, so a live theme that differs goes
-# up: copied into the clone, palette.md and the preview retaken, committed and pushed. Every other machine
-# takes the repo's: pull, then copy it over its live file. hooks/config-status.sh runs it at session start.
+# herdr-theme-sync: the home machine is where Simon edits the look, so any live change (theme, layout, a mod,
+# an icon, a sound) goes up: the repo's capture.sh copies it in, palette.md and both previews are retaken,
+# then it is committed and pushed. Every other machine takes the repo's: pull, then install.
+# hooks/config-status.sh runs it detached at session start; one sync at a time.
 theme_sync() {
-  local live="$HD/$THEME" repo="$THEME_DIR/$THEME" shot note=""
-  [ -f "$live" ] && [ -d "$THEME_DIR/.git" ] || return 0
-  # One sync at a time: several sessions can start together.
-  local lock="${TMPDIR:-/tmp}/agents-herdr-theme-sync.lock"
+  [ -d "$THEME_DIR/.git" ] || return 0
+  local lock="${TMPDIR:-/tmp}/agents-herdr-theme-sync.lock" note=""
   mkdir "$lock" 2>/dev/null || return 0
   trap 'rmdir "$lock" 2>/dev/null' RETURN
   git -C "$THEME_DIR" pull -q --ff-only || { echo "theme sync: $THEME_DIR did not fast-forward; resolve it by hand" >&2; return 1; }
-  cmp -s "$live" "$repo" && return 0
   if ! python3 "$A/bin/config_home.py" is-home >/dev/null 2>&1; then
-    cp "$repo" "$live" && fixed "took the Dark Night theme from $THEME_REPO"; return
+    HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/install.sh" --check >/dev/null 2>&1 && return 0
+    HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/install.sh" >/dev/null 2>&1 && fixed "took the Dark Night look from $THEME_REPO"; return
   fi
-  cp "$live" "$repo"
+  HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/capture.sh" >/dev/null || { echo "theme sync: capture failed" >&2; return 1; }
+  [ -n "$(git -C "$THEME_DIR" status --porcelain)" ] || return 0
   python3 "$THEME_DIR/scripts/palette.py" || { echo "theme sync: palette.py failed" >&2; return 1; }
-  shot="${DARK_NIGHT_SHOT:-$THEME_DIR/scripts/screenshot.sh}"
-  bash "$shot" >/dev/null 2>&1 || note=" (preview not retaken: run $shot by hand)"
-  # The README's whole-workspace image: Simon's layout, mods and role marks on a staged neutral workspace.
-  ws="${DARK_NIGHT_WORKSPACE_SHOT:-$A/bin/herdr-workspace-shot.sh}"
-  bash "$ws" "$THEME_DIR/assets/workspace.png" >/dev/null 2>&1 || note="$note (workspace image not retaken: run $ws by hand)"
-  git -C "$THEME_DIR" add -A -- "$THEME" palette.md "$([ -d "$THEME_DIR/assets" ] && echo assets || echo "$THEME")" \
-    && printf 'feat: update the theme from Herdr\n' | git -C "$THEME_DIR" commit -q -F - \
+  local shot ws
+  shot="${DARK_NIGHT_SHOT:-$THEME_DIR/scripts/screenshot.sh}"; ws="${DARK_NIGHT_WORKSPACE_SHOT:-$THEME_DIR/scripts/workspace.sh}"
+  bash "$shot" >/dev/null 2>&1 || note=" (terminal preview not retaken: run $shot by hand)"
+  bash "$ws" >/dev/null 2>&1 || note="$note (workspace image not retaken: run $ws by hand)"
+  git -C "$THEME_DIR" add -A \
+    && printf 'feat: update the look from Herdr\n' | git -C "$THEME_DIR" commit -q -F - \
     && git -C "$THEME_DIR" push -q || { echo "theme sync: commit or push failed in $THEME_DIR" >&2; return 1; }
-  fixed "pushed the live Dark Night theme to $THEME_REPO$note"
+  fixed "pushed the live Dark Night look to $THEME_REPO$note"
 }
 
 herdr() {
   [ -d "$HD" ] && [ -d "$HSRC" ] || return 0
-  local f pair
-  for pair in $HERDR_MODS; do clonemod "${pair%%:*}" "${pair#*:}"; done
+  local f
   for f in $HERDR_FILES; do [ -e "$HSRC/$f" ] && copyin "$HSRC/$f" "$HD/$f"; done
-  theme
-  for f in $HERDR_SHARED; do for pair in $HERDR_MODS; do
-    [ -e "$HSRC/mods/$f" ] && [ -f "$HSRC/mods/${pair#*:}.patch" ] && copyin "$HSRC/mods/$f" "$HD/mods/${pair#*:}/$f"; done; done
-  # Which layout and theme are shown is Herdr's runtime state (layouts/.state/, never tracked), so a fresh
-  # install selects them: the simon layout, dark-night for dark mode and paper for light (AGENTS.local.md).
-  # Only after this run set the look up, so a re-run never overrides a pick Simon made since.
+  look
+  # Which theme is shown is Herdr runtime state (layouts/.state/, never tracked): a run that set the look up
+  # also picks paper for light mode (the repo's installer already picked the simon layout and dark-night).
   if [ "$MODE" = install ] && [ "$herdr_fresh" = 1 ]; then
-    herdr-app do layout.switch '{"name":"simon"}' >/dev/null 2>&1 \
-      && herdr-app do app.theme '{"name":"dark-night"}' >/dev/null 2>&1 \
-      && herdr-app do app.theme '{"name":"paper"}' >/dev/null 2>&1 \
-      && fixed "showed the simon layout with dark-night (dark) and paper (light)" \
-      || fixed "could not select the simon layout and theme (is Herdr running?); rerun agents-link.sh install"
+    herdr-app do app.theme '{"name":"paper"}' >/dev/null 2>&1 \
+      && fixed "showed paper for light mode" \
+      || fixed "could not select paper for light mode (is Herdr running?); rerun agents-link.sh install"
   fi
   return 0
 }
 
 capture() {
-  local root="$1" f out pair
+  local root="$1" f out
   [ -d "$root/dotfiles" ] || { echo "agents-link: $root is not a config checkout" >&2; exit 1; }
   [ -d "$HD" ] || { echo "agents-link: no Herdr home at $HD" >&2; exit 1; }
-  out="$root/dotfiles/herdr-app"
-  for f in $HERDR_FILES; do
-    [ -e "$HD/$f" ] || continue
-    case "$f" in */*) mkdir -p "$out/${f%/*}" ;; *) mkdir -p "$out" ;; esac
-    cp "$HD/$f" "$out/$f"
-  done
-  mkdir -p "$out/mods"
-  for f in $HERDR_SHARED; do for pair in $HERDR_MODS; do
-    [ -e "$HD/mods/${pair#*:}/$f" ] && cp "$HD/mods/${pair#*:}/$f" "$out/mods/$f" && break; done; done
-  for pair in $HERDR_MODS; do
-    [ -d "$HD/mods/${pair#*:}" ] || continue
-    sed -e "s#mods/${pair%%:*}/#mods/${pair#*:}/#g" -e "s#mod: \"${pair%%:*}\"#mod: \"${pair#*:}\"#g" \
-      "$HD/mods/${pair%%:*}/main.js" | diff -u - "$HD/mods/${pair#*:}/main.js" \
-      | sed -e '1s|^--- .*|--- a/main.js|' -e '2s|^+++ .*|+++ b/main.js|' > "$out/mods/${pair#*:}.patch"
-  done
-  echo "captured $HD into $out; read the diff before landing"
+  out="$root/dotfiles/herdr-app"; mkdir -p "$out"
+  for f in $HERDR_FILES; do [ -e "$HD/$f" ] && cp "$HD/$f" "$out/$f"; done
+  echo "captured Simon's personal Herdr files into $out (the look goes to $THEME_DIR with herdr-theme-sync); read the diff before landing"
 }
 
 case "$MODE" in install|check|repair) ;; herdr-capture|herdr-theme-sync) ;;

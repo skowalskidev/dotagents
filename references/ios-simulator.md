@@ -400,7 +400,8 @@ app with the backend override, opens the GUI, then loops `sleep 15` until the st
 it with the device in Shutdown: admission refuses a target device already booted. Teardown is
 `touch <stop file>`: the hold exits, the runner shuts the device down and releases the lease, then
 `release-sim`.
-DON'T hold a preview with `claim-sim` plus a bare `xcrun simctl boot`, and DON'T boot it from a `run`
+DON'T hold a preview, or brief a worker to hold any simulator work, with `claim-sim` plus a bare
+`xcrun simctl boot` or a claim alone, and DON'T boot it from a `run`
 whose command ends before Simon looks: a claim is no lease, so every heavy slot reads "unavailable
 (booted simulator without a lease)" and no other session starts even a browser-only job (the fix for a
 preview booted outside any lease after a leased build had shut its device down).
