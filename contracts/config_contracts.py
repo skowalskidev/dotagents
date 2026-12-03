@@ -1412,6 +1412,7 @@ CONTRACTS: dict[str, dict] = {
             "Saves each criticism verbatim and never fixes mid-walk, except a blocker; when Simon finishes an item the next is already up and the previous item's fixes go to a background worker in the same reply; a reply that queues a fix on the current item also hands Simon a step he can take now, never a wait.",
             "Brings stacks up one item ahead and down on finish through bin/local-capacity.py per dev-server-hygiene.md Just-in-time stacks for a review queue; adds no second capacity mechanism.",
             "Loops in re-check rounds until every row is merged (an accepted own PR follows git-pr-deploy.md Stated merges) or explicitly held, or Simon says stop.",
+            "Keeps every ask Simon made on an item on its row, split-out PRs included, until built and walked; never calls an item fixed or ready, or hands a full re-walk, while one of them has no code, and names each unbuilt ask instead.",
             "Keeps the queue, states and criticisms in a Review belt section of the session's one living plan, headed by the current item and next step; restates none of test-copilot, the ship harness or human-pacing.",
             "Talks to Simon only about belt items; forwards a non-belt message from Simon, or a non-belt decision a worker raises, to the Orchestrator with hc send and replies one Forwarded to the Orchestrator line (references/parallelization.md Agent roles).",
         ],
@@ -2283,6 +2284,7 @@ CONTRACTS: dict[str, dict] = {
                    "overlay, walkable as a storyboard — one per ticket or plan part.",
         "criteria": [
             "Finishes with bin/visual-check.py on the built mockup file, one --state per switch, and hands over the pass table per references/screenshot-review.md.",
+            "Builds at once a visible change Simon specified in review feedback and shows its before/after with the build; gates a build on mockup approval only when he asked to see it first or left the design open.",
             "Labels each AFTER variant with the change it makes, never an option label, and hands each plan part over with its context TLDR per references/tldr-report-formats.md § Before/after unit.",
             "Ships a self-contained shareable Claude artifact for a change with a real screen, never "
             "a dev route to view it and never HTML rebuilt by eye. Fidelity comes from real pixels; "

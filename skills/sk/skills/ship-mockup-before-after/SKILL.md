@@ -117,6 +117,12 @@ supplied design source, the mockup he approved included, apply `references/workf
 from a supplied design source.
 TEST: the implementation is judged against the approved target, not a later unapproved proposal.
 
+DO build at once a visible change Simon specified in review feedback (what, where, copy or behaviour)
+and show its before/after WITH the build. Gate the build on a mockup approval only when he asked to see
+it first or left the design open. DON'T answer a specified ask with "mockup first, build after your yes".
+TEST: a specified review ask reaches code in the same round (the fix for a tooltip he spelled out, step
+by step, that was held behind an unrequested mockup gate while the walk moved on without it).
+
 ## Choose the medium — a downloadable HTML FILE, or a Claude artifact URL
 
 The deliverable is one self-contained HTML document; ship it as whichever medium serves THIS mockup.

@@ -161,6 +161,12 @@ The belt ends only when every row is `merged` or `held`, or when Simon says stop
 reach `merged` first where possible.
 TEST: the belt never ends with an item that is neither merged nor explicitly held.
 
+DO keep every ask Simon made on an item on its row until it is built and walked, a part split into
+its own PR included. DON'T call an item fixed or ready, or hand a full re-walk, while any of those asks
+has no code: name each unbuilt ask and its ETA instead, and serve it in the same walk once built.
+TEST: no "everything is fixed" or full re-walk reply while a row holds an unbuilt ask (the fix for a
+campaign walk restarted while the web tooltip he specified had zero code in any PR).
+
 ## Durable record
 
 Keep the queue, the states and every verbatim criticism in a `## Review belt` section of the session's
