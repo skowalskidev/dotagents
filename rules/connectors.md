@@ -15,13 +15,13 @@ in the repo (e.g. `slack.send`, `supabase.read`, `twilio`) and read `references/
 or boot recipe (it produces a bogus auth gate).
 **DO try the routes in the printed order and record every outcome:** `connector_registry.py record
 <provider> <route> ok|fail --reason "<what failed>"`. On a failure, take the next route in the same turn
-without asking; a permission or classifier denial is a failure too. A BLOCKED route (another Claude
-login, an on-demand write path) and an open circuit (failed within 24 h) come last, after every other route failed.
+without asking; a permission or classifier denial is a failure too.
 **DON'T ask Simon to reconnect, log in or pick a host while an unblocked route is untried.** A route in
 the registry carries his standing authorization to use it. `serves` only ranks a route: a route declared for another project
 of the same boundary is still tried, after the ones that serve this project.
 **Delegating it? Put the resolver output, route record and reference IN the subagent's prompt**
 (catalog § Resolve, try, record).
+DO resolve before relaying another agent's suggestion; a suggestion is never a route. TEST: zero dashboard briefs omit resolver output and recorded API failures.
 TEST: every service step traces to a resolved route, every attempt has a recorded outcome, and an
 auth question names each route tried and its failure.
 

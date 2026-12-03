@@ -42,9 +42,8 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 
 ## Five rules for anything you write
 
-**DO link each PR, issue, ticket, Slack thread, CI run or doc once per message using full-URL markdown.
-End PR hand-backs with the PR status block. This DO never gates Stop; advice defaults off
-(`BARE_REFERENCE_ADVISORY=1`).**
+**DO link each item named in § Links once per message (full-URL markdown), and end PR hand-backs
+with the PR status block. Never gate Stop for links; advice defaults off (`BARE_REFERENCE_ADVISORY=1`).**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
 **DO state the expected result:** each command alone in a code block, "Expect Y" below.

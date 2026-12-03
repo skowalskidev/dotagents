@@ -202,6 +202,10 @@ def validate_provider(record, boundary, file):
     if record.get('scope', 'per-project') not in SCOPES:
         raise RegistryError('scope must be one of ' + ', '.join(SCOPES))
     validate_repo_files(record.get('repoFiles'))
+    hosts = record.get('dashboardHosts', [])
+    if not isinstance(hosts, list) or any(not isinstance(host, str) or not re.fullmatch(
+            r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', host) or '.' not in host for host in hosts):
+        raise RegistryError('dashboardHosts must list exact lowercase hostnames, without URLs or wildcards')
     if boundary == COMMON and record.get('scope', 'shared-account') != 'shared-account':
         raise RegistryError('a common provider is shared-account: it reaches every repo of both boundaries')
     seen = set()
