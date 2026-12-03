@@ -18,7 +18,7 @@
 # ~/.config/herdr-app (HERDR_APP_HOME), never linked: Herdr reloads live only on a write to the real file in
 # its folder. A live file that differs is reported by check and never overwritten (it may hold newer edits).
 #   agents-link.sh herdr-capture <root>   copy the live personal Herdr files into <root>/dotfiles/herdr-app
-#   agents-link.sh herdr-theme-sync       push a live look change to the Dark Night repo (home) or take the repo's
+#   agents-link.sh herdr-theme-sync       commit live look changes locally (home) or take the published repo
 # Cost: builtin tests only (one cmp per plugin manifest), no network; safe on every session start.
 set -u
 
@@ -129,22 +129,28 @@ look() {
   fi
 }
 
-# herdr-theme-sync: the home machine is where Simon edits the look, so any live change (theme, layout, a mod,
-# an icon, a sound) goes up: the repo's capture.sh copies it in, palette.md and both previews are retaken,
-# then it is committed and pushed. Every other machine takes the repo's: pull, then install.
+# herdr-theme-sync: capture and commit home edits locally, never publish from a startup hook.
+# Other machines pull the published look, then install. Publication needs Simon's explicit push.
 # hooks/config-status.sh runs it detached at session start; one sync at a time.
 theme_sync() {
   [ -d "$THEME_DIR/.git" ] || return 0
   local lock="${TMPDIR:-/tmp}/agents-herdr-theme-sync.lock" note=""
   mkdir "$lock" 2>/dev/null || return 0
   trap 'rmdir "$lock" 2>/dev/null' RETURN
-  git -C "$THEME_DIR" pull -q --ff-only || { echo "theme sync: $THEME_DIR did not fast-forward; resolve it by hand" >&2; return 1; }
   if ! python3 "$A/bin/config_home.py" is-home >/dev/null 2>&1; then
+    git -C "$THEME_DIR" pull -q --ff-only || { echo "theme sync: $THEME_DIR did not fast-forward; resolve it by hand" >&2; return 1; }
     HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/install.sh" --check >/dev/null 2>&1 && return 0
     HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/install.sh" >/dev/null 2>&1 && fixed "took the Dark Night look from $THEME_REPO"; return
   fi
   HERDR_APP_HOME="$HD" bash "$THEME_DIR/scripts/capture.sh" >/dev/null || { echo "theme sync: capture failed" >&2; return 1; }
-  [ -n "$(git -C "$THEME_DIR" status --porcelain)" ] || return 0
+  if [ -z "$(git -C "$THEME_DIR" status --porcelain)" ]; then
+    local ahead
+    ahead="$(git -C "$THEME_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)" || {
+      fixed "local look publication status unknown (no upstream)"; return 0;
+    }
+    [ "$ahead" = 0 ] || fixed "local look commit waiting for push"
+    return 0
+  fi
   python3 "$THEME_DIR/scripts/palette.py" || { echo "theme sync: palette.py failed" >&2; return 1; }
   local shot ws
   shot="${DARK_NIGHT_SHOT:-$THEME_DIR/scripts/screenshot.sh}"; ws="${DARK_NIGHT_WORKSPACE_SHOT:-$THEME_DIR/scripts/workspace.sh}"
@@ -152,8 +158,8 @@ theme_sync() {
   bash "$ws" >/dev/null 2>&1 || note="$note (workspace image not retaken: run $ws by hand)"
   git -C "$THEME_DIR" add -A \
     && printf 'feat: update the look from Herdr\n' | git -C "$THEME_DIR" commit -q -F - \
-    && git -C "$THEME_DIR" push -q || { echo "theme sync: commit or push failed in $THEME_DIR" >&2; return 1; }
-  fixed "pushed the live Dark Night look to $THEME_REPO$note"
+    || { echo "theme sync: local commit failed in $THEME_DIR" >&2; return 1; }
+  fixed "local look commit waiting for push$note"
 }
 
 herdr() {
@@ -162,7 +168,7 @@ herdr() {
   for f in $HERDR_FILES; do [ -e "$HSRC/$f" ] && copyin "$HSRC/$f" "$HD/$f"; done
   look
   # Which theme is shown is Herdr runtime state (layouts/.state/, never tracked): a run that set the look up
-  # also picks paper for light mode (the repo's installer already picked the simon layout and dark-night).
+  # also picks paper for light mode (the repo's installer already picked the dark-night layout/theme).
   if [ "$MODE" = install ] && [ "$herdr_fresh" = 1 ]; then
     herdr-app do app.theme '{"name":"paper"}' >/dev/null 2>&1 \
       && fixed "showed paper for light mode" \

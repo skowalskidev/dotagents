@@ -1617,7 +1617,7 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/public_repo_scan.py": {
-        "mission": "Simon's public theme repo takes the sync's changes with no ask, and none of his work or personal names, paths, hosts or accounts ever reach it.",
+        "mission": "Simon's public theme repo receives only authorized publication, and none of his work or personal names, paths, hosts or accounts ever reach it.",
         "purpose": "Scans a PR on a repo in SCANNED_REPOS (secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed; the merge guard requires it for an unasked stated merge there.",
         "criteria": [
             "A clean PR's head is recorded as pass and a stated merge of it is allowed; an unscanned head or a failed scan is held by hooks/git-commit-guard.py (stated_merge), naming the scan command.",
@@ -3389,16 +3389,16 @@ CONTRACTS: dict[str, dict] = {
             "never links it (Herdr does not hot-reload a symlinked file, measured 2026-12-02) and never overwrites a live "
             "file that differs: check reports it; herdr-capture <root> copies the live personal files back; no Herdr runtime "
             "file is ever copied. install, the explicit setup step, sets a differing live file aside with a timestamp before "
-            "copying, and on a run that set the look up also selects paper for light mode (the repo installer selects the simon "
+            "copying, and on a run that set the look up also selects paper for light mode (the repo installer selects the dark-night "
             "layout and dark-night); a re-run selects nothing. bin/agents-link.test.sh covers copy, drift, no-overwrite, install "
             "replace, selection once and capture.",
             "The whole Herdr look (theme, layout, the three mods, icons, sounds, the look's settings keys) lives in the Dark "
             "Night repo (DARK_NIGHT_REPO, cloned to DARK_NIGHT_DIR, default ~/dev/dark-night-herdr): install clones it and runs "
             "its scripts/install.sh; check and repair run install.sh --check and only report. herdr-theme-sync, run detached by "
             "hooks/config-status.sh at session start, runs the repo's capture.sh on the home machine and, when anything changed "
-            "(a mod line included), regenerates palette.md, runs screenshot.sh and workspace.sh, commits and pushes; any other "
-            "machine pulls and installs; one sync at a time. bin/agents-link.test.sh covers the clone and install, a changed mod "
-            "line and colour landing in the repo with both screenshot steps, no-op when unchanged, and the pull elsewhere.",
+            "(a mod line included), regenerates palette.md and previews, and commits locally without pulling or pushing. Other "
+            "machines pull and install; publication requires an explicit push. Tests prove the startup route leaves the remote "
+            "unchanged, pending commits are reported, local capture survives remote drift, and the pull elsewhere still works.",
             "Links dotfiles/global-AGENTS.md into each installed host's global instruction slot (Codex, "
             "Copilot CLI, opencode, Gemini CLI, Goose, per references/agent-hosts.md § Host matrix), only "
             "when that host's home exists, and gives Gemini CLI one flat link per sk skill.",

@@ -2,60 +2,50 @@
 
 ## Look: Dark Night
 
-The whole look (theme, layout, the three mods below, icons, sounds, the look's settings keys) lives in
-https://github.com/skowalskidev/dark-night-herdr, cloned to `~/dev/dark-night-herdr`; its README lists every
-part and its `scripts/install.sh` installs it. Herdr theme files only accept colours (an extra field such
-as `font` makes Herdr reject the theme), so the font lives on the layout and in settings.json.
+The look lives in https://github.com/skowalskidev/dark-night-herdr, cloned to
+`~/dev/dark-night-herdr`. Its source and `scripts/install.sh` own the theme, layout, mods and input.
+Keep it local until Simon explicitly asks to push.
 
-1. `themes/dark-night.json`: colours, from its own repo
-   (https://github.com/skowalskidev/dark-night-herdr, cloned to `~/dev/dark-night-herdr`). Graphite-based, with a black terminal
-   (`#000000`), darker chrome/canvas (`#040405` / `#060708`), softer UI text
-   (`colors.foreground` `#c4c6cc`), original graphite terminal text (`#d2d4d9`).
-2. `layouts/simon.json`: clone of the shipped `main` layout (`layout.clone`), with:
-   - root `font`: `JetBrains Mono` (ships with Herdr, nothing to install)
-   - root `font_size`: 13
-   - root `font_weight`: 500 (no visible effect: Herdr's bundled JetBrains Mono has one
-     weight; 100, 500 and 900 render identical pixels. Weights work for installed
-     system fonts, e.g. Menlo 400 vs 900 differ)
-   - root `terminal_line_height`: 1.2
-   - the `spaces` block uses mod `simon-spaces`
-   - dark theme `dark-night`, light theme `paper` (set with `app.theme {"name":"dark-night"}`)
-3. `mods/simon-spaces/`: clone of the shipped `spaces` mod (`mod.clone`). One change:
-   worktree names use `t.muted` instead of `t.foreground`
-   (`.text_color(tree ? t.muted : t.foreground).child(w.name)`).
+1. `themes/dark-night.json`: the sole custom theme, displayed as **Dark Night**. Black terminal
+   (`#000000`), graphite terminal text (`#d2d4d9`), pastel accents. Theme files accept colours;
+   font settings belong to the layout or settings.json.
+2. `layouts/dark-night.json`: the sole custom layout, agents above spaces. JetBrains Mono 13,
+   weight 500, line height 1.2. Herdr's bundled font has one weight; the layout stores the selection.
+3. `mods/dark-night-spaces/` and `mods/dark-night-agents/`: shared sidebar behaviour, local/remote
+   worker counts, selected-row styling and muted worktree names. Remote rows use a blue cloud and
+   machine name, with `colors.remote` `#7ab8f5`.
+4. `mods/dark-night-input/`: inline native input below the terminal. Cmd+Shift+J focuses it.
+   Enter accepts an open suggestion; another Enter sends. Shift+Enter adds a line. Slash completion
+   works after whitespace and includes descriptions. Image pastes/drops show miniatures, hover
+   previews and click-to-open originals. Previews use `data/dark-night-previews`; originals use
+   `~/.local/state/dark-night-herdr/input/`. The Pi variant and Cmd+Shift+I are retired.
+5. Role agents: `~/.agents/contracts/agent_roles.json` names the Orchestrator and Reviewer.
+   The sidebar gives their spaces a crown/eye and a stable **Team** section. Notifications use
+   Herdr's stock `toast` mod and bundled sounds, with no custom notification filter, replacement
+   playback or theme-owned silent sound paths. Workers retain stock notification behaviour.
 
-4. Remote marking (Simon's pick): `colors.remote` (`#7ab8f5`) in the theme. `mods/simon-spaces/` puts a
-   cloud (`mods/simon-spaces/cloud.svg`) tinted `remote` on each remote space row and machine header, and
-   tints the machine's name; `mods/simon-agents/` (clone of `agents`, the layout's agents block points at
-   it) shows the cloud plus the machine name in `remote` on each remote agent. Space names carry no "☁️ ".
+Only personal `settings.json`, `keys.json` and this file live in `~/.agents/dotfiles/herdr-app/`.
+The input installer owns its shortcut; the theme repo owns all look files. Cmd-W keeps its stock
+tab-close action.
 
-5. Role agents (Simon, 2026-12-02: "the only pings and notifications I should receive are from my top
-   agents"): the roles in `~/.agents/contracts/agent_roles.json` (Orchestrator, Reviewer) get a crown/eye and
-   their theme colour, and `mods/simon-agents/` lists them in a **Team** section at the top of Agents whatever
-   their status, so they never jump between Working and Done. `mods/simon-agents/` sounds a role space's
-   top-level agent (not its sub-agents) exactly as Herdr sounds any agent: when it finishes while Simon
-   isn't looking or needs him, with Herdr's own `sounds/herdr-done.mp3` / `sounds/herdr-blocked.mp3`
-   (herdr-app `assets/sounds/done.mp3` and `request.mp3`, Apache-2.0). Simon, 2026-12-02: "i liked the
-   defaults of herdr not the ios notifications", so no macOS banner and toasts keep Herdr's length. `mods/simon-toast/` (clone of `toast`, the
-   layout's root `"toast"` points at it) closes a worker's finished/needs-you toast unseen; with no roles
-   file every agent pings, as stock Herdr; `settings.json` points Herdr's
-   own `sounds.done` / `sounds.blocked` at `sounds/silent.mp3`, so workers make no sound. Workers stay in
-   the list with their status.
+## Install and capture
 
-Where it lives: the look in the Dark Night repo; only `settings.json` (with `agent_roles` pointing the role
-mods at `~/.agents/contracts/agent_roles.json`), `keys.json` and this file in `~/.agents/dotfiles/herdr-app/`.
-`~/.agents/bin/agents-link.sh install` sets a machine up (clones the repo, runs its installer, copies the
-personal files); `check` reports drift. Edit the look live here as usual: at the next session start
-`agents-link.sh herdr-theme-sync` captures any change (a colour, a mod line, an icon) into the Dark Night repo,
-retakes its palette and both previews, and pushes; other machines take it from the repo.
-`herdr-capture <config-update worktree>` copies personal-file edits back for landing.
+`~/.agents/bin/agents-link.sh install` clones the theme repo, runs its installer and copies personal
+files. `check` reports drift without overwriting live edits.
 
-To recreate by hand: `bash ~/dev/dark-night-herdr/scripts/install.sh` with Herdr open.
+At session start, `agents-link.sh herdr-theme-sync` captures home-machine look changes, updates the
+palette/previews and commits locally. It never pushes or pulls into the editing checkout. Pending
+commits report `local look commit waiting for push`; publication waits for Simon's explicit push.
+Other machines pull and install the published look.
+
+`herdr-capture <config-update worktree>` copies personal-file edits back for review and landing.
+To recreate the look by hand, run `bash ~/dev/dark-night-herdr/scripts/install.sh` with Herdr open.
+Expect `dark-night: done`; `bash ~/dev/dark-night-herdr/scripts/install.sh --check` then exits 0.
 
 ## Choices and why
 
-- Fonts tried and dropped: Monaspace Neon, Iosevka (too faint, its `.ttc` weights did not load),
-  Fira Code, Geist Mono, Menlo, proportional Geist (breaks terminal columns).
-- Size 15 felt too big; Medium weight on pure black felt glaring.
-- Keys: `keys.json` is untouched. Cmd-W closes a tab (a single-tab space closes with it);
-  Simon chose to keep it.
+- Fonts tried and dropped: Monaspace Neon, Iosevka (too faint; its .ttc weights did not load),
+  Fira Code, Geist Mono, Menlo and proportional Geist (breaks terminal columns).
+- Size 15 felt too big; Medium weight on pure black felt glaring. Keep the selected setup in the source layout.
+- Keep Herdr's stock notifications and built-in assets. Custom sidebar and input changes stay in
+  their three named mods.

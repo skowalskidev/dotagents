@@ -11,7 +11,7 @@ REPO="$HOME/.agents"
 # Link drift: the files Claude Code reads in ~/.claude are links into this repo (bin/agents-link.sh).
 # Repair quietly (one lstat per link); report only what it had to fix.
 linkfix="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
-# Dark Night theme: a live edit goes up to its repo on the home machine; other machines take the repo's.
+# Theme: home edits are captured and committed locally; startup never publishes them.
 # Detached, because a sync retakes the preview in a throwaway Herdr window (seconds). The log lives
 # outside the repo so a sync never leaves the checkout dirty.
 synclog="${XDG_STATE_HOME:-$HOME/.local/state}/agents"

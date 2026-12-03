@@ -4,6 +4,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LINK="$HERE/agents-link.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"
 fails=0
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
@@ -108,22 +109,29 @@ check "fresh install picks paper for light mode" 'grep -q "app.theme {\"name\":\
 check "a re-run selects nothing" '! grep -q "app.theme" "$T/herdr-calls"'
 unset HERDR_APP_HOME
 
-# herdr-theme-sync. Home machine: a changed mod line or colour lands in the repo, with the palette and both
+# herdr-theme-sync. Home machine: a changed mod line or colour stays local, with the palette and both
 # screenshot steps run. Other machines: the repo's newer look replaces the live one.
 mkdir -p "$A/bin"; printf 'import os,sys\nsys.exit(0 if os.environ.get("TEST_IS_HOME")=="1" else 1)\n' > "$A/bin/config_home.py"
 printf '#!/bin/sh\necho shot > "%s/shot-ran"\n' "$T" > "$T/shot.sh"; chmod +x "$T/shot.sh"
 printf '#!/bin/sh\necho ws > "%s/ws-ran"\n' "$T" > "$T/ws.sh"; chmod +x "$T/ws.sh"
 export DARK_NIGHT_SHOT="$T/shot.sh" DARK_NIGHT_WORKSPACE_SHOT="$T/ws.sh"
 echo "live mod line 2" > "$HD/mods/simon-agents.patch"; echo '{"background":"#010203"}' > "$HD/themes/dark-night.json"
+remote_before="$(git -C "$DNR" rev-parse main)"
 TEST_IS_HOME=1 bash "$LINK" herdr-theme-sync >"$T/sync.out" 2>&1; rc=$?
-check "home sync pushes a changed mod line and colour to the look repo" '[ $rc -eq 0 ] && [ "$(git -C "$DNR" show main:mods/simon-agents.patch)" = "live mod line 2" ] && git -C "$DNR" show main:themes/dark-night.json | grep -q "#010203"'
-check "home sync regenerates the palette and runs both screenshot steps" 'git -C "$DNR" show main:palette.md | grep -q "#010203" && [ -f "$T/shot-ran" ] && [ -f "$T/ws-ran" ]'
+check "session-start sync never publishes the captured look" '[ $rc -eq 0 ] && [ "$(git -C "$DNR" rev-parse main)" = "$remote_before" ] && grep -q "local look commit waiting for push" "$T/sync.out"'
+check "home sync commits the changed mod and colour locally" '[ "$(git -C "$DARK_NIGHT_DIR" show HEAD:mods/simon-agents.patch)" = "live mod line 2" ] && git -C "$DARK_NIGHT_DIR" show HEAD:themes/dark-night.json | grep -q "#010203"'
+check "home sync regenerates the local palette and both previews" 'git -C "$DARK_NIGHT_DIR" show HEAD:palette.md | grep -q "#010203" && [ -f "$T/shot-ran" ] && [ -f "$T/ws-ran" ]'
 rm -f "$T/shot-ran"; TEST_IS_HOME=1 bash "$LINK" herdr-theme-sync >/dev/null 2>&1
-check "an unchanged look syncs nothing" '[ ! -f "$T/shot-ran" ] && [ "$(git -C "$DNR" rev-list --count main)" = 2 ]'
+check "an unchanged look creates no commit or push" '[ ! -f "$T/shot-ran" ] && [ "$(git -C "$DARK_NIGHT_DIR" rev-list --count HEAD)" = 2 ] && [ "$(git -C "$DNR" rev-parse main)" = "$remote_before" ]'
+check "startup still dispatches the tested local-only sync mode" 'grep -q "\"\$REPO/bin/agents-link.sh\" herdr-theme-sync" "$HERE/../hooks/config-status.sh"'
+git clone -q "$DNR" "$T/replica"
 OTHER="$T/other"; git clone -q "$DNR" "$OTHER"
 echo '{"background":"#0a0b0c"}' > "$OTHER/themes/dark-night.json"
 git -C "$OTHER" -c user.name=t -c user.email=t@t commit -qam other && git -C "$OTHER" push -q
-TEST_IS_HOME=0 bash "$LINK" herdr-theme-sync >/dev/null 2>&1
+TEST_IS_HOME=0 DARK_NIGHT_DIR="$T/replica" bash "$LINK" herdr-theme-sync >/dev/null 2>&1
 check "another machine takes the repo look over its live one" 'grep -q "#0a0b0c" "$HD/themes/dark-night.json"'
+echo "live mod line 3" > "$HD/mods/simon-agents.patch"
+TEST_IS_HOME=1 bash "$LINK" herdr-theme-sync >"$T/diverged.out" 2>&1; rc=$?
+check "home capture works with unpublished commits and remote drift" '[ $rc -eq 0 ] && [ "$(git -C "$DARK_NIGHT_DIR" show HEAD:mods/simon-agents.patch)" = "live mod line 3" ] && [ "$(git -C "$DNR" show main:mods/simon-agents.patch)" != "live mod line 3" ]'
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
