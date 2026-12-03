@@ -723,6 +723,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command',
                                                        'tool_input': {'cmd': 'ls skills/sk'}})), 1)
 
+    def test_skill_read_receipt_lands_in_the_commands_checkout(self):
+        pr = self.base / 'belt-1670'
+        pr.mkdir()
+        cases = [{'cmd': 'cat ~/.agents/skills/sk/skills/ship-pr/SKILL.md', 'workdir': str(pr)},
+                 {'cmd': f'cd {pr} && cat ~/.agents/skills/sk/skills/ship-pr/SKILL.md'},
+                 {'cmd': 'cd belt-1670 && sed -n 1,80p ~/.agents/skills/sk/skills/ship-pr/SKILL.md'}]
+        for data in cases:
+            values = runtime.adapted_payloads({'cwd': str(self.base), 'tool_name': 'exec_command', 'tool_input': data})
+            self.assertEqual(values[1]['cwd'], str(pr.resolve()), data)
+        plain = runtime.adapted_payloads({'cwd': str(self.base), 'tool_name': 'exec_command',
+                                          'tool_input': {'cmd': 'cat ~/.agents/skills/sk/skills/ship-pr/SKILL.md'}})
+        self.assertEqual(plain[1]['cwd'], str(self.base))
+
     def test_hook_routing_reads_settings_live(self):
         marker = self.base / 'hook-ran.json'
         handler = self.stub_hook({'hookSpecificOutput': {'additionalContext': 'first'}}, marker=marker)

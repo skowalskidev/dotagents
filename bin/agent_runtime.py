@@ -735,6 +735,20 @@ def policy_context(cwd):
             ' before using repository documentation; preserve personal ~/.agents instructions.')
 
 
+def command_checkout(cwd, workdir, command):
+    """The folder a Codex command ran in: its `workdir`, else a leading `cd <dir> &&`, resolved against the
+    session cwd. A stage receipt records that checkout's HEAD, so a worker started in the main checkout that
+    runs a PR's stage from its worktree gets the receipt on the PR's head (2026-12-03: four Codex-prepped PRs
+    had no stage receipt and a Claude worker re-ran the stages)."""
+    base = Path(cwd or os.getcwd())
+    lead = re.match(r'\s*cd\s+("[^"]+"|\'[^\']+\'|[^\s;&|]+)\s*(?:&&|;)', command or '')
+    target = workdir or (lead.group(1).strip('"\'') if lead else None)
+    if not target:
+        return None
+    path = (base / Path(target).expanduser()).resolve()
+    return str(path) if path.is_dir() else None
+
+
 def adapted_payloads(payload):
     tool = payload.get('tool_name', '')
     aliases = {'exec_command': 'Bash', 'spawn_agent': 'Agent',
@@ -746,7 +760,9 @@ def adapted_payloads(payload):
         # Codex has no Skill tool: it runs a skill by reading its SKILL.md. Map each own-skill read to
         # the Skill event too, so hooks/intent-ledger.sh records the same stage receipt on both hosts.
         names = re.findall(r'skills/sk/skills/([a-z0-9-]+)/SKILL\.md', result['tool_input']['command'])
-        return [result] + [dict(payload, tool_name='Skill', tool_input={'skill': 'sk:' + name})
+        run_in = command_checkout(payload.get('cwd'), data.get('workdir'), result['tool_input']['command'])
+        skill = dict(payload, cwd=run_in) if run_in else payload
+        return [result] + [dict(skill, tool_name='Skill', tool_input={'skill': 'sk:' + name})
                            for name in dict.fromkeys(names)]
     if tool == 'apply_patch':
         patch = data.get('command', data.get('patch', '')) if isinstance(data, dict) else data
