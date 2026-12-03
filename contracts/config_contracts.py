@@ -1263,6 +1263,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The suite proves the thing works and spends nothing doing it.",
         "purpose": "Test structure, the edge-case hunt before every walkthrough, the pre-merge end-to-end walk on a local stack, the old app build walk against the new backend, production compatibility gates, local time-driven simulations, production-data preview fidelity and the no-billable-calls guarantee.",
         "criteria": [
+            "Local load tests prove process-wide egress isolation before startup; native transports and persisted settings are covered, and unguarded arms stay blocked.",
+            "Benchmark arms record declared host-contention ceilings and samples; contaminated or incomparable arms are INVALID, excluded from verdicts and rerun under matched clean conditions.",
             "A red CI run on a head is diagnosed by rerunning only its failed specs on that head first; the base is built only when the head fails, and CI-passed gates are not rerun.",
             "A change to a verdict several doors read carries one agreement test driving every door on the same fixture, failing when any two disagree.",
             "Verify runtime admission, limits, validation, authorization and retention against current legitimate production cohorts even without displayed figures; keep unknown telemetry distinct from zero or pass.",

@@ -1275,6 +1275,28 @@ minutes of reading the log. TEST: no diagnosis rebuilds the base, reruns CI-pass
 full suite before the failed specs ran on the head (the fix for a two-hour serial re-run of CI-passed
 gates before one flaky browser spec ran once; it then passed 150 of 150).
 
+### Local load tests: isolate traffic and validate the measurement
+
+DO enforce an allowlist for the whole test process before its first startup: loopback or the isolated
+test network only, including telemetry, SDKs, WebViews, extensions and persisted endpoint settings.
+Use an existing scoped transport guard or isolated runner; a local backend flag or browser fetch
+stub alone is insufficient. Prove a forbidden-destination probe is blocked before connection and a
+local startup canary arrives before collecting a timed sample. Leave an unconstrained native arm
+BLOCKED; never launch it to discover its destination. Keep machine-wide network settings untouched.
+TEST: every arm carries both canary results and startup-to-exit network evidence with zero external
+connections; any unexpected egress stops the arm and invalidates its samples.
+
+DO declare host-contention ceilings and a matching tolerance before each baseline/head comparison, using the existing machine
+admission limits, and save preflight plus in-run CPU, load/core and memory-pressure samples. Identify
+the intended generated load separately from unrelated work. Mark an arm INVALID when unrelated
+contention crosses those ceilings, samples are missing, or the two arms exceed that matching tolerance.
+Retain its raw result for diagnosis, exclude it from performance verdicts and rerun both arms under
+matched clean conditions. A large p95 under unrelated host pressure proves no application regression.
+TEST: every performance verdict cites valid matched arms; INVALID rows never contribute to its metric.
+Basis: [Google Benchmark's variance guidance](https://google.github.io/benchmark/reducing_variance.html);
+[Playwright's network scope](https://playwright.dev/docs/network#missing-network-events-and-service-workers)
+also documents traffic that page-level interception can miss.
+
 **DO compile-check native code (Swift, Kotlin, Objective-C) before a review of it counts as done:**
 run the narrowest leased build that type-checks the changed files on the reviewed head (the app
 target's `xcodebuild build -quiet`, or `./gradlew :<module>:compile<Variant>Kotlin`), once per review
