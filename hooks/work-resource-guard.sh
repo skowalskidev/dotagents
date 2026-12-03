@@ -35,9 +35,9 @@ try: d=json.load(sys.stdin)
 except Exception: d={}
 ti=d.get("tool_input",{}) or {}
 print(d.get("tool_name","") or "")
-print((ti.get("command","") or "").replace(chr(10)," "))' 2>/dev/null)"
+print(ti.get("command","") or "")' 2>/dev/null)"
 tool="$(printf '%s\n' "$meta" | sed -n 1p)"
-cmd="$(printf '%s\n' "$meta" | sed -n 2p)"
+cmd="$(printf '%s\n' "$meta" | sed '1d')"
 
 # --- identity overlay: the work/personal values this guard compares against ---
 # AGENT_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).

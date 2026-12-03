@@ -192,9 +192,13 @@ Fields:
   `connector_registry.py run` exits 75 naming the resume minute before any key is read (`--wait`
   sleeps it out, then runs), a vault-pointer run also honours its `via` reader's window, and
   `hooks/work-resource-guard.sh` denies the route's MCP tools (reads included) through `guard-facts`,
-  and every other shell route to the provider through `quiet-command`: a command naming one of `hosts`
-  (the provider's API hosts, e.g. its logs and management API), invoking one of `clis`, or naming the
-  route's key variable. DO list `hosts` and `clis` on every windowed route: a window with only MCP
+  and shell calls to the provider through `quiet-command`: a network-capable invocation naming one of
+  `hosts`, invoking one of `clis`, or consuming the route's key variable. DO let offline searches,
+  Git reads and proven text-only Python edits pass when they merely mention that text. Keep unknown
+  scripts, substitutions and each network-capable sibling in a compound command gated; only the
+  actual `connector_registry.py run` invocation delegates to its own check. TEST: the registry and
+  boundary-guard suites cover offline text, curl, SDK calls, substitutions and compound commands.
+  DO list `hosts` and `clis` on every windowed route: a window with only MCP
   coverage lets a direct curl or script through (the fix for a production logs-API read at :34 inside
   a :20-:35 window).
   `projects` limits it to sessions in those projects (a shared token route); `tools` to those MCP

@@ -3169,7 +3169,7 @@ CONTRACTS: dict[str, dict] = {
             "unpinned, not just when the wrong profile is named explicitly.",
             "Reads shared-account routes too, so a shared route's boundary is enforced "
             "exactly like a project route's, and never leaks a secret value.",
-            "Denies a Bash command inside a route's registry quietWindow when it names one of the window's hosts, invokes one of its clis or names the route's key variable, leaving connector_registry.py run to its own window check; a plain command (no URL, secret-shaped variable, interpreter or provider CLI) never reads the registry.",
+            "Gate network-capable invocations matching quietWindow hosts, clis or key variables; allow offline text mentions. Check compound siblings and substitutions; delegate only the actual registry run invocation. A plain command never reads the registry.",
             "Denies every tool (reads included) of an MCP route inside its registry quietWindow, naming the window, its "
             "reason and the UTC minute to resume, from guard-facts --tool; outside the window, for an unlisted tool or "
             "for a route with no window the decision is unchanged.",
@@ -3216,6 +3216,7 @@ CONTRACTS: dict[str, dict] = {
             "hour; optional projects and tools filters) makes run exit 75 inside it before any key is read, naming the resume "
             "minute, or with --wait sleep until every window (its own and a vault pointer's reader's) has ended and then run; "
             "guard-facts --tool and quiet-check report it for an MCP tool; AGENT_QUIET_NOW stands in for now. No window, no change.",
+            "quiet-command distinguishes offline hostname text from network-capable invocations, retains unknown-script and substitution checks, and never exempts a compound sibling merely because another command invokes registry run.",
             "validate DIR exits 1 unless this engine reads every file of a candidate root, so a record shape is staged and checked by the live engine before it reaches a live root.",
             "Migration keeps every legacy project and connector field reachable; check-migration fails on any missing value.",
             "Python 3.9 standard library only, so the /usr/bin/python3 guard can import nothing else.",

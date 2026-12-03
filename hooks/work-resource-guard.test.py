@@ -320,6 +320,15 @@ def main() -> int:
             ("connector_registry.py run, which enforces the window itself",
              "python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- node read-logs.mjs", inside, False),
             ("an unrelated curl inside the window", "curl -s https://example.com/status", inside, False),
+            ("offline search naming the backend", "rg 'https://api.dbq.example' src", inside, False),
+            ("offline git diff naming the backend", "git diff -- 'https://api.dbq.example'", inside, False),
+            ("offline Python text", '''python3 -c "print('https://api.dbq.example')"''', inside, False),
+            ("offline Python heredoc", "python3 - <<'PY'\nprint('https://api.dbq.example')\nPY", inside, False),
+            ("a network call on a later line", "rg api.dbq.example src\n" + logs, inside, True),
+            ("a network call after an offline search", "rg api.dbq.example src; " + logs, inside, True),
+            ("a network substitution in output", 'printf "%s" "$(' + logs + ')"', inside, True),
+            ("registry run cannot exempt a sibling network call",
+             "python3 connector_registry.py run dbq dbq --wait -- true; " + logs, inside, True),
         ]
         for name, command, now, expected in shell_cases:
             if fires(work, quiet, command, now=now) != expected:
@@ -336,13 +345,14 @@ def main() -> int:
             failures.append(
                 "FALSE POSITIVE: personal-shared linear-api blocked in a PERSONAL repo under dev/vs-code-projects/")
 
-    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + 12
+    quiet_count = len(quiet_cases) + len(shell_cases) + 1
+    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + quiet_count
     for f in failures:
         print(f"FAIL  {f}")
     print(f"\n{total - len(failures)} pass / {len(failures)} fail "
           f"(MUST_FIRE {len(MUST_FIRE)}, MUST_NOT_FIRE {len(MUST_NOT_FIRE)}, "
           f"pal scenarios {len(PAL_SCENARIOS)} x 2, jq-missing, read-only route and shared-linear cases 5, "
-          f"quiet-window cases 12)")
+          f"quiet-window cases {quiet_count})")
     return 1 if failures else 0
 
 

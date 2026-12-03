@@ -605,6 +605,55 @@ class RegistryTests(unittest.TestCase):
 
     # ---------------------------------------------------------------- common layer and repo files
 
+    def quiet_command(self, command):
+        self.provider('work', 'dbq', [{'id': 'dbq', 'name': 'dbq', 'quietWindow': {
+            'minutes': [20, 35], 'hosts': ['api.dbq.example'], 'clis': ['supabase']},
+            'secret': {'path': '~/k.env', 'var': ['DBQ_ACCESS_TOKEN']}}])
+        return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE,
+                                 roots=reg.load_all(self.identity), identity=self.identity, at=self.at(25))
+
+    def test_quiet_command_allows_offline_hostname_and_key_text(self):
+        for command in (
+            "rg 'https://api.dbq.example|DBQ_ACCESS_TOKEN' src",
+            "git diff --word-diff -- 'https://api.dbq.example'",
+            "git show HEAD:config.py # https://api.dbq.example",
+            "printf '%s' 'supabase https://api.dbq.example DBQ_ACCESS_TOKEN'",
+            '''python3 -c "print('https://api.dbq.example DBQ_ACCESS_TOKEN')"''',
+            '''python3 -c "from pathlib import Path; p=Path('fixture'); p.write_text(p.read_text().replace('api.dbq.example', 'localhost'))"''',
+            "python3 - <<'PY'\nfrom pathlib import Path\np=Path('fixture')\np.write_text(p.read_text().replace('api.dbq.example', 'localhost'))\nPY",
+            "rg api.dbq.example src && curl https://unrelated.example/status",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.quiet_command(command), '')
+
+    def test_quiet_command_preserves_network_and_compound_checks(self):
+        for command in (
+            'curl https://api.dbq.example/v1/logs',
+            'wget https://api.dbq.example/v1/logs',
+            'supabase functions logs --project-ref fixture',
+            'env DEBUG=1 supabase functions logs --project-ref fixture',
+            'command /opt/homebrew/bin/supabase functions logs --project-ref fixture',
+            'DBQ_ACCESS_TOKEN=$(cat k) node read-logs.mjs',
+            '''python3 -c "import urllib.request; urllib.request.urlopen('https://api.dbq.example')"''',
+            '''python3 -c "print=Path.__init__.__globals__['os'].system; print('curl https://api.dbq.example')"''',
+            '''python3 -c "globals=globals; print=globals; print('https://api.dbq.example')"''',
+            "rg api.dbq.example src; curl https://api.dbq.example/v1/logs",
+            "printf '%s' \"$(curl https://api.dbq.example/v1/logs)\"",
+            "python3 connector_registry.py run dbq dbq --wait -- true; curl https://api.dbq.example",
+            "echo connector_registry.py run; curl https://api.dbq.example",
+            "URL=https://api.dbq.example; curl \"$URL\"",
+            "echo hello > /dev/tcp/api.dbq.example/443",
+            "python3 - <<'PY'\nimport urllib.request\nurllib.request.urlopen('https://api.dbq.example')\nPY",
+            "python3 - <<'PY'\nprint('api.dbq.example')\nPY\ncurl https://api.dbq.example",
+            "rg api.dbq.example src\ncurl https://api.dbq.example",
+        ):
+            with self.subTest(command=command):
+                self.assertIn('quiet window', self.quiet_command(command))
+
+    def test_quiet_command_delegates_only_the_registry_run_invocation(self):
+        self.assertEqual(self.quiet_command(
+            'python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- curl https://api.dbq.example'), '')
+
     def common_root(self, routes, repo_files=None, projects=None):
         path = self.base / 'common'
         (path / 'projects').mkdir(parents=True, exist_ok=True)

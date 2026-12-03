@@ -25,9 +25,10 @@ A route's optional `quietWindow` ({"minutes": [start, end], "reason", "projects"
 "clis"?}) names minutes of every hour, UTC, both inclusive, when the route must not be used: e.g. a
 project's own monitor sweeps then and shares the provider's rate limit. `run` refuses with exit 75 inside
 it (or sleeps it out with --wait), and hooks/work-resource-guard.sh denies the route's MCP tools through
-`guard-facts` and every other shell route to the provider through `quiet-command`: a command naming one
-of `hosts` (e.g. the provider's API host), invoking one of `clis`, or naming the route's key
-variable. `projects` limits it to sessions in those projects; `tools` to those MCP tools.
+`guard-facts` and network-capable shell invocations through `quiet-command`: calls naming one of
+`hosts`, invoking one of `clis`, or consuming the route's key variable. Proven offline text commands
+pass; unknown scripts and substitutions retain the check. `projects` limits it to sessions in those
+projects; `tools` to those MCP tools.
 No window, no change.
 
 A route's `secret` is hybrid: `store: local` (the default) names a key file and variable names,
@@ -59,11 +60,14 @@ Usage:
   connector_registry.py check-migration --from DIR    every legacy manifest field is reachable here
 """
 import argparse
+import ast
+import builtins
 import contextlib
 import datetime
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -844,8 +848,92 @@ def mcp_quiet(tool_name, cwd, remote=None, roots=None, identity=None, at=None):
                          window, resume, at, hint='Do other work meanwhile; never reach the same data another way.')
 
 
+OFFLINE_COMMANDS = {'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'echo', 'printf', 'true', 'false', 'ls', 'pwd'}
+OFFLINE_GIT = {'diff', 'show', 'log', 'status', 'blame', 'grep', 'rev-parse', 'ls-files'}
 CLI_WORD = r'(?:^|[\s;&|(`$])(?:\S*/)?%s(?=\s|$)'
-RUN_CALL = re.compile(r'connector_registry\.py\s+run\b')
+
+
+def offline_python(words):
+    """Prove a small text-only Python -c program offline; unknown code keeps the quiet gate."""
+    if len(words) != 3 or words[1] != '-c':
+        return False
+    try:
+        tree = ast.parse(words[2])
+    except SyntaxError:
+        return False
+    nodes = (ast.Module, ast.Expr, ast.Assign, ast.Name, ast.Load, ast.Store, ast.Constant,
+             ast.Call, ast.Attribute, ast.keyword, ast.ImportFrom, ast.alias, ast.List, ast.Tuple,
+             ast.Dict, ast.BinOp, ast.Add, ast.Subscript, ast.Slice)
+    assigned = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    safe_names = {'print', 'Path', 'str', 'len'}
+    if assigned & (set(vars(builtins)) | safe_names):
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, nodes):
+            return False
+        if isinstance(node, ast.ImportFrom) and (node.module != 'pathlib' or
+                any(alias.name != 'Path' or alias.asname for alias in node.names)):
+            return False
+        if isinstance(node, ast.Name) and node.id not in assigned | safe_names:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr.startswith('__'):
+            return False
+        if isinstance(node, ast.Call):
+            call = node.func
+            if isinstance(call, ast.Name) and call.id in {'print', 'Path', 'str', 'len'}:
+                continue
+            if isinstance(call, ast.Attribute) and call.attr in {'read_text', 'write_text', 'replace', 'split', 'join'}:
+                continue
+            return False
+    return True
+
+
+def quiet_commands(command):
+    """Return executable segments; substitutions or an unparsed shell retain conservative checking."""
+    # A quoted delimiter proves the shell does not evaluate the Python text. Match the WHOLE command
+    # so a suffix cannot borrow this exception; the AST proof rejects imports/calls that reach a network.
+    heredoc = re.fullmatch(r"\s*(?:\S*/)?(python3?)\s+-\s*<<\s*(['\"])([A-Za-z_]\w*)\2\s*\n(.*?)\n\3\s*",
+                           command, re.S)
+    if heredoc and offline_python([heredoc[1], '-c', heredoc[4]]):
+        return []
+    if '$(' in command or '`' in command or '/dev/tcp/' in command or '/dev/udp/' in command:
+        return [(command, None)]
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()<>\n')
+        lexer.whitespace = ' \t\r'
+        tokens = list(lexer)
+    except ValueError:
+        return [(command, None)]
+    segments, words = [], []
+    for token in tokens + [';']:
+        if token and all(char in ';&|()<>\n' for char in token):
+            if words:
+                segments.append(words)
+                words = []
+        else:
+            words.append(token)
+    assignments = []
+    result = []
+    for words in segments:
+        while words and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[0]):
+            assignments.append(words.pop(0))
+        if not words:
+            continue
+        executable = Path(words[0]).name
+        # Only this invocation delegates its window check; text mentioning run cannot exempt a sibling.
+        registry_run = ((executable in {'python', 'python3'} and len(words) > 2 and
+                         Path(words[1]).name == 'connector_registry.py' and words[2] == 'run') or
+                        (executable == 'connector_registry.py' and len(words) > 1 and words[1] == 'run'))
+        if registry_run:
+            continue
+        if executable in OFFLINE_COMMANDS:
+            continue
+        if executable == 'git' and len(words) > 1 and words[1] in OFFLINE_GIT:
+            continue
+        if executable in {'python', 'python3'} and offline_python(words):
+            continue
+        result.append((' '.join(assignments + words), executable))
+    return result
 
 
 def command_marks(route):
@@ -864,7 +952,10 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
     The routes are this session's boundary's (the project's own and same-boundary shared ones). A
     `connector_registry.py run` call is left to `run`, which enforces the window itself (--wait sleeps it out).
     """
-    if not command or RUN_CALL.search(command):
+    if not command:
+        return ''
+    commands = quiet_commands(command)
+    if not commands:
         return ''
     roots = load_all(identity) if roots is None else roots
     try:
@@ -882,8 +973,8 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
             if resume is None:
                 continue
             for kind, text in command_marks(route):
-                hit = (re.search(CLI_WORD % re.escape(text), command) if kind == 'cli'
-                       else text and text in command)
+                hit = any((re.search(CLI_WORD % re.escape(text), candidate) if kind == 'cli'
+                           else bool(text and text in candidate)) for candidate, _ in commands)
                 if hit:
                     return quiet_message('This command reaches %s (its %s %s)' % (
                         route.get('_label') or route['id'], kind, text), window, resume, at,
