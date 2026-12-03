@@ -574,3 +574,24 @@ HOOK_ROUTING: list[dict] = [
                 "port-registry-sweep.sh", "session-identity.sh", "worktree-freshness.sh", "session-reaper.py",
                 "scheduled_tasks.py"]},
 ]
+
+# Connector-first is orthogonal to the existing Bash and navigation checks above.
+for case in HOOK_ROUTING:
+    if case['event'] == 'PreToolUse' and (case['tool'] in {'Bash', 'Agent', 'Task'} or
+            case['tool'] == 'mcp__chrome-devtools__navigate_page'):
+        case['expect'].append('connector-first-guard.py')
+
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': tool,
+     'expect': ['work-resource-guard.sh', 'connector-first-guard.py'],
+     'tool_input': {'url': 'http://127.0.0.1:3000/app'},
+     'decides': {'connector-first-guard.py': 'allow'}}
+    for tool in ('mcp__claude-in-chrome__navigate', 'mcp__chrome_devtools__new_page',
+                 'mcp__playwright__browser_navigate', 'mcp__playwright__browser_launch')
+]
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py'],
+     'tool_input': {'prompt': 'Inspect our app preview at http://localhost:3000'},
+     'decides': {'connector-first-guard.py': 'allow'}}
+    for tool in ('Agent', 'Task')
+]

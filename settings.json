@@ -119,6 +119,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "Bash|Agent|Task|mcp__.*(navigate|new_page|browser.*(launch|open)).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

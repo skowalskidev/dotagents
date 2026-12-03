@@ -72,6 +72,8 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `hooks/outbound-message-guard.py` | PreToolUse Slack/Gmail guard — denies a send, reply, forward or draft to someone else that fails `bin/outbound_message.py` (over 5 lines or 100 words, a line over 25 words, or 3+ lines with no bullet). One-shot override: Simon's words in `.context/long-message-ok` |
 | `bin/outbound_message.py` | The one measure of a message to someone else, imported by the guard; `check <file|->` measures a draft for routes the hook cannot see (`codex exec`, `gh pr comment`) |
 | `hooks/outbound-message-guard.test.py` | Its both-directions suite: over-cap, dense-line and unbulleted sends denied; short and bulleted sends, reads, canvases, the override and the `check` CLI behave as documented |
+| `hooks/connector-first-guard.py` | PreToolUse check for worker briefs, `hc send` relays and known vendor dashboard navigation. Requires recorded API-route failures; unrelated browsing and app previews pass |
+| `bin/connector_fallback.py` (+ `bin/connector_fallback.test.py`) | Shared connector-first check used by the hook and worker launcher. Reads provider names, exact dashboard hosts and route outcomes through the registry; no key values or live service probes |
 | `hooks/bare-reference-guard.py` | Stop hook — blocks once when the final message names a PR, issue or ticket by a bare id (`#1497`, `POI-1911`) outside a markdown link or URL, and gives the origin's `https://github.com/<owner>/<repo>/pull/N` form. Code, shas and standards (UTF-8, SHA-256) pass; a continuation never re-blocks. `--check <file>` measures a draft |
 | `hooks/bare-reference-guard.test.py` | Its both-directions suite: bare ids and bare PR status lines block; linked ids, code spans, fences, URLs, shas, look-alike standards and continuations pass |
 | `bin/haiku_judge.py` (+ `bin/haiku_judge.test.py`) | The one fast Haiku reasoning step every hook uses for judgement on intent or language: kinds and their questions, `claude -p --safe-mode --model haiku` on the subscription login, 8 s timeout, a cache per input hash, every verdict logged to `logs/haiku-judge.jsonl`. Returns no verdict on failure, so each caller keeps its fallback (security guards deny, workflow gates keep their keyword result). `CLAUDE_HAIKU_JUDGE=off` disables it; `CLAUDE_HAIKU_JUDGE_STUB` drives offline tests. Needs the `claude` CLI |
@@ -354,6 +356,7 @@ Native adapter details and verified upstream references live in `references/agen
    Verify `node --version` and `command -v node npm npx` in fresh `zsh -lc` and `zsh -c`
    shells from home, a repository and its subdirectory. Expect v24 and one nvm bin directory.
 3. **Make the hooks executable** (git preserves the bit, but ensure it): `chmod +x ~/.agents/hooks/*.py ~/.agents/hooks/*.sh ~/.agents/.githooks/*` — the `.githooks` ones too, or a non-executable `commit-msg` silently no-ops while reading as enforcement.
+   The connector-first hook uses `settings.json`; verify with `python3 ~/.agents/bin/connector_fallback.test.py`. Expect `OK` with temporary registry fixtures only.
 4. **Install tooling + enable the secret-scan gate** (see [§ Staying in sync](#staying-in-sync-no-daemon)):
    ```bash
    brew bundle --file ~/.agents/dotfiles/Brewfile     # gitleaks, jq, ffmpeg, pillow
@@ -415,6 +418,7 @@ These live **outside** this repo and are **not** committed. Prompt the user for 
 - `~/.codex/` contains the Codex ChatGPT login. Check `~/.agents/bin/codex-launch.py login status`; if missing, run `~/.agents/bin/codex-launch.py login` and complete ChatGPT sign-in. Never recreate API-key auth for workers or reviews.
 - `~/.claude.json` — Claude Code's main config (MCP servers, OAuth). Reconfigure MCP servers with `claude mcp`.
 - The connector registry roots (`connectorRoots` in `identity.local.json`): local data, never in this repo. Restore them from your own backup or rebuild them with `/sk:setup-connectors`; the `connectors/*.example` templates show the shape.
+  Connector-first checks add no credentials. Restore optional `dashboardHosts` metadata with the private registry records.
 - `pal` holds one work Gemini key in `~/dev/tools/pal-mcp-server/.env`. Declare the `pal` route in the work registry root (`references/connectors-setup.md`, Model-API keys); until then the guard denies every `mcp__pal__*` call.
 - Firebase / service-account keys — referenced by path in `CLAUDE.md`; ask the user to place them.
 - Connector credentials (work), set up per project by **`/sk:setup-connectors`** (see `rules/connectors.md` + `references/connectors-setup.md`). All live OUTSIDE this repo. Each connector route carries the exact recreate steps in its `auth.steps`; those are the source of truth, not this list:

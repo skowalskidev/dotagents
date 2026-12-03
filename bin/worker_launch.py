@@ -23,6 +23,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_setup  # noqa: E402
+import connector_fallback  # noqa: E402
 
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
@@ -92,6 +93,11 @@ def record(entry):
 
 
 def launch(args, run=subprocess.run, sleep=time.sleep):
+    # A remote cwd has no local git origin. Resolve in the dispatcher's proven project instead.
+    connector_cwd = str(Path.cwd()) if args.on else args.cwd
+    problem = connector_fallback.brief_problem(args.brief, connector_cwd)
+    if problem:
+        return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     tried = []
     for provider in order():
         cmd = ['hc', 'run', '--bg', '--name', args.name, '--cwd', args.cwd]
