@@ -25,6 +25,11 @@ astra = importlib.util.module_from_spec(MODULE_SPEC)
 MODULE_SPEC.loader.exec_module(astra)
 
 
+
+_NO_ORDER = Path(tempfile.mkdtemp()) / 'identity.local.json'
+_NO_ORDER.write_text('{}')
+os.environ['AGENT_IDENTITY_FILE'] = str(_NO_ORDER)  # the real overlay's workerProviderOrder never leaks into a test
+
 class CapacityProbeTests(unittest.TestCase):
     def test_fixed_allowlist_rejects_shells_writes_and_pid_injection(self):
         for args in (['/bin/sh', '-c', 'true'], ['/bin/ps', '-p', '1;id', '-o', 'lstart='],
@@ -219,6 +224,25 @@ class SetupTests(IsolatedCachesMixin, unittest.TestCase):
         with patch.dict(os.environ, {'CLAUDECODE': '1'}):
             with self.assertRaisesRegex(ValueError, 'no cross-provider worker or reviewer'):
                 agent_setup.require_provider('openai', read_only=True)
+
+    def test_standing_order_allows_openai_workers_and_reviews_without_the_flag(self):
+        self.write_openai_cache([{'slug': 'gpt-6-astra', 'priority': 1},
+                                 {'slug': 'gpt-5.6-sol', 'priority': 2},
+                                 {'slug': 'gpt-5.6-luna', 'priority': 3}])
+        ordered = Path(tempfile.mkdtemp()) / 'identity.local.json'
+        ordered.write_text(json.dumps({'workerProviderOrder': ['openai', 'anthropic']}))
+        spec = dict(self.spec, orchestrator_model='opus')
+        spec.pop('agent_setup', None)
+        spec.pop('model', None)
+        with patch.dict(os.environ, {'CLAUDECODE': '1', 'AGENT_IDENTITY_FILE': str(ordered)}):
+            os.environ.pop('AGENT_ALLOW_CROSS_PROVIDER', None)
+            agent_setup.require_provider('openai', read_only=False)  # a delegated review that can write
+            resolved = agent_setup.resolve(spec)
+        self.assertEqual(resolved['model_provider'], 'openai')
+        self.assertEqual(resolved['agent_setup'], 'full-openai')
+        with patch.dict(os.environ, {'CLAUDECODE': '1'}):
+            with self.assertRaisesRegex(ValueError, 'no cross-provider worker or reviewer'):
+                agent_setup.require_provider('openai', read_only=False)  # no order: still fails closed
 
     def test_claude_orchestrator_records_itself_with_named_openai_workers(self):
         self.write_openai_cache([{'slug': 'gpt-6-astra', 'priority': 1},
