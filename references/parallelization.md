@@ -502,8 +502,10 @@ DO read the role list from `contracts/agent_roles.json`
 Herdr marks each role's space and agents the way it marks a remote one: its theme colour
 (`colors.<role>` in the Dark Night theme) on the name plus its icon, from the mods in the Dark Night repo, which read this file live through `agent_roles` in `dotfiles/herdr-app/settings.json`;
 workers keep the default look. The Agents list shows the role agents in their own **Team** section at
-the top whatever their status, and only a role agent's finished or needs-you alert shows a toast and plays a
-sound; a worker's stays silent in the list (`dotfiles/herdr-app/AGENTS.local.md` item 5). TEST: criterion `agent-roles-have-one-source-and-mark-only-role-spaces` checks the table matches the JSON and runs `node dotfiles/herdr-app/mods/roles.test.mjs` (only a role's exact space is marked; a removed file clears every mark).
+the top whatever their status. Keep Herdr's stock toast and bundled sounds for all agents; role marks
+never filter notifications (`dotfiles/herdr-app/AGENTS.local.md` item 5). TEST: criterion
+`agent-roles-have-one-source-and-mark-only-role-spaces` checks the role table against the JSON;
+the theme repo's `mods/roles.test.mjs` checks role marks.
 
 - **DO name the orchestrator session's space `Orchestrator`** at its start: `herdr-app do space.rename`
   on its own space when the name differs. Simon, 2026-12-03: "the orchestrator agent should be named

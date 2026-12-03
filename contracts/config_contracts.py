@@ -1592,12 +1592,9 @@ CONTRACTS: dict[str, dict] = {
             "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
-            "references/parallelization.md § Agent roles and the simon-spaces and simon-agents Herdr mods read the "
-            "roles from it (the Dark Night repo's mods/roles.js, through the agent_roles key in dotfiles/herdr-app/settings.json, re-read on every change), so no space name is written into a mod; "
-            "simon-agents lists the role agents in a Team section at the top whatever their status, and simon-toast shows "
-            "only a role agent's finished or needs-you toast; simon-agents plays Herdr's own default sounds for a role agent "
-            "on the events Herdr uses (done while not looking, blocked) and none for workers or sub-agents (Herdr's "
-            "built-in alert sounds play sounds/silent.mp3); no macOS banner.",
+            "references/parallelization.md § Agent roles and the dark-night-spaces and dark-night-agents mods read "
+            "roles through agent_roles in settings.json; no role space name is hardcoded. Team grouping and role marks "
+            "leave Herdr's stock toast and bundled sounds intact for every agent, with no role-based notification filter.",
         ],
     },
     "bin/data_broker.py": {
