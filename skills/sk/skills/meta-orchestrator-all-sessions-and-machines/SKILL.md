@@ -40,7 +40,8 @@ answering a test or review question holds no test steps and issues the hand-off 
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
    --kind <k> --size <s> --json`, then start the worker as your child: `hc run --bg --name <slug> --cwd
    <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
-   spaces), with a brief that opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
+   spaces), with a brief that names the skills its references/skill-stack.md row routes it to
+   (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
    approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);

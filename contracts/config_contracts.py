@@ -1600,6 +1600,13 @@ CONTRACTS: dict[str, dict] = {
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
         ],
     },
+    "bin/routing_check.py": {
+        "mission": "A change Simon asks for runs through the skill its route requires, checked rather than remembered.",
+        "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
+        "criteria": [
+            "A config edit with no /sk:agent-config-update invocation (Skill tool or a read of its SKILL.md) is flagged; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
+        ],
+    },
     "bin/obligations.py": {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Reads the intent ledger's newest reconcile for open clauses with owner, when and within tags, and an event log of landings, READY reports and merges; lists what is due and the delegated-ask SLIs.",

@@ -20,5 +20,6 @@
     "~/path/to/project/.claude-runner"
   ],
   "machineRegistry": "~/.config/agents/machines.json",
-  "configHomeHost": "your-mac"
+  "configHomeHost": "your-mac",
+  "selfSlackDm": "U00000000"
 }
