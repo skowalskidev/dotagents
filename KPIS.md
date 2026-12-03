@@ -31,6 +31,7 @@ which is why benchmarking tools prefer counted work to timers.
 |---|---|---|---|
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
+| Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` injects the matches; `bin/routing_check.py` blocks the Stop once; `bin/kpi.py` measures it per session and per window |
 | Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | the intent-ledger Stop gate refuses the archive line until each is met, blocked on Simon or dropped by him |
 | Ask coverage | Delegated (owned) clauses: open with no owner | = 0 | `bin/obligations.py`; the intent-ledger submit hook lists them, Stop blocks on them |
 | Ask coverage | Delegated clauses whose trigger fired (`when: landed\|ready\|merged`) still open at turn end | = 0 | same; the lander writes `landed` events |

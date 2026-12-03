@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Match a task-bearing prompt to the installed skills that must run for it, and check a transcript ran them.
+
+  skill_match.py prompt [--worker]   reads the prompt on stdin; prints the REQUIRED skills line, or nothing
+  skill_match.py check <transcript>  one line per matched skill the LAST request neither ran nor declined; exit 1
+  skill_match.py adherence <transcript>   JSON {"matched": n, "honored": n} over every request in the session
+
+A match comes from three cheap sources, no model call:
+1. a skill Simon names (`/sk:<name>`);
+2. a trigger phrase quoted in a skill's own description ("Use for ...") found in the prompt, 3 words or more;
+3. SIGNALS below: a prompt shape whose owning skill or rule has been skipped before, with the evidence that
+   honours it (the fix for a Slack read that stopped on the first denied route and for two PRs whose mobile
+   screenshots and recordings were never taken, 3 Dec 2026).
+A match is honoured by a Skill call naming it, a worker brief naming it (Agent, Task, or a launcher in Bash),
+its signal's evidence command, or a one-line decline in the reply: `Not using /sk:<name>: <reason>`.
+A question-only request (no edit, shell, worker or skill call after it) is never flagged.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
+CODE = Path(__file__).resolve().parents[1]
+SKILL_ROOTS = (("sk", CODE / "skills" / "sk" / "skills"), ("sk-work", CONFIG / "skills" / "sk-work" / "skills"))
+ACTIONS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "Agent", "Task", "Skill"}
+WORKER = re.compile(r"worker_launch\.py|codex-launch\.py|claude-launch\.py|\bhc send\b")
+STOPWORDS = {"a", "an", "the", "my", "this", "that", "it", "to", "of", "for", "in", "on", "and", "or", "x", "is"}
+MIN_WORDS = 3
+
+# A prompt shape whose owner has been skipped, and the tool input that shows the owner ran.
+SIGNALS = (
+    {"id": "connector-ladder", "skill": "sk:setup-connectors",
+     "rule": "rules/connectors.md: resolve the routes, try each in order, record each outcome",
+     "prompt": re.compile(r"https://[\w.-]*\b(slack\.com|linear\.app|supabase\.co|stripe\.com|console\.firebase)\b|"
+                          r"\b(read|send|post|reply|message|check|open)\b[^.\n]{0,40}\b(slack|linear|supabase|stripe)\b", re.I),
+     "evidence": re.compile(r"connector_registry\.py\s+(resolve|run)\b")},
+    {"id": "screenshot-hand-off", "skill": "sk:ship-screenshot-changes",
+     "rule": "references/screenshot-review.md: evidence per changed surface and the hand-off check",
+     "prompt": re.compile(r"(?=[\s\S]*\b(screen ?shots?|recordings?|videos?|images?|before[ /-]?(and[ -])?after|mobile|"
+                          r"viewport|too (wide|narrow|small|big))\b)(?=[\s\S]*(\bPR\b|#\d{3,}|/pull/\d+))", re.I),
+     "evidence": re.compile(r"pr-evidence\.py|screenshot-review|ship-screenshot-changes")},
+)
+CONTINUED = re.compile(r"\s*This session is being continued from a previous conversation", re.I)
+AUTH_ASK = re.compile(r"/mcp\b|/login\b|\b(sign|log) ?in\b|\breconnect\b|\bre-?auth", re.I)
+ROUTE_LINE = re.compile(r"^\d+\. ([\w.-]+)/([\w.-]+)\s", re.M)
+RECORD = re.compile(r"connector_registry\.py\s+record\s+([\w.-]+)\s+([\w.-]+)\s+(ok|fail)\b")
+
+
+def _frontmatter(path):
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    head = text.split("\n---", 2)[0] if text.startswith("---") else ""
+    out = {}
+    for key in ("name", "description"):
+        hit = re.search(r"^" + key + r":\s*(.+)$", head, re.M)
+        if hit:
+            out[key] = hit.group(1).strip().strip("'\"")
+    return out
+
+
+def words(text):
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS]
+
+
+def skills():
+    """[{name: 'sk:<skill>', phrases: [[word, ...], ...]}] for every installed sk and sk-work skill."""
+    out = []
+    for plugin, root in SKILL_ROOTS:
+        for path in sorted(Path(os.path.realpath(root)).glob("*/SKILL.md")):
+            meta = _frontmatter(path)
+            name = meta.get("name") or path.parent.name
+            desc = meta.get("description", "")
+            usage = desc.split("Use for", 1)[1] if "Use for" in desc else ""
+            phrases = [w for w in (words(p) for p in re.findall(r"[\"“]([^\"”]{6,90})[\"”]", usage)) if len(w) >= MIN_WORDS]
+            out.append({"name": plugin + ":" + name, "phrases": phrases})
+    return out
+
+
+def _contains(seq, sub):
+    n = len(sub)
+    return any(seq[i:i + n] == sub for i in range(len(seq) - n + 1))
+
+
+def question_only(prompt):
+    text = prompt.strip()
+    return text.endswith("?") and len(text) < 400 and not re.search(
+        r"^\s*(fix|add|build|make|change|update|land|ship|run|create|remove|delete|merge|deploy|implement)\b", text, re.I | re.M)
+
+
+def match(prompt, catalog=None):
+    """[{skill, why, signal?}] the prompt requires, strongest source first, one entry per skill."""
+    catalog = skills() if catalog is None else catalog
+    known = {s["name"] for s in catalog}
+    found, seen = [], set()
+    def add(skill, why, signal=None):
+        if skill not in seen:
+            seen.add(skill)
+            found.append({"skill": skill, "why": why, **({"signal": signal} if signal else {})})
+    for name in re.findall(r"/(sk(?:-work)?:[\w-]+)", prompt):
+        if name in known:
+            add(name, "named in the prompt")
+    for signal in SIGNALS:
+        if signal["prompt"].search(prompt):
+            add(signal["skill"], signal["rule"], signal)
+    if question_only(prompt):
+        return [m for m in found if m["why"] == "named in the prompt"]
+    seq = words(prompt)
+    for skill in catalog:
+        hit = next((p for p in skill["phrases"] if _contains(seq, p)), None)
+        if hit:
+            add(skill["name"], 'its trigger "' + " ".join(hit) + '"')
+    return found
+
+
+def required_line(prompt, worker=False):
+    found = match(prompt)
+    if not found:
+        return ""
+    who = "this brief" if worker else "this prompt"
+    items = "; ".join("/" + m["skill"] + " (" + m["why"] + ")" for m in found)
+    return ("SKILLS REQUIRED for " + who + ": " + items + ". Invoke each before acting (Skill tool, or name it in a "
+            "worker's brief), or write one line `Not using /<skill>: <reason>`; bin/routing_check.py checks at Stop.")
+
+
+# ------------------------------------------------------------------ transcript side
+
+def _typed():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_kpi", CODE / "bin" / "kpi.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    reader = mod._typed_reader()
+    return lambda entry: mod._is_typed(entry, reader)
+
+
+def requests(path, typed=None):
+    """[{prompt, uses: [(name, input)], results: {id: text}, text: str}] per typed request, in order."""
+    typed = typed or _typed()
+    out, cur = [], None
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        prompt = typed(entry)
+        if prompt and CONTINUED.match(prompt):
+            continue  # a compaction summary recaps earlier asks: its named skills ran (or were judged) before it
+        if prompt:
+            cur = {"prompt": prompt, "uses": [], "results": {}, "text": ""}
+            out.append(cur)
+            continue
+        if cur is None:
+            continue
+        content = (entry.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                cur["uses"].append((block.get("name"), block.get("input") or {}, block.get("id")))
+            elif block.get("type") == "tool_result":
+                body = block.get("content")
+                body = "\n".join(b.get("text", "") for b in body if isinstance(b, dict)) if isinstance(body, list) else str(body or "")
+                cur["results"][block.get("tool_use_id")] = body
+            elif block.get("type") == "text" and entry.get("type") == "assistant":
+                cur["text"] += block.get("text", "") + "\n"
+    # A mid-run message joins the work in flight: later requests' actions honour an earlier match.
+    return out
+
+
+def _honored(m, later):
+    short = m["skill"].split(":", 1)[1]
+    declined = re.compile(r"not using /?" + re.escape(m["skill"]) + r"\b\W{0,3}\S", re.I)
+    for req in later:
+        if declined.search(req["text"]):
+            return True
+        for name, tin, _ in req["uses"]:
+            blob = json.dumps(tin)
+            if name == "Skill" and short in str(tin.get("skill", "")):
+                return True
+            if name == "Read" and short + "/SKILL.md" in str(tin.get("file_path", "")):
+                return True
+            if name in ("Agent", "Task") and short in blob:
+                return True
+            if name == "Bash" and WORKER.search(str(tin.get("command", ""))) and short in blob:
+                return True
+            if m.get("signal") and name == "Bash" and m["signal"]["evidence"].search(str(tin.get("command", ""))):
+                return True
+    return False
+
+
+def ladder_gap(req):
+    """Routes a resolve listed that hold no recorded outcome when the reply asks Simon to sign in."""
+    if not AUTH_ASK.search(req["text"]):
+        return []
+    listed = []
+    for name, tin, uid in req["uses"]:
+        if name == "Bash" and re.search(r"connector_registry\.py\s+resolve\b", str(tin.get("command", ""))):
+            listed = ROUTE_LINE.findall(req["results"].get(uid, ""))
+    tried = {(p, r) for name, tin, _ in req["uses"] if name == "Bash"
+             for p, r, _ in RECORD.findall(str(tin.get("command", "")))}
+    return [p + "/" + r for p, r in listed if (p, r) not in tried]
+
+
+def evaluate(path, typed=None):
+    """[(request index, match, honoured)] for every request that acted, plus ladder gaps per request."""
+    reqs = requests(path, typed)
+    rows, gaps = [], {}
+    for i, req in enumerate(reqs):
+        acted = any(name in ACTIONS for name, _, _ in req["uses"])
+        found = match(req["prompt"])
+        if not acted and not any(m["why"] == "named in the prompt" for m in found):
+            continue
+        for m in found:
+            rows.append((i, m, _honored(m, reqs[i:])))
+        if any(m.get("signal") and m["signal"]["id"] == "connector-ladder" for m in found):
+            gap = ladder_gap(req)
+            if gap:
+                gaps[i] = gap
+    return reqs, rows, gaps
+
+
+def check(path, typed=None):
+    reqs, rows, gaps = evaluate(path, typed)
+    if not reqs:
+        return []
+    last = len(reqs) - 1
+    out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + "); invoke it or write "
+           "`Not using /" + m["skill"] + ": <reason>`" for i, m, ok in rows if i == last and not ok]
+    if last in gaps:
+        out.append("connector ladder: asked Simon to sign in while route(s) " + ", ".join(gaps[last]) + " hold no "
+                   "recorded outcome; run each in order and record it first (rules/connectors.md)")
+    return out
+
+
+def adherence(path, typed=None):
+    _, rows, gaps = evaluate(path, typed)
+    matched = len(rows) + len(gaps)
+    return {"matched": matched, "honored": sum(ok for _, _, ok in rows)}
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        print(__doc__)
+        return 2
+    if argv[0] == "prompt":
+        line = required_line(sys.stdin.read(), worker="--worker" in argv)
+        if line:
+            print(line)
+        return 0
+    if argv[0] == "check" and len(argv) > 1:
+        rows = check(argv[1])
+        print("\n".join(rows))
+        return 1 if rows else 0
+    if argv[0] == "adherence" and len(argv) > 1:
+        print(json.dumps(adherence(argv[1])))
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

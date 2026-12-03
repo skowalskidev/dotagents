@@ -224,6 +224,7 @@ def session_metrics(path, own_text=None):
 # KPIS.md SLOs, the SLI <= target form (Google SRE book). Keys are summarize() paths.
 SLOS = {
     "coverage.reAskRate": 0.02,
+    "coverage.skillRoutingMissRate": 0.05,
     "quality.reworkRate": 0.05,
     "speed.turnsMedian": 5,
     "speed.turnsP90": 30,
@@ -271,6 +272,34 @@ def summarize(requests):
             "wallMinMedian": med("wallMin"),
         },
     }
+
+
+_SKILL_MATCH = None
+
+
+def skill_routing(path, own_text=None):
+    """{"matched", "honored"}: skills bin/skill_match.py matched in the session's requests and how many ran or were
+    declined in one line; None when the matcher cannot load."""
+    global _SKILL_MATCH
+    try:
+        if _SKILL_MATCH is None:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_skill_match", CODE / "bin" / "skill_match.py")
+            _SKILL_MATCH = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(_SKILL_MATCH)
+        own_text = own_text or _typed_reader()
+        return _SKILL_MATCH.adherence(path, lambda entry: _is_typed(entry, own_text))
+    except Exception:
+        return None
+
+
+def add_skill_routing(summary, counts):
+    """Put the skill-routing SLI (missed / matched) into a summary's coverage group."""
+    if summary.get("requests") and counts and counts["matched"]:
+        summary.setdefault("coverage", {})["skillRoutingMissRate"] = round(
+            (counts["matched"] - counts["honored"]) / counts["matched"], 3)
+        summary["coverage"]["skillRoutingMatched"] = counts["matched"]
+    return summary
 
 
 def with_slos(summary):
@@ -330,6 +359,7 @@ def trend(days, now=None):
     now = now or time.time()
     own_text = _typed_reader()
     windows = {"current": [], "previous": []}
+    routed = {name: {"matched": 0, "honored": 0} for name in windows}
     excluded = {"delegatedOrAutomated": 0, "unreadableOrOver64MB": 0}
     for path in PROJECTS.glob("*/*.jsonl"):
         started = first_stamp(path)
@@ -347,7 +377,11 @@ def trend(days, now=None):
             excluded["unreadableOrOver64MB"] += 1
         elif reqs:
             windows[window].extend(reqs)
-    return {**{name: with_slos(summarize(reqs)) for name, reqs in windows.items()}, "excludedSessions": excluded}
+            counts = skill_routing(path, own_text)
+            for key in ("matched", "honored"):
+                routed[window][key] += (counts or {}).get(key, 0)
+    return {**{name: with_slos(add_skill_routing(summarize(reqs), routed[name])) for name, reqs in windows.items()},
+            "excludedSessions": excluded}
 
 STATE = Path(__file__).resolve().parent.parent / "state"
 
@@ -454,8 +488,9 @@ def main(argv=None):
         if reqs is None:
             print(f"kpi: no readable transcript for {a.target}", file=sys.stderr)
             return 1
-        summary = with_slos({"session": Path(path).stem, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                             **summarize(reqs)})
+        summary = with_slos(add_skill_routing(
+            {"session": Path(path).stem, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **summarize(reqs)},
+            skill_routing(path)))
         print(json.dumps(summary, indent=1))
         if a.record:
             HISTORY.parent.mkdir(parents=True, exist_ok=True)

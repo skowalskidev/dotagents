@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Tests for bin/skill_match.py: the three 3 Dec 2026 misses replayed as transcripts each flag, and their honoured
+twins, a decline line and a question-only turn pass."""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("skill_match", HERE / "skill_match.py")
+sm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sm)
+
+RESOLVE_OUT = ("work routes for slack.read (project p), try in this order; record each outcome:\n"
+               "1. slack/codex-app  [codex-app slack-codex-app]  ok\n"
+               "2. slack/chrome-web  [browser slack-web]  ok\n"
+               "3. slack/claude-ai  [claude-connector slack]  open; BLOCKED: needs /login\n")
+
+
+def user(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def use(name, uid="t", **tin):
+    return {"type": "assistant", "message": {"id": "m" + uid, "content": [
+        {"type": "tool_use", "id": uid, "name": name, "input": tin}]}}
+
+
+def result(uid, text):
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": uid, "content": text}]}}
+
+
+def say(text):
+    return {"type": "assistant", "message": {"id": "mtext", "content": [{"type": "text", "text": text}]}}
+
+
+class SkillMatchTests(unittest.TestCase):
+    def transcript(self, entries):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        handle.write("\n".join(json.dumps(e) for e in entries) + "\n")
+        handle.close()
+        self.addCleanup(Path(handle.name).unlink)
+        return handle.name
+
+    # (a) A Slack link read: one route denied, then a sign-in ask while routes remained.
+    def slack_read(self, *after):
+        return [user("Read this thread https://acme.slack.com/archives/D071/p1793 and tell me what it asks"),
+                use("Bash", "r1", command="python3 ~/.agents/bin/connector_registry.py resolve slack.read"),
+                result("r1", RESOLVE_OUT),
+                use("Bash", "c1", command="codex exec -c 'apps.x.default_tools_approval_mode=\"approve\"' p"),
+                result("c1", "Permission denied by the auto-mode classifier"),
+                use("Bash", "rec1", command="python3 ~/.agents/bin/connector_registry.py record slack codex-app fail"),
+                *after]
+
+    def test_a_slack_read_that_asks_for_sign_in_with_routes_untried_flags(self):
+        rows = sm.check(self.transcript(self.slack_read(say("Please run /mcp and sign in to Slack, then I'll read it."))))
+        self.assertTrue(any(r.startswith("connector ladder:") and "slack/chrome-web" in r for r in rows), rows)
+
+    def test_a_slack_read_that_runs_the_ladder_to_the_end_passes(self):
+        rows = sm.check(self.transcript(self.slack_read(
+            use("Bash", "rec2", command="python3 ~/.agents/bin/connector_registry.py record slack chrome-web fail"),
+            use("Bash", "rec3", command="python3 ~/.agents/bin/connector_registry.py record slack claude-ai fail"),
+            say("Every route failed; run /mcp and sign in to claude.ai Slack."))))
+        self.assertEqual(rows, [])
+
+    # (b) PR mobile images too wide, fixed with edits and no screenshot skill.
+    def test_b_pr_images_too_wide_without_the_screenshot_skill_flags(self):
+        path = self.transcript([user("PR #1719: the mobile images are too wide, fix them"),
+                                use("Edit", "e1", file_path="/repo/pr-body.md", old_string="a", new_string="b"),
+                                say("Fixed the image width.")])
+        rows = sm.check(path)
+        self.assertTrue(any("/sk:ship-screenshot-changes" in r for r in rows), rows)
+        self.assertEqual(sm.adherence(path), {"matched": 1, "honored": 0})
+
+    # (c) PR with no mobile screenshots or recordings, body edited by hand.
+    def test_c_pr_missing_mobile_screenshots_without_the_skill_flags(self):
+        rows = sm.check(self.transcript([user("PR #1708 has no mobile screenshots or recordings, add them"),
+                                         use("Bash", "g1", command="gh pr edit 1708 --body-file body.md"),
+                                         say("Added a screenshots section.")]))
+        self.assertTrue(any("/sk:ship-screenshot-changes" in r for r in rows), rows)
+
+    def test_the_skill_call_a_worker_brief_or_a_decline_honours_the_match(self):
+        prompt = user("PR #1708 has no mobile screenshots or recordings, add them")
+        for honour in (use("Skill", "s1", skill="sk:ship-screenshot-changes"),
+                       use("Agent", "a1", prompt="Run /sk:ship-screenshot-changes on PR #1708", description="shots"),
+                       use("Bash", "w1", command="python3 ~/.agents/bin/worker_launch.py --name shots "
+                                                 "\"Run /sk:ship-screenshot-changes on #1708\""),
+                       say("Not using /sk:ship-screenshot-changes: the PR has no visible surface, only a server log.")):
+            path = self.transcript([prompt, use("Bash", "g1", command="gh pr view 1708"), honour])
+            self.assertEqual(sm.check(path), [], honour)
+            self.assertEqual(sm.adherence(path), {"matched": 1, "honored": 1})
+
+    def test_a_mid_run_message_is_honoured_by_later_work(self):
+        path = self.transcript([user("PR #1719: the mobile images are too wide"),
+                                use("Bash", "g1", command="gh pr view 1719"),
+                                user("also check the copy"),
+                                use("Skill", "s1", skill="sk:ship-screenshot-changes")])
+        self.assertEqual(sm.adherence(path), {"matched": 1, "honored": 1})
+
+    def test_a_compaction_summary_is_no_new_ask(self):
+        path = self.transcript([user("This session is being continued from a previous conversation that ran out of "
+                                     "context. Earlier: ran /sk:ship-full-detailed-workflow on PR #1700 screenshots."),
+                                use("Bash", "g1", command="gh pr view 1700")])
+        self.assertEqual(sm.check(path), [])
+        self.assertEqual(sm.adherence(path)["matched"], 0)
+
+    def test_a_question_only_turn_is_never_flagged(self):
+        path = self.transcript([user("Why are the mobile images on PR #1719 too wide?"),
+                                say("The body pastes 1170 px captures with no width attribute.")])
+        self.assertEqual(sm.check(path), [])
+        self.assertEqual(sm.adherence(path)["matched"], 0)
+
+    def test_the_prompt_hook_names_required_skills_and_is_silent_on_chatter(self):
+        def run(text, *flags):
+            return subprocess.run([sys.executable, str(HERE / "skill_match.py"), "prompt", *flags], input=text,
+                                  capture_output=True, text=True).stdout
+        self.assertIn("/sk:ship-screenshot-changes", run("PR #1708 has no mobile screenshots"))
+        self.assertIn("for this brief", run("PR #1708 has no mobile screenshots", "--worker"))
+        self.assertIn("/sk:ship-resolve-pr-comments", run("resolve the PR comments on #1700"))
+        self.assertEqual(run("post-merge suite passed on 74469b6c76f2"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

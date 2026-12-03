@@ -9,6 +9,8 @@ The route checked: an edit to Simon's config repo (~/.agents, its worktrees incl
 Skill tool, or a read of its SKILL.md on a host without one) is flagged. A question-only turn edits nothing and is
 never flagged. Whether a general change needed the full spine depends on its size, which a transcript cannot
 show, so that route stays a written rule (references/testing-strategy.md § Quick path).
+Every other route comes from bin/skill_match.py: a skill the last request matched and neither ran nor declined
+(`Not using /sk:<name>: <reason>`), and a sign-in ask while a resolved connector route holds no outcome.
 """
 import json
 import os
@@ -49,7 +51,19 @@ def missed(path):
                               "(/sk:meta-dotagents-copilot-start-here-for-any-task routes every ask)"]
 
 
+def skill_misses(path):
+    """bin/skill_match.py: matched skills the last request neither ran nor declined, and connector-ladder gaps."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_skill_match", Path(__file__).resolve().parent / "skill_match.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.check(path)
+    except Exception:  # a broken matcher never blocks a Stop
+        return []
+
+
 if __name__ == "__main__":
-    rows = missed(sys.argv[1]) if len(sys.argv) > 1 else []
+    rows = (missed(sys.argv[1]) + skill_misses(sys.argv[1])) if len(sys.argv) > 1 else []
     print("\n".join(rows))
     sys.exit(1 if rows else 0)
