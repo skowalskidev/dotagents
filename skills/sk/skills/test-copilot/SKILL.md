@@ -110,6 +110,8 @@ checklist immediately so they can't be left on.
 DO prepare the shared scenario precondition table and assert the account's actual entitlement,
 provider subscriptions and running switches per `testing-strategy.md` § Human-driven sessions,
 Scenario preconditions. The same gate runs again before every Phase 4 handoff; seed labels are not proof.
+DO register this native session with `scenario_preconditions.py begin-walk` using the shared table
+and scenario before handing any step. End it with `end-walk` in Phase 6; details live in that reference.
 
 Reset or seed so the run starts somewhere Simon recognises. Cover **empty** (first-run),
 **populated** (normal) and **the edge state that usually breaks**. Prefer an idempotent seed
@@ -125,10 +127,9 @@ of that cohort has in production, with the same shape (rows, history, prices), n
 the code path happens to accept (`references/screenshot-review.md` § Seed so every screen shows its
 success state, the production-shape table).
 
-**Start his walk at the real entry with the scenario table's fresh or existing account, lead-up included** (the fix for
-an account seeded straight into the state under test, which hid the journey leading to it). The
-threshold for seeding a state directly, and its `seeded` label, are in `testing-strategy.md` §
-Human-driven sessions.
+**Prepare the scenario table's exact backend prerequisites yourself and start his walk at its entry.**
+Include signup/onboarding only when that is the scenario under test; never hand it to him as setup
+for a returning-member scenario. Method and the `seeded` label live in `testing-strategy.md` § Human-driven sessions.
 
 ### 1.6 Bind external providers to the app's own credentials
 If the journey touches an external provider (payments, email, SMS, a webhook source), start any local
@@ -193,6 +194,13 @@ After every start or restart, run the dependency handshake in `dev-server-hygien
 the job: Claude's only view of Simon's session is what the server prints.
 
 ### 4.1b Prove he is on YOUR server, before step 1
+DO run `bin/scenario_preconditions.py --handoff-message <exact-draft.md> --session-id <native-session-id>`
+with the full scenario arguments before EVERY handed step. Apply `testing-strategy.md` § Human-driven
+sessions, Scenario preconditions: seed exact backend state, verify actual sign-in/onboarding and start
+at the scenario entry. No checker PASS means no human step; withdraw it and fix setup yourself.
+TEST: the Stop hook rejects a Do/Expect step without its fresh exact-draft packet; a signed-in free
+scenario cannot be served as new-account onboarding.
+
 Apply `testing-strategy.md` § Human-driven sessions. Walk the whole journey to its last stage on every
 target first, then drive each step yourself before you send it, from the state he is in, as that
 section sets out. Load the start URL in his walk tab yourself (web,
@@ -225,7 +233,7 @@ TEST: every action in an experience walk traces to Simon or to a step he named, 
 each window stay up until his done (the fix for three scenarios scripted and torn down, rebuilt for him).
 
 **DO open every persona of a multi-persona walk (sender and friend, host and guest) yourself, first
-actor first, each in its own named isolated context with a fresh account and a task-and-persona tab
+actor first, each in its own named isolated context with the scenario table's prepared account and a task-and-persona tab
 label, per `browser-debugging.md` § The test browser (multi-persona walks, tab labels and stale tabs).** Never send
 Simon a URL to open or ask him to manage incognito windows.
 TEST: a multi-persona walk sends Simon no URL, and every step message names its tab by persona label.

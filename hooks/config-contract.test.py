@@ -2767,11 +2767,19 @@ def check_scenario_preconditions_before_every_walk() -> None:
           'cancel its Stripe TEST subscription and reset' in strategy and
           'failed, skipped or unavailable production switch mirror' in strategy,
           'Human-driven sessions must own the per-step account/provider/switch gate and paired reset')
-    for path in ('skills/sk/skills/test-copilot/SKILL.md', 'references/screenshot-review.md',
+    for path in ('skills/sk/skills/test-copilot/SKILL.md',
+                 'skills/sk/skills/meta-reviewer-conveyor-belt-review-priority-queue/SKILL.md', 'references/screenshot-review.md',
                  'skills/sk/skills/ship-screenshot-changes/SKILL.md'):
         check('Scenario preconditions' in read(path), path + ' must consume the shared preconditions gate')
     result = run(['/usr/bin/python3', str(ROOT / 'bin/scenario_preconditions.test.py')])
     check(result.returncode == 0, 'Scenario preconditions regression replay failed:\n' + result.stdout + result.stderr)
+    copilot = read('skills/sk/skills/test-copilot/SKILL.md').split('### 4.1b', 1)[1].split('### 4.2', 1)[0]
+    reviewer = read('skills/sk/skills/meta-reviewer-conveyor-belt-review-priority-queue/SKILL.md').split('## Step 3', 1)[1].split('## Step 4', 1)[0]
+    for label, serving in (('copilot 4.1b', copilot), ('Reviewer serve', reviewer)):
+        check('--handoff-message' in serving and '--session-id' in serving,
+              label + ' must run the exact-draft precondition gate at every handoff')
+    result = run(['/usr/bin/python3', str(ROOT / 'hooks/scenario-handoff-guard.test.py')])
+    check(result.returncode == 0, 'Scenario handoff hook regression failed:\n' + result.stdout + result.stderr)
 
 
 def check_paced_steps_hand_off_on_done() -> None:

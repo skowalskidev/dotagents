@@ -111,6 +111,17 @@ up, identity-verified and at its start screen when he finishes N. Follow `refere
 § Just-in-time stacks for a review queue.
 
 Per item:
+DO apply `testing-strategy.md` § Human-driven sessions, Scenario preconditions at the serving boundary,
+before marking `served` or sending ANY copilot step. Run `bin/scenario_preconditions.py` with all
+scenario arguments and `--handoff-message <exact-draft.md> --session-id <native-session-id>`; send only
+that checked draft. Prepare backend/account prerequisites yourself; returning-member walks start at
+their link, signed in and onboarded, never at signup or setup in another feature.
+DO register the walk with `scenario_preconditions.py begin-walk` for its native session and scenario,
+and `end-walk` when finished. Keep `role: reviewer`, `## Review belt` and its `Current:` item accurate;
+the Stop gate also recognizes an active Reviewer item without a registration or prior checker run.
+TEST: an unchecked Do/Expect step is rejected by the Stop hook; a wrong account, unfinished onboarding,
+wrong entry or missing exact-draft proof prevents serving. A ready worker's old PASS is not a current handoff proof.
+
 1. **One order line:** `Next: #N (title) · rank: <inputs> · then: #M`.
 2. **TLDR card, at most 5 lines:**
    - what it is, with its link;

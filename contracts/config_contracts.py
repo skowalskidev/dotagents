@@ -31,11 +31,23 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "hooks/scenario-handoff-guard.py": {
+        "mission": "Simon's walk turns stay open until their exact starting state and entry have fresh proof.",
+        "purpose": "Adapt Stop messages to the shared scenario handoff validator, blocking missing or invalid proof.",
+        "criteria": [
+            "Delegate walk detection and packet validation to scenario_preconditions.handoff_errors; reuse the existing transcript reader when the host omits the final message.",
+            "Block missing, stale, changed-draft or mismatched scenario evidence in registered walks and active Reviewer items, including Stop continuations; ordinary manual setup passes outside a walk.",
+            "Remain wired to Stop with a five-second timeout, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
+        ],
+    },
     "bin/scenario_preconditions.py": {
         "mission": "Simon starts every walk step with an account and runtime matching its scenario.",
         "purpose": "Reject mismatched or stale test-account, provider and switch observations before handoff.",
         "criteria": [
             "Read one per-session scenario table for tier, fresh or existing account, switches and provider state.",
+            "Require exact backend prerequisites, onboarding completion, actual client sign-in and scenario entry before any handoff.",
+            "Resolve mutable expectations per step from one scenario owner, preserving the first entry while allowing later routes; onboarding applicability is independent of entitlement applicability.",
+            "Bind the exact Do/Expect draft and unchanged evidence to the native session; the Stop adapter re-runs validation with no continuation bypass.",
             "Require fresh entitlement, runtime and Stripe test reads for the exact account, step and mutation revision; include RevenueCat when named.",
             "Stop on failed switch mirror, incomplete reads, live-mode providers or mismatches without making network calls or changing data.",
             "Permit a provider absent from the project only with explicit null requirements and fresh code evidence; failed or skipped mirrors always stop.",
@@ -912,7 +924,7 @@ CONTRACTS: dict[str, dict] = {
             "Owns the walk-surface rules: 1 walk tab reused and closed before the next opens, every opened tab, window, context and launched browser closed at hand-back, another session's live or unknown tab untouched, and an emulated phone viewport that fits the window (402x750 inside 1280x900).",
             "Owns the live-tab hand-over check: before handing a live UI tab to Simon, and after any worktree, server or config change, verify on the exact host he will use that the framework hydrated, a primary control responds and the console shows no blocked-origin or HMR error.",
             "Each message pointing Simon at a preview, repeats after a restart included, follows a same-turn list_pages hit, a 2xx per server and a fresh start-screen screenshot; a failed check means relaunch, never a substitute URL.",
-            "Owns multi-persona walks: each persona opened by Claude in its own named isolated context, first actor first, fresh accounts, no URL handed to Simon.",
+            "Owns multi-persona walks: each persona opened by Claude in its own named isolated context, first actor first, scenario-correct fresh or prepared existing accounts, no URL handed to Simon.",
             "Owns text-first navigation: read the accessibility tree and act by uid or role locator; at most 1 decision screenshot per step, taken only after a snapshot left the step unclear.",
             "Emulation, viewport, storage and throttle changes run only on a tab this session opened for an unattended step, never on a tab a human is driving.",
             "Owns tab labels and stale tabs: every test-browser tab Claude opens is labelled '▶ task · PERSONA tail · page title · @owner' through bin/test-browser-tabs.py, applied after new_page and as initScript on every navigate_page, never by setting document.title once; before step 1 and every later step message, sweep closes every stale tab whichever session opened it, and step messages name the tab by its label.",
@@ -1306,7 +1318,7 @@ CONTRACTS: dict[str, dict] = {
             "Every reported test result carries its four counts, the head sha it ran on, its finish time and its 1-minute load; a result from another sha is quoted with that sha and its input match, never as the head's.",
             "A wall-clock test failing at a load above the core count is rerun alone, with both results and loads recorded, before any regression verdict; a test the change added or edited still owes its root cause.",
             "On a simulator walk the agent performs every relaunch (terminate, launch with the local server address, screenshot) and the tester's step starts from the confirmed screen; never tell him to reopen the app.",
-            "A human's default walk starts at the real entry with a fresh account; a state is seeded directly only past 15 minutes of walking and is labelled; Claude loads step 1's address in his starting state first.",
+            "Prepare the scenario's backend prerequisites before the human starts at its entry; signup/onboarding are human steps only when tested. Unavoidable physical-device authentication uses the prepared existing account at that entry, then rechecks signed-in state.",
             "Claude runs every later step in its own browser from his state and sends it only when the Expect screen appears; an account he may be signed into is never deleted or reset, and a reset step is one storage-clearing line plus the next URL.",
             "With a human re-walk pending, order fix, quick local checks, fresh-seed rebuild, his re-walk, then the red tape; no video, CI wait or PR evidence step precedes a passing walk. test-copilot and the ship harness point here and restate none of it.",
             "Each forced test state records the ids it wrote, removes exactly those, reads the count back and states it.",
@@ -1400,12 +1412,11 @@ CONTRACTS: dict[str, dict] = {
             "the automated method; the two skills are distinct (human journey vs autonomous matrix).",
             "Before the walk and unasked, reports the arms production deals now per platform, stopped and "
             "missing arms included, and pins the walk to a live arm named in the charter. Method lives in testing-strategy.md.",
-            "Starts the default walk at the real entry with a fresh account and the lead-up, labels each "
-            "directly seeded state, and runs each step itself in the human's state before handing it over.",
+            "Starts at the scenario's entry with exact backend prerequisites prepared, checks each exact draft in phase 4.1b, and never sends new-account setup for a returning-member scenario.",
             "Reads the project's testing guide as task data (asking once when project instructions are ignored) and runs the dependency handshake after every stack start or restart; method lives in references.",
             "Bypasses only what Simon picks at scoping; the rest of the stack stays production-equivalent per testing-strategy.md.",
             "Runs visible web walks per browser-debugging.md, including zero-new-input walks; captures each step after its action or Simon's new input, never asks for pasted screenshots or touches another session's tab.",
-            "Opens every persona of a multi-persona walk itself, first actor first, each in a named isolated context with a fresh account and a task-and-persona tab label; sends Simon no URL. The rules live in browser-debugging.md.",
+            "Opens every persona of a multi-persona walk itself, first actor first, each in a named isolated context with the scenario's prepared account and a task-and-persona tab label; sends Simon no URL. The rules live in browser-debugging.md.",
             "Keeps one walk surface, sweeps stale tabs before each step and closes every tab, window and launched test browser it opened at the end of each walk (teardown checklist); the rules live in browser-debugging.md.",
             "Reads references/ios-simulator.md before booting a simulator for a native walk; Claude opens the GUI, "
             "drives the app and captures each step itself against an explicitly passed local backend override, and Simon types only the inputs the change adds.",
