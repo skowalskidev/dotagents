@@ -310,6 +310,9 @@ DO run a `codex-app` route from a Claude chat when the resolver reaches it, thro
 prints: `resolve <provider>.read` hands back the route's `readRecipe` (`-s read-only`, no approve flag,
 read tools only), proven 2026-12-03 reading a DM from a Claude Code session in auto mode. The auto-mode
 classifier denies the approve-all flag, so `validate` refuses a read route whose only recipe carries it.
+**DO record a permission or classifier denial of a route as `fail` and run the next route in the same
+turn;** never retry the denied command verbatim, never stop on it while a route remains (the fix for a
+Slack read that stopped on a denied codex-app run and asked Simon to sign in while routes remained).
 Every `codex-app` write (verified 2026-11-05 and 2026-11-06 for a message and for a thread reply with a
 video upload):
 1. Sets `-c 'apps.<app id>.default_tools_approval_mode="approve"'` for that run only. `codex exec` runs
