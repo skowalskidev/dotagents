@@ -238,6 +238,15 @@ CONTRACTS: dict[str, dict] = {
             "Mark every worker AGENT_DELEGATED_WORKER=1 so shared hooks leave the supervisor's plan and ledger alone.",
         ],
     },
+    "bin/worker_launch.py": {
+        "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
+        "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
+        "criteria": [
+            "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
+            "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
+            "With no workerProviderOrder, start workers on the chat's own provider.",
+        ],
+    },
     "bin/codex-launch.py": {
         "mission": "Simon's terminal and Conductor start Codex through the same current project configuration.",
         "purpose": "Thin executable entrypoint for the native Codex adapter.",
@@ -3198,6 +3207,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "Places nothing on a thrashing machine or an overloaded one (run queue 1.5 times its busy line with measured idle CPU under 5%), except Mac-only native work on an overloaded Mac; with every machine so, the task queues for a --wait-min caller.",
             "Each registry machine carries one role label, orchestrator or worker, and validate_roles requires exactly one orchestrator; show prints every machine with its role and exits 1 when that fails; role prints this machine's (its local entry); set-role moves the orchestrator role; the labels are never master or slave (bin/machine_allocator.test.py).",
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
             "move_decision (the CLI's move check) moves a task off a machine only when it is busy now (busy_reason) and its 5-minute load is over the busy line, "

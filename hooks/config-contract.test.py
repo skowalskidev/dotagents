@@ -2594,7 +2594,7 @@ def check_bare_reference_guard_links_every_id() -> None:
 
 
 def check_agent_setups_preserve_provider_choice() -> None:
-    for command in (["python3", str(ROOT / "bin" / "agent_setup.test.py")],
+    for command in (["python3", str(ROOT / "bin" / "agent_setup.test.py")], ["python3", str(ROOT / "bin" / "worker_launch.test.py")],
                     ["bash", str(ROOT / "bin" / "superspeed-dispatch.test.sh")]):
         result = run(command)
         check(result.returncode == 0,

@@ -391,6 +391,22 @@ def _cpu_used_share(machine, load):
     return load['load_per_core'] / limit
 
 
+OVERLOAD_FACTOR = 1.5   # a run queue this far past the busy line adds waiting, not throughput
+OVERLOAD_IDLE_PERCENT = 5
+
+
+def overload_reason(machine, load):
+    """Why a machine past every line takes nothing more, or None: its run queue is OVERLOAD_FACTOR past its busy
+    line and its measured idle CPU is under OVERLOAD_IDLE_PERCENT (unmeasured never counts: macOS inflates load). A new job there only waits behind the others (Little's law), so it queues
+    for the next free machine instead (2026-12-03: the server at 1.98 load per core kept taking work while the Mac
+    thrashed). A machine at 100% CPU with its queue near its cores still fills: "fine for both to be maxed out"."""
+    line = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0) * OVERLOAD_FACTOR
+    idle = load.get('cpu_idle_percent')
+    if load.get('load_per_core', 0) >= line and idle is not None and idle < OVERLOAD_IDLE_PERCENT:
+        return 'load %.2f per core at or over %.2f with no idle CPU (overloaded)' % (load['load_per_core'], line)
+    return None
+
+
 def worker_full_reason(machine, load):
     """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
     worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
@@ -601,6 +617,10 @@ def place(machines, loads, task, count=1):
             strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
             if full:
                 busy[machine['name']] = full
+                over = overload_reason(machine, load) if task.get('stage') != 'native' else None
+                if over:  # Mac-only native work keeps the Mac's room; its own lease gates it
+                    busy[machine['name']] = full + '; ' + over
+                    continue  # past every line with no CPU left: queue for headroom, never pile on
                 tier = 4  # past every line: the one with the most headroom left, worker or orchestrator
             else:
                 busy.pop(machine['name'], None)
