@@ -329,6 +329,12 @@ def main() -> int:
             ("a network substitution in output", 'printf "%s" "$(' + logs + ')"', inside, True),
             ("registry run cannot exempt a sibling network call",
              "python3 connector_registry.py run dbq dbq --wait -- true; " + logs, inside, True),
+            ("offline pipeline stays offline", "rg https://api.dbq.example source | head -n 5", inside, False),
+            ("piped shell receives the producer's host", "printf 'curl https://api.dbq.example' | bash", inside, True),
+            ("xargs receives the producer's host", "printf '%s\\n' https://api.dbq.example | xargs curl", inside, True),
+            ("ripgrep preprocessor executes the host call", "rg --pre 'curl https://api.dbq.example' source", inside, True),
+            ("git external diff executes the host call",
+             "GIT_EXTERNAL_DIFF='curl https://api.dbq.example' git diff --ext-diff", inside, True),
         ]
         for name, command, now, expected in shell_cases:
             if fires(work, quiet, command, now=now) != expected:

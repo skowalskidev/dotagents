@@ -896,7 +896,7 @@ def quiet_commands(command):
                            command, re.S)
     if heredoc and offline_python([heredoc[1], '-c', heredoc[4]]):
         return []
-    if '$(' in command or '`' in command or '/dev/tcp/' in command or '/dev/udp/' in command:
+    if any(mark in command for mark in ('$(', '`', '<(', '>(', '/dev/tcp/', '/dev/udp/')):
         return [(command, None)]
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()<>\n')
@@ -904,35 +904,57 @@ def quiet_commands(command):
         tokens = list(lexer)
     except ValueError:
         return [(command, None)]
-    segments, words = [], []
+    pipelines, segments, words = [], [], []
+    pending_pipe = False
     for token in tokens + [';']:
-        if token and all(char in ';&|()<>\n' for char in token):
+        if token and all(char in ';&|()\n' for char in token):
+            if not token.strip('\n') and pending_pipe and not words:
+                continue
             if words:
                 segments.append(words)
                 words = []
+            pending_pipe = token.strip('\n') in {'|', '|&'}
+            if not pending_pipe:
+                if segments:
+                    pipelines.append(segments)
+                segments = []
         else:
             words.append(token)
+            pending_pipe = False
     assignments = []
     result = []
-    for words in segments:
-        while words and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[0]):
-            assignments.append(words.pop(0))
-        if not words:
-            continue
-        executable = Path(words[0]).name
-        # Only this invocation delegates its window check; text mentioning run cannot exempt a sibling.
-        registry_run = ((executable in {'python', 'python3'} and len(words) > 2 and
-                         Path(words[1]).name == 'connector_registry.py' and words[2] == 'run') or
-                        (executable == 'connector_registry.py' and len(words) > 1 and words[1] == 'run'))
-        if registry_run:
-            continue
-        if executable in OFFLINE_COMMANDS:
-            continue
-        if executable == 'git' and len(words) > 1 and words[1] in OFFLINE_GIT:
-            continue
-        if executable in {'python', 'python3'} and offline_python(words):
-            continue
-        result.append((' '.join(assignments + words), executable))
+    for segments in pipelines:
+        pipeline_text = ' | '.join(' '.join(words) for words in segments)
+        for words in segments:
+            while words and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[0]):
+                assignments.append(words.pop(0))
+            if not words:
+                continue
+            executable = Path(words[0]).name
+            # Only this invocation delegates its window check; text mentioning run cannot exempt a sibling.
+            registry_run = ((executable in {'python', 'python3'} and len(words) > 2 and
+                             Path(words[1]).name == 'connector_registry.py' and words[2] == 'run') or
+                            (executable == 'connector_registry.py' and len(words) > 1 and words[1] == 'run'))
+            if registry_run and len(segments) == 1 and not any(
+                    token and all(char in '<>' for char in token) for token in words):
+                continue
+            if executable in OFFLINE_COMMANDS and not (
+                    executable == 'rg' and any(word.startswith('--pre') for word in words[1:])):
+                continue
+            git_hook = any(word in {'--ext-diff', '--textconv'} for word in words[1:]) or any(
+                assignment.startswith(('GIT_EXTERNAL_DIFF=', 'GIT_CONFIG', 'GIT_PAGER=', 'PAGER='))
+                for assignment in assignments)
+            if executable == 'git' and len(words) > 1 and words[1] in OFFLINE_GIT and not git_hook:
+                continue
+            if executable in {'python', 'python3'} and offline_python(words):
+                continue
+            # A consumer can execute a producer's text (bash, xargs, node, etc.). Never discard that
+            # marker merely because its producer is offline; entirely offline pipelines still pass.
+            result.append((' '.join(assignments + [pipeline_text]), executable))
+    if result and any(token and all(char in '<>' for char in token) for token in tokens):
+        # Redirections can write an offline producer's text to a script a later command executes.
+        # Without a shell dataflow proof, preserve the whole command when it has an unknown consumer.
+        return [(command, None)]
     return result
 
 

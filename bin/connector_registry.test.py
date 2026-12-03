@@ -622,6 +622,8 @@ class RegistryTests(unittest.TestCase):
             '''python3 -c "from pathlib import Path; p=Path('fixture'); p.write_text(p.read_text().replace('api.dbq.example', 'localhost'))"''',
             "python3 - <<'PY'\nfrom pathlib import Path\np=Path('fixture')\np.write_text(p.read_text().replace('api.dbq.example', 'localhost'))\nPY",
             "rg api.dbq.example src && curl https://unrelated.example/status",
+            "rg api.dbq.example src | head -n 5",
+            "rg api.dbq.example src > matches.txt",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.quiet_command(command), '')
@@ -653,6 +655,25 @@ class RegistryTests(unittest.TestCase):
     def test_quiet_command_delegates_only_the_registry_run_invocation(self):
         self.assertEqual(self.quiet_command(
             'python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- curl https://api.dbq.example'), '')
+
+    def test_quiet_command_gates_executable_consumers_and_offline_tool_hooks(self):
+        for command in (
+            "printf 'curl https://api.dbq.example' | bash",
+            "printf 'curl https://api.dbq.example' |& bash",
+            "printf 'curl https://api.dbq.example' |\nbash",
+            "printf '%s\\n' https://api.dbq.example | xargs curl",
+            "printf 'curl https://api.dbq.example' | base64 | bash",
+            "bash <<< 'curl https://api.dbq.example'",
+            "printf 'curl https://api.dbq.example' > script; bash script",
+            "rg --pre 'curl https://api.dbq.example' source",
+            "rg --pre='curl https://api.dbq.example' source",
+            "GIT_EXTERNAL_DIFF='curl https://api.dbq.example' git diff --ext-diff",
+            "git -c diff.external='curl https://api.dbq.example' diff",
+            "printf 'curl https://api.dbq.example' | python3 connector_registry.py run other other --wait -- bash",
+            "bash <(printf 'curl https://api.dbq.example')",
+        ):
+            with self.subTest(command=command):
+                self.assertIn('quiet window', self.quiet_command(command))
 
     def common_root(self, routes, repo_files=None, projects=None):
         path = self.base / 'common'
