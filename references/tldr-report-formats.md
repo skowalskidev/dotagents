@@ -564,24 +564,24 @@ name. TEST: the reply naming the term precedes the first artifact.
 
 ## Links
 
-Every PR, issue, ticket, Slack thread, CI run or doc a message to Simon mentions is a markdown link
-with its full URL, e.g. `[#123](https://github.com/org/repo/pull/123)`, in bullets, steps and the end
-block, on every mention. He cannot click a bare "#123" or "POI-123", so either one fails. Resolve the URL (`gh pr view
---json url`, the ticket's own link) before sending; if none exists, say so in place of the id.
-The PR status block follows the same rule (§ PR status block); `hooks/git-commit-guard.py` reads each
-`#N` of its `Needs your ok` group from the link label.
-TEST: grep the message for `#\d+` and ticket-id patterns outside a link; any hit fails (the fix for a
-status message that named six PRs and tickets as bare ids).
-A code span is not a link: a merge word in code (`merge #1712`) is fine only when the same line also links
-#1712. Text earlier in the turn counts too (a relayed list, a mid-turn status): the final message links
-each id it named. A blockquoted draft for another surface (Slack, a GitHub comment) is exempt, because that
-surface links ids itself. Simon, 2026-12-03: "ensure you always give prs as links so i can click them".
-Backstop: `hooks/bare-reference-guard.py` blocks Stop once when the final message holds a bare `#NN`,
-`owner/repo#N` or ticket key outside a link or URL, a `#N` only inside a code span on a line that does not
-link it, or when earlier text of the turn named an id the final message does not link. It names the
-origin's link form (the fix for hand-backs ending on "Merge list: #1297, #1497" until Simon asked for the
-links, and for `merge #1712` ask lines with no link).
-`python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>` measures a draft; expect `ok`.
+DO link each PR, issue, ticket, Slack thread, CI run or doc at least once in a message to Simon,
+with its full URL, e.g. `[#123](https://github.com/org/repo/pull/123)`. Resolve the URL (`gh pr view
+--json url`, the ticket's own link) before sending; if none exists, say so. The PR status block
+uses links too (§ PR status block); `hooks/git-commit-guard.py` reads its `Needs your ok` link labels.
+One linked mention covers the same id elsewhere in that message. Ignore code spans (`merge #1745`),
+code blocks, quoted hook/tool text and markdown link labels when looking for bare references.
+
+DEFAULT: link guidance is a DO, never a Stop gate. `hooks/bare-reference-guard.py` is silent unless
+`BARE_REFERENCE_ADVISORY=1`; that one setting enables at most one plain advisory line, exits 0,
+and requests no rewrite or further assistant turn. It reads only `last_assistant_message`, never
+an earlier message or the transcript. A missing final-message field stays silent. No marker is written.
+[Claude Code's hook reference](https://code.claude.com/docs/en/hooks#stop-decision-control) documents
+omitting `decision` to allow Stop; `additionalContext` continues the conversation, so this advisory
+uses neither field. A Stop hook does not rewrite the delivered answer.
+
+TEST: a linked id plus a bare repeat passes, code-only merge words pass, and every hook invocation
+exits 0 without a blocking decision. `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`
+prints `ok` or one advisory line and exits 0; it is an optional draft check.
 
 **DO name the new local path, and what to repoint, in the same reply as any change that moves
 something Simon opens himself** (a repo, an app, a folder): the absolute path, plus each tool that

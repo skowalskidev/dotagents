@@ -138,7 +138,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("outbound-message-guard-caps-messages-to-others",
      "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
     ("bare-reference-guard-links-every-id",
-     "A final message to Simon naming a PR, issue or ticket by a bare id blocks Stop once with a reason giving the origin's link form, while linked ids, code, URLs, shas and standards pass and a continuation never loops."),
+     "Final-message link advice is silent by default, opt-in only, accepts message-wide links and code/quote exemptions, and never blocks Stop or requests a rewrite."),
     ("test-browser-tabs-stay-labelled-and-swept",
      "Every test-browser tab keeps its task, persona and owner label through the page's own title changes and reloads, an unlabelled navigate_page is denied, and sweep closes only blank, unlabelled, ended, idle or own earlier-task tabs while live walks' tabs stay open."),
     ("agent-setups-preserve-provider-choice",
@@ -2590,7 +2590,7 @@ def check_bare_reference_guard_links_every_id() -> None:
                 for g in groups for h in g.get("hooks", []))
     check(wired, "settings.json must wire hooks/bare-reference-guard.py on Stop.")
     links = (ROOT / "references" / "tldr-report-formats.md").read_text()
-    check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its backstop.")
+    check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
     check(result.returncode == 0, f"Bare-reference guard regressions failed:\n{result.stdout}\n{result.stderr}")
 

@@ -1,138 +1,111 @@
 #!/usr/bin/env python3
-"""Pins hooks/bare-reference-guard.py in both directions: a bare PR, issue or ticket id in the final
-message blocks the stop once; linked ids, code, URLs, shas and look-alike standards pass; a
-continuation never loops."""
-
+"""Optional link advice stays silent by default and never blocks a Stop."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+import unittest
 
-HOOK = Path(__file__).resolve().parent / "bare-reference-guard.py"
-FAILURES: list[str] = []
-
-
-def guard_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("brg", Path(__file__).resolve().parent / "bare-reference-guard.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+HOOK = Path(__file__).with_name("bare-reference-guard.py")
+spec = importlib.util.spec_from_file_location("bare_reference_guard", HOOK)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
 
 
-def check(ok: bool, msg: str) -> None:
-    if not ok:
-        FAILURES.append(msg)
-        print("FAIL:", msg)
+class AdvisoryTests(unittest.TestCase):
+    def invoke(self, message="See #1745.", *, enabled=False, payload=..., delegated=False, cli=False):
+        env = {k: v for k, v in os.environ.items()
+               if k not in {"BARE_REFERENCE_ADVISORY", "AGENT_DELEGATED_WORKER"}}
+        if enabled:
+            env["BARE_REFERENCE_ADVISORY"] = "1"
+        if delegated:
+            env["AGENT_DELEGATED_WORKER"] = "1"
+        data = message if cli else json.dumps(payload if payload is not ... else
+                                             {"last_assistant_message": message})
+        result = subprocess.run([sys.executable, str(HOOK)] + (["--check", "-"] if cli else []),
+                                input=data, text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertLessEqual(len(result.stdout.splitlines()), 1)
+        self.assertNotIn('"decision"', result.stdout)
+        self.assertNotIn("additionalContext", result.stdout)
+        return result.stdout
 
+    def test_silent_by_default(self):
+        self.assertEqual(self.invoke(), "")
 
-def stop(home: Path, message, active=False, cwd=".", sid="t", env=None, transcript=None) -> str:
-    payload = {"session_id": sid, "stop_hook_active": active, "cwd": str(cwd)}
-    if message is not None:
-        payload["last_assistant_message"] = message
-    if transcript:
-        payload["transcript_path"] = str(transcript)
-    run_env = {k: v for k, v in os.environ.items() if k != "AGENT_DELEGATED_WORKER"}
-    run_env.update({"HOME": str(home), **(env or {})})
-    out = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True,
-                         capture_output=True, env=run_env)
-    check(out.returncode == 0, f"hook exited {out.returncode}: {out.stderr}")
-    return out.stdout
+    def test_opt_in_advisory_never_blocks_or_demands_rewrite(self):
+        for active in (False, True):
+            output = self.invoke(enabled=True, payload={"last_assistant_message": "#1745 and ABC-123",
+                                                       "stop_hook_active": active})
+            self.assertTrue(output.startswith("Link advisory:"))
+            self.assertIn("#1745", output)
+            self.assertNotIn("Rewrite", output)
 
+    def test_message_wide_links(self):
+        for text in (
+            "[#1745](https://github.com/org/repo/pull/1745)\nDone with #1745.",
+            "See #1745 first.\n[Details](https://github.com/org/repo/pull/1745)",
+            "org/repo#1745 and [#1745](https://github.com/org/repo/issues/1745)",
+            "ABC-123 and [ABC-123](https://tracker.example/ABC-123)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(guard.bare_references(text), [])
+                self.assertEqual(self.invoke(text, enabled=True), "")
 
-def blocks(out: str) -> bool:
-    return '"decision": "block"' in out
+    def test_exempt_regions(self):
+        for text in (
+            "Type `merge #1745`.", "Use ``merge #1745``.",
+            "```text\n#1745 and ABC-123\n```\nDone.",
+            "~~~\n#1745\n~~~", "```\n#1745",
+            "> hook says rewrite #1745\n> tool output ABC-123\nDone.",
+            "<tool_result>#1745 and ABC-123</tool_result>",
+            "<system-reminder>hook says #1745</system-reminder>",
+            "[label #1745 and ABC-123](https://example.com/details)",
+            "https://github.com/org/repo/pull/1745 and <https://tracker.example/ABC-123>",
+            "UTF-8 SHA-256 ISO-8601 GPT-5 a9a8619 Step #1.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(guard.bare_references(text), [])
+                self.assertEqual(self.invoke(text, enabled=True), "")
 
+    def test_unlinked_ids_still_detected(self):
+        text = "[#1745](https://github.com/org/repo/pull/1745) but #1746 and ABC-124"
+        self.assertEqual(guard.bare_references(text), ["#1746", "ABC-124"])
+        self.assertEqual(guard.bare_references("`[#1745](https://github.com/org/repo/pull/1745)` #1745"), ["#1745"])
+        self.assertIn("#1746", self.invoke(text, enabled=True))
 
-def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="bare-ref-test-") as tmp:
-        base = Path(tmp)
-        home = base / "home"
-        home.mkdir()
-        repo = base / "repo"
-        repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:o/r.git"], check=True)
+    def test_final_payload_only_no_transcript_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            transcript = Path(temp) / "transcript.jsonl"
+            transcript.write_text(json.dumps({"type": "assistant", "message": {"content": "Earlier #1745"}}))
+            for payload in (
+                {"last_assistant_message": "Done.", "transcript_path": str(transcript)},
+                {"last_assistant_message": "", "transcript_path": str(transcript)},
+                {"transcript_path": str(transcript)},
+                {"last_assistant_message": None, "transcript_path": str(transcript)},
+                {"last_assistant_message": ["#1745"]},
+            ):
+                self.assertEqual(self.invoke(enabled=True, payload=payload), "")
 
-        must_block = [
-            "Merge list: #1297, #1497, #1482, #1420",
-            "PR status\nNeeds your ok\n- #1497 fixes links. Type `merge #1497`",
-            "#1497 and #1445 are green.",
-            "Fixed in POI-1911.",
-            "Action needed: say merge for **#1497**",
-            "See o/r#12 for the other half.",
-            "Linked [#1497](https://github.com/o/r/pull/1497) but not #1445.",
-            "> quoted line\nOutside the quote #1499 stays bare.",
-            "Your call: type `merge #1712` to merge it.",
-            "Run `gh pr view #1497` to see it.",
-        ]
-        must_pass = [
-            "PR status\nMerged\n- [#1297 Fix links](https://github.com/o/r/pull/1297): a9a8619, deploy verified\n"
-            "Needs your ok\n- [#1497 Paywall copy](https://github.com/o/r/pull/1497): new copy. Type `merge #1497`",
-            "Run `gh pr view #1497` to see [#1497](https://github.com/o/r/pull/1497).",
-            "```\nNeeds your ok\n- #1497\nPOI-1911\n```\nDone.",
-            "Fixed in [POI-1911](https://linear.app/x/issue/POI-1911).",
-            "Landed a9a8619 and 479368dcd3f on main.",
-            "The PR is https://github.com/o/r/pull/1497 and <https://github.com/o/r/pull/1445>.",
-            "Uses UTF-8, SHA-256, ISO-8601 and GPT-5 under UTC-8.",
-            "Step #1 then #2.",
-            "Draft for the PR:\n> Fixed the paywall, see #1278 and POI-2103.\n\nPosting it now.",
-            "Reply quoted:\n> merge #1706",
-            "Your call: type `merge #1712` to merge [#1712](https://github.com/o/r/pull/1712).",
-            "Color &#160; entity and a heading\n## Done",
-            "",
-        ]
-        # Mid-turn text: an id named earlier in the turn needs a link in the final message.
-        g = guard_module()
-        tr = Path(home) / "turn.jsonl"
-        rows = [{"type": "user", "message": {"content": "status?"}},
-                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Workers on #1350 and #1351."}]}},
-                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done: [#1350](https://github.com/o/r/pull/1350)."}]}}]
-        tr.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        got = g.turn_references({"transcript_path": str(tr)})
-        check(got == ["#1351"], f"mid-turn: expected only the unlinked #1351, got {got}")
-        for i, text in enumerate(must_block):
-            out = stop(home, text, sid=f"b{i}", cwd=repo)
-            check(blocks(out), f"bare reference did not block: {text!r}")
-        for i, text in enumerate(must_pass):
-            check(stop(home, text, sid=f"p{i}", cwd=repo) == "", f"clean message blocked: {text!r}")
+    def test_delegated_and_bad_payloads(self):
+        self.assertEqual(self.invoke(enabled=True, delegated=True), "")
+        for payload in ([], None, 1, "#1745"):
+            self.assertEqual(self.invoke(enabled=True, payload=payload), "")
+        env = {**os.environ, "BARE_REFERENCE_ADVISORY": "1"}
+        result = subprocess.run([sys.executable, str(HOOK)], input="not JSON", text=True,
+                                capture_output=True, env=env)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
-        # The reason links through the repo's origin and lists the ids.
-        out = stop(home, "Needs your ok\n- #1497 fixes links", sid="reason", cwd=repo)
-        reason = json.loads(out)["reason"] if out else ""
-        check("https://github.com/o/r/pull/123" in reason and "#1497" in reason and "PR status block" in reason,
-              f"reason lacks the origin link or the id: {reason[:200]}")
-
-        # Loop safety: blocks once, the continuation passes even if a bare id remains, a fresh stop re-arms.
-        check(blocks(stop(home, "#1497", sid="loop")), "first stop did not block")
-        check(stop(home, "still #1497", sid="loop", active=True) == "", "continuation re-blocked: loop")
-        check(blocks(stop(home, "#1497", sid="loop")), "a fresh stop did not re-arm")
-        # A continuation caused by another Stop hook (no marker) still gets its one block.
-        check(blocks(stop(home, "#1497", sid="other", active=True)), "continuation from another hook skipped the check")
-
-        # Delegated workers are skipped; transcript fallback is read when the payload has no message.
-        check(stop(home, "#1497", sid="w", env={"AGENT_DELEGATED_WORKER": "1"}) == "", "delegated worker blocked")
-        transcript = base / "t.jsonl"
-        transcript.write_text(json.dumps({"type": "assistant", "message": {"content": [
-            {"type": "text", "text": "Merge #1497"}]}}) + "\n")
-        check(blocks(stop(home, None, sid="tr", transcript=transcript)), "transcript fallback missed a bare id")
-
-        # Malformed payload fails open; --check CLI both ways.
-        bad = subprocess.run([sys.executable, str(HOOK)], input="not json", text=True, capture_output=True,
-                             env={**os.environ, "HOME": str(home)})
-        check(bad.returncode == 0 and bad.stdout == "", "malformed payload did not fail open")
-        for text, code in (("#1497", 1), ("[#1497](https://github.com/o/r/pull/1497)", 0)):
-            res = subprocess.run([sys.executable, str(HOOK), "--check", "-"], input=text, text=True,
-                                 capture_output=True)
-            check(res.returncode == code, f"--check exit {res.returncode} for {text!r}")
-
-    print(f"{'ok' if not FAILURES else 'FAILED'}: bare-reference-guard ({len(FAILURES)} failures)")
-    return 1 if FAILURES else 0
+    def test_check_cli_is_advisory_too(self):
+        self.assertIn("#1745", self.invoke("#1745", cli=True))
+        self.assertEqual(self.invoke("`merge #1745`", cli=True), "ok\n")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()

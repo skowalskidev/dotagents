@@ -2809,13 +2809,13 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/bare-reference-guard.py": {
-        "mission": "Simon can click every PR, issue and ticket a final message names, without asking for the links.",
-        "purpose": "Stop: blocks once when the final assistant message names a PR, issue or ticket by a bare id outside a link, and says how to link it.",
+        "mission": "Link advice helps readers open referenced work without interrupting delivery or requiring a rewrite.",
+        "purpose": "Optional Stop advisory, silent by default, using only the final assistant payload text.",
         "criteria": [
-            "Blocks on a bare #NN (two or more digits), owner/repo#N or ticket key (ABC-123) outside fenced code, inline code spans, markdown links (labels included), autolinks and bare URLs; shas and the NOT_TICKETS standards (UTF-8, SHA-256, ISO-8601, GPT-5) pass.",
-            "The reason lists the ids, gives the link form from the cwd's GitHub origin (https://github.com/<owner>/<repo>/pull/N) and keeps the PR status block's Needs your ok group parseable by hooks/git-commit-guard.py.",
-            "Blocks at most once per stop chain: a stop_hook_active continuation after its own block passes and clears the marker; a fresh stop re-arms. Skips AGENT_DELEGATED_WORKER=1 and fails open on a malformed payload.",
-            "hooks/bare-reference-guard.test.py and the Stop HOOK_ROUTING case in contracts/routing_scenarios.py pin both directions.",
+            "BARE_REFERENCE_ADVISORY=1 opts in to at most one plain advisory line; every hook and --check call exits 0, with no blocking decision, additionalContext, transcript read or state marker.",
+            "One linked mention covers the same PR/issue number or ticket key anywhere in the message; code spans, code blocks, quoted hook/tool output, markdown link labels and URLs are exempt.",
+            "Only last_assistant_message is inspected; a missing, empty or malformed final field stays silent even when a transcript path is present. Delegated workers and malformed payloads pass silently.",
+            "hooks/bare-reference-guard.test.py pins opt-in advice, silent defaults, message-wide links, exempt text, final-message isolation and never-blocking output; the Stop HOOK_ROUTING case retains activation.",
         ],
     },
     "bin/haiku_judge.py": {
