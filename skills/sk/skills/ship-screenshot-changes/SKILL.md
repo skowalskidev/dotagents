@@ -156,6 +156,9 @@ required caveat, or the hand-back states the skip.
 
 ### Record the verification runs
 
+DO apply `testing-strategy.md` § Human-driven sessions, Scenario preconditions before each capture
+walk, handed step and verification run. Read the shared scenario table and save its fresh PASS receipt.
+
 DO run `~/.agents/references/screenshot-review.md` § Verification run videos by default at the tiers it
 names, after the short clips: plan each main happy path 0 to 100, seed success data with zero paid
 calls, record each run raw, review, fix and re-record until clean, pass the independent review, then

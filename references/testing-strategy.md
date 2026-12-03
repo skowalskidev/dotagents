@@ -768,6 +768,59 @@ deploy, let him walk it with normal visitors untouched.)
 
 ## Human-driven sessions — prove the environment and the provider identity
 
+### Scenario preconditions
+
+**DO own scenario requirements in one local `.context/scenario-preconditions.json` table**, shared by
+human walks, agent walks, screenshots and verification recordings. Key each row by scenario; require
+`tier`, `account_kind` (`fresh` or `existing`), `switches` (every required switch AND environment value),
+and `stripe_active` (boolean). Add `revenuecat_active` when that provider participates. Use the exact
+project tier names. A returning paid-member scenario requires an existing paid account; a fresh
+guest never substitutes for it. Keep fixture aliases, collectors and reset commands in the project's
+playbook or auto-memory per `project-instructions.md`, never in generic config.
+
+**DO assert ACTUAL state immediately before every handed step or walk and every capture run**, using
+`bin/scenario_preconditions.py`. Start a new step preflight, then read the entitlement row, the live
+Stripe TEST subscriptions (all pages and statuses), RevenueCat where relevant, and the values loaded
+by the running clients/server. Compare those reads with the table, not the fixture's name or its
+intended seed. Prove provider identity and test mode with the app's credentials (§ below). A cancelled-at-period-end
+subscription still held by the app counts as active. Let the project's collector classify statuses
+by the app's actual admission rule; this checker does not infer tiers from vendor statuses.
+
+**DO stop on a failed, skipped or unavailable production switch mirror.** Read production switches
+read-only through the connector routes; a missing key is a setup blocker, never permission to carry
+on with unset local defaults. After fixing the mirror, re-read the running environment.
+**DO repair a mismatched test account on BOTH sides:** cancel its Stripe TEST subscription and reset
+its local entitlement (and RevenueCat when relevant), or prepare a fresh account of the required tier.
+Respect the held-login reset rule below; use a separate fixture while Simon holds the first account.
+Re-read all sources after the reset and webhook settling. Never alter production billing or entitlements.
+**DON'T reuse an account this session mutated without a fresh assertion.** Advance the account's
+revision after every purchase, sign-in/reset, provider webhook or other state mutation; old observations
+cannot authorize the next step. Keep parallel walks on separate accounts when they mutate state
+([Playwright authentication](https://playwright.dev/docs/auth)).
+
+**DO collect an observation for the exact account alias, step and current mutation revision**, in the
+shape documented by `bin/scenario_preconditions.py`. Each source (`runtime`, `entitlement`, `stripe`,
+and relevant `revenuecat`) carries its read timestamp, matching account/environment/revision and
+`complete: true`; providers also prove `test_mode: true`. The runtime read supplies `switches` and
+the mirror result. Never write credentials into either file. The checker reads evidence; the project's
+collector must perform the real reads, never synthesize a passing observation from the expected row.
+Run before sending the step or starting the walk/capture:
+
+```bash
+python3 ~/.agents/bin/scenario_preconditions.py --table .context/scenario-preconditions.json --scenario <scenario> --observation <fresh-observation.json> --account <alias> --step <step-id> --revision <current-revision> --started-at <UTC-preflight-start>
+```
+
+Expect `PASS: scenario preconditions match this step` and exit 0. A STOP exits 1; fix setup and
+collect again before handing anything over. Every source must have been read since this step's
+preflight began, within five minutes. Save the receipt with the step evidence; screenshots alone
+cannot prove subscription state.
+TEST: `bin/scenario_preconditions.test.py` rejects all four regressions: fresh account as paid member,
+agent-purchased account as free member, entitlement-only reset with a surviving provider subscription,
+and skipped switch mirror with an unset required flag. Matching paid/free/guest controls pass, and
+stale reads, wrong accounts, live-mode providers and missing RevenueCat evidence stop.
+
+### Stack and provider identity
+
 A person clicking through a journey while Claude watches logs only works when both sit on the SAME
 server and the SAME external accounts. Prove that before the first step with a side effect, not after
 something has gone wrong.
@@ -810,8 +863,8 @@ avoid billing, so every typed search failed during a human test and read as a pr
 This governs the stack the project's launch scripts start; a preview over imported production records
 keeps § Local preview's credential boundary and lists its stubbed providers as gaps.
 
-**DO start the default walk where a real person starts:** the real entry point, a fresh account or
-device, and the whole lead-up that produces the state under test, so he judges the change in its
+**DO start the default walk where a real person starts:** the real entry point, the scenario table's
+fresh or existing account/device, and the whole lead-up that produces the state under test, so he judges the change in its
 context. Seed a state directly only when walking cannot reach it in under 15 minutes (a used-up quota,
 a later billing state), and label each such step `seeded` in the plan and when he reaches it.
 **DO drive the entry yourself before giving step 1:** load the exact address step 1 names, in the

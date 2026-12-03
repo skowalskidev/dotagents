@@ -31,6 +31,16 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "bin/scenario_preconditions.py": {
+        "mission": "Simon starts every walk step with an account and runtime matching its scenario.",
+        "purpose": "Reject mismatched or stale test-account, provider and switch observations before handoff.",
+        "criteria": [
+            "Read one per-session scenario table for tier, fresh or existing account, switches and provider state.",
+            "Require fresh entitlement, runtime and Stripe test reads for the exact account, step and mutation revision; include RevenueCat when named.",
+            "Stop on failed switch mirror, incomplete reads, live-mode providers or mismatches without making network calls or changing data.",
+            "Replay the four wrong-setup failures with passing paid, free and guest controls in scenario_preconditions.test.py.",
+        ],
+    },
     "bin/node-runtime.zsh": {
         "mission": "Simon runs the same Node 24 toolchain from terminals and agents in every working directory.",
         "purpose": "Select the newest installed stable nvm Node 24 without interactive shell initialization.",

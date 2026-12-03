@@ -132,6 +132,10 @@ read-only, and the preview runtime carries no production credentials. Procedure:
 
 ## Review complete UI states
 
+Walks and recordings share one local scenario table. Before each handed step, the agent reads the
+account's actual entitlement, test subscriptions and running switches, then checks them with
+`bin/scenario_preconditions.py`. A mismatch or failed switch mirror stops the handoff.
+
 Use `/sk:ship-screenshot-changes` for changed surfaces, empty/full states, conditional scenarios and
 responsive layouts. It returns an offline report with an actionable summary table and conditions above
 every screenshot. Blocked and unrun cases remain visible; captured evidence does not imply a pass.

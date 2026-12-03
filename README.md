@@ -47,6 +47,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 |---|---|
 | `CLAUDE.md` | Thin **index** for all projects — points at `rules/` + `references/` and the project-boundary rule; the actual rules live in `rules/` |
 | `KPIS.md` | What the config optimizes: ask coverage, quality of results, speed of delivery, each as SLI/SLO rows with the mechanism enforcing it; every landing states its `KPI:` effect and the end-of-session learning repairs the SLO furthest from target |
+| `bin/scenario_preconditions.py` + `bin/scenario_preconditions.test.py` | Check each walk or capture step against one local scenario table. Require fresh entitlement, test subscription and running switch observations; stop on wrong tiers, stale reads or a failed switch mirror. Python standard library |
 | `rules/` | **Always-on** behavioral rules (auto-loaded every session, one concern per file): `security`, `communication`, `copy-quality`, `process`, `engineering-standards`, `ui-conventions` (always-on; `paths:` scoping is ignored at user level), `skills-workflow`, `config-repo`, `connectors`, `self-healing-config`, `living-plan` |
 | `references/` | **On-demand** deep how-to catalogs (zero context cost until read; shared by `CLAUDE.md` + the `sk` skills): `research` (read at the start of every workflow run, not on demand), `contracts-and-outcomes`, `planning-and-tracking`, `parallelization`, `testing-strategy`, `dev-server-hygiene`, `ios-simulator`, `code-best-practices`, `git-pr-deploy`, `api-empirical-iteration`, `browser-debugging`, `connectors-setup`, `production-monitoring`, `project-instructions`, `skill-stack`, `user-journey-review`, `tldr-report-formats` |
 | `settings.json` | Hook wiring + `permissions.deny` (Edit tamper-denies on the key dirs, which cover Write too; DENY-only, no `ask` tier, so nothing prompts) |
@@ -302,6 +303,7 @@ Native adapter details and verified upstream references live in `references/agen
 ## 🤖 Agent setup (run in order)
 
 ### Preconditions — check first, install what's missing
+- **Scenario setup checker:** `python3 bin/scenario_preconditions.test.py` runs offline with the existing Python runtime. Walk collectors and tables stay local to the project.
 - **macOS** with Xcode Command Line Tools (`xcode-select -p`), so `/usr/bin/python3`, `git` exist.
 - **GitHub CLI** `gh` installed and authenticated **as your personal account** — verify: `gh auth status`
   (must show your account). If not authenticated, tell the user to run `gh auth login` — do not proceed.
@@ -408,6 +410,7 @@ no dependency or credential. Start a new session if its name is absent from the 
 
 ### Secrets to recreate (ask the user — never fabricate)
 These live **outside** this repo and are **not** committed. Prompt the user for each; never invent one.
+- Scenario setup checks reuse existing project connector routes. They add no credentials; keep fixture collectors and observations outside tracked config.
 - Subscription logins: `~/.agents/bin/agent_runtime.py subscriptions` prints one fix line per CLI (Claude Code, Codex) that lost its subscription login, and `hooks/config-status.sh` runs it at every session start on every machine.
 - `~/.codex/` contains the Codex ChatGPT login. Check `~/.agents/bin/codex-launch.py login status`; if missing, run `~/.agents/bin/codex-launch.py login` and complete ChatGPT sign-in. Never recreate API-key auth for workers or reviews.
 - `~/.claude.json` — Claude Code's main config (MCP servers, OAuth). Reconfigure MCP servers with `claude mcp`.

@@ -107,6 +107,10 @@ Say plainly which gates you added, how they're production-locked, and add them t
 checklist immediately so they can't be left on.
 
 ### 1.5 Get to a known state
+DO prepare the shared scenario precondition table and assert the account's actual entitlement,
+provider subscriptions and running switches per `testing-strategy.md` § Human-driven sessions,
+Scenario preconditions. The same gate runs again before every Phase 4 handoff; seed labels are not proof.
+
 Reset or seed so the run starts somewhere Simon recognises. Cover **empty** (first-run),
 **populated** (normal) and **the edge state that usually breaks**. Prefer an idempotent seed
 script over hand-clicking; record the recipe. Forced state and account resets follow
@@ -121,7 +125,7 @@ of that cohort has in production, with the same shape (rows, history, prices), n
 the code path happens to accept (`references/screenshot-review.md` § Seed so every screen shows its
 success state, the production-shape table).
 
-**Start his walk at the real entry with a fresh account, lead-up included, by default** (the fix for
+**Start his walk at the real entry with the scenario table's fresh or existing account, lead-up included** (the fix for
 an account seeded straight into the state under test, which hid the journey leading to it). The
 threshold for seeding a state directly, and its `seeded` label, are in `testing-strategy.md` §
 Human-driven sessions.
@@ -132,6 +136,8 @@ forwarder or listener from the APP's env file credentials, then prove both sides
 account. Method and the TEST are in `testing-strategy.md` § Human-driven sessions. Add the forwarder
 to the teardown checklist now. The connector manifest's CLI profile is for admin reads, never for
 the app's webhook path.
+DO re-read provider state after account preparation and every mutation; run the Scenario preconditions
+gate before giving any walk step, including one that reuses an account from earlier in this session.
 
 ---
 

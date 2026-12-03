@@ -289,6 +289,11 @@ TEST: `bin/pr-evidence.test.py` fails if `RUN_RGB` is not (36, 52, 80) or the ba
 
 ### Plan the scenarios first
 
+DO read each scenario's required tier, switches and fresh-vs-existing account from the one
+`.context/scenario-preconditions.json` table. Apply `testing-strategy.md` § Human-driven sessions,
+Scenario preconditions before every screenshot walk or verification run, and before any step handed
+to Simon. Save the checker receipt with the take's notes; after a mutation collect fresh evidence.
+
 DO write `.context/verification-runs/plan.md` before the first recording, one scenario per main happy
 path, 0 to 100 (e.g. a new visitor opens the start page, signs in with the local test code, picks a
 plan, pays with a test card and lands on the unlocked screen). Each scenario holds its name (2-6

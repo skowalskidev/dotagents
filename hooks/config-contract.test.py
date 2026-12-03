@@ -87,6 +87,8 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("scenario-preconditions-before-every-walk",
+     "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
     ("paced-steps-hand-off-on-done", "Paced steps end on Reply \"done\"; Claude captures the surface, logs and state itself and never asks what the human sees."),
     ("production-compatibility-includes-runtime-gates", "Production verification includes runtime eligibility, current legitimate cohorts and unknown evidence; age and green fixtures cannot clear compatibility gaps."),
@@ -2755,6 +2757,21 @@ def check_copilot_walk_is_visible() -> None:
         check(phrase in browser, f"Test-browser visibility owner must preserve: {phrase}")
     check('When he says done or "next"' not in walk,
           "Claude-driven captures must not wait for Simon's next signal")
+
+
+def check_scenario_preconditions_before_every_walk() -> None:
+    strategy = read('references/testing-strategy.md')
+    check('### Scenario preconditions' in strategy and
+          '.context/scenario-preconditions.json' in strategy and
+          'before every handed step or walk' in strategy and
+          'cancel its Stripe TEST subscription and reset' in strategy and
+          'failed, skipped or unavailable production switch mirror' in strategy,
+          'Human-driven sessions must own the per-step account/provider/switch gate and paired reset')
+    for path in ('skills/sk/skills/test-copilot/SKILL.md', 'references/screenshot-review.md',
+                 'skills/sk/skills/ship-screenshot-changes/SKILL.md'):
+        check('Scenario preconditions' in read(path), path + ' must consume the shared preconditions gate')
+    result = run(['/usr/bin/python3', str(ROOT / 'bin/scenario_preconditions.test.py')])
+    check(result.returncode == 0, 'Scenario preconditions regression replay failed:\n' + result.stdout + result.stderr)
 
 
 def check_paced_steps_hand_off_on_done() -> None:
