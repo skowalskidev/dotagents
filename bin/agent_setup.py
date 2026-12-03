@@ -175,6 +175,30 @@ def current_provider():
     return next(iter(providers), None)
 
 
+PROVIDERS = ('openai', 'anthropic')
+
+
+def worker_provider_order():
+    """Simon's standing worker-provider order from the identity overlay (`workerProviderOrder`, e.g.
+    ["openai", "anthropic"]): an ordered list tried first to last with fallback, like a model router's
+    provider `order` with fallbacks allowed (OpenRouter provider routing; LiteLLM router fallbacks).
+    It is his named-host ask written down once, so a worker or delegated review on a listed provider needs
+    no per-dispatch AGENT_ALLOW_CROSS_PROVIDER=1 (2026-12-03: "use openai sub where possible because claude
+    quota is lower"; delegated reviews were refused and ran on Claude). Empty: inherit the chat."""
+    path = Path(os.environ.get('AGENT_IDENTITY_FILE') or Path(__file__).resolve().parent.parent / 'identity.local.json')
+    try:
+        order = json.loads(path.read_text()).get('workerProviderOrder') or []
+    except (OSError, ValueError):
+        return []
+    return [p for p in order if p in PROVIDERS]
+
+
+def cross_provider_allowed(provider):
+    """True when a worker on provider may start from another provider's chat: the per-dispatch override, or
+    the provider is in Simon's standing order. The subscription-billing guard is separate and unaffected."""
+    return os.environ.get('AGENT_ALLOW_CROSS_PROVIDER') == '1' or provider in worker_provider_order()
+
+
 def require_provider(provider, read_only=False):
     """Fail closed on a cross-provider launch; a read-only judge is the one role that passes.
 
@@ -188,9 +212,10 @@ def require_provider(provider, read_only=False):
             print('agent setup: cross-provider JUDGE allowed (read-only, chat=' + active + ', judge=' + provider +
                   '); workers and reviewers stay on the chat provider.', file=sys.stderr)
             return
-        if os.environ.get('AGENT_ALLOW_CROSS_PROVIDER') == '1':
-            print('agent setup: OVERRIDE cross-provider worker allowed by explicit '
-                  'AGENT_ALLOW_CROSS_PROVIDER=1 (chat=' + active + ', worker=' + provider +
+        if cross_provider_allowed(provider):
+            print('agent setup: cross-provider worker allowed by ' +
+                  ('AGENT_ALLOW_CROSS_PROVIDER=1' if os.environ.get('AGENT_ALLOW_CROSS_PROVIDER') == '1'
+                   else 'the standing workerProviderOrder') + ' (chat=' + active + ', worker=' + provider +
                   '); subscription-billing guard is unaffected.', file=sys.stderr)
             return
         raise ValueError('Current chat provider is ' + active + '; no cross-provider worker or reviewer is allowed.')
@@ -222,14 +247,15 @@ def named_worker_provider(spec, orchestrator_provider):
     A named provider that differs from the orchestrator's is his named-host ask, so it needs the
     explicit override; without it the run fails closed like any other cross-provider switch.
     """
-    named = spec.get('worker_provider')
+    named = spec.get('worker_provider') or next(iter(worker_provider_order()), None)
     if named is None:
         return orchestrator_provider
-    if named not in ('openai', 'anthropic'):
+    if named not in PROVIDERS:
         raise ValueError('Unknown worker_provider; name openai or anthropic.')
-    if named != orchestrator_provider and os.environ.get('AGENT_ALLOW_CROSS_PROVIDER') != '1':
+    if named != orchestrator_provider and not cross_provider_allowed(named):
         raise ValueError('worker_provider ' + named + ' differs from the orchestrator; set '
-                         'AGENT_ALLOW_CROSS_PROVIDER=1 only on Simon\'s named-host ask.')
+                         'AGENT_ALLOW_CROSS_PROVIDER=1 only on Simon\'s named-host ask, or list it in '
+                         'workerProviderOrder.')
     return named
 
 

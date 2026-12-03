@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import select
@@ -358,6 +359,26 @@ def codex_subscription_alert(machine, env):
     return f'Codex on {machine}: logged out of the ChatGPT subscription. Fix: {fix}.'
 
 
+NON_LOGIN_PATH = '/usr/local/bin:/usr/bin:/bin'
+
+
+def non_login_path_alerts(machine, system=None, run=subprocess.run):
+    """On a Linux agent box, `codex` and `claude` must resolve on a plain non-login PATH: `hc run` spawns workers
+    without a login shell, so a CLI found only through a version manager (fnm, nvm) in ~/.profile fails with
+    spawn_failed (2026-12-03: hc-spawned server workers could not start codex and fell back to claude)."""
+    if (system or platform.system()) != 'Linux':
+        return []
+    out = []
+    for name in ('codex', 'claude'):
+        r = run(['/bin/sh', '-c', f'command -v {name}'], env={'HOME': str(Path.home()), 'PATH': NON_LOGIN_PATH},
+                capture_output=True, text=True)
+        if r.returncode != 0 or not r.stdout.strip():
+            out.append(f'{name} on {machine}: not on the non-login PATH that hc-spawned workers get. Fix: install the '
+                       f'launcher in /usr/local/bin (references/remote-machine-setup.md section 4, "CLIs on the '
+                       f'non-login PATH").')
+    return out
+
+
 def subscription_alerts(env=None, machine=None):
     env = dict(os.environ if env is None else env)
     machine = machine or socket.gethostname().split('.')[0]
@@ -365,7 +386,7 @@ def subscription_alerts(env=None, machine=None):
     for name in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_BEARER_TOKEN'):
         codex_env.pop(name, None)
     alerts = [claude_subscription_alert(machine, env), codex_subscription_alert(machine, codex_env)]
-    return [alert for alert in alerts if alert]
+    return [alert for alert in alerts if alert] + non_login_path_alerts(machine)
 
 
 def launch_cwd(args):
@@ -735,6 +756,20 @@ def policy_context(cwd):
             ' before using repository documentation; preserve personal ~/.agents instructions.')
 
 
+def command_checkout(cwd, workdir, command):
+    """The folder a Codex command ran in: its `workdir`, else a leading `cd <dir> &&`, resolved against the
+    session cwd. A stage receipt records that checkout's HEAD, so a worker started in the main checkout that
+    runs a PR's stage from its worktree gets the receipt on the PR's head (2026-12-03: four Codex-prepped PRs
+    had no stage receipt and a Claude worker re-ran the stages)."""
+    base = Path(cwd or os.getcwd())
+    lead = re.match(r'\s*cd\s+("[^"]+"|\'[^\']+\'|[^\s;&|]+)\s*(?:&&|;)', command or '')
+    target = workdir or (lead.group(1).strip('"\'') if lead else None)
+    if not target:
+        return None
+    path = (base / Path(target).expanduser()).resolve()
+    return str(path) if path.is_dir() else None
+
+
 def adapted_payloads(payload):
     tool = payload.get('tool_name', '')
     aliases = {'exec_command': 'Bash', 'spawn_agent': 'Agent',
@@ -746,7 +781,9 @@ def adapted_payloads(payload):
         # Codex has no Skill tool: it runs a skill by reading its SKILL.md. Map each own-skill read to
         # the Skill event too, so hooks/intent-ledger.sh records the same stage receipt on both hosts.
         names = re.findall(r'skills/sk/skills/([a-z0-9-]+)/SKILL\.md', result['tool_input']['command'])
-        return [result] + [dict(payload, tool_name='Skill', tool_input={'skill': 'sk:' + name})
+        run_in = command_checkout(payload.get('cwd'), data.get('workdir'), result['tool_input']['command'])
+        skill = dict(payload, cwd=run_in) if run_in else payload
+        return [result] + [dict(skill, tool_name='Skill', tool_input={'skill': 'sk:' + name})
                            for name in dict.fromkeys(names)]
     if tool == 'apply_patch':
         patch = data.get('command', data.get('patch', '')) if isinstance(data, dict) else data

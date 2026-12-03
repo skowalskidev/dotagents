@@ -188,38 +188,6 @@ def main() -> int:
     check(g.logged_merge(B, window + [("hold off merging for now", set(), 3)], infoB, str(PROJECT))[0] is False,
           "a later typed hold did not block a logged decision")
 
-    # 3b. relay: the merge Simon typed in the Orchestrator reaches a worker (another session, another machine)
-    # as a verified token, never as relayed text (2026-12-03: an order repeated 4 times across machines).
-    pending = [d for d in dl.replay(PROJECT).values() if d["status"] == "pending" and d["pr"] == B]
-    check(bool(pending), "no pending merge bound to B to relay")
-    if pending:
-        token = dl.forward(PROJECT, pending[0]["id"], "o/r")
-        dl.receive(dict(token))
-        infoR = dict(infoB, url=f"https://github.com/o/r/pull/{B}")
-        check(dl.relayed_for(B, "o/r") is not None, "a received relay for B was not found")
-        check(dl.relayed_for(B, "other/repo") is None, "a relay for another repo matched")
-        check(g.logged_merge(B, [("a worker's own brief", set(), 0)], infoR, str(TMP / "elsewhere")) == (True, ""),
-              "the worker's guard refused a verified relayed merge")
-        check(g.logged_merge(B, [("hold off merging for now", set(), 0)], infoR, str(TMP / "elsewhere"))[0] is False,
-              "a hold typed in the worker did not beat a relayed merge")
-        bad = dict(token, pr=A)
-        try:
-            dl.receive(bad)
-            check(False, "a tampered relay token was received")
-        except SystemExit:
-            pass
-        expired = dict(token, expires="2000-01-01T00:00:00+00:00")
-        expired["sig"] = dl._relay_sig(expired)
-        try:
-            dl.receive(expired)
-            check(False, "an expired relay token was received")
-        except SystemExit:
-            pass
-        hold = dict(token, action="hold", ts="2999-01-01T00:00:00+00:00", expires="2999-01-02T00:00:00+00:00")
-        hold["sig"] = dl._relay_sig(hold)
-        dl.receive(hold)
-        check(dl.relayed_for(B, "o/r") is None, "a newer relayed hold did not supersede the relayed merge")
-
     # 4. a forged line (bad signature) is ignored
     with open(PROJECT / ".context" / "decisions.jsonl", "a") as f:
         f.write(json.dumps({"t": "decision", "id": "forged", "action": "merge", "target": A, "quote": M1,
@@ -238,6 +206,10 @@ def main() -> int:
     stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
     prompt(env, "yes merge it")
     check(f"#{B}" in prompt(env, "ok go"), "a bound pending merge was not surfaced on the next prompt")
+    other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
+                       "and ready for me to do the final human review tomorrow", "session_id": "s2"})
+    check("Logged decision" not in other, f"another session's prompt surfaced this session's merge: {other[:160]}")
+    check(hook(env, {"hook_event_name": "Stop", "session_id": "s2"}) == "", "another session's Stop blocked on it")
     hook(env, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {B} --squash"}})
     check(prompt(env, "ok go") == "" and any(d["status"] == "executed" for d in dl.replay(PROJECT).values()),
           "a merge run did not mark the decision executed")

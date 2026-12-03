@@ -1913,16 +1913,7 @@ def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
         found = decision_ledger.decision_for(decision_ledger.root_of(where or os.getcwd()), number,
                                              [t for t, _, _ in window], pr)
         if not found:
-            # A decision Simon typed in the Orchestrator, relayed to this worker as a verified token
-            # (decision_ledger.py forward/receive), never as relayed text. A later typed hold here still wins.
-            got = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str((pr or {}).get("url", "")))
-            relayed = decision_ledger.relayed_for(number, got.group(1)) if got else None
-            if not relayed:
-                return False, ""
-            for text, asked, _ in window:
-                if holds(text, number) and _hold_scope_covers(text, asked, number):
-                    return False, f"the user's message (\"{' '.join(text.split())[:80]}\") holds merging"
-            return True, ""
+            return False, ""
         quote = " ".join(found["quote"].lower().split())
         at = max(i for i, (t, _, _) in enumerate(window) if quote in " ".join(t.lower().replace("\u2019", "'").split()))
         for text, asked, _ in window[at + 1:]:

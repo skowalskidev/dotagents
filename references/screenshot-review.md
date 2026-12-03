@@ -666,6 +666,14 @@ with media and neither. Simon, 2026-12-03, on a desktop-only PR: "Add mobile scr
 that it doesn't miss mobile screenshots and recordings".
 TEST: `bin/pr-landing-gate.test.py`: a body with only desktop media fails; phone-named media or the stated
 reason passes; a body with no media needs neither.
+DO show each phone image at a phone's display width: 300 px for one frame, 600 px for a before/after pair side
+by side. `python3 ~/.agents/bin/pr-evidence.py size-images BODY.md` writes those widths from the alt (`phone`,
+`before and after`) and adds the `<!-- pr-evidence -->` marker. The landing gate (check_phone_images) fails a
+phone image left as Markdown (full width) or wider than 400 px (800 px for a pair), and a body with images but
+no marker: evidence made by hand instead of through `/sk:ship-screenshot-changes`. Simon, 2026-12-03, on a PR
+whose phone shots filled the page: "the mobile ones are too wide i think you're getting context drift and not
+using the relevant skills".
+TEST: `bin/pr-landing-gate.test.py`: a bare full-width phone image fails; size-images output passes.
 
 ## Hand-off check: every state of the artifact you hand over
 

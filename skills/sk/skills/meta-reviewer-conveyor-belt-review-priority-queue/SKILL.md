@@ -37,7 +37,8 @@ first reply.
   handover and tear-down through `bin/local-capacity.py`. That is the one capacity owner, and this
   skill adds no second one.
 - `bin/machine_allocator.py place` places prep and fix workers, each started as this session's child
-  (`hc run --bg ... [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"`,
+  (`python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <dir> [--on <machine>] "<brief>"`, on the
+  standing provider order,
   `references/parallelization.md` § Herdr spaces).
 - `rules/living-plan.md` keeps the one durable record.
 - `references/git-pr-deploy.md` § Stated merges covers an accepted item.

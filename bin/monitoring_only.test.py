@@ -335,7 +335,7 @@ class Pending(unittest.TestCase):
         exclude.write_text(".context/\n")
         p = subprocess.run(["bash", str(cfg / "hooks" / "task-intake.sh"), "submit"], input=payload, text=True,
                            capture_output=True, cwd=bot,
-                           env={**self.env, "AGENT_HOME": str(cfg),
+                           env={**self.env, "AGENT_HOME": str(cfg), "AGENT_INTAKE_BUDGET_S": "120",
                                 "AGENT_SESSION_ROOT_DIR": str(self.tmp / "roots"), "CLAUDE_PROJECT_DIR": str(bot)})
         context = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("MONITORING-ONLY PRS open in this repo: #11 (draft), #12.", context)

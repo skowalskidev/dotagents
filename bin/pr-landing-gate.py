@@ -581,6 +581,45 @@ def table_blocks(text):
     return blocks
 
 
+# references/testing-strategy.md § Price match on every payment walk: per cohort and price arm, the displayed
+# price, the submitted amount and arm, and the provider's line item (unit_amount, coupon) agree.
+PRICE_HEADING = re.compile(r"^#{2,6}\W*price match\b.*$", re.I | re.M)
+PRICE_COLUMNS = (("cohort", r"cohort|arm|audience|account"), ("displayed", r"display|shown|paywall"),
+                 ("submitted", r"submit|request|sent"), ("provider line item", r"line[- ]?item|unit_amount|provider|charged"))
+
+
+def check_price_match(body):
+    """Missing-row strings for a deep or hotfix PR touching a payment path: a ### Price match table with a cohort,
+    displayed, submitted and provider line-item column, one PASS row per cohort walked, or a reasoned
+    does-not-apply (no price or charge on the changed path)."""
+    hit = PRICE_HEADING.search(body or "")
+    if not hit:
+        return ["Price match: no ### Price match table (Cohort | Displayed | Submitted | Provider line item | "
+                "Verdict) and no does-not-apply; a payment walk that never read the provider's line item proves no "
+                "price (references/testing-strategy.md § Price match on every payment walk)"]
+    rest = body[hit.end():]
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    text = rest[:nxt.start()] if nxt else rest
+    if reasoned_na(text) and not has_table(text):
+        return []
+    rows = [ln for ln in text.splitlines() if ln.strip().startswith("|")]
+    if len(rows) < 3:
+        return ["Price match: the table has no row; give one per cohort and price arm the walk paid as"]
+    header = rows[0].lower()
+    absent = [name for name, pat in PRICE_COLUMNS if not re.search(pat, header)]
+    if absent:
+        return ["Price match: the table has no " + ", ".join(absent) + " column"]
+    out = []
+    body_rows = rows[2:]
+    if any(re.search(r"\bFAIL", r) for r in body_rows):
+        out.append("Price match: a row records a FAIL")
+    if any(not re.search(r"\bPASS\b", r) for r in body_rows):
+        out.append("Price match: a row has no PASS verdict")
+    if any(len(re.findall(r"\d", r)) < 3 for r in body_rows):
+        out.append("Price match: a row is missing an amount; each holds the displayed, submitted and line-item amounts")
+    return out
+
+
 def check_fails_without(matrix):
     """Missing-row strings when a Standard or Deep matrix's COVERED rows do not show their test failing."""
     cells = lambda row: [c.strip() for c in row.strip().strip("|").split("|")]
@@ -758,6 +797,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     light = is_light(matrix, changed)
     hotfix = is_hotfix(matrix)
     trigger = walk_trigger(changed or ())
+    paid = any(PAYMENT_PATH.search(f) for f in changed or () if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f))
 
     tldr = found.get("TLDR")
     tldr_first = bool(heads) and matches(heads[0], SECTIONS["TLDR"])
@@ -803,6 +843,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             missing.append("Test matrix: the Real-environment walk has no PASS, doesn't-apply reason or skip line")
         elif (DEEP_TIER.search(matrix) or hotfix) and trigger:
             missing += check_walk_required(walk, trigger)
+            if paid:
+                missing += check_price_match(body)
         if hotfix or (not TIER_SKIP.search(matrix) and not light):
             missing += check_fails_without(matrix)
     if hotfix:
@@ -852,9 +894,9 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             missing.append(NO_OUTPUTS.format("Screenshots"))
         if route_reason(shots):
             missing.append(ROUTE_MSG.format("Screenshots"))
-    elif light and 0 < posted_images(shots) < LIGHT_PAIR:
-        missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images); "
-                       f"this section posts {posted_images(shots)}")
+    elif light and 0 < pair_images(shots) < LIGHT_PAIR:
+        missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images, or one composed "
+                       f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
     runs = found.get("Verification runs")
     if runs is None:
@@ -890,6 +932,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing.append(f"Visible sections: {collapsed} collapsed <details> in body_html (add open)")
     missing += check_images(body, body_html)
     missing += check_mobile(body)
+    missing += check_phone_images(body)
     if unresolved:
         missing.append(f"Review threads: {unresolved} unresolved")
     return missing
@@ -921,6 +964,17 @@ def posted_images(body):
     return sum(1 for m in MD_IMAGE.finditer(mask) if m.group(1).strip()) + len(IMG_TAG.findall(mask))
 
 
+def pair_images(body):
+    """posted_images, with one composed pair (pr-evidence.py shots: one PNG, its alt naming before and after)
+    counted as the two images it shows."""
+    mask = prose_mask(body)
+    alts = [m.group(1) for m in MD_IMAGE.finditer(mask) if m.group(1).strip()]
+    for m in IMG_ATTRS.finditer(mask):
+        alt = re.search(r'\balt="([^"]*)"', m.group(1), re.I)
+        alts.append(alt.group(1) if alt else "")
+    return sum(2 if re.search(r"\bbefore\b.*\bafter\b", a, re.I) else 1 for a in alts)
+
+
 def check_images(body, body_html):
     """A FAIL row when body_html renders fewer <img> than the body posts: one did not render."""
     posted, rendered = posted_images(body), len(IMG_TAG.findall(body_html or ""))
@@ -935,6 +989,40 @@ def check_images(body, body_html):
 
 PHONE = re.compile(r"\b(?:phone|mobile|iphone|android|390\s*[x\u00d7]|ios)\b", re.I)
 NO_MOBILE = re.compile(r"^\s*(?:[-*]\s*)?\**No mobile surface\**\s*:\s*\S", re.I | re.M)
+
+
+PHONE_W = 300           # a phone frame shown at a phone's own display width
+PHONE_PAIR_W = 600      # a before/after pair of phone frames side by side
+PHONE_MAX = 400
+PAIR = re.compile(r"\bbefore\b.*\bafter\b|\bpair\b", re.I)
+EVIDENCE_MARK = "<!-- pr-evidence -->"
+IMG_ATTRS = re.compile(r"<img\b([^>]*)>", re.I)
+
+
+def check_phone_images(body):
+    """FAIL rows for a phone image shown too wide (2026-12-03: "the mobile ones are too wide"): a Markdown phone
+    image renders at the full body width, and an <img> phone image wider than PHONE_MAX (a before/after pair:
+    2 x PHONE_MAX) does too. And a body with images but no EVIDENCE_MARK was not sized by pr-evidence.py."""
+    mask = prose_mask(body)
+    rows = []
+    for m in MD_IMAGE.finditer(mask):
+        alt = m.group(1)
+        if alt.strip() and PHONE.search(alt) and not re.search(r"\bdesktop\b", alt, re.I):
+            rows.append(f"Phone images: \"{alt[:50]}\" is a Markdown image, shown full width; size it "
+                        f"(python3 ~/.agents/bin/pr-evidence.py size-images BODY.md: {PHONE_W} px, a pair {PHONE_PAIR_W})")
+    for m in IMG_ATTRS.finditer(mask):
+        alt = (re.search(r'\balt="([^"]*)"', m.group(1)) or [None, ""])[1]
+        width = re.search(r'\bwidth="?(\d+)', m.group(1))
+        if not PHONE.search(alt) or re.search(r"\bdesktop\b", alt, re.I):
+            continue
+        limit = 2 * PHONE_MAX if PAIR.search(alt) else PHONE_MAX
+        if not width or int(width.group(1)) > limit:
+            rows.append(f"Phone images: \"{alt[:50]}\" shows at {width.group(1) + ' px' if width else 'full width'}, "
+                        f"over {limit} px")
+    if posted_images(body) and EVIDENCE_MARK not in body:
+        rows.append("Evidence: images posted without bin/pr-evidence.py (no pr-evidence marker); compose and size them "
+                    "through /sk:ship-screenshot-changes, which runs pr-evidence.py shots and size-images")
+    return rows
 
 
 def check_mobile(body):

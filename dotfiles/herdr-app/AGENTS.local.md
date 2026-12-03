@@ -2,8 +2,10 @@
 
 ## Look: Dark Night
 
-Three files make up the look. Herdr theme files only accept colours (an extra
-field such as `font` makes Herdr reject the theme), so the font lives on the layout.
+The whole look (theme, layout, the three mods below, icons, sounds, the look's settings keys) lives in
+https://github.com/skowalskidev/dark-night-herdr, cloned to `~/dev/dark-night-herdr`; its README lists every
+part and its `scripts/install.sh` installs it. Herdr theme files only accept colours (an extra field such
+as `font` makes Herdr reject the theme), so the font lives on the layout and in settings.json.
 
 1. `themes/dark-night.json`: colours, from its own repo
    (https://github.com/skowalskidev/dark-night-herdr, cloned to `~/dev/dark-night-herdr`). Graphite-based, with a black terminal
@@ -40,15 +42,15 @@ field such as `font` makes Herdr reject the theme), so the font lives on the lay
    own `sounds.done` / `sounds.blocked` at `sounds/silent.mp3`, so workers make no sound. Workers stay in
    the list with their status.
 
-Tracked in the config repo: `~/.agents/dotfiles/herdr-app/` (files copied in, mods as patches over the
-shipped ones). `~/.agents/bin/agents-link.sh install` sets a machine up; `check` reports drift;
-`herdr-capture <config-update worktree>` copies edits made here back for landing. Edit the theme here
-as usual: at the next session start `agents-link.sh herdr-theme-sync` commits it to the Dark Night repo,
-regenerates its palette.md and preview, and pushes; other machines take it from the repo.
+Where it lives: the look in the Dark Night repo; only `settings.json` (with `agent_roles` pointing the role
+mods at `~/.agents/contracts/agent_roles.json`), `keys.json` and this file in `~/.agents/dotfiles/herdr-app/`.
+`~/.agents/bin/agents-link.sh install` sets a machine up (clones the repo, runs its installer, copies the
+personal files); `check` reports drift. Edit the look live here as usual: at the next session start
+`agents-link.sh herdr-theme-sync` captures any change (a colour, a mod line, an icon) into the Dark Night repo,
+retakes its palette and both previews, and pushes; other machines take it from the repo.
+`herdr-capture <config-update worktree>` copies personal-file edits back for landing.
 
-To recreate: copy the theme file, `layout.clone` main as simon and apply the root
-fields above, `mod.clone` spaces as simon-spaces and make the one-line edit, point the
-layout's spaces block at simon-spaces, then `app.theme {"name":"dark-night"}`.
+To recreate by hand: `bash ~/dev/dark-night-herdr/scripts/install.sh` with Herdr open.
 
 ## Choices and why
 

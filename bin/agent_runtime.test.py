@@ -450,6 +450,15 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(runtime.trust_own_claude_project(other.resolve(), None, state))
         self.assertNotIn(str(other.resolve()), json.loads(state.read_text())['projects'])
 
+    def test_a_cli_missing_from_the_non_login_path_alerts_on_linux_only(self):
+        found = lambda *a, **k: subprocess.CompletedProcess(a, 0, '/usr/local/bin/codex\n', '')
+        missing = lambda *a, **k: subprocess.CompletedProcess(a, 1, '', '')
+        self.assertEqual(runtime.non_login_path_alerts('box', 'Linux', found), [])
+        alerts = runtime.non_login_path_alerts('box', 'Linux', missing)
+        self.assertEqual(len(alerts), 2)
+        self.assertIn('codex on box', alerts[0])
+        self.assertEqual(runtime.non_login_path_alerts('mac', 'Darwin', missing), [])
+
     def test_bare_exec_gets_no_injected_model_override(self):
         # Native Codex config now owns a headless `codex exec`'s default model (Simon's own
         # config.toml `model = "..."`), so the launcher must inject no `-c model=...` override of
@@ -722,6 +731,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(values[1]['tool_input'], {'skill': 'sk:ship-review'})
         self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command',
                                                        'tool_input': {'cmd': 'ls skills/sk'}})), 1)
+
+    def test_skill_read_receipt_lands_in_the_commands_checkout(self):
+        pr = self.base / 'belt-1670'
+        pr.mkdir()
+        cases = [{'cmd': 'cat ~/.agents/skills/sk/skills/ship-pr/SKILL.md', 'workdir': str(pr)},
+                 {'cmd': f'cd {pr} && cat ~/.agents/skills/sk/skills/ship-pr/SKILL.md'},
+                 {'cmd': 'cd belt-1670 && sed -n 1,80p ~/.agents/skills/sk/skills/ship-pr/SKILL.md'}]
+        for data in cases:
+            values = runtime.adapted_payloads({'cwd': str(self.base), 'tool_name': 'exec_command', 'tool_input': data})
+            self.assertEqual(values[1]['cwd'], str(pr.resolve()), data)
+        plain = runtime.adapted_payloads({'cwd': str(self.base), 'tool_name': 'exec_command',
+                                          'tool_input': {'cmd': 'cat ~/.agents/skills/sk/skills/ship-pr/SKILL.md'}})
+        self.assertEqual(plain[1]['cwd'], str(self.base))
 
     def test_hook_routing_reads_settings_live(self):
         marker = self.base / 'hook-ran.json'

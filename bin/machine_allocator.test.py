@@ -298,6 +298,22 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(offline['placements'], [])
         self.assertIn('login:gh:read', offline['refused']['box'])
 
+    def test_tonights_overload_queues_general_work_and_native_waits_for_memory(self):
+        # Replay 2026-12-03: Mac load 90 per core paging 14.7 MiB/s; server 1.98 per core with no idle CPU.
+        mac = dict(BUSY_MAC, load_per_core=90.0, cpu_idle_percent=2, swap_io_mib_s=14.7)
+        box = dict(IDLE_LINUX, load_per_core=1.98, cpu_idle_percent=1)
+        general = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
+        self.assertEqual(general['placements'], [])  # queued: the --wait-min caller starts it when headroom returns
+        self.assertIn('mac', general['busy'])
+        self.assertIn('overloaded', general['busy']['box'])
+        native = dict(task(kind='ios'), stage='native')
+        self.assertEqual(alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, native)['placements'], [])
+        calm = dict(mac, swap_io_mib_s=0.0, load_per_core=3.0, cpu_idle_percent=20)  # memory back, CPU busy
+        self.assertEqual(alloc.place([MAC, LINUX], {'mac': calm, 'box': box}, native)['placements'][0]['name'], 'mac')
+        # a server at 100% CPU but its queue near its cores still fills before anything queues
+        full = dict(IDLE_LINUX, load_per_core=1.1, cpu_idle_percent=0)
+        self.assertEqual(alloc.place([LINUX], {'box': full}, task())['placements'][0]['name'], 'box')
+
     def test_steal_is_saturation_and_low_ram_is_thrash(self):
         self.assertIn('steal', alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))
         self.assertTrue(alloc.place([LINUX], {'box': dict(IDLE_LINUX, steal_percent=20)}, task())['saturated'])
