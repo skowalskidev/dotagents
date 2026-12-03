@@ -28,13 +28,14 @@ class ScenarioHandoffGuard(unittest.TestCase):
         self.started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=2)).isoformat()
         common = dict(account="fixture-a", environment="test", revision="r2", complete=True,
                       observed_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        state = {"signed_in": True, "onboarding_complete": True}
+        state = {"profile_ready": True}
         self.expected = {"free-link": dict(tier="free", account_kind="existing", switches={"PAYWALL": True},
-                                          stripe_active=False, entry="/free-link", state=state, signed_in=True)}
+                                          stripe_active=False, entry="/free-link", state=state, signed_in=True,
+                                          onboarding_complete=True)}
         self.actual = dict(account="fixture-a", step="step-1", revision="r2", environment="test",
                            account_kind="existing", mirror="ok", switches={"PAYWALL": True},
                            entry="/free-link", sources={
-                               "runtime": dict(common, signed_in=True),
+                               "runtime": dict(common, signed_in=True, onboarding_complete=True),
                                "entitlement": dict(common, tier="free"),
                                "stripe": dict(common, active=False, test_mode=True),
                                "backend": dict(common, state=copy.deepcopy(state)),
@@ -49,7 +50,8 @@ class ScenarioHandoffGuard(unittest.TestCase):
         run = subprocess.run([sys.executable, str(ENGINE), "--table", str(self.table),
                               "--scenario", "free-link", "--observation", str(self.observation),
                               "--account", "fixture-a", "--step", "step-1", "--revision", "r2",
-                              "--started-at", self.started, "--handoff-message", str(self.draft)],
+                              "--started-at", self.started, "--handoff-message", str(self.draft),
+                              "--session-id", "fixture-session"],
                              cwd=self.cwd, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
 
@@ -84,16 +86,32 @@ class ScenarioHandoffGuard(unittest.TestCase):
 
     def test_changed_account_state_is_rechecked_at_stop(self):
         self.authorize_draft()
-        self.actual["sources"]["backend"]["state"]["onboarding_complete"] = False
+        self.actual["sources"]["backend"]["state"]["profile_ready"] = False
         self.save_observation()
         self.assertEqual(self.stop().get("decision"), "block")
 
     def test_stale_observation_is_rechecked_at_stop(self):
         self.authorize_draft()
-        self.actual["sources"]["backend"]["observed_at"] = (
-            dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10)).isoformat()
-        self.save_observation()
+        # Model elapsed time without changing the hashed observations: the packet's
+        # preflight began too long ago, so a matching draft is no longer enough.
+        packet_file = next((self.cwd / ".context/scenario-handoffs").glob("*.json"))
+        packet = json.loads(packet_file.read_text())
+        packet["started_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10)).isoformat()
+        packet_file.write_text(json.dumps(packet))
         self.assertEqual(self.stop().get("decision"), "block")
+
+    def test_another_native_session_cannot_borrow_the_same_draft(self):
+        self.authorize_draft()
+        original = next((self.cwd / ".context/scenario-handoffs").glob("*.json"))
+        packet = json.loads(original.read_text())
+        packet['session_id'] = 'other-session'
+        original.write_text(json.dumps(packet))
+        self.assertEqual(self.stop().get('decision'), 'block')
+
+    def test_quoted_research_examples_do_not_become_live_walk_steps(self):
+        for message in ('Example:\n```\n' + MESSAGE + '\n```',
+                        '\n'.join('> ' + line for line in MESSAGE.splitlines())):
+            self.assertEqual(self.stop(message), {})
 
     def test_transcript_fallback_uses_existing_reader(self):
         transcript = self.cwd / "transcript.jsonl"

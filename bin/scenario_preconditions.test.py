@@ -22,10 +22,14 @@ class ScenarioPreconditions(unittest.TestCase):
             'signed-in-free': dict(tier='free', account_kind='existing', switches={'PAYWALL': True}, stripe_active=False),
             'guest': dict(tier='free', account_kind='fresh', switches={'PAYWALL': True}, stripe_active=False),
         }
+        for row in self.table.values():
+            row.update(state={'profile_ready': True}, entry='/scenario-link', signed_in=True, onboarding_complete=True)
+        self.table['guest'].update(state={'profile_ready': False}, signed_in=False, onboarding_complete=False)
         source = dict(account='fixture-a', environment='test', revision='r2', complete=True, observed_at=NOW.isoformat())
-        self.observed = dict(account='fixture-a', step='step-2', revision='r2', environment='test',
+        self.observed = dict(account='fixture-a', step='step-2', revision='r2', environment='test', entry='/scenario-link',
                              account_kind='existing', mirror='ok', switches={'PAYWALL': True}, sources={
-                                 'runtime': copy.deepcopy(source),
+                                 'runtime': dict(source, signed_in=True, onboarding_complete=True),
+                                 'backend': dict(source, state={'profile_ready': True}),
                                  'entitlement': dict(source, tier='free'),
                                  'stripe': dict(source, active=False, test_mode=True),
                              })
@@ -46,12 +50,38 @@ class ScenarioPreconditions(unittest.TestCase):
         self.observed['sources']['stripe']['active'] = True
         self.assertIn('entitlement tier mismatch', self.check_state())
 
+    def test_new_signup_is_not_an_onboarded_signed_in_free_link_scenario(self):
+        self.observed['account_kind'] = 'fresh'
+        self.observed['entry'] = '/signup'
+        self.observed['sources']['runtime']['signed_in'] = False
+        self.observed['sources']['runtime']['onboarding_complete'] = False
+        self.observed['sources']['backend']['state']['profile_ready'] = False
+        errors = self.check_state()
+        self.assertIn('observation mismatch: account_kind', errors)
+        self.assertIn('runtime is not at the scenario entry', errors)
+        self.assertIn('runtime signed-in state mismatch', errors)
+        self.assertIn('runtime onboarding state mismatch', errors)
+        self.assertIn('backend scenario state mismatch: profile_ready', errors)
+
     def test_entitlement_only_reset_leaves_provider_subscription(self):
         self.observed['sources']['stripe']['active'] = True
         self.assertEqual(self.check_state(), ['stripe subscription mismatch'])
 
+    def test_physical_phone_entry_auth_keeps_prepared_existing_account(self):
+        self.table['signed-in-free'].update(entry_auth=True, signed_in=False, onboarding_complete=None)
+        self.observed['sources']['runtime'].update(signed_in=False, auth_gate=True, onboarding_complete=None)
+        self.assertEqual(self.check_state(), [])
+        self.observed['account_kind'] = 'fresh'
+        self.assertIn('observation mismatch: account_kind', self.check_state())
+        self.observed['account_kind'] = 'existing'
+        self.observed['sources']['runtime']['auth_gate'] = False
+        self.assertIn('runtime is not at the scenario entry authentication gate', self.check_state())
+
     def test_skipped_mirror_and_unset_switch_stop_guest_checkout(self):
         self.observed.update(account_kind='fresh', mirror='skipped', switches={})
+        self.observed['sources']['runtime']['signed_in'] = False
+        self.observed['sources']['runtime']['onboarding_complete'] = False
+        self.observed['sources']['backend']['state']['profile_ready'] = False
         errors = self.check_state('guest')
         self.assertIn('production switch mirror failed or skipped', errors)
         self.assertIn('required switch missing or wrong: PAYWALL', errors)
@@ -59,8 +89,14 @@ class ScenarioPreconditions(unittest.TestCase):
     def test_matching_free_paid_and_guest_controls_pass(self):
         self.assertEqual(self.check_state(), [])
         self.observed['account_kind'] = 'fresh'
+        self.observed['sources']['runtime']['signed_in'] = False
+        self.observed['sources']['runtime']['onboarding_complete'] = False
+        self.observed['sources']['backend']['state']['profile_ready'] = False
         self.assertEqual(self.check_state('guest'), [])
         self.observed['account_kind'] = 'existing'
+        self.observed['sources']['runtime']['signed_in'] = True
+        self.observed['sources']['runtime']['onboarding_complete'] = True
+        self.observed['sources']['backend']['state']['profile_ready'] = True
         self.observed['sources']['entitlement']['tier'] = 'paid'
         self.observed['sources']['stripe']['active'] = True
         self.assertEqual(self.check_state('returning-paid'), [])

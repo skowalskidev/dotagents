@@ -773,7 +773,9 @@ deploy, let him walk it with normal visitors untouched.)
 **DO own scenario requirements in one local `.context/scenario-preconditions.json` table**, shared by
 human walks, agent walks, screenshots and verification recordings. Key each row by scenario; require
 `tier`, `account_kind` (`fresh` or `existing`), `switches` (every required switch AND environment value),
-and `stripe_active` (boolean). Add `revenuecat_active` when that provider participates. Use the exact
+`stripe_active` (boolean), `signed_in` and `onboarding_complete` (booleans for account scenarios),
+`state` (exact backend prerequisites), and `entry` (the scenario's starting URL or route).
+Add `revenuecat_active` when that provider participates. Use the exact
 project tier names. A returning paid-member scenario requires an existing paid account; a fresh
 guest never substitutes for it. Keep fixture aliases, collectors and reset commands in the project's
 playbook or auto-memory per `project-instructions.md`, never in generic config.
@@ -803,9 +805,11 @@ cannot authorize the next step. Keep parallel walks on separate accounts when th
 ([Playwright authentication](https://playwright.dev/docs/auth)).
 
 **DO collect an observation for the exact account alias, step and current mutation revision**, in the
-shape documented by `bin/scenario_preconditions.py`. Each source (`runtime`, `entitlement`, `stripe`,
+shape documented by `bin/scenario_preconditions.py`. Each source (`runtime`, `backend`, `entitlement`, `stripe`,
 and relevant `revenuecat`) carries its read timestamp, matching account/environment/revision and
-`complete: true`; providers also prove `test_mode: true`. The runtime read supplies `switches` and
+`complete: true`; providers also prove `test_mode: true`. `backend.state` proves the stored prerequisites;
+`runtime.signed_in` and `runtime.onboarding_complete` prove the client's actual state; observation `entry` proves its
+current URL/route. The runtime read also supplies `switches` and
 the mirror result. With zero required switches, `mirror: not-applicable` also needs the runtime
 source's `mirror_absence_evidence`; `failed` and `skipped` always stop, even with an empty switch map.
 Never write credentials into either file. The checker reads evidence; the project's
@@ -824,6 +828,31 @@ TEST: `bin/scenario_preconditions.test.py` rejects all four regressions: fresh a
 agent-purchased account as free member, entitlement-only reset with a surviving provider subscription,
 and skipped switch mirror with an unset required flag. Matching paid/free/guest controls pass, and
 stale reads, wrong accounts, live-mode providers and missing RevenueCat evidence stop.
+
+**DO prepare backend prerequisites yourself, then start the human at the scenario's entry.** An
+existing signed-in free-member link scenario needs a persistent account, completed onboarding, no
+active entitlement and no live Stripe TEST subscription before the link opens. A paid-member
+scenario needs the correctly seeded paid account. Never make Simon create or onboard a new account
+to prepare a returning-member scenario. Signup and onboarding are human steps only when the scenario
+itself tests them. Confirm the initial rendered screen and required state before handing over.
+DO model an unavoidable physical-device sign-in as an explicit entry-authentication step in the
+same table (`entry_auth: true`, `signed_in: false`, prepared `existing` account and nonempty backend
+state, `runtime.auth_gate: true`). That step starts at the scenario link and authenticates the
+already prepared account there; it never creates or onboards an account. `onboarding_complete: null`
+is allowed only for this entry-auth step while the client state is not observable yet. The next
+signed-in step requires fresh proof of completed onboarding. Never describe entry authentication as
+an already signed-in state, and never redirect the human through another feature to prepare it.
+
+**DO bind every handed Do/Expect draft to a fresh check:** save the exact message in a file, then run
+the checker command above with `--handoff-message <draft.md> --session-id <native-session-id>` from
+the native session's working directory. Use absolute table/observation paths when the served stack
+is in another worktree. This writes a per-session packet under `.context/scenario-handoffs/`.
+The Stop hook `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
+the exact draft; missing, changed, stale or wrong-session proof blocks turn completion, including a
+Stop continuation. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
+already rendered; use the checked draft unchanged rather than composing the step in chat first.
+TEST: the real hook rejects an unchecked step and an old or changed packet; the scenario replay
+rejects a new account in onboarding presented as an existing signed-in free member at its link.
 
 ### Stack and provider identity
 
@@ -869,10 +898,10 @@ avoid billing, so every typed search failed during a human test and read as a pr
 This governs the stack the project's launch scripts start; a preview over imported production records
 keeps § Local preview's credential boundary and lists its stubbed providers as gaps.
 
-**DO start the default walk where a real person starts:** the real entry point, the scenario table's
-fresh or existing account/device, and the whole lead-up that produces the state under test, so he judges the change in its
-context. Seed a state directly only when walking cannot reach it in under 15 minutes (a used-up quota,
-a later billing state), and label each such step `seeded` in the plan and when he reaches it.
+**DO start the walk at the scenario table's entry with its prerequisites already prepared.** Walk the
+lead-up only when the scenario tests that lead-up. A signup scenario starts fresh; a returning-member
+scenario starts signed in and onboarded. Label forced future billing/quota states `seeded` in the plan
+and when he reaches them; do not turn prerequisite setup into human test steps.
 **DO drive the entry yourself before giving step 1:** load the exact address step 1 names, in the
 state he will be in (signed out, fresh device or profile) and the environment he will use, and confirm
 the expected first screen renders with no redirect away, no failed call the page needs and no missing
