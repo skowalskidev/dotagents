@@ -551,6 +551,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "A Deep or Hotfix PR whose changed files touch a payment path fails without a ### Price match table (cohort, displayed, submitted and provider line-item columns, PASS and amounts on every row) or a reasoned does-not-apply (references/testing-strategy.md § Price match on every payment walk).",
             "Own the PR body's section headings in SECTIONS; /sk:ship-pr, references/tldr-report-formats.md and the ship harness name this file instead of restating them.",
             "Match a heading with any emoji or punctuation prefix and any case; ignore headings inside code fences; a summary row under another heading never counts.",
             "Fail when the first heading is not TLDR with a table whose header names Before, After and Why in that order and a **Do:** line, or the Deploy TLDR does not follow it, or either journey heading is missing.",
@@ -3206,6 +3207,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "Places nothing on a thrashing machine or an overloaded one (run queue 1.5 times its busy line with measured idle CPU under 5%), except Mac-only native work on an overloaded Mac; with every machine so, the task queues for a --wait-min caller.",
             "Each registry machine carries one role label, orchestrator or worker, and validate_roles requires exactly one orchestrator; show prints every machine with its role and exits 1 when that fails; role prints this machine's (its local entry); set-role moves the orchestrator role; the labels are never master or slave (bin/machine_allocator.test.py).",
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
             "move_decision (the CLI's move check) moves a task off a machine only when it is busy now (busy_reason) and its 5-minute load is over the busy line, "

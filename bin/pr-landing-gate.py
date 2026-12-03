@@ -581,6 +581,45 @@ def table_blocks(text):
     return blocks
 
 
+# references/testing-strategy.md § Price match on every payment walk: per cohort and price arm, the displayed
+# price, the submitted amount and arm, and the provider's line item (unit_amount, coupon) agree.
+PRICE_HEADING = re.compile(r"^#{2,6}\W*price match\b.*$", re.I | re.M)
+PRICE_COLUMNS = (("cohort", r"cohort|arm|audience|account"), ("displayed", r"display|shown|paywall"),
+                 ("submitted", r"submit|request|sent"), ("provider line item", r"line[- ]?item|unit_amount|provider|charged"))
+
+
+def check_price_match(body):
+    """Missing-row strings for a deep or hotfix PR touching a payment path: a ### Price match table with a cohort,
+    displayed, submitted and provider line-item column, one PASS row per cohort walked, or a reasoned
+    does-not-apply (no price or charge on the changed path)."""
+    hit = PRICE_HEADING.search(body or "")
+    if not hit:
+        return ["Price match: no ### Price match table (Cohort | Displayed | Submitted | Provider line item | "
+                "Verdict) and no does-not-apply; a payment walk that never read the provider's line item proves no "
+                "price (references/testing-strategy.md § Price match on every payment walk)"]
+    rest = body[hit.end():]
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    text = rest[:nxt.start()] if nxt else rest
+    if reasoned_na(text) and not has_table(text):
+        return []
+    rows = [ln for ln in text.splitlines() if ln.strip().startswith("|")]
+    if len(rows) < 3:
+        return ["Price match: the table has no row; give one per cohort and price arm the walk paid as"]
+    header = rows[0].lower()
+    absent = [name for name, pat in PRICE_COLUMNS if not re.search(pat, header)]
+    if absent:
+        return ["Price match: the table has no " + ", ".join(absent) + " column"]
+    out = []
+    body_rows = rows[2:]
+    if any(re.search(r"\bFAIL", r) for r in body_rows):
+        out.append("Price match: a row records a FAIL")
+    if any(not re.search(r"\bPASS\b", r) for r in body_rows):
+        out.append("Price match: a row has no PASS verdict")
+    if any(len(re.findall(r"\d", r)) < 3 for r in body_rows):
+        out.append("Price match: a row is missing an amount; each holds the displayed, submitted and line-item amounts")
+    return out
+
+
 def check_fails_without(matrix):
     """Missing-row strings when a Standard or Deep matrix's COVERED rows do not show their test failing."""
     cells = lambda row: [c.strip() for c in row.strip().strip("|").split("|")]
@@ -758,6 +797,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     light = is_light(matrix, changed)
     hotfix = is_hotfix(matrix)
     trigger = walk_trigger(changed or ())
+    paid = any(PAYMENT_PATH.search(f) for f in changed or () if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f))
 
     tldr = found.get("TLDR")
     tldr_first = bool(heads) and matches(heads[0], SECTIONS["TLDR"])
@@ -803,6 +843,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             missing.append("Test matrix: the Real-environment walk has no PASS, doesn't-apply reason or skip line")
         elif (DEEP_TIER.search(matrix) or hotfix) and trigger:
             missing += check_walk_required(walk, trigger)
+            if paid:
+                missing += check_price_match(body)
         if hotfix or (not TIER_SKIP.search(matrix) and not light):
             missing += check_fails_without(matrix)
     if hotfix:

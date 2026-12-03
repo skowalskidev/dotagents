@@ -337,6 +337,9 @@ class GateTests(unittest.TestCase):
         self.assertTrue(line.startswith("DEFER"))
         self.assertIn("swap paging 10.0 MiB/s", reason)
         self.assertIsNone(gate.host_reading(sample=(60, 1, 8, 0.0))[1])
+        # a priority waives CPU contention, never memory thrash (2026-12-03: load 768, paging 14.7 MiB/s)
+        self.assertIn("memory thrash", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
+        self.assertIsNone(gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 0.0))[1])
         samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 0.2)])
         with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05):
