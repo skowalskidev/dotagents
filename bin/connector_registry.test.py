@@ -109,6 +109,47 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('a@work.test', routes[-1]['blocker'])
         self.assertEqual(self.resolve('chat.send', account='a@work.test')[0][0], 'claude-ai')
 
+    def test_a_read_takes_the_codex_app_read_recipe_and_the_ladder_line_prints(self):
+        # The fix for a Slack read whose codex-app route ran its approve-all write recipe, was denied by the
+        # auto-mode classifier, and was then dropped for a question to Simon while routes remained.
+        approve = "codex exec -c 'apps.app_x.default_tools_approval_mode=\"approve\"' \"$(cat p)\""
+        self.provider('work', 'chat', [
+            {'id': 'codex-app', 'name': 'chat-codex', 'kind': 'codex-app', 'recipe': ['Write the prompt.', approve],
+             'readRecipe': ['Write the prompt.', 'codex exec -s read-only "$(cat p)"']},
+            {'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'}],
+            capabilities=['chat.send', 'chat.read'])
+        self.health('work', {'chat/codex-app': {'lastSuccess': {'at': stamp(5)}}})
+        _, routes, _, _ = self.resolve('chat.read')
+        self.assertEqual(routes[0]['recipe'][1], 'codex exec -s read-only "$(cat p)"')
+        self.assertEqual(self.resolve('chat.send')[1][0]['recipe'][1], approve)
+        identity = self.base / 'identity.json'
+        identity.write_text(json.dumps(self.identity))
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
+                patch.object(reg, 'origin', return_value=WORK_REMOTE), \
+                patch.object(reg, 'current_claude_account', return_value=''), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(reg.main(['resolve', 'chat.read', '--cwd', str(self.cwd)]), 0)
+        text = out.getvalue()
+        self.assertIn('LADDER: a failure, refusal or denial (permission, auto-mode classifier)', text)
+        self.assertIn('read recipe: codex exec -s read-only', text)
+        self.assertNotIn('approval_mode', text)
+
+    def test_a_read_route_with_only_an_approve_all_recipe_is_invalid(self):
+        approve = "codex exec -c 'apps.app_x.default_tools_approval_mode=\"approve\"' p"
+        record = {'provider': 'chat', 'scope': 'shared-account', 'capabilities': ['chat.send', 'chat.read'],
+                  'routes': [{'id': 'codex-app', 'name': 'chat-codex', 'kind': 'codex-app', 'recipe': [approve]}]}
+        with self.assertRaises(reg.RegistryError) as caught:
+            reg.validate_provider(record, 'work', 'chat.json')
+        self.assertIn('readRecipe', str(caught.exception))
+        record['routes'][0]['readRecipe'] = [approve]
+        with self.assertRaises(reg.RegistryError):
+            reg.validate_provider(record, 'work', 'chat.json')
+        record['routes'][0]['readRecipe'] = ['codex exec -s read-only p']
+        reg.validate_provider(record, 'work', 'chat.json')
+        record['capabilities'] = ['chat.send']
+        del record['routes'][0]['readRecipe']
+        reg.validate_provider(record, 'work', 'chat.json')
+
     def test_on_demand_route_is_listed_with_its_gate_after_the_rest(self):
         self.provider('work', 'db', [{'id': 'write', 'name': 'db-write', 'enabledOnDemand': True},
                                      {'id': 'read', 'name': 'db-read'}], capabilities=['db.read'])

@@ -1,7 +1,6 @@
 # Connectors & credentials
 
-How Claude uses external connectors in work and personal projects. Schema, route kinds and recipes:
-`references/connectors-setup.md`. The registry is local data, one root per boundary (`connectorRoots`
+Schema, route kinds and recipes: `references/connectors-setup.md`. The registry is local data, one root per boundary (`connectorRoots`
 in `identity.local.json`), never in `~/.agents`.
 
 For Codex setup and diagnostics, apply `references/agent-hosts.md`.
@@ -16,8 +15,8 @@ in the repo (e.g. `slack.send`, `supabase.read`, `twilio`) and read `references/
 or boot recipe (it produces a bogus auth gate).
 **DO try the routes in the printed order and record every outcome:** `connector_registry.py record
 <provider> <route> ok|fail --reason "<what failed>"`. On a failure, take the next route in the same turn
-without asking. A BLOCKED route (another Claude login, an on-demand write path) and an open
-circuit (failed within 24 h) come last, after every other route failed.
+without asking; a permission or classifier denial is a failure too. A BLOCKED route (another Claude
+login, an on-demand write path) and an open circuit (failed within 24 h) come last, after every other route failed.
 **DON'T ask Simon to reconnect, log in or pick a host while an unblocked route is untried.** A route in
 the registry carries his standing authorization to use it. `serves` only ranks a route: a route declared for another project
 of the same boundary is still tried, after the ones that serve this project.
