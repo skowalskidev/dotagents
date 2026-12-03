@@ -222,9 +222,35 @@ def validate_provider(record, boundary, file):
             raise RegistryError('per-project route ' + route['id'] + ' must list the projects it serves')
         validate_secret(route)
         validate_quiet_window(route)
+        validate_read_recipe(record, route)
     order = record.get('storeOrder', list(STORES))
     if not isinstance(order, list) or sorted(order) != sorted(STORES):
         raise RegistryError('storeOrder must list ' + ' and '.join(STORES) + ' once each')
+
+
+# An app-wide approve flag (codex-app `default_tools_approval_mode="approve"`) clears every app tool, writes
+# included; the auto-mode classifier denies it, so a read never carries it.
+APPROVE_ALL = re.compile(r'approval_mode\s*=\s*\\?["\']?approve\b')
+
+
+def route_reads(record, route):
+    """Whether ROUTE serves a read capability."""
+    caps = route.get('capabilities') or record.get('capabilities') or []
+    return any(cap.endswith('.read') or '.read.' in cap for cap in caps)
+
+
+def validate_read_recipe(record, route):
+    """A read route whose recipe approves every app tool carries a readRecipe without that flag."""
+    read_recipe = route.get('readRecipe')
+    if read_recipe is not None and (not isinstance(read_recipe, list)
+                                    or not all(isinstance(step, str) for step in read_recipe)):
+        raise RegistryError('route ' + route['id'] + ' readRecipe must be a list of strings')
+    if any(APPROVE_ALL.search(step) for step in read_recipe or []):
+        raise RegistryError('route ' + route['id'] + ' readRecipe approves every app tool; reads run without it')
+    recipe = route.get('recipe') or []
+    if route_reads(record, route) and any(APPROVE_ALL.search(str(step)) for step in recipe) and not read_recipe:
+        raise RegistryError('route ' + route['id'] + ' serves reads with an approve-all recipe; add a readRecipe '
+                            'without the flag (the classifier denies approve-all)')
 
 
 def validate_repo_files(value):
@@ -637,6 +663,12 @@ def repo_files(patterns, cwd):
     return out
 
 
+def is_read(capability):
+    """Whether a capability query asks for a read (`slack.read`, `db.read.rows`)."""
+    parts = capability.lower().split('.')
+    return 'read' in parts[1:]
+
+
 def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_account=None, at=None):
     """Routes for a capability inside the session boundary, in the order to try them.
 
@@ -688,7 +720,9 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
                 'kind': route.get('kind', ''), 'scope': route['scope'], 'servesHere': bool(serves_here),
                 'state': state, 'blocker': blocker, 'readOnly': route.get('readOnly'),
                 'gated': route.get('gated'), 'lastSuccess': entry.get('lastSuccess'),
-                'lastFailure': entry.get('lastFailure'), 'recipe': route.get('recipe'),
+                'lastFailure': entry.get('lastFailure'),
+                'recipe': route.get('readRecipe') if is_read(capability) and route.get('readRecipe')
+                else route.get('recipe'),
                 'secret': secret, 'quietWindow': route.get('quietWindow'),
                 'root': str(root['path']), 'layer': COMMON if root['boundary'] == COMMON else boundary,
                 'repoFiles': found[route['provider']],
@@ -1327,6 +1361,9 @@ def run(args):
             return 1
         print(boundary + ' routes for ' + args.capability + (' (project ' + project + ')' if project else '') +
               ', try in this order; record each outcome:')
+        print('LADDER: a failure, refusal or denial (permission, auto-mode classifier) of one route is that '
+              "route's outcome: record it and run the next route in this turn; ask Simon only after every "
+              'route failed (rules/connectors.md)')
         for item in routes:
             last = item['lastSuccess'] or {}
             fail = item['lastFailure'] or {}
@@ -1354,6 +1391,9 @@ def run(args):
                              (' as ' + ', '.join(secret['var']) if secret['var'] else ''))
             if item['layer'] == COMMON:
                 notes.append('common layer (account-free, both boundaries)')
+            if item['recipe'] and is_read(args.capability) and not any(
+                    APPROVE_ALL.search(str(step)) for step in item['recipe']):
+                notes.append('read recipe: ' + str(item['recipe'][1] if len(item['recipe']) > 1 else item['recipe'][0]))
             print('%d. %s/%s  [%s %s]  %s' % (item['rank'], item['provider'], item['route'],
                                              item['kind'], item['name'], '; '.join(notes)))
         shown = set()

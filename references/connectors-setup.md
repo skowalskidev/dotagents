@@ -177,7 +177,8 @@ Fields:
   not via `claude mcp add-json`; no `mcp` block, and no guard change is needed since the guard is already
   name/boundary-driven and kind-agnostic).
   `codex-app` (an app in the Codex ChatGPT login, reached from any chat through `codex exec`; carries
-  `codexApp: {appId, tool}` and a `recipe`; never registered, readiness `codex-app`).
+  `codexApp: {appId, tool}`, a `recipe` and, when it serves a read, a `readRecipe` with no approve flag;
+  never registered, readiness `codex-app`).
   A new type = one new adapter case in `bin/connectors-provision.sh` (+ `hooks/work-resource-guard.sh`
   only if it needs kind-specific guard logic); nothing else changes.
 - `env` — variant: `dev`|`prod`|`sandbox`|`production`|… A platform may have several records (Firebase
@@ -305,9 +306,12 @@ missing or ambiguous recipient, completion condition or required access; do not 
 the same authorized message. If Simon asks only for a draft, show it and wait. General connector setup
 does not authorize automatic future notifications.
 
-DO run a `codex-app` route from a Claude chat when the resolver lists it first, through the exact
-command in its `recipe`; the record holds the app id. Every `codex-app` run (verified 2026-11-05 and
-2026-11-06 for a message and for a thread reply with a video upload):
+DO run a `codex-app` route from a Claude chat when the resolver reaches it, through the exact command it
+prints: `resolve <provider>.read` hands back the route's `readRecipe` (`-s read-only`, no approve flag,
+read tools only), proven 2026-12-03 reading a DM from a Claude Code session in auto mode. The auto-mode
+classifier denies the approve-all flag, so `validate` refuses a read route whose only recipe carries it.
+Every `codex-app` write (verified 2026-11-05 and 2026-11-06 for a message and for a thread reply with a
+video upload):
 1. Sets `-c 'apps.<app id>.default_tools_approval_mode="approve"'` for that run only. `codex exec` runs
    with approval policy `never`, so an app write fails with "MCP tool call requires approval, but
    approval policy is never" without it. `default_tools_approval_mode` is the documented per-app key

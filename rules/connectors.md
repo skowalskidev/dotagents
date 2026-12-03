@@ -16,7 +16,9 @@ in the repo (e.g. `slack.send`, `supabase.read`, `twilio`) and read `references/
 or boot recipe (it produces a bogus auth gate).
 **DO try the routes in the printed order and record every outcome:** `connector_registry.py record
 <provider> <route> ok|fail --reason "<what failed>"`. On a failure, take the next route in the same turn
-without asking. A BLOCKED route (another Claude login, an on-demand write path) and an open
+without asking. **A denial is a failure:** a permission prompt refused or an auto-mode classifier
+denial of one route is recorded `fail` and the next route runs in the same turn; never retry the denied
+command verbatim, and never stop on it while a route remains. A BLOCKED route (another Claude login, an on-demand write path) and an open
 circuit (failed within 24 h) come last, after every other route failed.
 **DON'T ask Simon to reconnect, log in or pick a host while an unblocked route is untried.** A route in
 the registry carries his standing authorization to use it. `serves` only ranks a route: a route declared for another project
@@ -24,7 +26,8 @@ of the same boundary is still tried, after the ones that serve this project.
 **Delegating it? Put the resolver output, route record and reference IN the subagent's prompt**
 (catalog § Resolve, try, record).
 TEST: every service step traces to a resolved route, every attempt has a recorded outcome, and an
-auth question names each route tried and its failure.
+auth question names each route tried and its failure (the fix for a Slack read that stopped on a classifier
+denial of the codex-app route and asked Simon to sign in while routes remained).
 
 **DO complete these three capability checks for the route you are on before reporting it failed:**
 1. Discover current host tools and connected apps/plugins, native MCP status and installed/enabled state.
