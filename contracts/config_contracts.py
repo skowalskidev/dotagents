@@ -3129,7 +3129,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/work-resource-guard.sh": {
         "mission": "Work and personal service credentials never cross, model-API keys included; inference stays on the shared subscription and the pal MCP is the only API route.",
-        "purpose": "Enforces the work/personal boundary on Bash and MCP tools, and each MCP route's registry policy (write gates, quiet windows).",
+        "purpose": "Enforces the work/personal boundary on Bash and MCP tools, and each route's registry policy (write gates, quiet windows on MCP tools and shell routes).",
         "criteria": [
             "Allow the shared Codex subscription in either project boundary. Allow the pal MCP only when one boundary declares pal and it is the repo's own; deny it when undeclared, in both roots, jq is missing or a record is unreadable. Deny every shell call to a model-API host in every repo.",
             "Data-driven from the connector registry through bin/connector_registry.py, not hard-coded; the loader runs only for MCP tools and bare CLI profile checks.",
@@ -3148,6 +3148,7 @@ CONTRACTS: dict[str, dict] = {
             "unpinned, not just when the wrong profile is named explicitly.",
             "Reads shared-account routes too, so a shared route's boundary is enforced "
             "exactly like a project route's, and never leaks a secret value.",
+            "Denies a Bash command inside a route's registry quietWindow when it names one of the window's hosts, invokes one of its clis or names the route's key variable, leaving connector_registry.py run to its own window check; a plain command (no URL, secret-shaped variable, interpreter or provider CLI) never reads the registry.",
             "Denies every tool (reads included) of an MCP route inside its registry quietWindow, naming the window, its "
             "reason and the UTC minute to resume, from guard-facts --tool; outside the window, for an unlisted tool or "
             "for a route with no window the decision is unchanged.",
