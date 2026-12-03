@@ -1985,11 +1985,33 @@ def stated_merge(number: str, window: list, transcript: str, words: list, slug: 
         (pr.get("mergeStateStatus") != "CLEAN", f"its merge state is {pr.get('mergeStateStatus')}, not CLEAN"),
         (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
         (any(HOLD_LABEL_RE.search(x) for x in labels), "it carries a hold label"),
-        (pinned_head(words) != str(pr.get("headRefOid") or "").lower(), "the command does not pin its head sha"))
+        (pinned_head(words) != str(pr.get("headRefOid") or "").lower(), "the command does not pin its head sha"),
+        (not public_scan_passed(str(pr.get("url", "")), str(pr.get("headRefOid") or "")),
+         "its public-repo scan has not passed on this head (run bin/public_repo_scan.py --repo <owner/name> "
+         f"--pr {number})"))
         if bad]
     if problems:
         return False, f"the stated merge of #{number} is not at its bar: {'; '.join(problems)}"
     return True, ""
+
+
+def public_scan_passed(url: str, head: str) -> bool:
+    """True unless the PR is on one of Simon's public repos that merge with no ask (bin/public_repo_scan.py
+    SCANNED_REPOS) and its head has no recorded passing scan: no work or personal name, path, host or account,
+    images included, reaches a public repo through an unasked merge."""
+    import importlib.util
+    from pathlib import Path
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/", url)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "public_repo_scan", Path(__file__).resolve().parent.parent / "bin" / "public_repo_scan.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except (OSError, ImportError, SyntaxError):
+        return not got  # cannot load the scanner: a scanned repo stays held
+    if not got or got.group(1) not in mod.SCANNED_REPOS:
+        return True
+    return mod.passed(got.group(1), head)
 
 
 def pinned_head(words: list) -> str:

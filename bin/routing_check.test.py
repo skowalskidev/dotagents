@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""bin/routing_check.py: a config edit without /sk:agent-config-update is flagged; with it, or a question-only turn, not."""
+import importlib.util, json, os, sys, tempfile
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("rc", Path(__file__).resolve().parent / "routing_check.py")
+rc = importlib.util.module_from_spec(spec); spec.loader.exec_module(rc)
+FAILS = []
+home = rc.CONFIG
+
+
+def transcript(*uses):
+    f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+    for name, inp in uses:
+        f.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}) + "\n")
+    f.close()
+    return f.name
+
+
+edit = ("Edit", {"file_path": f"{home}/.claude/worktrees/x/rules/process.md"})
+if not rc.missed(transcript(edit)):
+    FAILS.append("a config edit with no routed skill call was not flagged")
+if rc.missed(transcript(("Skill", {"skill": "sk:agent-config-update"}), edit)):
+    FAILS.append("a config edit after /sk:agent-config-update was flagged")
+if rc.missed(transcript(("Read", {"file_path": f"{home}/README.md"}))):
+    FAILS.append("a question-only turn was flagged")
+if rc.missed(transcript(("Edit", {"file_path": "/Users/x/dev/app/src/a.ts"}))):
+    FAILS.append("an edit outside the config was flagged by the config route")
+print("\n".join("FAIL " + f for f in FAILS) or "routing_check: PASS")
+sys.exit(1 if FAILS else 0)

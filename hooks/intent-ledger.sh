@@ -1495,6 +1495,16 @@ stop)
   ' "$LEDGER")"
   # Unreconciled work comes first: the turn is mid-task, so only the reconciliation below can block.
   if [ "$pending" != 1 ]; then
+    # Routing (bin/routing_check.py): a config edit made without /sk:agent-config-update blocks once per snapshot.
+    rmiss="$(python3 "$HOME/.agents/bin/routing_check.py" "$(jf '.transcript_path')" 2>/dev/null)"
+    if [ -n "$rmiss" ]; then
+      rsnap2="$(cksum < "$LEDGER")"
+      if [ "$(cat "$STATE/$SID.routinggate" 2>/dev/null)" != "$rsnap2" ]; then
+        printf '%s\n' "$rsnap2" > "$STATE/$SID.routinggate" 2>/dev/null || exit 0
+        jq -cn --arg r "$rmiss" '{decision:"block",reason:($r + "\nInvoke the skill now and redo the change through it. This fires at most once per ledger snapshot.")}'
+        exit 0
+      fi
+    fi
     # Obligations: a fired trigger or an ownerless open ask blocks hand-back once per ledger snapshot.
     due="$(python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
     if [ -n "$due" ]; then
