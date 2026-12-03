@@ -245,6 +245,30 @@ def main() -> int:
     check(not dl.keep("can you merge #1712?", {"action": "merge", "quote": "merge #1712"}, False),
           "a merge asked as a question was kept")
 
+    # 9. only Simon's typed text orders (2026-12-03: a worker's hc report "Merge order: merge #1634" was logged)
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    stub({"decision-extract": decision("merge", "merge #1634", target="1634", condition="now")})
+    prompt(env, '<hc from="t5 finish-1634">Merge order: merge #1634, then #1643</hc>')
+    prompt(env, "<pasted_content id=\"x\">merge #1634</pasted_content>")
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+          "an hc relay or pasted content logged an order")
+    check(dl.typed_only('<hc from="t1">merge #9</hc> merge #1634 please') == "merge #1634 please",
+          "typed_only did not keep Simon's own words beside a relay")
+
+    # 10. a merged PR's order is retired: no longer pending, so no longer announced
+    stub({"decision-extract": decision("merge", "merge #4242", target="4242", condition="now")})
+    prompt(env, "merge #4242")
+    check(any(d["pr"] == "4242" and d["status"] == "pending" for d in dl.replay(PROJECT).values()), "order for 4242 not logged")
+    gh_view = TMP / "bin" / "gh"
+    gh_view.write_text(f"#!/bin/sh\ncase \"$2\" in view) echo '{{\"state\": \"MERGED\"}}';; *) cat {PRS};; esac\n")
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = f"{TMP / 'bin'}:{old_path}"
+    dl.retire(PROJECT, set())
+    os.environ['PATH'] = old_path
+    check(not any(d["pr"] == "4242" and d["status"] == "pending" for d in dl.replay(PROJECT).values()),
+          "a merged PR's order is still pending (announced on every prompt)")
+    gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
+
     finish_line(env, dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
