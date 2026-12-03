@@ -112,7 +112,7 @@ word and the whole queue is built.
    changed visible surface under `references/screenshot-review.md` § Visible surfaces (screens,
    server-rendered answers, team-facing bot posts and admin output) and native surfaces, captured on
    the iOS Simulator by default under `references/testing-strategy.md` § Native simulator suites. Post captured images,
-   per-scenario videos and verification runs onto the open PR (GitHub-native).
+   ONE comparison review video onto the open PR (GitHub-native), per screenshot-review.md.
    **DON'T skip this stage because the diff has no frontend file:** a server change to a chat reply or a
    bot post is a surface; only a no-surface line with its `Checked outputs:` clause skips it.
    TEST: every PR in the run has images under `## Screenshots` or that line.
@@ -207,12 +207,12 @@ verified the user + system journey, then handed back with it never posted to the
   skipped; a Light PR posts only the sections `references/testing-strategy.md` § Size the checks to
   the change lists for it.
 - Screenshots (stage 7): every surface eligible under stage 7 at the PR's tier has its image on the PR and every affected
-  user-journey scenario its own trimmed video and scenario-table row, under `## Screenshots`, with no
+  user-journey scenario its row in the single comparison verdict table, with no
   duplicate desktop/mobile pairs (`references/screenshot-review.md`); record a native
   surface as not run only with a reason that section allows; a diff with no visible surface carries the no-surface
   line with its `Checked outputs:` clause.
-- Verification runs (stage 7): each main journey the PR's tier names has its final clean run under
-  `## Verification runs` (`references/screenshot-review.md` § Verification run videos).
+- Verification runs (stage 7): ONE comparison video, chapter index and written per-scenario verdicts under
+  `## Verification runs (head <sha>)` (`references/screenshot-review.md` § Verification run videos).
 - Feedback (stage 5): 0 unhandled current comment revisions and 0 unresolved review threads;
   every actionable finding has a verdict and reply, with no outstanding blocking decision.
 - CI (every stage): every check on the recorded head succeeded or was skipped; `gate PASS` reads it

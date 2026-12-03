@@ -64,7 +64,7 @@ DO capture BEFORE on the base and AFTER on the head of the REAL output of each c
 every PR the ship harness runs on, unprompted: render it through the real code (the app's own chat or
 admin screen on local data or a stub provider; the bot's own formatter called on base and head with
 one input, its exact text or blocks rendered into a local preview page). Caption output built from
-the project's fixtures `replayed from <fixture path>`. Add the per-scenario video and the verification
+the project's fixtures `replayed from <fixture path>`. Add the scenario to the single comparison video and the verification
 run whenever a journey reaches the surface.
 DO count a change to the route a person takes between existing screens as a visible change: a
 redirect, a sheet or screen that now stays open or now closes, a step added or skipped, an error shown
@@ -168,64 +168,17 @@ images unaltered and uncropped in the gallery. TEST: each comparison discloses i
 
 ## Record useful walkthroughs
 
-These are the SHORT per-change BEFORE/AFTER clips. The complete raw run of each main journey is a
-separate deliverable, § Verification run videos; DON'T apply this section's length, speed, trim or
-lead-in rules to it, and DON'T count either one as the other.
-
-DO record one video per user-journey scenario the change affects, each a separate file named and
-captioned by its scenario (e.g. "Ask the cash price while it is still loading"). Take the scenarios
-from the acceptance criteria and the change's states: the changed step's success case, loading, slow,
-a follow-up action during loading, and each limit or failure. A combined walk never replaces the
-per-scenario videos.
-DO start every clip on the first frame of the real UI, immediately before the triggering action
-(tap, typing, send), driven at human pace, ending 1-2 s after the outcome is on screen. Trim
-everything after the outcome: no idle tail, no unrelated navigation, no next scenario. The composer's final-state hold freezes that outcome frame and
-is not a tail. Web: Playwright `recordVideo` or a Chrome for Testing screencast.
-DON'T put a text slide, title card or intro page in the video; the explanation is real text in the PR.
-DO end a clip whose journey hands off to a page the recorder cannot capture (a payment provider's
-hosted checkout, an OS sheet, a new tab or window) on the last in-app state before the hand-off, and
-name the hand-off in its caption and TLDR (e.g. "Ends as the hosted checkout opens"); or record the
-external page itself. A verification run, which is never trimmed, records the external page or stops
-its script at the hand-off. DON'T post the blank stretch the recorder shows while the page is away:
-`bin/pr-evidence.py` fails any input with a blank stretch of 0.5 s or more or a blank last frame.
-DO pass `video --before-blank "<the blank screen this change removes>"` only when the change removes a
-blank screen and the BEFORE clip shows it; the AFTER clip stays gated.
-TEST: no posted clip's last frame or 0.5 s stretch has ink below 0.05%, except a BEFORE clip posted with
-`--before-blank`.
-DO write each scenario's TLDR as 1-2 lines of PR-body text directly above its video: what the clip
-shows and the expected behaviour (e.g. "Asks the cash price while it loads. Expect a spinner, then
-the fare in the same reply."). It doubles as the scenario table's `What happens` cell.
-DO verify each clip by sampling frames (`ffmpeg -ss <t> -i <clip> -frames:v 1 <png>`) and viewing them:
-the first frame is the app UI just before the action, a frame at the action shows the trigger, and the
-last frame shows the scenario's outcome, not a blank screen, each matching the TLDR. `ffprobe` duration above 0. Post it
-to the PR as a playable inline video through that skill's attachment and rendered-playback checks; a text link or
-thumbnail does not pass.
-NUMBER: at least 8 seconds, at least 3 distinct states (UI before the action, action, outcome), and a
-TLDR of at most 2 lines. DO record the default scene-count diagnostic as 1 +
-`ffmpeg -i <clip> -vf "fps=1,select='gt(scene,0.15)',showinfo" -an -f null - 2>&1 | grep -c pts_time`.
-DO retain that count unchanged. When it is below 3, keep the clip blocked unless a reviewer personally
-views timestamped first-UI, action and outcome frames extracted from that exact clip and identifies
-at least 3 meaningful scenario states matching its TLDR. Record the clip SHA-256, each sample's path,
-SHA-256, timestamp and observed state, reviewer identity, failed diagnostic and explicit fallback
-verdict in the verification receipt. Require the same duration, playback and control-clip checks;
-re-extract and re-review after any clip change. A composed comparison needs this proof for each side.
-WHY: sparse UI changes such as typing can remain below a whole-frame scene threshold.
-DON'T lower the threshold, count cursor blinks or compression noise as states, or accept differing
-hashes alone as semantic proof. Missing, repeated or ambiguous states remain blocked.
-TEST: a below-3 diagnostic passes only with a complete hash-bound visual-review receipt and all other
-video checks passing; a static clip or a receipt for different bytes fails.
-DO lengthen the UI lead-in before the action for a short scenario, never the tail. Skip video only
-for a change with no visible UI or no interaction to drive (a static copy or style change carried by its screenshot
-pair), and state that skip in the report.
-DON'T hand back screenshots alone for an affected scenario, post one walk covering several scenarios,
-or let a clip run past its outcome (the fix for a PR whose one walk showed part of a scenario, then
-unrelated screens to the end, so the reviewer had to run the app himself; for clips that were 3
-seconds of one success screen; and for clips that opened on a text slide the reviewer had to sit
-through instead of reading it above the player).
-TEST: every affected scenario has its own playable inline video, explicit blocked reason or stated
-skip; each clip's sampled first frame is the app UI, never a text slide, and its last frame shows the
-outcome its TLDR names; every posted video has a 1-2 line TLDR directly above it in the PR body; no clip
-is under 8 seconds or 3 states.
+DO capture each scenario as a matched base/head pair for § Verification run videos. Keep raw takes
+separate for diagnosis; publish ONE combined comparison, replacing the separate demo and verification
+players. Static visible changes get a brief real-UI comparison too, including Light and Hotfix PRs.
+DO sample the first UI, each action and final outcome on BOTH sides. Keep the default scene diagnostic
+(`fps=1,select='gt(scene,0.15)'`) and its count in the receipt; below 3, personally inspect meaningful
+step frames with clip/sample SHA-256, timestamps, observed states, reviewer and verdict. Static copy
+or style cases need only their honest arrival and readable result, not invented interaction.
+DON'T count cursor blinks, compression noise or differing hashes as meaningful states. Keep ambiguous
+or missing states blocked, re-review changed bytes, and preserve blank-frame checks on raw inputs.
+DO record an external page itself or end the script at its last in-app hand-off and disclose the limit.
+A blank-screen fix may declare `before_blank` with its reason; the AFTER input stays fully gated.
 
 DO run every automated playback check, local or on the posted comment, in a browser that decodes the
 clip: branded Chrome (`chromium.launch({channel:'chrome'})`) for MP4/H.264, because open-source Chromium
@@ -266,26 +219,61 @@ process survives hand-back.
 
 ## Verification run videos
 
-One raw, continuous, real-time recording per main journey the change touches, from a fresh arrival on
-the user's first screen through every step to the final outcome, on seeded success data. It is
-verification evidence for Simon as the developer: the agent records, reviews and fixes in a loop
-until a run shows nothing wrong, and that clean run is what he watches for his last human review.
-Never a demo, so nothing in it is polished or hidden.
+DO ship ONE side-by-side before/after review video on every PR with a visible change, at every tier.
+Left is the base build, right the final clean head. Use the same viewport, theme, persona, reset seed,
+inputs and equivalent steps. Record local or preview base builds, never production. List and explain
+new steps or absent base behaviour instead of pretending two different states are equivalent.
+DO order scenarios CHANGED (new/fixed behaviour and acceptance questions), AFFECTED (other flows
+through touched parts), UNCHANGED (representative existing happy paths proving no regression).
+Include each question from the ask and the changed happy paths end to end; name unrun scope explicitly.
+DO begin with a short title card listing all scenarios and tags. Above EACH clip keep its scenario,
+CHANGED / AFFECTED / UNCHANGED tag, BEFORE/AFTER and actual base/head shas. Put step captions in that
+bar, never over controls. Text tags carry meaning without relying on red/green colour alone.
+DO use `bin/pr-evidence.py compare`, the shared composer. It aligns corresponding step boundaries,
+keeps both sides real time, and holds the faster side's outcome while the slower completes. Preserve
+raw app waits and report their lengths; never independently speed up the two sides to fit a target.
+The JSON step intervals cover each entire take without gaps, including arrival and final outcome.
+DON'T conceal app slowness. Speeding up recorder-only waits can help a long review, but fix unnecessary
+script waits first. Keep the default real-time video; any explicitly requested edited edition must
+label speed/cuts and retain the raw timing receipt. It never replaces latency evidence.
+DEFAULT: 3-second title, 5-minute review budget, 9.5 MB upload budget, H.264/yuv420p with faststart.
+These are local defaults, not GitHub duration limits. Keep all required scope; exceed a declared
+review budget with a written reason, or lower encoding width only while text remains readable.
+[GitHub documents](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files) 10 MB video uploads for free repositories and 100 MB for paid repositories, with
+membership/collaborator restrictions above 10 MB; its attachment page states no duration cap.
+Verify the repository's actual allowance before raising `--max-mb`. Never split into many players.
+DO retain screenshot pairs only where the landing gate or a precise static/design assertion needs
+them; keep capture coverage and local frame samples. Video is optional proof for the merge decision,
+not homework: ALWAYS provide the written per-scenario verdict table. Never ask Simon to watch,
+timestamp, or walk anything to discover whether it passed.
+TEST: one playable inline comparison, all scenario verdicts and timestamps, no separate run embeds.
+The landing gate rejects missing/duplicate video evidence, missing verdicts and stale head labels.
 
-DO post verification runs by default on every PR whose diff changes a user journey: at the Standard
-tier one per changed journey, at the Deep tier one per main journey that passes through a changed
-surface. A Light PR, or a PR with no visible surface under § Visible surfaces, posts none
-(`references/testing-strategy.md` § Size the checks to the change).
-NUMBER: at most 6 runs per PR, ranked by how many users take the journey; name the rest in `Not covered`.
-TEST: `bin/pr-landing-gate.py` fails a PR whose `## Screenshots` posts a video and which has no
-`## Verification runs` section.
+### Compose once
 
-### The band look is fixed
+DO write a JSON manifest with `scenarios`; each item has `name`, `kind`, `before`, `after`, `expected`,
+`observed`, `verdict` (PASS or BLOCKED), and `steps` in order. File paths are relative to the manifest.
+Each step has `caption`, `before: [start_seconds, end_seconds]`, `after: [start_seconds, end_seconds]`.
+Intervals start at zero, are contiguous and cover the whole raw clip. Record semantic boundaries
+from the driver's step log, never guess equal percentages. For taps supply `before_taps` and
+`after_taps` paths, or `no_taps` with the real reason (e.g. a static typography comparison).
 
-DO let `bin/pr-evidence.py run` draw the band: navy #243450 (`RUN_RGB`), a white title (the scenario)
-and a white one-line subtitle (its description), stacked above the frame. Simon chose this look on
-6 Nov 2026. DON'T restyle, recolour or hand-roll it.
-TEST: `bin/pr-evidence.test.py` fails if `RUN_RGB` is not (36, 52, 80) or the band lacks white text.
+```sh
+python3 ~/.agents/bin/pr-evidence.py compare --manifest .context/verification-runs/scenarios.json \
+  --repo . --before-sha "$(git merge-base origin/main HEAD)" \
+  --out .context/pr-evidence/review.mp4
+```
+
+Expect one MP4, `review.mp4.json` with provenance, chapters and hash, and `review.md` with the written
+scenario verdicts and timestamp index. The generated Playback/Findings placeholders are NOT proof.
+Review the exact output and replace them with measured results before posting.
+DO keep embedded MP4 chapter metadata AND the plain `mm:ss` index in the PR body: inline players may
+ignore chapters or timestamp links. Don't promise GitHub supports either as clickable seeking.
+DO use outline-only diff highlight boxes on retained screenshot pairs when the change is subtle.
+Don't add automatic moving boxes that hide text or imply a pixel diff was verified when it wasn't.
+Accessibility: readable high-contrast text, step captions without narration dependency, no flashing,
+and the full written Steps / Expected / Observed / Verdict table beside the optional video. A video
+does not prove keyboard, screen-reader or Reduce Motion behaviour; test those separately when touched.
 
 ### Plan the scenarios first
 
@@ -371,8 +359,7 @@ path, request action, response body, page URL and time to the run log, and label
 `app` or `third-party` (a hosted payment page's own captcha or wallet errors are third-party). Install
 `unhandledRejection` and `uncaughtException` handlers that save a screenshot, the last 40 requests
 and the browser log before the harness exits.
-DON'T trim, cut, speed up or reorder any part, waits and loading included; DON'T add a title, chapter
-or intro card, `screencast.showActions`, `showChapter`, `showOverlay`, the video config's `show`, or any
+DON'T trim, cut, speed up or reorder any raw take, waits and loading included; DON'T add `screencast.showActions`, `showChapter`, `showOverlay`, the video config's `show`, or any
 other text over the UI; DON'T pause longer than 1 s anywhere: a still over 1 s that the script made is
 a recorder defect, fixed in the script.
 DO show where every touch lands. While driving, append each touch or click to `taps.json` as
@@ -391,14 +378,13 @@ each cover one platform. One composer marker covers all three the same way. Simo
 should have a clear indication of what is being done, i.e., where the touch is being made".
 TEST: every posted run with a touch shows a ring at each one (the fix for PR videos where a side menu
 opened and Back was pressed with nothing showing where).
-DO compose with `python3 ~/.agents/bin/pr-evidence.py run --clip <raw.webm> --title "<scenario>"
---caption "<description>" --taps taps.json --out .context/pr-evidence/run-<slug>.mp4`. Its band above the frame, holding
-the scenario name and description for the whole video, is the only edit; it prints every still stretch
-of 2 s or more. The caption is one line that never wraps: at most 80 characters at 390 px.
+DO retain raw takes and compose only the final paired review with § Compose once. Keep tap markers
+and step captions in the shared composer. Diagnose still stretches on raw takes with the existing
+`run` command when needed; its extra single-run output stays local, never a second PR embed.
 DO rehearse the script headless before the first take. DON'T re-take a run hoping a flaky step or a
 slow wait passes the next time: it is a finding, and the next take follows its fix.
 TEST: the first contact sheet shows the UI filling the whole canvas with no grey padding, the first
-step frame shows the whole caption, the posted MP4's duration equals the raw recording's within 0.5 s,
+step frame shows the whole caption, the comparison receipt accounts for every raw interval and alignment hold,
 and the run log lists every take with the fix that preceded it.
 
 ### Review, fix and re-record until clean
@@ -462,24 +448,23 @@ branch whose test fails without it.
 
 ### Post under `## Verification runs`
 
-DO add a top-level `## Verification runs` section after `## Screenshots` in the PR description, posted
-and verified through `/sk:ship-screenshot-changes` Step 5's attachment and playback route:
-- a `Scenario | Steps | Outcome | Video` table, one row per run, the Video cell linking its block;
-- per run, `### <scenario>`, then the band's description line as text, then `**Findings:** none`,
-  then `**Fixed during review:**` with one item per fix: what was wrong · `mm:ss` in the earlier take ·
-  the fix commit's short sha, or `none`, then any `Outside this change:` items, then the video alone in
-  its own paragraph; a blocked run shows its open findings in place of `none`;
-- per run, the `State | A real user sees (prod) | Recorded | Match` table (§ Seed so every screen shows
-  its success state);
-- one `Not covered:` line: journeys not recorded, skipped paid steps with rough cost, test markers the
-  app cannot remove;
-- one `Sources:` line linking the practice sources this section cites (§ Research basis).
-DON'T compose a verification run as a before/after pair or post it inside `## Screenshots`.
-DON'T post an earlier take, a take with an open finding unless it is marked `blocked`, or the
-fix-loop's intermediate videos.
-TEST: the fetched body holds the section with its table, a `Not covered:` line and a `Sources:` line,
-and per run one playable video of the final take with `Findings: none` (or its `blocked` findings)
-and a `Fixed during review` list whose shas exist on the branch.
+DO post under `## Verification runs (head <sha>)` using the screenshot skill's attachment route:
+- ONE inline comparison player, once in the PR body, never another copy under Screenshots or comments;
+- a `Scenario | Kind | Steps | Expected | Observed | Verdict | Time` table, in video order, one row
+  per scenario, including blocked cases; `Time` is its chapter's `mm:ss` offset;
+- `Playback: PASS` with browser channel/version, known-good control result, advancing currentTime,
+  final uploaded URL, video SHA-256 and base/head shas; a link or loaded metadata alone never passes;
+- `Findings:`, `Fixed during review:` (fix shas or none), `Not covered:` and primary `Sources:` lines;
+- the production-shape table for every recorded state, and any injected/offline caveat beside its row.
+DO paste the composer's table and timestamp index, then replace placeholders with verified findings.
+Use the local `![](review.mp4)` as its own paragraph with `gh --attach`: [GitHub CLI](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli)
+replaces the whole local reference with the uploaded URL, which renders as a player. Verify the fetched
+body has that bare URL or an inline video element, not a manually retained Markdown image URL.
+Fetch the final body and verify exactly one player plays in a decoding browser, including seeking
+across the title, each scenario boundary, action and last outcome. Reuse the control-clip check in
+§ Record useful walkthroughs. Replace old separate players when refreshing; retain their raw artifacts.
+DON'T post an earlier take or hide an open finding behind a PASS. A BLOCKED scenario blocks ready.
+TEST: a merge decision is possible from the written table alone; watching the video is optional.
 
 ## PR evidence template
 
@@ -492,9 +477,7 @@ python3 ~/.agents/bin/pr-evidence.py shots --before B.png --after A.png --pr <n>
   --before-caption "<what happens on the base>" --after-caption "<the result on this PR>" \
   [--context "<shared action>"] [--before-callout x0,y0,x1,y1] [--after-callout x0,y0,x1,y1] \
   --out .context/pr-evidence/<point>-<platform>.png
-python3 ~/.agents/bin/pr-evidence.py video --before B.mp4 --after A.mp4 --pr <n> \
-  --before-sha "$(git merge-base origin/main HEAD)" \
-  --before-caption "<what happens>" --after-caption "<the result>" --out .context/pr-evidence/<journey>.mp4
+# For the ONE posted video use compare, documented in § Compose once.
 ```
 
 DEFAULT: capture clean, unannotated frames; the engine adds everything else. A red BEFORE band titled
@@ -505,9 +488,10 @@ source pixels (`getBoundingClientRect()` x device pixel ratio).
 DON'T overlay a caption on the UI, inject a DOM banner or ring `<div>`, or hand-roll a PIL/ffmpeg
 compose: an overlaid label hides the interface it explains (the fix for a side-by-side clip whose
 labels covered the app header).
-NUMBER: portrait frames side by side, 780 px each, 40 px gap, 150 px bands; landscape frames stacked,
+NUMBER for `shots` and the diagnostic `video`: portrait frames side by side, 780 px each, 40 px gap,
+150 px bands; landscape frames stacked,
 1280 px wide, 30 px gap, 130 px bands; title 44 px, caption 30 px, at most 60 characters. Video: each
-side plays 10-15 s (speed factor = duration / target, default 12 s, never slowed), holds its final
+diagnostic `video` side plays 10-15 s (speed factor = duration / target, default 12 s, never slowed), holds its final
 state 4-5 s (default 4.5), the shorter side holds its last frame so both end together; H.264,
 yuv420p, `+faststart`.
 
@@ -520,9 +504,8 @@ DON'T pair the following screen against the new step: a reviewer reads it as the
 screen (the fix for an optional step added after sign-up, posted as "thanks screen vs new step").
 TEST: a PR that adds a step shows, on the AFTER side, a frame of the screen that follows the new step.
 
-DO open `## Screenshots` with a scenario table, one row per video: `Scenario | What happens | Video`,
-the Video cell linking the `### <scenario>` block that holds its player (an inline player cannot render
-in a table cell).
+DO put retained static pairs under `## Screenshots`. When no separate static assertion needs a pair,
+write `Comparison video: see Verification runs`. Light keeps its gate-required pair.
 DO post one viewport per state by default: the one the change targets, usually mobile 390px. Add the
 other viewport only when its layout visibly differs, with one line saying what differs. DON'T post a
 desktop and mobile pair that show the same thing, and prefer a video over a screenshot for anything
@@ -546,8 +529,8 @@ is unsupported or blocked, all under that top-level `## Screenshots` section: `#
 that names what the left (or top) and right (or bottom) frames show, then per posted platform a `**Desktop**` / `**Mobile**` / `**iOS**`
 label over its composed image as an `<img>` with an explicit width (`<img src="<url>" width="600"
 alt="<point> <platform> before and after">`),
-then the scenario's 1-2 line TLDR (§ Record useful walkthroughs) as plain text, then the composed video
-alone in its own paragraph directly below that TLDR, never inside a collapsed `<details>` (rule:
+then the scenario's written verdict and any gap. Put the ONE comparison player only under
+`## Verification runs`, never inside a collapsed `<details>` (rule:
 `/sk:ship-pr` § The rest of the body). A new surface posts its AFTER frame under
 `Before: n/a: new, no before`; a platform without evidence shows `not run: <reason>` or
 `blocked: <reason>`. Feature-detect `gh pr edit --attach` and use
@@ -555,7 +538,7 @@ alone in its own paragraph directly below that TLDR, never inside a collapsed `<
 screenshot skill's destination and attachment fallback before using a comment. Verify through `/sk:ship-screenshot-changes`'s VERIFY checks: each image URL returns 200 `image/png` with
 nonzero size and each video is served as `video/mp4`, then the browser playback checks still decide.
 TEST: every posted pair shows both bands above its frames and no caption over the UI, every `<details>` in `body_html` carries `open` (GitHub's own video wrapper is one), every affected
-scenario has its own composed video and a row in the scenario table, no two posted images show the same
+scenario appears in the ONE comparison video and written verdict table, no two posted images show the same
 state at two viewports without a stated layout difference, and `python3 ~/.agents/bin/pr-evidence.test.py` passes.
 
 ## Build the review
@@ -647,7 +630,7 @@ DO hand back the local report link plus a compact Point · Verdict/gap · Next a
 for capture statuses and review statuses separately, disclose sampled coverage and missing video, and
 name any reviewer decision. The offline report stays local unless Simon authorizes its destination;
 the PR evidence follows § PR evidence template.
-TEST: Simon can review every affected scenario from the report and its per-scenario videos without
+TEST: Simon can review every affected scenario from the report and its single comparison video without
 driving the app himself.
 
 ## Handoff report beside design boards
@@ -733,6 +716,28 @@ its scenario, its TLDR and the sampled first-UI, action and last frames, each ma
 useful walkthroughs).
 
 ## Research basis
+
+Comparison review research, checked 2026-12-04:
+
+| Primary source and adoption signal | Applied practice |
+|---|---|
+| [Chromatic UI Review](https://www.chromatic.com/docs/review/), [Storybook-team product with named customer references](https://www.chromatic.com/) | Compare head with base side by side, highlight changes, keep a review checklist. |
+| [Percy](https://www.browserstack.com/percy), owned by BrowserStack, whose page reports 50,000+ platform customers and 528M+ screenshots compared | Baselines and visual diffs are established review tools. These figures are vendor-reported, not an independent ranking. |
+| [Playwright](https://github.com/microsoft/playwright), Microsoft-backed, about 102k stars when checked; [trace viewer](https://playwright.dev/docs/trace-viewer), [videos](https://playwright.dev/docs/videos) | Reuse capture, action timing and diagnostic traces; a trace is investigation evidence, not the optional merge-review video. |
+| [Argos](https://argos-ci.com/), open-source platform with public case studies and a demo build | Deterministic captures and baseline diffs reduce noise. Its homepage provides no comparable total adoption figure; do not rank it above the other tools. |
+| [GitHub attachments](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files) | Inline PR attachment, 10/100 MB video limits by repository plan; no documented duration limit on that page. Verify playback after upload. |
+| [FFmpeg filters](https://www.ffmpeg.org/ffmpeg-filters.html#hstack) | Equal height/pixel format for hstack; equal width for vstack; normalize timestamps, dimensions and frame rate before concat. drawtext needs optional font libraries and careful escaping, so reuse the existing Pillow bands. |
+| [W3C media accessibility](https://www.w3.org/WAI/media/av/planning/) | Plan readable captions and a descriptive written alternative; avoid a mandatory audio/video-only decision. |
+
+The majority terminology in Chromatic, Percy and Argos is visual testing/review (3/3), with baseline
+comparison. None of these sources establishes a single concatenated comparison video as a universal
+PR convention: that is the user's chosen presentation. Reuse the existing FFmpeg/Pillow engine rather
+than adding a paid visual-review service; Chromatic/Percy remain useful mainstream snapshot-review
+alternatives, but would add a service without producing the requested single video by themselves.
+The useful additions are the timestamp index plus embedded chapters, per-step captions, optional
+outline diff boxes on static pairs, an explicit size/duration budget and written accessible verdicts.
+Speeding up waits helps brevity only when it does not conceal app latency or destroy alignment.
+
 
 DO verify installed capabilities rather than pinning instructions to a release. Sources checked
 2026-10-15: [Playwright snapshots](https://playwright.dev/docs/test-snapshots),

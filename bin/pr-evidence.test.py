@@ -9,6 +9,8 @@ frame in any colour while letting a short transition through. Needs Pillow and f
 """
 import importlib.util
 import json
+import os
+import shutil
 import re
 import subprocess
 import sys
@@ -186,6 +188,60 @@ def test_video(tmp: Path):
     w, h, _, _, dur = probe(out)
     check((w, h) == (1280, 130 + 720 + 30 + 130 + 720), f"video desktop layout {w}x{h}")
     check(13.5 <= dur <= 14.5, f"desktop video duration {dur:.2f}s")
+
+
+def test_compare(tmp: Path):
+    """Real encoded synthetic pairs catch missing title/bars, left/right swaps, order and time drift."""
+    before, after = tmp / "compare-b.mp4", tmp / "compare-a.mp4"
+    clip(before, "240x360", 1)
+    blanking_clip(after, "240x360", 1.5, "0xd0ead0", 10, 11)
+    manifest, out = tmp / "scenarios.json", tmp / "review.mp4"
+    scenes = [dict(name=kind.title(), kind=kind, before=before.name, after=after.name,
+                   expected="Result visible", observed="Result visible", verdict="PASS", no_taps="static fixture",
+                   steps=[dict(caption="Open", before=[0, .5], after=[0, .5]),
+                          dict(caption="Result", before=[.5, 1], after=[.5, 1.5])])
+              for kind in ("UNCHANGED", "CHANGED", "AFFECTED")]
+    taps = tmp / "compare-taps.json"
+    taps.write_text(json.dumps([dict(t=.15, x=120, y=100), dict(t=.7, x=120, y=100)]))
+    scenes[1].pop("no_taps")
+    scenes[1].update(before_taps=taps.name, after_taps=taps.name)
+    manifest.write_text(json.dumps(dict(scenarios=scenes)))
+    args = ("compare", "--manifest", str(manifest), "--before-sha", FIXTURE["base"],
+            "--repo", FIXTURE["repo"], "--width", "480", "--fps", "10", "--preset", "ultrafast", "--out", str(out))
+    result = engine(*args)
+    if result.returncode:
+        return
+    w, h, codec, pix, duration = probe(out)
+    check((w, h) == (1000, 870) and codec == "h264" and pix == "yuv420p", "comparison canvas/codec changed")
+    check(abs(duration - 7.5) < .2, f"step-aligned comparison duration {duration}, wanted 7.5")
+    receipt = json.loads(Path(str(out) + ".json").read_text())
+    check([c["kind"] for c in receipt["chapters"]] == ["CHANGED", "AFFECTED", "UNCHANGED"], "comparison order wrong")
+    check([c["start"] for c in receipt["chapters"]] == [3, 4.5, 6], "comparison chapter starts drifted")
+    check(receipt["before_sha"] == FIXTURE["base"] and receipt["after_head"] == FIXTURE["pr_commit"], "comparison shas wrong")
+    first = frame_at(out, .2, tmp / "compare-title.png")
+    check(band_holds(first, 0, w, 0, h, RUN), "comparison opening title card missing")
+    frame = frame_at(out, 3.2, tmp / "compare-step.png")
+    check(band_holds(frame, 0, 480, 0, 150, RED) and band_holds(frame, 520, 1000, 0, 150, GREEN),
+          "comparison label bars not above both clips")
+    check(near(frame.getpixel((100, 160)), MARK) and near(frame.getpixel((620, 160)), MARK), "labels cover the UI")
+    check(min(frame.getpixel((263, 350))[:3]) > 225 and min(frame.getpixel((783, 350))[:3]) > 225,
+          "comparison tap rings missing from one or both sides")
+    check(near(frame.getpixel((20, 400)), CONTENT, 8) and near(frame.getpixel((540, 400)), (208, 234, 208), 8),
+          "comparison swapped or obscured base/head content")
+    chapter_probe = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(out)],
+                                   capture_output=True, text=True, check=True)
+    chapters = json.loads(chapter_probe.stdout)["chapters"]
+    check(len(chapters) == 4 and chapters[1]["tags"]["title"].startswith("CHANGED"), "MP4 chapters missing or unordered")
+    text = out.with_suffix(".md").read_text()
+    check("| Expected | Observed | Verdict | Time |" in text and "00:03" in text and "Playback: NOT VERIFIED" in text,
+          "comparison written verdicts/index or honest playback placeholder missing")
+    bad = json.loads(manifest.read_text())
+    bad["scenarios"][0]["steps"][1]["before"][0] = .6
+    manifest.write_text(json.dumps(bad))
+    check("contiguous" in raw_engine(*args).stderr, "comparison concealed a gap between steps")
+    manifest.write_text(json.dumps(dict(scenarios=scenes)))
+    check("max-seconds" in raw_engine(*args, "--max-seconds", "4").stderr, "comparison duration budget did not fail")
+    check("--max-mb" in raw_engine(*args, "--max-mb", ".0001").stderr, "comparison upload budget did not fail")
 
 
 def still_clip(path: Path):
@@ -422,8 +478,15 @@ def main() -> int:
         test_fails_fast(tmp)
         test_shots(tmp)
         test_video(tmp)
+        test_compare(tmp)
         test_run(tmp)
         test_blank_gate(tmp)
+        if os.environ.get("PR_EVIDENCE_TEST_ARTIFACTS"):
+            dest = Path(os.environ["PR_EVIDENCE_TEST_ARTIFACTS"])
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in ("review.mp4", "review.mp4.json", "review.md", "compare-title.png", "compare-step.png"):
+                if (tmp / name).exists():
+                    shutil.copyfile(tmp / name, dest / name)
     for f in FAILS:
         print("FAIL", f, file=sys.stderr)
     print(f"pr-evidence: {'ok' if not FAILS else str(len(FAILS)) + ' failure(s)'}")

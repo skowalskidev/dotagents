@@ -9,6 +9,7 @@
                        [--layout auto|side|stack] [--fps 30] --out OUT.mp4
   pr-evidence.py run --clip RUN.webm --title SCENARIO --caption TEXT [--still 2] [--fps 30]
                        --out OUT.mp4
+  pr-evidence.py compare --manifest scenarios.json --before-sha BASE --repo CHECKOUT --out review.mp4
   pr-evidence.py size-images BODY.md [--width 300|600|800] [--desktop-width 800]
 
 Every caption sits in a coloured band STACKED ABOVE its frame (never overlaid on the UI): red
@@ -23,6 +24,11 @@ for the whole video, and the raw recording plays in real time, uncut, with no sp
 added hold. It prints every still stretch of at least --still seconds (ffmpeg freezedetect) so each
 app-caused wait is reported as a finding, never edited out. Method: references/screenshot-review.md
 § Verification run videos.
+
+`compare` is the default visible-PR deliverable: one title card and paired, step-aligned scenarios,
+CHANGED then AFFECTED then UNCHANGED. Both sides stay real time; the faster side freezes at each
+step boundary. It emits MP4 chapters, a timestamp/verdict Markdown table and a provenance receipt.
+Raw `run` and `video` remain capture diagnostics, never extra PR embeds.
 
 Every input is gated for blank frames of ANY colour before anything is composed: a screenshot, a
 stretch of at least 0.5 s or a clip's last frame whose ink share is below 0.05% (the visual hand-off
@@ -45,8 +51,10 @@ from __future__ import annotations
 
 import argparse
 import html
+import hashlib
 import importlib.util
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -529,6 +537,201 @@ def _git(repo: str, *args: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+COMPARISON_ORDER = ("CHANGED", "AFFECTED", "UNCHANGED")
+
+
+def comparison_plan(manifest: Path, ffprobe: str, fps: int) -> list[dict]:
+    """Validate paired, contiguous step intervals before rendering anything; stable category order."""
+    data = json.loads(manifest.read_text())
+    scenarios = data["scenarios"]
+    if not scenarios:
+        die("comparison needs at least one scenario")
+    names = set()
+    for scene in scenarios:
+        if scene["kind"] not in COMPARISON_ORDER or scene["name"] in names:
+            die("comparison categories are CHANGED, AFFECTED, UNCHANGED; scenario names must be unique")
+        names.add(scene["name"])
+        for key in ("name", "expected", "observed"):
+            if not isinstance(scene[key], str) or not scene[key].strip() or "\n" in scene[key]:
+                die(f"comparison {key} needs one nonempty line")
+        if scene["verdict"] not in ("PASS", "BLOCKED"):
+            die("comparison verdict must be PASS or BLOCKED, never an inferred success")
+        sizes = []
+        for side in ("before", "after"):
+            path = (manifest.parent / scene[side]).resolve()
+            scene[side] = str(path)
+            sizes.append(probe(ffprobe, str(path)))
+        if sizes[0][:2] != sizes[1][:2]:
+            die(f"{scene['name']}: before/after viewport dimensions differ")
+        if scene.get("before_blank") and len(str(scene["before_blank"]).split()) < 3:
+            die("before_blank needs the three-word-or-longer reason for the blank-screen fix")
+        scene["sizes"] = sizes
+        if not scene.get("steps"):
+            die("comparison needs paired step intervals, including arrival and final outcome")
+        ends = [0.0, 0.0]
+        for step in scene["steps"]:
+            if not isinstance(step["caption"], str) or not step["caption"].strip() or "\n" in step["caption"]:
+                die("each comparison step needs a one-line caption")
+            for i, side in enumerate(("before", "after")):
+                start, end = step[side]
+                if not all(math.isfinite(v) for v in (start, end)) or abs(start - ends[i]) > .001 or end <= start:
+                    die("comparison step intervals must be finite, positive and contiguous from zero; no hidden cuts")
+                if end > sizes[i][2] + 1 / fps:
+                    die("comparison step interval exceeds its raw clip")
+                ends[i] = end
+            step["duration"] = math.ceil(max(step[s][1] - step[s][0] for s in ("before", "after")) * fps) / fps
+        if any(abs(end - size[2]) > 1 / fps for end, size in zip(ends, sizes)):
+            die("comparison steps must cover each whole raw clip through its outcome")
+        scene["duration"] = sum(s["duration"] for s in scene["steps"])
+    return sorted(scenarios, key=lambda s: COMPARISON_ORDER.index(s["kind"]))
+
+
+def comparison_text(draw, text: str, y: int, width: int, size: int = TITLE_PX) -> None:
+    f = fitted(draw, text, size, width - 2 * PAD_X)
+    if draw.textlength(text, font=f) > width - 2 * PAD_X:
+        die("comparison label is too long to remain readable; shorten it")
+    draw.text((PAD_X, y), text, font=f, fill=TEXT_RGB)
+
+
+def cmd_compare(args) -> int:
+    """One PR review: align every step, stack bands above UI, then concatenate in review order."""
+    ffmpeg, ffprobe = need("ffmpeg"), need("ffprobe")
+    problem, record = before_source(args.repo, args.base, args.remote, args.before_sha)
+    if problem:
+        die(problem)
+    if _git(args.repo, "status", "--porcelain", "--untracked-files=no"):
+        die("comparison needs a clean tracked head; commit capture-source changes first")
+    scenes = comparison_plan(Path(args.manifest).resolve(), ffprobe, args.fps)
+    total = args.title_seconds + sum(s["duration"] for s in scenes)
+    if total > args.max_seconds:
+        die(f"comparison is {total:.1f}s, exceeds --max-seconds {args.max_seconds}; keep coverage and declare a larger budget")
+    width, band_h = even(args.width), BAND_SIDE_H
+    height = max(even(s["sizes"][0][1] * width / s["sizes"][0][0]) for s in scenes)
+    canvas = (2 * width + SIDE_GAP, height + band_h)
+    if 150 + 48 * len(scenes) > canvas[1]:
+        die("title-card scenario list would clip; increase --width")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    def encode(inputs, filters, target, duration):
+        r = subprocess.run([ffmpeg, "-y", "-v", "error", *inputs,
+                            "-filter_complex", filters, "-map", "[out]", "-an", "-t", f"{duration:.6f}",
+                            "-c:v", "libx264", "-preset", args.preset, "-crf", "23", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", str(target)], capture_output=True, text=True)
+        if r.returncode:
+            die(f"comparison ffmpeg failed: {r.stderr[-2000:]}")
+    chapters, cursor = [], args.title_seconds
+    with tempfile.TemporaryDirectory(prefix="pr-comparison-") as tmpdir:
+        tmp = Path(tmpdir)
+        title = Image.new("RGB", canvas, RUN_RGB)
+        d = ImageDraw.Draw(title)
+        comparison_text(d, "Before / After review", 20, canvas[0])
+        comparison_text(d, f"BASE {record['before_sha'][:12]}   |   HEAD {record['after_head'][:12]}", 82, canvas[0], SUB_PX)
+        for n, scene in enumerate(scenes):
+            comparison_text(d, f"{scene['kind']}  {scene['name']}", 150 + n * 48, canvas[0], SUB_PX)
+        title.save(tmp / "title.png")
+        segments = [tmp / "title.mp4"]
+        encode(["-loop", "1", "-framerate", str(args.fps), "-i", str(tmp / "title.png")],
+               f"[0:v]fps={args.fps},setsar=1,format=yuv420p[out]", segments[0], args.title_seconds)
+        for scene in scenes:
+            taps = []
+            for i, side in enumerate(("before", "after")):
+                w, h, duration = scene["sizes"][i]
+                blank_gate(ffmpeg, scene[side], w, h, duration,
+                           scene.get("before_blank", "") if i == 0 else "")
+                tapfile = scene.get(side + "_taps")
+                if not tapfile and not scene.get("no_taps", "").strip():
+                    die("comparison needs before_taps/after_taps files or a no_taps reason")
+                taps.append(load_taps(str(Path(args.manifest).resolve().parent / tapfile), duration) if tapfile else [])
+            chapters.append(dict(name=scene["name"], kind=scene["kind"], start=cursor,
+                                 end=cursor + scene["duration"], expected=scene["expected"],
+                                 observed=scene["observed"], verdict=scene["verdict"],
+                                 steps=[s["caption"] for s in scene["steps"]]))
+            cursor += scene["duration"]
+            for step in scene["steps"]:
+                duration = step["duration"]
+                inputs = ["-i", scene["before"], "-i", scene["after"]]
+                for i, (side, colour) in enumerate((("before", BEFORE_RGB), ("after", AFTER_RGB))):
+                    label = Image.new("RGB", (width, band_h), colour)
+                    d = ImageDraw.Draw(label)
+                    comparison_text(d, f"{scene['kind']}  {scene['name']}", 16, width)
+                    sha = record["before_sha" if i == 0 else "after_head"][:12]
+                    comparison_text(d, f"{side.upper()} {sha} | {step['caption']}", 82, width, SUB_PX)
+                    path = tmp / f"band-{i}.png"
+                    label.save(path)
+                    inputs += ["-loop", "1", "-framerate", str(args.fps), "-i", str(path)]
+                parts = []
+                ring_count = 0
+                ring = tmp / "ring.png"
+                diameter = even(width * .11)
+                tap_ring(diameter).save(ring)
+                for i, side in enumerate(("before", "after")):
+                    start, end = step[side]
+                    w, h, _ = scene["sizes"][i]
+                    parts.append(f"[{i}:v]trim=start={start}:end={end},setpts=PTS-STARTPTS,fps={args.fps},"
+                                 f"scale={width}:{even(h * width / w)},setsar=1,"
+                                 f"pad={width}:{height}:0:0:color=0x121212,"
+                                 f"tpad=stop_mode=clone:stop_duration={duration},trim=duration={duration}[c{i}]")
+                    local = [dict(t, t=t["t"] - start) for t in taps[i] if start <= t["t"] < end]
+                    clip = f"c{i}"
+                    if local:
+                        ring_at = 4 + ring_count
+                        ring_count += 1
+                        inputs += ["-loop", "1", "-framerate", str(args.fps), "-i", str(ring)]
+                        marks, clip = tap_overlays(local, width / w, diameter, clip, ring_at)
+                        parts.append(marks)
+                    parts.append(f"[{i+2}:v]setsar=1[b{i}]")
+                    parts.append(f"[b{i}][{clip}]vstack=inputs=2[s{i}]")
+                parts.extend([f"[s0]pad=iw+{SIDE_GAP}:ih:0:0:color=0x121212[left]",
+                              "[left][s1]hstack=inputs=2,format=yuv420p[out]"])
+                target = tmp / f"segment-{len(segments)}.mp4"
+                encode(inputs, ";".join(parts), target, duration)
+                segments.append(target)
+        listing = tmp / "concat.txt"
+        listing.write_text("".join(f"file '{p.name}'\n" for p in segments))
+        meta = tmp / "chapters.txt"
+        def escape(value):
+            return re.sub(r"([\\=;#])", r"\\\1", value)
+        metadata = ";FFMETADATA1\n"
+        for c in [dict(start=0, end=args.title_seconds, kind="TITLE", name="Scenario index"), *chapters]:
+            metadata += (f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(c['start']*1000)}\n"
+                         f"END={round(c['end']*1000)}\ntitle={escape(c['kind'] + ' ' + c['name'])}\n")
+        meta.write_text(metadata)
+        result = tmp / "comparison.mp4"
+        r = subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+                            "-i", str(meta), "-map", "0:v:0", "-map_metadata", "1", "-map_chapters", "1",
+                            "-c", "copy", "-movflags", "+faststart", str(result)], capture_output=True, text=True)
+        if r.returncode:
+            die(f"comparison concat failed: {r.stderr[-1000:]}")
+        if result.stat().st_size > args.max_mb * 1_000_000:
+            die("comparison exceeds --max-mb; keep coverage and lower --width or use the verified repository upload limit")
+        shutil.copyfile(result, out)
+    record.update(sha256=hashlib.sha256(out.read_bytes()).hexdigest(), duration=total, chapters=chapters,
+                  raw=[dict(name=s["name"], steps=s["steps"],
+                            before_sha256=hashlib.sha256(Path(s["before"]).read_bytes()).hexdigest(),
+                            after_sha256=hashlib.sha256(Path(s["after"]).read_bytes()).hexdigest()) for s in scenes],
+                  playback="NOT VERIFIED: open the final uploaded player and record advancing currentTime")
+    Path(str(out) + ".json").write_text(json.dumps(record, indent=2) + "\n")
+    def cell(value):
+        return str(value).replace("|", "\\|").replace("\n", " ")
+    def timestamp(seconds):
+        millis = round(seconds * 1000)
+        return f"{millis // 60000:02}:{(millis % 60000) / 1000:06.3f}"
+    md = [f"## Verification runs (head {record['after_head'][:12]})", "",
+          "| Scenario | Kind | Steps | Expected | Observed | Verdict | Time |",
+          "|---|---|---|---|---|---|---|"]
+    for c in chapters:
+        md.append("| " + " | ".join(map(cell, (c["name"], c["kind"], "; ".join(c["steps"]), c["expected"],
+                                              c["observed"], c["verdict"], timestamp(c["start"])))) + " |")
+    md += ["", "Playback: NOT VERIFIED", "", "Findings: fill from review", "Fixed during review: fill from review",
+           "Not covered: fill from plan", "Sources: https://playwright.dev/docs/videos", "",
+           "Optional comparison proof. Captions are in the label bars; verdicts above carry the decision.", "",
+           "Viewports: " + ", ".join(dict.fromkeys(f"{s['sizes'][0][0]}x{s['sizes'][0][1]}" for s in scenes)), "",
+           f"![]({out.name})", ""]
+    out.with_suffix(".md").write_text("\n".join(md))
+    print(f"{out} comparison duration={total:.2f}s; chapters/provenance: {out}.json; PR table: {out.with_suffix('.md')}")
+    return 0
+
+
 def _ancestor(repo: str, a: str, b: str) -> bool:
     return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
@@ -606,7 +809,29 @@ def main(argv=None) -> int:
                    help="300 a single phone frame, 600 a phone pair (default), 800 desktop")
     z.add_argument("--desktop-width", type=int, choices=(300, 600, 800), default=800,
                    help="width for an image whose alt names Desktop")
+    c = sub.add_parser("compare", help="ordered step-aligned base/head clips -> ONE review MP4, chapters and verdict table")
+    c.add_argument("--manifest", required=True)
+    c.add_argument("--before-sha", required=True)
+    c.add_argument("--repo", default=".")
+    c.add_argument("--base", default="main")
+    c.add_argument("--remote", default="origin")
+    c.add_argument("--width", type=int, default=780, help="each side's width; always left base / right head")
+    c.add_argument("--fps", type=int, default=30)
+    c.add_argument("--title-seconds", type=int, default=3)
+    c.add_argument("--max-seconds", type=float, default=300, help="local review budget, not a GitHub duration limit")
+    c.add_argument("--max-mb", type=float, default=9.5, help="decimal MB, below GitHub's free-plan 10 MB limit")
+    c.add_argument("--preset", default="medium")
+    c.add_argument("--out", required=True)
     args = ap.parse_args(argv)
+    if args.cmd == "compare":
+        if not (240 <= args.width <= 1920 and 1 <= args.fps <= 60 and 1 <= args.title_seconds <= 10
+                and math.isfinite(args.max_seconds) and args.max_seconds > 0
+                and math.isfinite(args.max_mb) and 0 < args.max_mb <= 100):
+            die("comparison needs width 240-1920, fps 1-60, title 1-10s and positive finite duration/size budgets (max 100 MB)")
+        try:
+            return cmd_compare(args)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            die(f"invalid comparison manifest or file: {exc}")
     if args.cmd == "size-images":
         return cmd_size_images(args)
     if args.cmd == "video" and not (10 <= args.target <= 15 and 4 <= args.hold <= 5):

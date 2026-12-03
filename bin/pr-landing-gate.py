@@ -603,6 +603,70 @@ def table_blocks(text):
     return blocks
 
 
+def check_comparison_video(body, runs, head=None, order=()):
+    """The single comparison-video row; media playback itself is verified in the recording browser."""
+    errors = []
+    prefix = "Verification runs: "
+    if runs is None:
+        return [prefix + "visible change needs ONE comparison video and its written verdict table"]
+    count = len(VIDEO.findall(prose_mask(body)))
+    if count != 1 or not VIDEO.search(prose_mask(runs)):
+        errors.append(prefix + f"need exactly one posted comparison video under this section, found {count}")
+    required = ("Scenario", "Kind", "Steps", "Expected", "Observed", "Verdict", "Time")
+    tables = [t for t in table_blocks(runs) if all(re.search(r"\b" + c + r"\b", t[0], re.I) for c in required)]
+    if not tables or len(tables[0]) < 3:
+        errors.append(prefix + "no written Scenario | Kind | Steps | Expected | Observed | Verdict | Time table")
+    else:
+        columns = [c.strip().lower() for c in tables[0][0].strip().strip("|").split("|")]
+        kinds, times = [], []
+        for row in tables[0][2:]:
+            cells = [c.strip().strip("*") for c in re.split(r"(?<!\\)\|", row.strip().strip("|"))]
+            if len(cells) != len(columns):
+                errors.append(prefix + "malformed scenario row")
+                continue
+            values = dict(zip(columns, cells))
+            if any(not values.get(c.lower()) for c in required):
+                errors.append(prefix + "scenario row has an empty evidence cell")
+            kind = values.get("kind")
+            if kind not in ("CHANGED", "AFFECTED", "UNCHANGED"):
+                errors.append(prefix + "scenario tag must be CHANGED, AFFECTED or UNCHANGED")
+            else:
+                kinds.append(("CHANGED", "AFFECTED", "UNCHANGED").index(kind))
+            if values.get("verdict") != "PASS":
+                errors.append(prefix + "scenario verdict is not PASS; resolve or disclose blocked evidence")
+            if not re.fullmatch(r"\d{2,}:\d{2}(?:\.\d+)?", values.get("time", "")):
+                errors.append(prefix + "scenario needs a chapter timestamp (mm:ss)")
+            else:
+                minutes, seconds = map(float, values["time"].split(":"))
+                stamp = minutes * 60 + seconds
+                if seconds >= 60 or (times and stamp <= times[-1]):
+                    errors.append(prefix + "chapter timestamps must increase with seconds below 60")
+                times.append(stamp)
+        if not kinds or kinds[0] != 0 or kinds != sorted(kinds):
+            errors.append(prefix + "order scenarios CHANGED, then AFFECTED, then UNCHANGED")
+        for index, tag in enumerate(("CHANGED", "AFFECTED", "UNCHANGED")):
+            if index not in kinds and not re.search(r"Not covered[^\n]*\b" + tag + r"\b\s*:\s*\S+(?:\s+\S+){2,}", runs, re.I):
+                errors.append(prefix + tag + " needs a scenario row or a reasoned Not covered exclusion")
+    if not re.search(r"\bPlayback\W{0,3}:\**\s*PASS\b", runs):
+        errors.append(prefix + "no Playback: PASS for the final uploaded player")
+    playback = re.search(r"^\s*\**Playback\W{0,3}:\**[^\n]*", runs, re.M)
+    proof = playback.group(0) if playback else ""
+    for field in (r"browser\s+\S+\s+\d", r"control\s+PASS\b", r"currentTime\b",
+                  r"sha256\s+[a-f0-9]{64}\b", r"base\s+[a-f0-9]{7,40}\b", r"head\s+[a-f0-9]{7,40}\b",
+                  r"https://github\.com/user-attachments/assets/[^\s;]+"):
+        if not re.search(field, proof, re.I):
+            errors.append(prefix + "Playback needs browser/version, control PASS, advancing currentTime, sha256, base/head and uploaded URL")
+            break
+    if re.search(r"fill from (?:review|plan)|NOT VERIFIED", runs, re.I) or re.search(r"\bTODO:", runs):
+        errors.append(prefix + "unfinished generated evidence placeholder")
+    absent = [label for label in RUN_LABELS if label.lower() not in runs.replace("*", "").lower()]
+    if absent:
+        errors.append(prefix + "no " + ", ".join(absent) + " line")
+    if head:
+        errors += check_section_head(order, "Verification runs", head)
+    return errors
+
+
 # references/testing-strategy.md § Price match on every payment walk: per cohort and price arm, the displayed
 # price, the submitted amount and arm, and the provider's line item (unit_amount, coupon) agree.
 PRICE_HEADING = re.compile(r"^#{2,6}\W*price match\b.*$", re.I | re.M)
@@ -907,24 +971,30 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing += check_installed_builds(safety, light or (hotfix and trigger != "native"), contract_files(changed))
 
     shots = found.get("Screenshots")
+    comparison_pointer = bool(shots and re.search(r"^\s*Comparison video: see Verification runs\b", shots, re.M))
     if shots is None:
         missing.append(no_heading("Screenshots"))
-    elif not re.search(r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I):
+    elif not comparison_pointer and not re.search(r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I):
         if not NO_SURFACE.search(shots) and not reasoned_na(shots):
             missing.append("Screenshots: no image and no stated no-visible-surface reason")
         elif not CHECKED_OUTPUTS.search(shots):
             missing.append(NO_OUTPUTS.format("Screenshots"))
         if route_reason(shots):
             missing.append(ROUTE_MSG.format("Screenshots"))
-    elif light and 0 < pair_images(shots) < LIGHT_PAIR:
+    elif light and pair_images(shots) < LIGHT_PAIR:
         missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images, or one composed "
                        f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
     runs = found.get("Verification runs")
-    if runs is None:
-        if shots is not None and VIDEO.search(shots):
-            missing.append("Verification runs: ## Screenshots posts a video but there is no Verification runs heading")
-    elif TIER_SKIP.search(runs):
+    visible = comparison_pointer or bool(shots and (re.search(r"<img\s|!\[[^\]]*\]\(", shots, re.I)
+                              or VIDEO.search(shots))) or bool(runs and VIDEO.search(runs))
+    if visible:
+        if runs and not VIDEO.search(runs) and route_reason(runs):
+            missing.append(ROUTE_MSG.format("Verification runs"))
+        missing += check_comparison_video(body, runs, head, order)
+        if len(re.findall(r"<video\b", body_html or "", re.I)) != 1:
+            missing.append("Verification runs: rendered body must contain exactly one video player")
+    elif runs is None:
         pass
     elif not VIDEO.search(runs) and (NO_SURFACE.search(runs) or reasoned_na(runs)):
         if not CHECKED_OUTPUTS.search(runs):

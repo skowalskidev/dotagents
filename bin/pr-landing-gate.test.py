@@ -127,7 +127,15 @@ No mobile surface: test fixture, a desktop-only settings page.
 ### Settings
 <img src="https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000000" width="800" alt="Settings">
 """
-HTML = ('<h2>TLDR</h2><details open=""><summary>video</summary></details><a href="#"><img '
+ATTACH = "https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111"
+RUNS = ("## Verification runs (head abc1234)\n\n"
+        "| Scenario | Kind | Steps | Expected | Observed | Verdict | Time |\n|---|---|---|---|---|---|---|\n"
+        "| Phone settings | CHANGED | Open; change plan | New limit | New limit | PASS | 00:03 |\n\n"
+        "Playback: PASS; browser Chrome 142; control PASS; currentTime 0 to 1; sha256 0000000000000000000000000000000000000000000000000000000000000000; base abc1234; head abc1234; https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111\n\nFindings: none\n"
+        "Fixed during review: none\nNot covered: AFFECTED: isolated static fixture only. UNCHANGED: isolated static fixture only.\n"
+        "Sources: https://playwright.dev/docs/videos\n\nMobile 390x844 comparison.\n\n" + ATTACH + "\n")
+PASSING += "\n" + RUNS
+HTML = ('<h2>TLDR</h2><video controls src="review.mp4"></video><details open=""><summary>video</summary></details><a href="#"><img '
         'src="https://private-user-images.githubusercontent.com/1/settings.png" width="800" alt="Settings"></a>')
 
 
@@ -521,9 +529,9 @@ for phrase in ("No new copy", "reuses the Existing step", "lands on the same scr
     variant = route.replace("no new screen or copy, the paywall reuses an existing screen", phrase)
     check(any("existing screen or step" in m for m in gate.check_body(section(PASSING, "Screenshots", variant), HTML, 0)),
           f"A no-surface reason of '{phrase}' passed")
-route_runs = PASSING + ("\n## Verification runs\n\nNo visible surface: same screen as before. Checked outputs: the "
+route_runs = PASSING.replace(RUNS, "") + ("\n## Verification runs\n\nNo visible surface: same screen as before. Checked outputs: the "
                         "sign-in screen, base vs head: identical.\n")
-check(any("Verification runs" in m and "existing screen or step" in m for m in gate.check_body(route_runs, HTML, 0)),
+check(any("Verification runs" in m and ("existing screen or step" in m or "ONE comparison" in m) for m in gate.check_body(route_runs, HTML, 0)),
       "A Verification runs no-surface reason of 'same screen' passed")
 outputs_named = none.replace("the chat reply text", "the same screen's chat reply text")
 check(gate.check_body(section(PASSING, "Screenshots", outputs_named), HTML, 0) == [],
@@ -531,37 +539,42 @@ check(gate.check_body(section(PASSING, "Screenshots", outputs_named), HTML, 0) =
 check("Screenshots" in rows(gate.check_body(section(PASSING, "Screenshots", "## Screenshots\n\nSee below.\n"),
                                             HTML, 0)), "Screenshots with no image or reason passed")
 
-# Verification runs: required once ## Screenshots posts a video; when present, it carries a table, a
-# video and its Findings, Fixed during review, Not covered and Sources lines, or a skip/no-surface reason.
-ATTACH = "https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111"
-with_video = PASSING.rstrip("\n") + "\n\n### Settings flow\n\n" + ATTACH + "\n"
-check(rows(gate.check_body(with_video, HTML, 0)) == {"Verification runs"},
-      "A Screenshots video with no Verification runs section passed")
-RUNS = ("## Verification runs\n\n| Scenario | Steps | Outcome | Video |\n|---|---|---|---|\n"
-        "| Change the plan | 6 | New limit shown | [video](#change-the-plan) |\n\n### Change the plan\n\n"
-        "Opens Settings, picks the monthly plan, reads the new limit.\n\n**Findings:** none\n\n"
-        "**Fixed during review:** limit read 0 at 00:14 · abc1234\n\n" + ATTACH + "\n\n"
-        "Not covered: the yearly plan (a paid supplier step, about $0.40).\n\n"
-        "Sources: https://playwright.dev/docs/videos\n")
-complete = with_video + "\n" + RUNS
-check(gate.check_body(complete, HTML, 0) == [], f"A complete Verification runs section failed: "
-      f"{gate.check_body(complete, HTML, 0)}")
-check(gate.check_body(PASSING + "\n" + RUNS, HTML, 0) == [], "Verification runs beside image-only screenshots failed")
-for label in ("**Findings:** none", "**Fixed during review:**", "Not covered:", "Sources:"):
-    cut = complete.replace(label, "")
-    check(any("Verification runs" in m for m in gate.check_body(cut, HTML, 0)),
-          f"Verification runs with no {label} line passed")
-no_vid = with_video + "\n" + RUNS.replace(ATTACH + "\n\n", "")
-check(any("no posted video" in m for m in gate.check_body(no_vid, HTML, 0)), "Verification runs with no video passed")
-skipped = with_video + "\n## Verification runs\n\nSkipped (tier standard): no journey changed, only one copy string\n"
-check(gate.check_body(skipped, HTML, 0) == [], "A Verification runs skip line failed")
-runs_none = PASSING + "\n## Verification runs\n\nNo visible surface: no journey reaches the changed helper.\n"
-check(any("Verification runs" in m and "Checked outputs" in m for m in gate.check_body(runs_none, HTML, 0)),
-      "A Verification runs no-surface line with no Checked outputs clause passed")
-runs_checked = runs_none.rstrip("\n") + " Checked outputs: the reply card and the bot post, base vs head: identical.\n"
-check(gate.check_body(runs_checked, HTML, 0) == [], "A Verification runs no-surface line with checked outputs failed")
-na_inside = complete.replace("Not covered: the yearly plan", "Not covered: does not apply to the yearly plan, a paid supplier")
-check(gate.check_body(na_inside, HTML, 0) == [], "A complete Verification runs section mentioning N/A failed")
+# ONE comparison video is required for every visible PR, including Light; no duplicate players.
+without_runs = section(PASSING.replace("## Verification runs (head abc1234)", "## Verification runs"), "Verification runs", "")
+check(rows(gate.check_body(without_runs, HTML, 0)) == {"Verification runs"}, "visible PR without comparison passed")
+check(gate.check_body(PASSING, HTML, 0) == [], "complete comparison failed")
+for label in ("Findings:", "Fixed during review:", "Not covered:", "Sources:", "Playback: PASS"):
+    check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(label, ""), HTML, 0)),
+          "comparison missing " + label + " passed")
+for old, new in ((ATTACH, ""), ("| PASS | 00:03", "| BLOCKED | 00:03"),
+                 ("| Observed |", "| Missing |"), ("| CHANGED |", "| UNCHANGED |"),
+                 ("| 00:03 |", "| later |")):
+    check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(old, new), HTML, 0)),
+          "invalid comparison passed: " + new)
+check(any("exactly one" in m for m in gate.check_body(PASSING + "\n" + ATTACH, HTML, 0)), "two comparison players passed")
+check(any("Verification runs" in m for m in gate.check_body(without_runs.replace("Tier: deep", "Tier: light"), HTML, 0)),
+      "Light visible PR waived comparison")
+check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(RUNS, "## Verification runs\nSkipped (tier light)"), HTML, 0)),
+      "tier skip waived comparison")
+for old, new in (("00:03", "00:99"), ("Findings: none", "Findings: fill from review"),
+                 ("control PASS", "control failed"), ("AFFECTED: isolated static fixture only", "AFFECTED")):
+    check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(old, new), HTML, 0)),
+          "incomplete comparison evidence passed: " + new)
+check(any("Verification runs" in m for m in gate.check_body(PASSING.replace("\n" + ATTACH + "\n", "\n![](" + ATTACH + ")\n"), HTML, 0)),
+      "a Markdown image was counted as a verified player")
+pointer = section(PASSING, "Screenshots", "## Screenshots\nComparison video: see Verification runs\n")
+check(not any("Screenshots" in m for m in gate.check_body(pointer, HTML, 0)), "standard comparison pointer failed")
+check(any("BEFORE/AFTER pair" in m for m in gate.check_body(pointer.replace("Tier: deep", "Tier: light"), HTML, 0)),
+      "Light comparison pointer waived the required pair")
+# no visible output still requires an honest checked-output reason, never a video.
+nonvisual = section(without_runs, "Screenshots", "## Screenshots\nNo visible surface: internal validation only, no comparison video needed. Checked outputs: reply cards unchanged.\n")
+check(not any("Verification runs" in m for m in gate.check_body(nonvisual, HTML, 0)), "nonvisual PR owed comparison")
+ordered = PASSING.replace("| Settings | CHANGED", "| Settings | CHANGED")
+extra = "| Other | AFFECTED | Open | Same | Same | PASS | 00:05 |\n| Happy path | UNCHANGED | Open | Same | Same | PASS | 00:08 |\n"
+ordered = ordered.replace("| 00:03 |\n", "| 00:03 |\n" + extra)
+check(not any("Verification runs" in m for m in gate.check_body(ordered, HTML, 0)), "ordered scenarios failed")
+check(any("order scenarios" in m for m in gate.check_body(ordered.replace("| AFFECTED |", "| UNCHANGED |").replace("| Happy path | UNCHANGED |", "| Happy path | AFFECTED |"), HTML, 0)),
+      "unordered comparison passed")
 
 # Regression check: one row per modified pre-existing file, each PASS or INTENDED, none FAIL.
 MODIFIED = ["src/settings/Limit.tsx", "src/auth/Gate.tsx"]
@@ -752,7 +765,8 @@ No mobile surface: test fixture, a desktop marketing page.
 ![Before, 1440 px](https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222)
 ![After, 1440 px](https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333)
 """
-HTML_MIN = '<h2>TLDR</h2><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
+HTML_MIN = '<h2>TLDR</h2><video controls src="review.mp4"></video><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
+LIGHT_MIN += "\n" + RUNS
 IGNORE = ("marketing/**",)
 ROOTS = ["ios", "site", "marketing"]
 check(not gate.reaches_installed_builds([SITE], ROOTS, IGNORE),
@@ -926,6 +940,8 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     """ci: one conclusion per check on `head` (PENDING = still running); head None serves no PR view.
 
     feedback: the ids gh prints for the PR's reviews; None serves no feedback files (a failed read)."""
+    if body and head:
+        body = body.replace("head abc1234", f"head {head[:9]}")
     for name in ("prlist.json", "pull.json", "threads.json", "files.txt", "prview.json", "runs.json",
                  "contents.txt", "reviews.txt", "inline.txt", "people.txt"):
         (stub / name).unlink(missing_ok=True)
@@ -1279,13 +1295,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 0 and len(gates()) == 2, f"gate PASS refused with a PASS report and no PR: {r.stderr}")
     # With an open PR the recorded board reaches the landing gate, which owes its Design match row.
     head = git("rev-parse", "HEAD")
-    serve(stub, PASSING.replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
-    (stub / "pull.json").write_text(json.dumps({"body": PASSING.replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1),
+    serve(stub, PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
+    (stub / "pull.json").write_text(json.dumps({"body": PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1),
                                                 "body_html": HTML, "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 1 and "Design match" in r.stderr and len(gates()) == 2,
           f"gate PASS recorded for a PR with no Design match row for its board: {r.returncode} {r.stderr}")
-    body = PASSING.replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
+    body = PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
         "head abc1234", f"head {head[:9]}")
     serve(stub, body, head=head)
     (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML, "head": {"sha": head}}))

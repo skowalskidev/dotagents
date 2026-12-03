@@ -1,6 +1,6 @@
 ---
 name: ship-screenshot-changes
-description: "Screenshot every changed visible surface (app screens, server-rendered replies and messages, team-facing bot posts, admin pages) and journey: empty and full states, all conditional screenshot scenarios, one posted viewport per state (mobile 390x844 by default), a BEFORE/AFTER pair per changed surface, before/after journey videos, and a verification video per happy path re-recorded until clean. Composes images through bin/pr-evidence.py and refreshes the open PR's description by default. Use for \"refresh screenshots after all ticket follow-ups\", \"screenshot the changes\", \"grab screenshots of what changed\", \"doc the new UI\", \"capture the new screens\", \"circle the changes\", \"before and after screenshots\", \"before and after of the whole PR, not the last follow-up\", \"post the screenshots to the PR\", \"advanced screenshot review\", \"screenshot coverage matrix\", \"record the happy paths\", \"verification run videos\", or \"screenshot the user flow\" (JOURNEY mode). Reused by /sk:test-eyeball."
+description: "Capture changed visible surfaces and happy paths; ONE side-by-side base/head PR video with labels, title card, ordered CHANGED/AFFECTED/UNCHANGED chapters and written verdicts. Use for \"refresh screenshots after all ticket follow-ups\", \"screenshot the changes\", \"grab screenshots of what changed\", \"doc the new UI\", \"capture the new screens\", \"circle the changes\", \"before and after screenshots\", \"before and after of the whole PR, not the last follow-up\", \"post the screenshots to the PR\", \"advanced screenshot review\", \"all conditional screenshot scenarios\", \"screenshot coverage matrix\", \"record the happy paths\", \"verification run videos\", \"one PR comparison video\", \"screenshot the user journey\", or \"screenshot the user flow\". Reused by /sk:test-eyeball."
 argument-hint: "[changed routes or journeys; whole app only when requested]"
 ---
 
@@ -22,7 +22,7 @@ status and reason), each case's conditions sit above its evidence, and every pos
 
 DO size the case matrix to the change's tier, per `references/testing-strategy.md` § Size the checks
 to the change: the complete matrix is the Deep tier, and a Light change gets one BEFORE/AFTER pair of
-its changed state at 390×844 with no video. A direct ask from Simon for the full review runs it whole.
+its changed state at 390×844 plus the single comparison video (§ Verification run videos). A direct ask from Simon for the full review runs it whole.
 TEST: a Light run posts one pair and a one-line `Skipped (tier light)` reason for the rest of the matrix.
 
 DO take AFTER captures once, on the batch's final head, per the reference's § Refresh after the
@@ -140,38 +140,32 @@ the shot set, read in filename order, replays the journey with no step missing. 
 still runs for any changed surface a linear flow doesn't reach; the two modes coexist — run journey mode
 for the flow, surface mode for the rest.
 
-### Film one clip per affected scenario
+### Capture the paired scenarios
 
-DO record one clip per affected user-journey scenario on the base and one on the change, the same steps
-and seeded state on both, shaped and verified per `~/.agents/references/screenshot-review.md` § Record
-useful walkthroughs (first frame is the real UI, trigger, outcome, nothing after; no text slide, the
-TLDR is PR text above the video). Name them
-`scenario-<label>-BEFORE.mp4` / `-AFTER.mp4`, then compose them side by side with
-`~/.agents/bin/pr-evidence.py video` (with `--before-taps`/`--after-taps`, each touch the driver made,
-so every tap shows as a ring: `references/screenshot-review.md` § Record it raw) into `scenario-<label>.mp4`; that composed clip is the one posted,
-under its own `### <scenario>` block and a row in the scenario table. Carry each required caveat beside
-its clip in the local hand-back and PR; keep the attachment URL in its own paragraph.
-TEST: each affected scenario has a composed clip passing that section's frame-sample checks with its
-required caveat, or the hand-back states the skip.
+DO record separate raw base/head inputs for each scenario, with matching viewport, reset seed and
+steps, per `~/.agents/references/screenshot-review.md` § Record useful walkthroughs. Save touches and
+step boundaries while driving. Keep each caveat with its scenario. Compose and publish only through
+§ Verification run videos: ONE review replaces all separately posted scenario and run clips.
+TEST: each affected scenario appears in the single comparison and its written verdict table, or has
+an explicit blocked reason. Raw inputs remain local diagnostics.
 
 ### Record the verification runs
 
 DO apply `testing-strategy.md` § Human-driven sessions, Scenario preconditions before each capture
 walk, handed step and verification run. Read the shared scenario table and save its fresh PASS receipt.
 
-DO run `~/.agents/references/screenshot-review.md` § Verification run videos by default at the tiers it
-names, after the short clips: plan each main happy path 0 to 100, seed success data with zero paid
-calls, record each run raw, review, fix and re-record until clean, pass the independent review, then
-post only the final clean runs under `## Verification runs`. They are a separate deliverable from the
-short clips above; neither replaces the other.
-TEST: a PR whose `## Screenshots` posts a video also carries `## Verification runs`, and
-`~/.agents/bin/pr-landing-gate.py` passes that section.
+DO run `~/.agents/references/screenshot-review.md` § Verification run videos on EVERY visible PR,
+Light and Hotfix included: record matching base/head scenarios, review and fix each take, then
+compose ONE ordered comparison via `pr-evidence.py compare`. It replaces all separate demo/run
+players. Apply its title, bars, alignment, chapter index, written verdicts and playback checks.
+TEST: exactly one inline comparison under `## Verification runs`; Simon can decide from the written
+verdict table without watching, timestamping or walking anything.
 
 ## Step 4 — Hand them back
 
 Render the offline review with `~/.agents/bin/screenshot-report.py` per the reference's § Build the
 review, and hand back its link with the actionable TLDR table (Point · Verdict/gap · Next action), the
-composed before/after image of each changed surface and each journey's composed clip, then `open` the
+required static pairs and ONE comparison with the written per-scenario verdict table, then `open` the
 evidence directory in Finder (macOS: `open "<abs path>"`) so Simon can flip through them.
 **When the branch is large/consolidated** (spans many surfaces), also give a compact TOUR table
 (Area · What changed · Where to find it · What to look at) — brief but complete, no word vomit.
@@ -184,8 +178,8 @@ fails a body with neither.
 ## Step 5 — Post them to the PR (ALWAYS when a PR is open; GitHub-only)
 
 DO apply the reference's § Refresh after the follow-up batch before final capture and publication.
-When the branch has an OPEN PR (`gh pr view --json number,url,isDraft`), publish screenshots, journey
-videos and verification runs by default unless Simon explicitly waives them. Do not ask again. No open PR means the local
+When the branch has an OPEN PR (`gh pr view --json number,url,isDraft`), publish required screenshots,
+the single comparison video and written verdicts by default unless Simon explicitly waives them. Do not ask again. No open PR means the local
 hand-back is the destination. Apply the shared native simulator default.
 
 DO embed the complete current evidence in the **PR description first**, in one bounded
@@ -200,10 +194,10 @@ a verified limitation, never an assumption from a missing CLI upload flag.
 **Post one block per point, laid out by the reference's § PR evidence template.** A point is the surface,
 scenario or journey step being shown (e.g. "Settings: empty list"). Its context line and captions follow
 `references/tldr-report-formats.md` § Before/after unit. Each block holds the composed
-before/after image per captured platform and the point's composed video. Journey mode: one block per
+before/after image per required platform; embed the comparison video once under Verification runs. Journey mode: one block per
 step, in step order.
 
-DO publish each composed video as an inline player with playback controls, alone in its own
+DO publish the ONE composed comparison as an inline player with playback controls, alone in its own
 paragraph, never an ordinary `[video](url)` link or a linked thumbnail. Use the attachment route below;
 a failed upload shows `blocked: <reason>` in its place.
 TEST: every published clip plays within the chosen description or comment; a click that navigates away or downloads a file
@@ -212,7 +206,7 @@ note broke the rule.
 
 DO keep one consolidated current evidence section in the description, or one fresh consolidated
 marker-tagged comment for a proven fallback. Apply existing posting authorization to replacement and
-cleanup. Keep all current point blocks and videos together; an upload-only comment is temporary and
+cleanup. Keep all current point blocks and the ONE video together; an upload-only comment is temporary and
 must not remain as duplicate evidence after the description passes verification.
 
 1. **Inventory and assemble.** Fetch every page of `repos/$REPO/issues/$PR/comments` and confirm the
