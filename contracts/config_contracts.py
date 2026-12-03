@@ -1409,7 +1409,7 @@ CONTRACTS: dict[str, dict] = {
             "Logs every belt transition with orchestrator_log.py belt so KPIS.md's Review belt rows (idle wait, priority inversions, lead time by priority) are measured from one store.",
             "Serves the highest-priority ready or recheck row at each item boundary; a fixed item re-enters at its original priority; the current item is never preempted; an order line prints with each brief.",
             "Per item shows a TLDR card of at most 5 lines, then only the human copilot steps, one per message per references/human-pacing.md.",
-            "Saves each criticism verbatim and never fixes mid-walk, except a blocker; when Simon finishes an item the next is already up and the previous item's fixes go to a background worker in the same reply.",
+            "Saves each criticism verbatim and never fixes mid-walk, except a blocker; when Simon finishes an item the next is already up and the previous item's fixes go to a background worker in the same reply; a reply that queues a fix on the current item also hands Simon a step he can take now, never a wait.",
             "Brings stacks up one item ahead and down on finish through bin/local-capacity.py per dev-server-hygiene.md Just-in-time stacks for a review queue; adds no second capacity mechanism.",
             "Loops in re-check rounds until every row is merged (an accepted own PR follows git-pr-deploy.md Stated merges) or explicitly held, or Simon says stop.",
             "Keeps the queue, states and criticisms in a Review belt section of the session's one living plan, headed by the current item and next step; restates none of test-copilot, the ship harness or human-pacing.",

@@ -132,6 +132,9 @@ TEST:
 
 DO append each criticism verbatim to the item's row as Simon says it, acknowledge it in one line, and
 keep walking. A blocker that stops the walk is the one exception: fix it there.
+DO hand Simon a step he can take now in the same reply that queues any fix or rebuild on the CURRENT
+item: a path of the item the fix does not touch, a re-walk of a path changed since his last run, or
+the next ready item with its order line. DON'T write "wait", "hold" or "none until the fix lands".
 
 **The moment Simon finishes an item**, in the same reply:
 1. Show the next item's order line and card; its stack is already up.
@@ -139,7 +142,9 @@ keep walking. A blocker that stops the walk is the one exception: fix it there.
    stack lease if it needs the stack; otherwise the Reviewer brings the stack down at once.
 3. The fix re-runs `/sk:ship-full-detailed-workflow` at its tier and sets the row to `recheck`.
 
-TEST: zero idle time for Simon: no reply between items waits on a fix, a build, a gate or a stack.
+TEST: zero idle time for Simon: no reply between items waits on a fix, a build, a gate or a stack,
+and no reply that queues a fix on the current item ends without a step he can take now (the fix for
+a campaign-paywall walk where he had to ask "should I just test path one again in the meantime?").
 
 ## Step 5 · Loop until every item is merged
 
