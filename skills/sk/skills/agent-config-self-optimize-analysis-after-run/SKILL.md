@@ -131,6 +131,12 @@ The failure mode of this skill is inventing plausible improvements, so:
   (`references/session-performance.md` § End-of-session learning step 2): only PERMANENT lands; a
   SITUATIONAL one (quota, load, today's priorities) or a ONE-OFF never becomes config or memory, and the
   report lists each class line so Simon can overrule.
+- **DO run `/sk:work-does-this-make-sense-to-build` for every candidate learning before proposing an
+  edit.** Record the desired outcome, root cause, separately decidable parts, evidence that could
+  refute each part, and its verdict. Build only BUILD or BUILD-CHANGED parts that pass durability;
+  retain ALREADY-DONE, REFUTED, DEFER, DECIDE and UNVERIFIED reasons in the report. A permanent rule
+  can still duplicate an existing owner or treat a symptom.
+  TEST: every candidate has a part verdict before any config edit; non-build parts produce no edit.
 - **Silence is a valid result.** A well-partitioned run has nothing to say and should say nothing. A
   manufactured suggestion costs more than a missed one, because it trains the reader to skim.
 - **Cap at five suggestions.** More than that means you have not ranked.

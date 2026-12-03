@@ -87,6 +87,8 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("learning-candidates-have-root-cause-verdicts",
+     "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
     ("scenario-preconditions-before-every-walk",
      "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
@@ -3055,6 +3057,18 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
 def check_node24_shell_runtime():
     result = run(["/usr/bin/python3", str(ROOT / "bin/node-runtime.test.py")])
     check(result.returncode == 0, "Node shell fixtures failed: " + result.stdout + result.stderr)
+
+
+def check_learning_candidates_have_root_cause_verdicts() -> None:
+    text = read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md")
+    required = ("/sk:work-does-this-make-sense-to-build", "every candidate learning",
+                "root cause", "BUILD-CHANGED", "non-build parts produce no edit")
+    def missing(candidate):
+        return [token for token in required if token not in candidate]
+    check(not missing(text), "Learning lost its candidate build-or-not gate: " + str(missing(text)))
+    for token in required:
+        check(token in missing(text.replace(token, "")),
+              "Learning gate failed to detect removal of " + token)
 
 
 def check_session_performance_and_capacity() -> None:
