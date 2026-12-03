@@ -631,6 +631,24 @@ unreached = with_installed.replace("Old build 1.4.9 (115) against the new backen
                                    "Installed builds: not reached, the diff only changes the admin site")
 check(gate.check_body(unreached, HTML, 0, (), True) == [], "A reasoned not-reached line failed")
 
+# A code read replaces the old-build walk while no contract old builds call changes (Simon, 17 Nov 2026).
+CODE_READ_LINE = ("Installed builds: code read, no new bridge call or server contract change (site/web only); "
+                  "batched TestFlight test of all iPhone PRs before release")
+code_read = PASSING.replace("## Screenshots", CODE_READ_LINE + "\n\n## Screenshots", 1)
+web_only = ["site/web/app/home/page.tsx"]
+check(gate.check_body(code_read, HTML, 0, (), True, changed=web_only) == [],
+      f"An additive iPhone PR's code-read line failed: {gate.check_body(code_read, HTML, 0, (), True, changed=web_only)}")
+for contract in ("site/web/app/app/native/bridge.ts", "db/20261203000000_add_col.sql",
+                 "supabase/functions/api-search/index.ts"):
+    got = gate.check_body(code_read, HTML, 0, (), True, changed=web_only + [contract])
+    check(any("code read does not replace" in m for m in got),
+          f"A contract change passed on a code read: {contract} {got}")
+check(gate.contract_files(["ios/PointsGPT/Core/HostedBridge.swift", "site/web/bridge.test.ts"]) == [],
+      "A native or test file counted as a contract old builds call")
+vague = code_read.replace(CODE_READ_LINE, "Installed builds: code read, looks fine")
+check(any("installed-version table" in m for m in gate.check_body(vague, HTML, 0, (), True, changed=web_only)),
+      "A code-read line naming no contract or batched test passed")
+
 # A Deploy TLDR step never waits on a second approval (references/git-pr-deploy.md § A merge word runs the
 # Deploy TLDR); a stated trigger condition and Simon's own keep-it-off pass.
 STEP2 = '2. Smoke: open Settings as a paid test account and read "200 searches a month".\n'

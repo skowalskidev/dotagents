@@ -36,7 +36,9 @@ In a repo that ships a native app (a top-level ios/ or android/ directory), a PR
 runtime file (a server, database, Worker or hosted web file the installed builds call or load) holds,
 in Deploy safety, the installed-version table, one `Old build <version> against the new backend: PASS`
 line per walked version or an `Installed builds: not reached, <why>` line, and a `Waits for the new
-build:` line (references/git-pr-deploy.md § Deploy safety check 4). An `Old build ... BLOCKED` line is
+build:` line (references/git-pr-deploy.md § Deploy safety check 4). While no changed file defines a
+contract old builds call (a bridge, server route or function, database schema or migration), an `Installed
+builds: code read, no ... contract ...; batched ...` line replaces those rows. An `Old build ... BLOCKED` line is
 recorded but fails the gate: an unwalked installed build is never a pass. A file matching the project
 entry's `installedBuilds.pathsIgnore` globs in the local connector overlay (read through
 bin/monitoring_only.py, e.g. a separate marketing-site Worker the app never loads) reaches no installed
@@ -454,6 +456,13 @@ VERSION_TABLE = re.compile(r"^\s*\|[^\n]*\bversion\b[^\n]*\|[^\n]*\b(share|insta
 OLD_BUILD = re.compile(r"Old build \S+(?: \(\d+\))? against the new backend: (PASS|BLOCKED)\b(.*)", re.I)
 NOT_REACHED = re.compile(r"Installed builds: not reached,\s*\S+(?:\s+\S+){2,}", re.I)
 WAITS = re.compile(r"Waits for the new build:\s*\S", re.I)
+# A code read stands in for the old-build walk only while no contract an old build calls changes: the line
+# names the read and the batched pre-release test of the new build (Simon, 17 Nov 2026).
+CODE_READ = re.compile(r"Installed builds: code read,[^\n]*\bno\b[^\n]*\bcontract\b[^\n]*\bbatched\b[^\n]*\S", re.I)
+# A file that defines a contract an installed build calls: a native-web bridge, a server route or function,
+# a database schema or migration, or a shared schema file.
+CONTRACT_PATH = re.compile(r"bridge|(^|/)(db|migrations?|functions|api|routes?|graphql|proto|openapi|schemas?)/|"
+                           r"\.(sql|proto|graphql)$|(^|/)(openapi|schema)\.[a-z]+$", re.I)
 APP_BUILD = re.compile(r"(?:No app build needed|Needs an app build)\W{0,3}:\**[ \t]*\S+(?:[ \t]+\S+){2,}", re.I)
 # references/git-pr-deploy.md § A merge word runs the Deploy TLDR: a step never waits on a second yes.
 SECOND_APPROVAL = re.compile(r"\bonly (?:on|after|with|once) [^\n.,;]{0,25}?\b(?:word|yes|go-?ahead|say-?so)\b|"
@@ -512,14 +521,27 @@ def installed_ignore(repo):
     return tuple(globs), ""
 
 
-def check_installed_builds(safety, light=False):
+def contract_files(changed):
+    """The changed runtime files that define a contract an installed build calls (CONTRACT_PATH)."""
+    return [f for f in changed if CONTRACT_PATH.search(f) and not NOT_SERVED.search(f)
+            and not f.startswith(tuple(d + "/" for d in NATIVE_DIRS))]
+
+
+def check_installed_builds(safety, light=False, contracts=()):
     """Missing-row strings for the installed-build lines in Deploy safety (check 4).
 
     light: the PR is Light tier, so a reasoned not-reached line alone passes.
+    contracts: changed files defining a contract old builds call; while empty, a code-read line passes.
     """
     text = safety or ""
     if light and NOT_REACHED.search(text) and not OLD_BUILD.findall(text):
         return []
+    if CODE_READ.search(text) and not OLD_BUILD.findall(text):
+        if not contracts:
+            return []
+        return ["Deploy safety: the diff changes a contract old builds call (" + ", ".join(contracts[:3])
+                + "), so a code read does not replace the old-build check; walk each in-use build "
+                "(references/git-pr-deploy.md § Deploy safety check 4)"]
     missing = []
     if not VERSION_TABLE.search(text):
         missing.append("Deploy safety: no installed-version table (| version | share |) for the native app")
@@ -882,7 +904,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         if not re.search(r"roll ?back", safety, re.I) and not na:
             missing.append("Deploy safety: no rollback and no doesn't-apply reason")
     if installed:
-        missing += check_installed_builds(safety, light or (hotfix and trigger != "native"))
+        missing += check_installed_builds(safety, light or (hotfix and trigger != "native"), contract_files(changed))
 
     shots = found.get("Screenshots")
     if shots is None:
