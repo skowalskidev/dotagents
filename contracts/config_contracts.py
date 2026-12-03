@@ -36,7 +36,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Adapt Stop messages to the shared scenario handoff validator, blocking missing or invalid proof.",
         "criteria": [
             "Delegate walk detection and packet validation to scenario_preconditions.handoff_errors; reuse the existing transcript reader when the host omits the final message.",
-            "Block missing, stale, changed-draft or mismatched scenario evidence on fresh Stops and Stop continuations; ordinary messages pass.",
+            "Block missing, stale, changed-draft or mismatched scenario evidence in registered walks and active Reviewer items, including Stop continuations; ordinary manual setup passes outside a walk.",
             "Remain wired to Stop with a five-second timeout, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
         ],
     },
@@ -46,6 +46,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Read one per-session scenario table for tier, fresh or existing account, switches and provider state.",
             "Require exact backend prerequisites, onboarding completion, actual client sign-in and scenario entry before any handoff.",
+            "Resolve mutable expectations per step from one scenario owner, preserving the first entry while allowing later routes; onboarding applicability is independent of entitlement applicability.",
             "Bind the exact Do/Expect draft and unchanged evidence to the native session; the Stop adapter re-runs validation with no continuation bypass.",
             "Require fresh entitlement, runtime and Stripe test reads for the exact account, step and mutation revision; include RevenueCat when named.",
             "Stop on failed switch mirror, incomplete reads, live-mode providers or mismatches without making network calls or changing data.",

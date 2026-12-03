@@ -2,9 +2,9 @@
 """Check freshly read scenario state before a walk step. No network calls or resets.
 
 Table: {scenario: {tier, account_kind, switches, stripe_active, state, entry,
-                  signed_in, onboarding_complete, revenuecat_active?}}.
+                  signed_in, onboarding_complete, steps: {step: {route, ...overrides}}, revenuecat_active?}}.
 Observation: {account, step, revision, environment: "test", account_kind,
-  mirror: "ok", switches: {...}, entry, sources: {backend: {state: {...}},
+  mirror: "ok", switches: {...}, route, sources: {backend: {state: {...}},
   runtime: {signed_in: bool, onboarding_complete: bool}, entitlement: {...}, stripe: {...}}}.
 Every source holds account, environment, observed_at (UTC ISO timestamp), revision,
 complete: true and its tier (entitlement) or active (provider). Stripe also holds
@@ -43,6 +43,20 @@ def assert_preconditions(table, scenario, observed, *, account, step, revision, 
     required = table.get(scenario)
     if not isinstance(required, dict):
         return ['scenario missing from precondition table']
+    steps = required.get('steps')
+    if not isinstance(steps, dict) or not isinstance(steps.get(step), dict):
+        return ['step missing from the scenario precondition table']
+    current = steps[step]
+    permitted = {'route', 'signed_in', 'onboarding_complete', 'entry_auth', 'state', 'tier',
+                 'stripe_active', 'revenuecat_active', 'switches'}
+    if set(current) - permitted:
+        return ['scenario step contains unsupported expectation fields']
+    required = {**required, **{k: v for k, v in current.items() if k not in ('state', 'switches')}}
+    for field in ('state', 'switches'):
+        if field in current:
+            if not isinstance(current[field], dict) or not isinstance(required.get(field), dict):
+                return ['scenario step ' + field + ' must be a map']
+            required[field] = {**required[field], **current[field]}
     for field in ('tier', 'account_kind', 'switches', 'stripe_active', 'state', 'entry', 'signed_in', 'onboarding_complete'):
         if field not in required:
             errors.append('table missing ' + field)
@@ -59,13 +73,14 @@ def assert_preconditions(table, scenario, observed, *, account, step, revision, 
     entry_auth = required.get('entry_auth') is True
     if entry_auth and (required.get('signed_in') is not False or required.get('account_kind') != 'existing' or not state):
         errors.append('entry authentication needs a prepared existing account and signed-out client')
-    if (required.get('tier') is not None and type(required.get('onboarding_complete')) is not bool and
-            not (entry_auth and required.get('onboarding_complete') is None)):
-        errors.append('table must specify onboarding_complete')
     if not isinstance(required.get('entry'), str) or not required['entry'].strip():
         errors.append('table must name the scenario entry')
-    if observed.get('entry') != required.get('entry'):
-        errors.append('runtime is not at the scenario entry')
+    if not isinstance(current.get('route'), str) or not current['route'].strip():
+        errors.append('scenario step must name its current route')
+    if step == next(iter(steps)) and current.get('route') != required.get('entry'):
+        errors.append('first step must start at the scenario entry')
+    if observed.get('route') != current.get('route'):
+        errors.append('runtime is not at the expected step route')
     if type(required.get('signed_in')) is not bool:
         errors.append('table signed_in must be boolean')
     switches = required.get('switches')
@@ -78,6 +93,13 @@ def assert_preconditions(table, scenario, observed, *, account, step, revision, 
             errors.append('observation mismatch: ' + field)
     # The mirror itself is evidence, not an optional seed convenience.
     sources = observed.get('sources', {})
+    runtime = sources.get('runtime', {})
+    absence = runtime.get('onboarding_absence_evidence')
+    no_onboarding = (runtime.get('onboarding_not_applicable') is True and
+                     isinstance(absence, str) and bool(absence.strip()))
+    if (type(required.get('onboarding_complete')) is not bool and
+            not (required.get('onboarding_complete') is None and (entry_auth or no_onboarding))):
+        errors.append('onboarding completion or explicit absence is unproved')
     mirror_absence = sources.get('runtime', {}).get('mirror_absence_evidence')
     no_mirror = (not switches and observed.get('mirror') == 'not-applicable' and
                  isinstance(mirror_absence, str) and bool(mirror_absence.strip()))
@@ -93,8 +115,7 @@ def assert_preconditions(table, scenario, observed, *, account, step, revision, 
         errors.append('runtime signed-in state mismatch')
     if entry_auth and sources.get('runtime', {}).get('auth_gate') is not True:
         errors.append('runtime is not at the scenario entry authentication gate')
-    if (required.get('onboarding_complete') is not None and
-            sources.get('runtime', {}).get('onboarding_complete') is not required['onboarding_complete']):
+    if sources.get('runtime', {}).get('onboarding_complete') is not required.get('onboarding_complete'):
         errors.append('runtime onboarding state mismatch')
     for name, value in state.items():
         actual = sources.get('backend', {}).get('state', {}).get(name)
@@ -152,6 +173,56 @@ def handoff_packet_path(cwd, session_id):
     return Path(cwd) / '.context/scenario-handoffs' / (message_digest(session_id) + '.json')
 
 
+def walk_context_path(cwd, session_id):
+    return Path(cwd) / '.context/scenario-walks' / (message_digest(session_id) + '.json')
+
+
+def begin_walk(cwd, session_id, table, scenario):
+    """Activate only this native session's walk; no state assertion is implied."""
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError('native session identity is required')
+    table = Path(table).resolve()
+    rows = json.loads(table.read_text())
+    if not isinstance(rows, dict) or not isinstance(rows.get(scenario), dict):
+        raise ValueError('scenario is missing from the table')
+    context = dict(version=1, session_id=session_id, table=str(table), scenario=scenario)
+    destination = walk_context_path(cwd, session_id)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handoff_packet_path(cwd, session_id).unlink(missing_ok=True)
+    destination.write_text(json.dumps(context))
+
+
+def end_walk(cwd, session_id):
+    """Retire this session's context and proof without changing another session."""
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError('native session identity is required')
+    walk_context_path(cwd, session_id).unlink(missing_ok=True)
+    handoff_packet_path(cwd, session_id).unlink(missing_ok=True)
+
+
+def reviewer_has_active_item(cwd):
+    """A Reviewer serving a named belt item cannot omit begin-walk to escape the gate."""
+    for path in (Path(cwd) / '.context').glob('*-plan.md'):
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        reviewer = bool(re.search(r'(?im)^\s*(?:[-*]\s*)?role:\s*reviewer\s*$', text))
+        for block in re.findall(r'^```dashboard-state\s*\n(.*?)^```\s*$', text, re.M | re.S):
+            try:
+                state = json.loads(block)
+                reviewer = reviewer or (isinstance(state, dict) and state.get('role') == 'reviewer')
+            except ValueError:
+                continue
+        belt = re.search(r'(?ims)^##\s+Review belt\s*$\n(.*?)(?=^##\s|\Z)', text)
+        current = re.search(r'(?im)^[ \t]*(?:\*\*)?Current:[ \t]*(.*)$', belt[1]) if belt else None
+        if reviewer and current:
+            item = current[1].strip().strip('*` ').split('·', 1)[0].strip()
+            if item and not re.match(r'(?i)^(?:none|idle|done|held)\b', item):
+                return True
+    return False
+
+
 def is_walk_step(message):
     # Examples in code/quotes are task data, not a handed step.
     message = re.sub(r'```.*?```', '', message, flags=re.S)
@@ -162,19 +233,36 @@ def is_walk_step(message):
 
 
 def handoff_errors(payload):
-    """Re-run the actual checker at Stop; a claimed PASS or old packet never substitutes."""
+    """Check a scoped walk at Stop; ordinary manual setup does not activate a test walk."""
     message = payload.get('last_assistant_message') or ''
     if not isinstance(message, str) or not is_walk_step(message):
         return []
+    cwd = Path(payload.get('cwd') or '.')
+    session_id = payload.get('session_id')
+    known_session = isinstance(session_id, str) and bool(session_id.strip())
+    context_path = walk_context_path(cwd, session_id) if known_session else None
+    has_context = bool(context_path and (context_path.exists() or context_path.is_symlink()))
+    if not has_context and not reviewer_has_active_item(cwd):
+        return []
     try:
-        session_id = payload.get('session_id')
-        if not isinstance(session_id, str) or not session_id:
+        if not known_session:
             return ['walk proof needs the native host session identity']
-        packet = json.loads(handoff_packet_path(payload.get('cwd') or '.', session_id).read_text())
+        context = None
+        if has_context:
+            context = json.loads(context_path.read_text())
+            if (not isinstance(context, dict) or type(context.get('version')) is not int or
+                    context['version'] != 1 or context.get('session_id') != session_id or
+                    not isinstance(context.get('table'), str) or not context['table'].strip() or
+                    not isinstance(context.get('scenario'), str) or not context['scenario'].strip()):
+                return ['active walk context is malformed; repair it before handing a step']
+        packet = json.loads(handoff_packet_path(cwd, session_id).read_text())
         if (packet.get('version') != 1 or packet.get('session_id') != session_id or
                 packet.get('message_sha256') != message_digest(message)):
             return ['walk message has no matching scenario handoff proof']
         table_path, observed_path = Path(packet['table']), Path(packet['observation'])
+        if context and (table_path.resolve() != Path(context['table']).resolve() or
+                        packet.get('scenario') != context['scenario']):
+            return ['walk proof belongs to another active scenario or table']
         table_bytes, observed_bytes = table_path.read_bytes(), observed_path.read_bytes()
         if (hashlib.sha256(table_bytes).hexdigest() != packet['table_sha256'] or
                 hashlib.sha256(observed_bytes).hexdigest() != packet['observation_sha256']):
@@ -187,6 +275,25 @@ def handoff_errors(payload):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ('begin-walk', 'end-walk'):
+        lifecycle = argparse.ArgumentParser(description='Activate or retire this native session\'s scenario walk')
+        lifecycle.add_argument('--session-id', required=True)
+        if argv[0] == 'begin-walk':
+            lifecycle.add_argument('--table', required=True)
+            lifecycle.add_argument('--scenario', required=True)
+        command = argv.pop(0)
+        args = lifecycle.parse_args(argv)
+        try:
+            if command == 'begin-walk':
+                begin_walk(Path.cwd(), args.session_id, args.table, args.scenario)
+            else:
+                end_walk(Path.cwd(), args.session_id)
+        except (OSError, ValueError, TypeError):
+            print('STOP: could not update this native session\'s walk context', file=sys.stderr)
+            return 1
+        print('PASS: walk context ' + ('active' if command == 'begin-walk' else 'retired'))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('table', 'scenario', 'observation', 'account', 'step', 'revision', 'started-at'):
         parser.add_argument('--' + name, required=True)
@@ -218,6 +325,7 @@ def main(argv=None):
                 packet[key + '_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
             destination = handoff_packet_path(Path.cwd(), args.session_id)
             destination.parent.mkdir(parents=True, exist_ok=True)
+            begin_walk(Path.cwd(), args.session_id, args.table, args.scenario)
             destination.write_text(json.dumps(packet))
         except (OSError, ValueError):
             print('STOP: could not bind the exact walk message to its scenario proof', file=sys.stderr)

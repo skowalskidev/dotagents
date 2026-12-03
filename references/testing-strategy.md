@@ -775,6 +775,10 @@ human walks, agent walks, screenshots and verification recordings. Key each row 
 `tier`, `account_kind` (`fresh` or `existing`), `switches` (every required switch AND environment value),
 `stripe_active` (boolean), `signed_in` and `onboarding_complete` (booleans for account scenarios),
 `state` (exact backend prerequisites), and `entry` (the scenario's starting URL or route).
+DO define `steps` in walk order, keyed by the actual step id. Each step requires its current `route`;
+the first route equals `entry`. Later steps may name new routes and override changed expectations
+(`signed_in`, `onboarding_complete`, `entry_auth`, `tier`, provider state, `state`, `switches`). Merge
+step state/switch maps over the common prerequisites; never copy the whole row per step.
 Add `revenuecat_active` when that provider participates. Use the exact
 project tier names. A returning paid-member scenario requires an existing paid account; a fresh
 guest never substitutes for it. Keep fixture aliases, collectors and reset commands in the project's
@@ -808,8 +812,8 @@ cannot authorize the next step. Keep parallel walks on separate accounts when th
 shape documented by `bin/scenario_preconditions.py`. Each source (`runtime`, `backend`, `entitlement`, `stripe`,
 and relevant `revenuecat`) carries its read timestamp, matching account/environment/revision and
 `complete: true`; providers also prove `test_mode: true`. `backend.state` proves the stored prerequisites;
-`runtime.signed_in` and `runtime.onboarding_complete` prove the client's actual state; observation `entry` proves its
-current URL/route. The runtime read also supplies `switches` and
+`runtime.signed_in` and `runtime.onboarding_complete` prove the client's actual state; observation `route` proves its
+current URL/route against the selected step, not every step against the first entry. The runtime read also supplies `switches` and
 the mirror result. With zero required switches, `mirror: not-applicable` also needs the runtime
 source's `mirror_absence_evidence`; `failed` and `skipped` always stop, even with an empty switch map.
 Never write credentials into either file. The checker reads evidence; the project's
@@ -842,15 +846,25 @@ already prepared account there; it never creates or onboards an account. `onboar
 is allowed only for this entry-auth step while the client state is not observable yet. The next
 signed-in step requires fresh proof of completed onboarding. Never describe entry authentication as
 an already signed-in state, and never redirect the human through another feature to prepare it.
+DO require onboarding proof independently of entitlement applicability. A project with no tiers still
+needs completed onboarding for its returning-member scenario. Only a project with no onboarding flow
+may use `onboarding_complete: null` outside entry authentication, backed by fresh
+`runtime.onboarding_not_applicable: true` and `runtime.onboarding_absence_evidence` naming the code.
 
+**DO register the native walk before handing steps:** run `scenario_preconditions.py begin-walk
+--session-id <native-session-id> --table <absolute-table.json> --scenario <scenario>` from the native
+session's working directory. End it with `scenario_preconditions.py end-walk --session-id <id>` when
+the walk finishes. The Reviewer keeps its live `role: reviewer`, `## Review belt` and `Current:` row
+accurate; an active Reviewer item also triggers the gate if it forgot to register or run the checker.
 **DO bind every handed Do/Expect draft to a fresh check:** save the exact message in a file, then run
 the checker command above with `--handoff-message <draft.md> --session-id <native-session-id>` from
 the native session's working directory. Use absolute table/observation paths when the served stack
 is in another worktree. This writes a per-session packet under `.context/scenario-handoffs/`.
 The Stop hook `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
-the exact draft; missing, changed, stale or wrong-session proof blocks turn completion, including a
+the exact draft in an active walk; missing, changed, stale or wrong-session proof blocks turn completion, including a
 Stop continuation. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
 already rendered; use the checked draft unchanged rather than composing the step in chat first.
+Ordinary connector/editor setup outside a walk does not require account-scenario proof.
 TEST: the real hook rejects an unchecked step and an old or changed packet; the scenario replay
 rejects a new account in onboarding presented as an existing signed-in free member at its link.
 

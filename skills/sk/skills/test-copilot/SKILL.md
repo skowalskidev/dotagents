@@ -110,6 +110,8 @@ checklist immediately so they can't be left on.
 DO prepare the shared scenario precondition table and assert the account's actual entitlement,
 provider subscriptions and running switches per `testing-strategy.md` § Human-driven sessions,
 Scenario preconditions. The same gate runs again before every Phase 4 handoff; seed labels are not proof.
+DO register this native session with `scenario_preconditions.py begin-walk` using the shared table
+and scenario before handing any step. End it with `end-walk` in Phase 6; details live in that reference.
 
 Reset or seed so the run starts somewhere Simon recognises. Cover **empty** (first-run),
 **populated** (normal) and **the edge state that usually breaks**. Prefer an idempotent seed
