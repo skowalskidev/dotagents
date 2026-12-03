@@ -31,6 +31,15 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "hooks/scenario-handoff-guard.py": {
+        "mission": "Simon's walk turns stay open until their exact starting state and entry have fresh proof.",
+        "purpose": "Adapt Stop messages to the shared scenario handoff validator, blocking missing or invalid proof.",
+        "criteria": [
+            "Delegate walk detection and packet validation to scenario_preconditions.handoff_errors; reuse the existing transcript reader when the host omits the final message.",
+            "Block missing, stale, changed-draft or mismatched scenario evidence on fresh Stops and Stop continuations; ordinary messages pass.",
+            "Remain wired to Stop with a five-second timeout, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
+        ],
+    },
     "bin/scenario_preconditions.py": {
         "mission": "Simon starts every walk step with an account and runtime matching its scenario.",
         "purpose": "Reject mismatched or stale test-account, provider and switch observations before handoff.",
