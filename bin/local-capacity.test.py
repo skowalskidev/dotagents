@@ -30,6 +30,11 @@ SIM = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
 SIM2 = "11111111-2222-3333-4444-555555555555"
 
 
+# Executed child interpreters do not inherit setUpModule mocks. Give both lifecycle fixtures one
+# coherent available host sample, so live CPU history or swap paging cannot defer their temp leases.
+CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); "
+
+
 REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
 
 
@@ -1123,8 +1128,7 @@ sys.exit(result.returncode)
                 "sys.path.insert(0,str(Path(sys.argv[1]).parent)); s=importlib.util.spec_from_file_location('g',sys.argv[1]); "
                 "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); "
                 "p=mock.patch.object(g,'observe_booted',return_value=[]); p.start(); "
-                "q=mock.patch.object(g,'simulator_pressure',return_value=(0,8)); q.start(); "
-                                "c=mock.patch.object(g,'cpu_idle_percent',return_value=90); c.start(); "
+                + CHILD_HOST_SAMPLE +
                 "g.acquire(Path(sys.argv[2]),'crashed',os.getpid(),None,child_pending=True); "
                 "r,w=os.pipe(); "
                 "subprocess.Popen(['/bin/sh','-c',"
@@ -1145,8 +1149,7 @@ sys.exit(result.returncode)
                 "sys.path.insert(0,str(Path(sys.argv[1]).parent)); s=importlib.util.spec_from_file_location('g',sys.argv[1]); "
                 "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); "
                 "p=mock.patch.object(g,'observe_booted',return_value=[]); p.start(); "
-                "q=mock.patch.object(g,'simulator_pressure',return_value=(0,8)); q.start(); "
-                                "c=mock.patch.object(g,'cpu_idle_percent',return_value=90); c.start(); "
+                + CHILD_HOST_SAMPLE +
                 "sys.exit(g.run_command(Path(sys.argv[2]),'runner',None,"
                 "[sys.executable,'-c','import time; time.sleep(30)']))")
         runner = subprocess.Popen([sys.executable, "-c", code, str(SCRIPT), str(self.root)],
