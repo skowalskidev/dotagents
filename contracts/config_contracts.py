@@ -1607,6 +1607,14 @@ CONTRACTS: dict[str, dict] = {
             "A config edit with no /sk:agent-config-update invocation (Skill tool or a read of its SKILL.md) is flagged; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
         ],
     },
+    "bin/skill_match.py": {
+        "mission": "Every task-bearing prompt runs the skills that fit it, found mechanically rather than remembered.",
+        "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py checks the last request at Stop, bin/kpi.py measures the miss rate.",
+        "criteria": [
+            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a Skill call, a worker brief naming the skill, its signal's evidence or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
+            "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
+        ],
+    },
     "bin/obligations.py": {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Reads the intent ledger's newest reconcile for open clauses with owner, when and within tags, and an event log of landings, READY reports and merges; lists what is due and the delegated-ask SLIs.",
