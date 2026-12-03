@@ -356,5 +356,6 @@
   "skipWorkflowUsageWarning": true,
   "agentPushNotifEnabled": true,
   "cleanupPeriodDays": 90,
-  "effortLevel": "high"
+  "effortLevel": "high",
+  "outputStyle": "Concise"
 }
