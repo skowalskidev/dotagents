@@ -450,6 +450,15 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(runtime.trust_own_claude_project(other.resolve(), None, state))
         self.assertNotIn(str(other.resolve()), json.loads(state.read_text())['projects'])
 
+    def test_a_cli_missing_from_the_non_login_path_alerts_on_linux_only(self):
+        found = lambda *a, **k: subprocess.CompletedProcess(a, 0, '/usr/local/bin/codex\n', '')
+        missing = lambda *a, **k: subprocess.CompletedProcess(a, 1, '', '')
+        self.assertEqual(runtime.non_login_path_alerts('box', 'Linux', found), [])
+        alerts = runtime.non_login_path_alerts('box', 'Linux', missing)
+        self.assertEqual(len(alerts), 2)
+        self.assertIn('codex on box', alerts[0])
+        self.assertEqual(runtime.non_login_path_alerts('mac', 'Darwin', missing), [])
+
     def test_bare_exec_gets_no_injected_model_override(self):
         # Native Codex config now owns a headless `codex exec`'s default model (Simon's own
         # config.toml `model = "..."`), so the launcher must inject no `-c model=...` override of

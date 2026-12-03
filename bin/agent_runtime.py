@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import select
@@ -358,6 +359,26 @@ def codex_subscription_alert(machine, env):
     return f'Codex on {machine}: logged out of the ChatGPT subscription. Fix: {fix}.'
 
 
+NON_LOGIN_PATH = '/usr/local/bin:/usr/bin:/bin'
+
+
+def non_login_path_alerts(machine, system=None, run=subprocess.run):
+    """On a Linux agent box, `codex` and `claude` must resolve on a plain non-login PATH: `hc run` spawns workers
+    without a login shell, so a CLI found only through a version manager (fnm, nvm) in ~/.profile fails with
+    spawn_failed (2026-12-03: hc-spawned server workers could not start codex and fell back to claude)."""
+    if (system or platform.system()) != 'Linux':
+        return []
+    out = []
+    for name in ('codex', 'claude'):
+        r = run(['/bin/sh', '-c', f'command -v {name}'], env={'HOME': str(Path.home()), 'PATH': NON_LOGIN_PATH},
+                capture_output=True, text=True)
+        if r.returncode != 0 or not r.stdout.strip():
+            out.append(f'{name} on {machine}: not on the non-login PATH that hc-spawned workers get. Fix: install the '
+                       f'launcher in /usr/local/bin (references/remote-machine-setup.md section 4, "CLIs on the '
+                       f'non-login PATH").')
+    return out
+
+
 def subscription_alerts(env=None, machine=None):
     env = dict(os.environ if env is None else env)
     machine = machine or socket.gethostname().split('.')[0]
@@ -365,7 +386,7 @@ def subscription_alerts(env=None, machine=None):
     for name in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_BEARER_TOKEN'):
         codex_env.pop(name, None)
     alerts = [claude_subscription_alert(machine, env), codex_subscription_alert(machine, codex_env)]
-    return [alert for alert in alerts if alert]
+    return [alert for alert in alerts if alert] + non_login_path_alerts(machine)
 
 
 def launch_cwd(args):
