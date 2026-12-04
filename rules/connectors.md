@@ -60,10 +60,9 @@ exact missing action at first need:
 
 Work = the repo's `git origin` matches your work org (workOrgMatch in your identity overlay). Never cross
 resources. The resolver returns only the session boundary's root; a fallback never leaves it.
-- **Credentials:** keep each in its home from `references/connectors-setup.md` § Secret homes (work
-  runtime secrets via AWS `dogfood()`, never a hand-added worktree `.env`; others `chmod 600` outside
-  every repo at the route's `secret.path`, or Supabase Vault via a pointer). **Use both, falling back
-  between them, via `connector_registry.py run`** (catalog § Hybrid secrets).
+- **Credentials:** keep each in its home from `references/connectors-setup.md` § Secret homes (a
+  `chmod 600` file or a Supabase Vault pointer). **Use both, falling back between them, via
+  `connector_registry.py run`** (catalog § Hybrid secrets).
 - **Model APIs go through `pal` only,** inside its boundary and with Simon's per-call yes; DON'T call
   OpenAI or Gemini from the shell. Detail and TEST: `references/connectors-setup.md` § Model-API keys.
 - **Never** commit a secret, and never write one into `~/.agents` (a pushed git repo). The
@@ -81,6 +80,8 @@ PR's Deploy TLDR writes (`references/git-pr-deploy.md` § A merge word runs the 
 When a task needs one, ask up front "say yes and I run it" (no manual steps a route can run): the write pathway is SEPARATE — enabled on demand,
 confirmed per write, torn down after. No prod data is touched until both happen. A fallback route inherits the same gate: a gated send or
 write still needs its per-message or per-write yes on every route.
+DO make app-store sandbox purchases unasked (test traffic, no prod write):
+`references/testing-strategy.md` § App-store sandbox purchases.
 
 ## Registry convention (one loader, one file per provider)
 

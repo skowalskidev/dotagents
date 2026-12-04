@@ -1418,7 +1418,8 @@ BEFORE/AFTER pair), in four steps:**
    through the project's e2e runner (e.g. Playwright) for web, the iOS Simulator through an XCUITest
    walk under § Native simulator suites for the iPhone app. Point the client at a hermetic local
    stack: the local database or emulators, the payment provider's sandbox or test mode, and a stub for
-   every paid or third-party provider. The walk touches zero production rows and makes zero billable calls.
+   every paid or third-party provider. The walk touches zero production rows and makes zero billable
+   calls; sandbox-flagged purchase rows (§ App-store sandbox purchases) are test traffic, not production rows.
    DO point the client there by construction, web or native: a build setting over a per-launch one,
    every launch and relaunch through one wrapper that refuses to start without the local backend, its
    first request seen on the local host before the first step, and a stop on any production request
@@ -1439,7 +1440,7 @@ NUMBER: stop and report after 3 fix cycles on the same failure (`rules/process.m
 **DON'T call a PR ready, or hand back, with a changed journey proven only by unit tests, a compile, a
 code read or a plan to check after deploy.** WHY: a gap found in production costs a release, a fix and
 a second live verification; the same gap on a local stack costs one loop.
-**DO name a step the local stack cannot reach** (a real app-store purchase, a third-party login with no
+**DO name a step the local stack cannot reach** (a real-money app-store purchase, a third-party login with no
 sandbox) as `not run: <what it needs>`, walk every step around it, and add a § Test gates route when
 that takes under a minute. With no local stack, stub the network at the client (Playwright
 `page.route`, a UI test `launchEnvironment` pointing at a stub server) and record the mode as
@@ -1471,6 +1472,31 @@ acceptance tests pass; dependencies replaced by test doubles),
 [Supabase local development](https://supabase.com/docs/guides/local-development),
 [Stripe testing](https://docs.stripe.com/testing),
 [XCUIApplication](https://developer.apple.com/documentation/xcuiautomation/xcuiapplication) (launchArguments, launchEnvironment).
+
+### App-store sandbox purchases: standing-allowed test traffic
+
+**DO make app-store sandbox purchases in any test walk, verification run or video without asking:**
+StoreKit sandbox or Xcode StoreKit testing on iOS, and license-tester purchases with Google Play's test
+payment methods on Android. Simon allows them permanently (2026-12-05: "sandbox should always be
+allowed"). The sandbox-flagged rows they create at the billing provider, a mobile billing provider's
+production project included, are test traffic: never a production write under `rules/connectors.md`
+§ Prod / live safety and never a billable call under `rules/spend-approval.md`.
+**DON'T ask a per-walk or per-PR yes for one, or list one in a brief, plan or hand-back as waiting on Simon.**
+DO keep the limits:
+- only sandbox or test-environment purchases made with sandbox or license-tester accounts, checked
+  before the first tap (Apple's sheet names the sandbox account, Google's dialog shows the test notice);
+- Simon's yes still covers a real-money purchase, a live-mode payment, a Google Play real-payment-method
+  test or a test-track purchase by a non-tester account (both charge real money), and any edit to
+  production provider configuration (products, offerings, entitlements, webhooks);
+- after the walk, clean up or label the test customers and rows it created where the provider allows
+  it, and name them in the walk's evidence so revenue reads can exclude them.
+TEST: no hand-back, brief or plan asks Simon to allow a sandbox purchase (the fix for a per-PR question
+on whether a walk may make a StoreKit sandbox purchase into the production billing project).
+Sources (read 2026-12-05): [Apple, Overview of testing in sandbox](https://developer.apple.com/help/app-store-connect/test-in-app-purchases/overview-of-testing-in-sandbox)
+("test In-App Purchases ... using test accounts without incurring charges");
+[Google Play, Test your integration](https://developer.android.com/google/play/billing/test) (license
+testers' test payment methods "avoid charging the testers real money"; test-track purchases by
+non-testers and real-payment-method tests are charged).
 
 ### Price match on every payment walk
 
