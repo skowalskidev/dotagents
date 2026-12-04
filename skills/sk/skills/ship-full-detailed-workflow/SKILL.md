@@ -212,7 +212,7 @@ verified the user + system journey, then handed back with it never posted to the
   surface as not run only with a reason that section allows; a diff with no visible surface carries the no-surface
   line with its `Checked outputs:` clause.
 - Verification runs (stage 7): ONE comparison video, chapter index and written per-scenario verdicts under
-  `## Verification runs (head <sha>)` (`references/screenshot-review.md` § Verification run videos).
+  `## Verification runs (head <sha>)`, directly above `## Screenshots` (`references/screenshot-review.md` § Verification run videos).
 - Feedback (stage 5): 0 unhandled current comment revisions and 0 unresolved review threads;
   every actionable finding has a verdict and reply, with no outstanding blocking decision.
 - CI (every stage): every check on the recorded head succeeded or was skipped; `gate PASS` reads it

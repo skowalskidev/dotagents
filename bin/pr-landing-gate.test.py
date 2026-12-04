@@ -134,7 +134,7 @@ RUNS = ("## Verification runs (head abc1234)\n\n"
         "Playback: PASS; browser Chrome 142; control PASS; currentTime 0 to 1; sha256 0000000000000000000000000000000000000000000000000000000000000000; base abc1234; head abc1234; https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111\n\nFindings: none\n"
         "Fixed during review: none\nNot covered: AFFECTED: isolated static fixture only. UNCHANGED: isolated static fixture only.\n"
         "Sources: https://playwright.dev/docs/videos\n\nMobile 390x844 comparison.\n\n" + ATTACH + "\n")
-PASSING += "\n" + RUNS
+PASSING = PASSING.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
 HTML = ('<h2>TLDR</h2><video controls src="review.mp4"></video><details open=""><summary>video</summary></details><a href="#"><img '
         'src="https://private-user-images.githubusercontent.com/1/settings.png" width="800" alt="Settings"></a>')
 
@@ -163,6 +163,12 @@ def rows(missing):
 
 # The full body passes.
 check(gate.check_body(PASSING, HTML, 0) == [], f"Passing body failed: {gate.check_body(PASSING, HTML, 0)}")
+
+# The comparison video's section sits directly above ## Screenshots; below it, or another section between, fails.
+below = PASSING.replace(RUNS + "\n", "", 1) + "\n" + RUNS
+check(rows(gate.check_body(below, HTML, 0)) == {"Verification runs"}, "comparison video below Screenshots passed")
+between = PASSING.replace("## Screenshots\n", "## Notes\nnone\n\n## Screenshots\n", 1)
+check(rows(gate.check_body(between, HTML, 0)) == {"Verification runs"}, "a section between video and Screenshots passed")
 
 # Only a one-row matrix summary in the Verification table fails on the matrix row, and only there.
 summary_only = section(PASSING, "Test matrix", "")
@@ -629,7 +635,7 @@ INSTALLED = """
 Old build 1.4.9 (115) against the new backend: PASS (runs/old-1.4.9)
 Waits for the new build: none
 """
-with_installed = PASSING.replace("## Screenshots", INSTALLED + "\n## Screenshots", 1)
+with_installed = PASSING.replace("## Verification runs", INSTALLED + "\n## Verification runs", 1)
 check(gate.check_body(with_installed, HTML, 0, (), True) == [],
       f"Installed-build lines failed: {gate.check_body(with_installed, HTML, 0, (), True)}")
 bare_installed = gate.check_body(PASSING, HTML, 0, (), True)
@@ -647,7 +653,7 @@ check(gate.check_body(unreached, HTML, 0, (), True) == [], "A reasoned not-reach
 # A code read replaces the old-build walk while no contract old builds call changes (Simon, 17 Nov 2026).
 CODE_READ_LINE = ("Installed builds: code read, no new bridge call or server contract change (site/web only); "
                   "batched TestFlight test of all iPhone PRs before release")
-code_read = PASSING.replace("## Screenshots", CODE_READ_LINE + "\n\n## Screenshots", 1)
+code_read = PASSING.replace("## Verification runs", CODE_READ_LINE + "\n\n## Verification runs", 1)
 web_only = ["site/web/app/home/page.tsx"]
 check(gate.check_body(code_read, HTML, 0, (), True, changed=web_only) == [],
       f"An additive iPhone PR's code-read line failed: {gate.check_body(code_read, HTML, 0, (), True, changed=web_only)}")
@@ -705,12 +711,12 @@ check(gate.check_body(with_installed, HTML, 0, (), True) == [],
 # alone passes the installed-build check, and a posted Part verdicts section needs no judge columns.
 light = paired(PASSING).replace("Tier: deep (a member's search limit and its billing plan).",
                                 "Tier: light (one admin page button, team-only).")
-light_unreached = light.replace("## Screenshots",
-                                "Installed builds: not reached, only the team admin site changes\n\n## Screenshots", 1)
+light_unreached = light.replace("## Verification runs",
+                                "Installed builds: not reached, only the team admin site changes\n\n## Verification runs", 1)
 check(gate.check_body(light_unreached, HTML_PAIR, 0, (), True) == [],
       f"A Light PR's not-reached line alone failed: {gate.check_body(light_unreached, HTML_PAIR, 0, (), True)}")
 check(any("installed-version table" in m for m in gate.check_body(
-          PASSING.replace("## Screenshots", "Installed builds: not reached, only the team admin site changes\n\n## Screenshots", 1),
+          PASSING.replace("## Verification runs", "Installed builds: not reached, only the team admin site changes\n\n## Verification runs", 1),
           HTML, 0, (), True)),
       "A deep PR's not-reached line passed without its version table")
 check(len([m for m in gate.check_body(light, HTML, 0, (), True) if m.startswith("Deploy safety:")]) == 3,
@@ -766,7 +772,7 @@ No mobile surface: test fixture, a desktop marketing page.
 ![After, 1440 px](https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333)
 """
 HTML_MIN = '<h2>TLDR</h2><video controls src="review.mp4"></video><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
-LIGHT_MIN += "\n" + RUNS
+LIGHT_MIN = LIGHT_MIN.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
 IGNORE = ("marketing/**",)
 ROOTS = ["ios", "site", "marketing"]
 check(not gate.reaches_installed_builds([SITE], ROOTS, IGNORE),
@@ -785,7 +791,7 @@ check(any(m.startswith("Deploy TLDR: no app build line") for m in reached_web)
       and any("not reached" in m for m in reached_web),
       f"A Light PR reaching installed builds passed without the native rows: {reached_web}")
 unreached_min = LIGHT_MIN.replace(SITE, web).replace(
-    "## Screenshots", "## Deploy safety\n\nInstalled builds: not reached, the app never loads this page\n\n## Screenshots")
+    "## Verification runs", "## Deploy safety\n\nInstalled builds: not reached, the app never loads this page\n\n## Verification runs")
 unreached_min = unreached_min.replace("1. Merge.", "No app build needed: the app never loads this page.\n\n1. Merge.")
 check(gate.check_body(unreached_min, HTML_MIN, 0, (web,), True, native=True, changed=(web,)) == [],
       "A Light PR reaching installed builds failed with its app build and not-reached lines: "
@@ -1311,6 +1317,18 @@ with tempfile.TemporaryDirectory() as tmp:
 # Mobile evidence (2026-12-03: a PR posted desktop-only shots and clips).
 DESK = '<img src="https://github.com/user-attachments/assets/1111" width="800" alt="Badge placement before and after">'
 CLIP = "### Results load, two rows open\nhttps://github.com/user-attachments/assets/2222-3333\n"
+# A CI bot's footer badge is not posted evidence: no image count, no pr-evidence marker owed. Another host's
+# <img> in the same footer markup still counts.
+BADGE = ('<!-- codesmith:footer -->\n---\n<a href="https://dashboardbackend.blacksmith.sh/track/run-proof?pr_number=7">'
+         '<picture><source media="(prefers-color-scheme: dark)" srcset="https://pr-comments-assets.blacksmith.sh/'
+         'codesmith/proof-dark.svg"><img alt="Show it working" src="https://pr-comments-assets.blacksmith.sh/'
+         'codesmith/proof-dark-3x.png" width="160"></picture></a>\n<!-- /codesmith:footer -->\n')
+check(gate.posted_images("## TLDR\nNo visible surface.\n" + BADGE) == 0, "a bot footer badge counted as a posted image")
+check(gate.check_phone_images("## TLDR\n" + BADGE) == [], "a bot footer badge owed a pr-evidence marker")
+check(gate.check_body(PASSING + "\n" + BADGE, HTML + '<img src="https://camo.githubusercontent.com/x" alt="Show it working">', 0) == [],
+      f"a bot footer badge failed a passing body: {gate.check_body(PASSING + chr(10) + BADGE, HTML, 0)}")
+check(gate.posted_images("## TLDR\n" + BADGE.replace("pr-comments-assets.blacksmith.sh", "example.com")) == 1,
+      "an <img> from another host was skipped as a bot badge")
 check(len(gate.check_mobile("## Screenshots\n" + DESK + "\n## Verification runs\n" + CLIP)) == 2,
       "desktop-only media must fail the mobile check for both screenshots and recordings")
 check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "before and after, phone") +

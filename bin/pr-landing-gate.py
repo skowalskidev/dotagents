@@ -109,8 +109,8 @@ SECTIONS = {
     "Prod data": "Prod data",
     "Value safety": "Value safety",
     "Deploy safety": "Deploy safety",
-    "Screenshots": "Screenshots",
     "Verification runs": "Verification runs",
+    "Screenshots": "Screenshots",
     "Part verdicts": "Part verdicts",
     "Design match": "Design match",
 }
@@ -245,6 +245,12 @@ COLLAPSED = re.compile(r"<details(?![^>]*\bopen\b)[^>]*>", re.I)
 # An empty-alt `![](url)` is the attachment form of a video (references/screenshot-review.md), never counted.
 MD_IMAGE = re.compile(r"!\[((?:\\.|[^\]\\\n])*)\]\(\s*<?([^\s)>]+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
 IMG_TAG = re.compile(r"<img\b", re.I)
+# Status badges a CI or review bot appends to the PR body: never evidence the author posted, so prose_mask
+# blanks them. Matched by the bot's own asset host, never by a blanket <img> skip (the fix for a Blacksmith
+# codesmith footer badge read as an unsized evidence image, 2026-12-04).
+BOT_BADGE_HOSTS = ("pr-comments-assets.blacksmith.sh",)
+BOT_BADGE = re.compile(r"<img\b[^>]*\bsrc=\"https://(?:" + "|".join(map(re.escape, BOT_BADGE_HOSTS))
+                       + r")/[^\"]*\"[^>]*>", re.I)
 THREADS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
   repository(owner:$owner,name:$name){pullRequest(number:$pr){
     reviewThreads(first:100,after:$after){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}"""
@@ -602,6 +608,19 @@ def table_blocks(text):
             blocks.append(cur)
             cur = []
     return blocks
+
+
+def check_runs_above_screenshots(order):
+    """The comparison video's section sits directly above ## Screenshots (Simon, 2026-12-04): the one
+    player is the first evidence a reviewer meets, the static pairs follow it."""
+    at = next((n for n, (_, text, _) in enumerate(order) if matches(text, SECTIONS["Screenshots"])), None)
+    if at is None:
+        return []
+    level = order[at][0]
+    above = next((text for lv, text, _ in reversed(order[:at]) if lv <= level), "")
+    if matches(above, SECTIONS["Verification runs"]):
+        return []
+    return ["Verification runs: place this section (the comparison video) directly above ## Screenshots"]
 
 
 def check_comparison_video(body, runs, head=None, order=()):
@@ -987,6 +1006,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
                        f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
     runs = found.get("Verification runs")
+    if runs is not None and shots is not None:
+        missing += check_runs_above_screenshots(order)
     visible = comparison_pointer or bool(shots and (re.search(r"<img\s|!\[[^\]]*\]\(", shots, re.I)
                               or VIDEO.search(shots))) or bool(runs and VIDEO.search(runs))
     if visible:
@@ -1032,7 +1053,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
 
 def prose_mask(body):
-    """body with every fenced code block, inline code span and HTML comment blanked to spaces, the same
+    """body with every fenced code block, inline code span, HTML comment and bot badge image blanked to spaces, the same
     length, so offsets of a match in it point into body."""
     out, fence = [], None
     for line in body.splitlines(keepends=True):
@@ -1048,6 +1069,7 @@ def prose_mask(body):
         out.append(re.sub(r"[^\n]", " ", line) if fence else line)
     blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
     text = re.sub(r"<!--.*?-->", blank, "".join(out), flags=re.S)
+    text = BOT_BADGE.sub(blank, text)
     return re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", blank, text)
 
 

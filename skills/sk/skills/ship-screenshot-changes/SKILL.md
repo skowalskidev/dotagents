@@ -196,7 +196,7 @@ a verified limitation, never an assumption from a missing CLI upload flag.
 **Post one block per point, laid out by the reference's § PR evidence template.** A point is the surface,
 scenario or journey step being shown (e.g. "Settings: empty list"). Its context line and captions follow
 `references/tldr-report-formats.md` § Before/after unit. Each block holds the composed
-before/after image per required platform; embed the comparison video once under Verification runs. Journey mode: one block per
+before/after image per required platform; embed the comparison video once under Verification runs, directly above Screenshots. Journey mode: one block per
 step, in step order.
 
 DO publish the ONE composed comparison as an inline player with playback controls, alone in its own
