@@ -320,13 +320,19 @@ the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested
 that the command pins its head, and that Simon's newest word on it is no hold.
 DO merge a PR on Simon's own public theme repo (`skowalskidev/dark-night-herdr`, `SCANNED_REPOS` in
 `bin/public_repo_scan.py`) the same way, without asking: one the theme sync opened, or one a session
-opened. First run `python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>` on it. That
+opened. Work there on a branch plus a PR, never a direct push or force push to its main. Merge with
+`gh pr merge` once the repo's tests pass on the head and the scan below passes. First run
+`python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>` on it. That
 runs the secret and identity scan over its commits, then checks for this machine's home path and
 hostname, every registry machine name and ssh host, and private or Tailscale IPs, in the diff and in every
 changed image's bytes and metadata. The guard merges only a head that scan passed. A hold names each hit;
-fix the PR, rescan, and merge. Simon, 2026-12-03: "yes ofc you can automerge all of those".
+fix the PR, rescan, and merge. Simon, 2026-12-03: "yes ofc you can automerge all of those"; 2026-12-04:
+"i want you to merge to the herd layout so you do so aotumativcally without me". If the guard holds a
+`gh pr merge` that meets this bar, stop and report the hold; never edit the guard or add an env bypass.
 TEST: `hooks/git-commit-guard.test.py` (stated-merge): a scanned-clean theme PR merges, while an unscanned
-head or a failed scan is held; `bin/public_repo_scan.test.py` flags a home path or private IP.
+head or a failed scan is held; `bin/public_repo_scan.test.py` flags a home path or private IP. TEST: every
+merge on that repo follows a "Merging #N (title) now" line, green tests and a passing scan on the same head,
+and no session pushes or force-pushes its main.
 DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
 changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
 Simon's word. The own-config exception (`bin/config-land-check.py`) and § Monitoring-only changes are
