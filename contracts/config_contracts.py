@@ -1170,6 +1170,7 @@ CONTRACTS: dict[str, dict] = {
             "A brief holds no literal capacity owner id; the worker passes its own agent id as --owner to local-capacity.py and native-slot.sh.",
             "A worker's outward writes name only the brief's PR or branch; a remark on any other PR, issue or ticket returns to the parent as a Note for parent line.",
             "Never trust a subagent's self-report; verify on disk.",
+            "A session that must start after another session finishes waits for one DONE message confirmed earlier by a TEST OK reply, recorded in the sender's plan; an idle notice never starts it.",
             "A multi-stage worker continues past each skill report to its final report, and its brief never lists the built-in /security-review, which the orchestrator owns.",
             "Give each independent deliverable its own isolated worktree worker in parallel; the orchestrator edits no product code, checks head, clean status and owned-file diff on disk, and captures the screen itself.",
             "Send fixes as numbered file:line rounds to the same resumed worker; answer worker questions with the recommended option recorded as a decision, asking Simon only for product or data decisions.",

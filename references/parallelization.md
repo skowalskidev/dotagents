@@ -174,7 +174,21 @@ lift to EVERY live session on that machine, listed by `ListAgents` and `hc ls` a
 never a named subset: a session the hold missed keeps running the work it stops. TEST: the sent list
 equals the live list for that machine (the fix for a heavy-CPU pause sent to two sessions while a third
 ran a full suite and three land checks through it).
-DO use `notify_when_idle: true` to hear when a session finishes instead of polling it.
+DO use `notify_when_idle: true` only to hear when a session's current TURN ends, instead of polling it.
+DON'T read an idle notice as "work done": a working session idles many times between turns (waiting on
+subagents, on CI, on Simon).
+DO run a DONE handshake when session B must start only after session A finishes its work:
+1. A gives its address (its `ListAgents` "This session is ..." name plus its `[ref]`). Asked how B
+   reaches it, A hands Simon the exact line to paste into B in ONE fenced block; A cannot tell which
+   peer is B.
+2. B sends A: "message me when <work> is done; reply TEST OK now".
+3. A replies TEST OK at once to the message's `from=` address, which proves the channel both ways.
+4. A records "on finish: send DONE + final head/status to <B address>" in its plan, so a compaction or
+   restart keeps the obligation.
+5. A sends ONE DONE message with the final head and status when the work is done; B starts only on it.
+TEST: every start-after dependency traces to a TEST OK reply and one DONE message, never to an idle
+notice (the fix for a dependent session that an idle notice would start while its predecessor still
+waited on subagents).
 DON'T poll `ListAgents`, send "are you done?" messages, or message a session nothing changed for: a
 delivered message is a full turn of usage on the receiver.
 DON'T ask a peer to do anything your own session was denied or would be denied; route it to Simon.
