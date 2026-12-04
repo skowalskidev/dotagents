@@ -393,6 +393,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Scenario inventory, final-batch capture, report and PR evidence template procedure.",
         "criteria": [
             "Inventory source branches and real UI states across the declared scope; require empty and full states at every selected supported layout and disclose secondary sampling.",
+            "Capture at default text size: test, screenshot or record no enlarged or zoomed text (browser text zoom, 200% text, OS large text) unless Simon asks for it in that task.",
             "Build the full matrix for a Deep-tier change; capture Light and Standard changes at the scope testing-strategy.md gives their tier and record the skip.",
             "At every tier, write the changed-state list before the first capture: one row per acceptance criterion or changed output that alters what a person sees, on every surface and reply type it reaches, each with a posted before/after pair or a reason line; the tier sets depth, never which changed states get a pair.",
             "At every tier, add each existing screen a modified pre-existing file reaches and each screen reused in a new place beside its original to the capture scope, for the regression check.",

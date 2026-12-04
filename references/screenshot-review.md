@@ -156,16 +156,21 @@ videos whose odd states Simon had to ask about three times: real, test-only, or 
 DO derive layout profiles from existing test/device config and CSS media/container query breakpoints.
 For each breakpoint b capture b−1, b and b+1 CSS pixels, plus supported minimum/maximum sizes; exercise
 container widths in their real parent layout. Record actual viewport width, height and DPR, device
-emulation versus physical hardware, browser, theme, locale and text zoom. If no bounds exist, document
+emulation versus physical hardware, browser, theme and locale. If no bounds exist, document
 fallback profiles 320×812, 390×844, 768×1024 and 1440×900 at DPR 1 and the reason for those choices.
 Treat these as sampled widths, never proof across infinitely many sizes. TEST: every applicable surface
 has empty and full cases at every selected supported layout, with long-content cases where meaningful.
 
-DO enumerate applicable supported engines, themes, locales, text zoom and account states. Fully cross
+DO enumerate applicable supported engines, themes, locales and account states. Fully cross
 known critical interactions (permissions × role, billing × account, breakpoint × overflow); use constrained
 pairwise sampling only for secondary combinations. Name constraints, omitted combinations and residual
 risk in coverageStrategy/exclusions. Keep exclusions and blocked/not-run rows visible rather than
 removing required cases. TEST: a sampled matrix never calls itself exhaustive, and each gap has a next action.
+
+DON'T test, screenshot or record enlarged or zoomed text (browser text zoom, 200% text, OS large text
+or Dynamic Type sizes) unless Simon asks for it in that task; capture at default text size. WHY: Simon,
+4 Dec: "i don't want the zoomed in ones period" after a PR video's 200% text clips were unreadable.
+TEST: no case, condition, clip or chapter names an enlarged text size without Simon's ask in the task.
 
 ## Capture and review
 
@@ -612,7 +617,7 @@ DO use schemaVersion 1 and the following shape (illustrative unrun case, not pro
     "route": "/items",
     "account": "new member fixture",
     "variant": "after",
-    "conditions": ["Zero items; member permission; feature enabled; text zoom 100%"],
+    "conditions": ["Zero items; member permission; feature enabled"],
     "steps": ["Reset fixture", "Open /items"],
     "expected": "Empty message visible; item rows absent",
     "observed": "Not executed",
