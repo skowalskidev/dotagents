@@ -182,7 +182,7 @@ inputs check out") goes last. End on the suggestion, never a question, and name 
 confirms (the fix for an ads-scoreboard reply that opened "Agreed on your table" and closed "Can we use
 the after-costs query?").
 
-DO measure a draft for someone else when you write it, before you show it to Simon for approval,
+DO measure a message for someone else when you write it, before you send it or show it to Simon,
 and again before sending it by any route the hook cannot see (a `codex-app` run, `gh pr comment`,
 `gh api .../replies`); an approved draft that fails the measure otherwise goes out with words he never saw.
 Use the same measure the hook uses: `python3 ~/.agents/bin/outbound_message.py check <draft-file|->`.
@@ -194,7 +194,10 @@ draft that fails it.
 When Simon's own message asked for the length ("send the team the full write-up"), write his words
 into `.context/long-message-ok` in the working directory; the guard allows the next send only and
 deletes the file.
-DO run the check in the same turn as drafting, before the draft is shown: show Simon only a draft that
+Simon's own ask to send or reply is the approval: send it after the check and report the exact text
+with its link; show a draft first only when he asks to see it or did not name the recipient
+(`references/connectors-setup.md` § Official account connectors and completion messages).
+DO run the check in the same turn as drafting, before any draft is shown: show Simon only a draft that
 already prints `ok`, so the text he approves is exactly the text that can be sent. An Orchestrator relaying
 a worker's draft checks it before relaying it. If a draft over the cap was shown and he answers "send"
 anyway, his word approves that exact text: write his words into `.context/long-message-ok` and send it
