@@ -109,8 +109,8 @@ SECTIONS = {
     "Prod data": "Prod data",
     "Value safety": "Value safety",
     "Deploy safety": "Deploy safety",
-    "Screenshots": "Screenshots",
     "Verification runs": "Verification runs",
+    "Screenshots": "Screenshots",
     "Part verdicts": "Part verdicts",
     "Design match": "Design match",
 }
@@ -604,6 +604,19 @@ def table_blocks(text):
     return blocks
 
 
+def check_runs_above_screenshots(order):
+    """The comparison video's section sits directly above ## Screenshots (Simon, 2026-12-04): the one
+    player is the first evidence a reviewer meets, the static pairs follow it."""
+    at = next((n for n, (_, text, _) in enumerate(order) if matches(text, SECTIONS["Screenshots"])), None)
+    if at is None:
+        return []
+    level = order[at][0]
+    above = next((text for lv, text, _ in reversed(order[:at]) if lv <= level), "")
+    if matches(above, SECTIONS["Verification runs"]):
+        return []
+    return ["Verification runs: place this section (the comparison video) directly above ## Screenshots"]
+
+
 def check_comparison_video(body, runs, head=None, order=()):
     """The single comparison-video row; media playback itself is verified in the recording browser."""
     errors = []
@@ -987,6 +1000,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
                        f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
     runs = found.get("Verification runs")
+    if runs is not None and shots is not None:
+        missing += check_runs_above_screenshots(order)
     visible = comparison_pointer or bool(shots and (re.search(r"<img\s|!\[[^\]]*\]\(", shots, re.I)
                               or VIDEO.search(shots))) or bool(runs and VIDEO.search(runs))
     if visible:

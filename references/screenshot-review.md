@@ -487,7 +487,8 @@ branch whose test fails without it.
 
 ### Post under `## Verification runs`
 
-DO post under `## Verification runs (head <sha>)` using the screenshot skill's attachment route:
+DO post under `## Verification runs (head <sha>)`, its own section placed directly ABOVE `## Screenshots`
+(the gate's Verification runs row fails any other order), using the screenshot skill's attachment route:
 - ONE inline comparison player, once in the PR body, never another copy under Screenshots or comments;
 - a `Scenario | Kind | Steps | Expected | Observed | Verdict | Time` table, in video order, one row
   per scenario, including blocked cases; `Time` is its chapter's `mm:ss` offset;
@@ -544,7 +545,7 @@ screen (the fix for an optional step added after sign-up, posted as "thanks scre
 TEST: a PR that adds a step shows, on the AFTER side, a frame of the screen that follows the new step.
 
 DO put retained static pairs under `## Screenshots`. When no separate static assertion needs a pair,
-write `Comparison video: see Verification runs`. Light keeps its gate-required pair.
+write `Comparison video: see Verification runs above`. Light keeps its gate-required pair.
 DO post one viewport per state by default: the one the change targets, usually mobile 390px. Add the
 other viewport only when its layout visibly differs, with one line saying what differs. DON'T post a
 desktop and mobile pair that show the same thing, and prefer a video over a screenshot for anything
@@ -569,7 +570,7 @@ that names what the left (or top) and right (or bottom) frames show, then per po
 label over its composed image as an `<img>` with an explicit width (`<img src="<url>" width="600"
 alt="<point> <platform> before and after">`),
 then the scenario's written verdict and any gap. Put the ONE comparison player only under
-`## Verification runs`, never inside a collapsed `<details>` (rule:
+`## Verification runs`, directly above `## Screenshots`, never inside a collapsed `<details>` (rule:
 `/sk:ship-pr` § The rest of the body). A new surface posts its AFTER frame under
 `Before: n/a: new, no before`; a platform without evidence shows `not run: <reason>` or
 `blocked: <reason>`. Feature-detect `gh pr edit --attach` and use
