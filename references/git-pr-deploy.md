@@ -611,7 +611,8 @@ DO test a config change to a tool Simon is using (Herdr mods, theme, layout or s
 settings, sounds, shell setup) in a throwaway instance. Nothing touches his live environment before the
 change lands:
 - **Herdr:** a separate test home, `HERDR_APP_HOME=/tmp/h-<slug>`, kept short because of the socket path
-  limit, driven with `herdr-app do` and captured there.
+  limit, driven with `herdr-app do` and captured there in one session per batch
+  (`screenshot-review.md` § One capture session per batch).
 - **Claude Code:** a throwaway session with `--settings <file>`.
 - **A macOS default or sound:** read the current value first, and test against a copy or another key.
 

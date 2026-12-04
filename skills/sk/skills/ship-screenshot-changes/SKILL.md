@@ -45,6 +45,11 @@ debug window) and add the recipe you worked out to that project's `CLAUDE.local.
 Debug browser = chrome-devtools MCP attached to the test browser, launched per
 `browser-debugging.md` § The test browser (Chrome for Testing, never Simon's own Chrome).
 
+**Shoot the whole list in one session per side.** Plan every shot, then capture all of them in one
+launch of an isolated instance (web context, throwaway desktop-app home, booted simulator), retakes
+included, and close it once: `screenshot-review.md` § One capture session per batch. DON'T relaunch or
+refocus the app, or touch Simon's live window, per shot.
+
 **Take a lane before booting anything, and before claiming 9222.** Several sessions run at once and all
 want the same ports, so `~/.agents/bin/port-slot.sh` gives this worktree its own set and
 `~/.agents/references/dev-server-hygiene.md` has the protocol (preflight, identity handshake, teardown).

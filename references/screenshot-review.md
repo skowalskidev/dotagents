@@ -201,6 +201,25 @@ conditions. Use separate cases with variant `before` and `after`, recording revi
 Label any CSS reconstruction `simulated-before`; never present it as a base checkout. Keep original
 images unaltered and uncropped in the gallery. TEST: each comparison discloses its source and any mismatch.
 
+### One capture session per batch
+
+DO write the whole shot list first (every surface, state, viewport and side the batch needs), then
+capture all of it in ONE session per side: one launch of an isolated instance, every shot taken in it,
+retakes in the same session, one close at the end. The isolated instance is never the person's live
+window:
+- **Web:** one browser context per side (base, head) per run, from one launch of the test browser
+  (`browser-debugging.md` § The test browser) or one Playwright script; navigate between states inside it.
+- **Desktop app (Herdr, an Electron or native app):** one throwaway instance with its own home or
+  profile (Herdr: `HERDR_APP_HOME=/tmp/h-<slug>`, `git-pr-deploy.md` § Test a change to Simon's live
+  tools in a throwaway instance), driven by its CLI (`herdr-app do`) and captured by window id, never
+  by bringing a window to the front.
+- **Simulator:** one boot per batch, per `ios-simulator.md`.
+DON'T relaunch, refocus or `open -a` the app per shot, and DON'T capture from or switch the person's
+live window or view; a missed shot goes on the list and is retaken in the open session.
+TEST: launches per side per capture batch = 1, and zero focus or view changes in the person's live app
+during capture (the fix for workers that reopened Simon's live Herdr one screenshot at a time and
+switched his view mid-work, 2026-12-04).
+
 ## Record useful walkthroughs
 
 DO capture each scenario as a matched base/head pair for § Verification run videos. Keep raw takes
