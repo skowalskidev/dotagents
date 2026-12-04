@@ -194,6 +194,15 @@ DO fix everything the run finds in ONE batch, then re-run only the checks that b
 tests, the screenshots of changed screens, a delta judge pass per `references/research.md` § Judge cadence),
 then stop and record what survives as residual risk. A new BLOCKING finding with a realistic trigger earns
 another batch; the cap is 2 re-run passes, then hand back with the residuals named.
+DO order each re-run pass by cost: the checks that can still move the head (the delta judge pass, the
+affected tests, analyze or typecheck) run first and their fixes land; the device or browser re-walk, the
+screenshots and the video start only once those come back clean, and re-walk only the screens the batches
+changed. A delta judge pass still running is a pending fix round. TEST: per PR, the walk and capture run on
+at most two heads (the first full run and the converged head), and no walk head precedes a judge pass
+that later moved the head (the fix for a simulator re-walk started beside the second delta judge pass,
+whose five findings moved the head and forced a third walk, video and screenshot round). Sources: early
+fast stages find most problems and later slow stages probe deeper
+(https://martinfowler.com/bliki/DeploymentPipeline.html).
 DO treat a small follow-up delta (docs-only, one line, a test-only commit) per § Follow-up pushes and
 waivers: its receipts carry, and only its own checks run.
 KEEP: every check the tier requires still runs, once, on the head handed back. Only the cadence changes.
@@ -1414,6 +1423,12 @@ BEFORE/AFTER pair), in four steps:**
    every launch and relaunch through one wrapper that refuses to start without the local backend, its
    first request seen on the local host before the first step, and a stop on any production request
    with the rows listed read-only for Simon (`references/ios-simulator.md` § Local backend safety).
+   DO, when a walk must run on a shared test server instead (one the team's own pushes redeploy),
+   record the server's deployed version before the first take and re-read it after each take; redo
+   only the takes whose version changed, never the whole walk. TEST: every take in the pass table names
+   the server version it ran against (the fix for walk takes lost twice to team pushes that redeployed
+   the shared server mid-walk). Why hermetic: a shared system under test leaves tests nondeterministic
+   (https://testing.googleblog.com/2012/10/hermetic-servers.html).
 3. **Loop.** Fix each failure and rerun the affected checks, then rerun steps 1 and 2 once on the
    converged head. A test passing on the base and failing on the head is a regression, fixed before
    hand-back (§ Regression check); a failure the change did not cause follows § Defects first.
