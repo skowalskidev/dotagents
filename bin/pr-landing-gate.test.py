@@ -1317,6 +1317,18 @@ with tempfile.TemporaryDirectory() as tmp:
 # Mobile evidence (2026-12-03: a PR posted desktop-only shots and clips).
 DESK = '<img src="https://github.com/user-attachments/assets/1111" width="800" alt="Badge placement before and after">'
 CLIP = "### Results load, two rows open\nhttps://github.com/user-attachments/assets/2222-3333\n"
+# A CI bot's footer badge is not posted evidence: no image count, no pr-evidence marker owed. Another host's
+# <img> in the same footer markup still counts.
+BADGE = ('<!-- codesmith:footer -->\n---\n<a href="https://dashboardbackend.blacksmith.sh/track/run-proof?pr_number=7">'
+         '<picture><source media="(prefers-color-scheme: dark)" srcset="https://pr-comments-assets.blacksmith.sh/'
+         'codesmith/proof-dark.svg"><img alt="Show it working" src="https://pr-comments-assets.blacksmith.sh/'
+         'codesmith/proof-dark-3x.png" width="160"></picture></a>\n<!-- /codesmith:footer -->\n')
+check(gate.posted_images("## TLDR\nNo visible surface.\n" + BADGE) == 0, "a bot footer badge counted as a posted image")
+check(gate.check_phone_images("## TLDR\n" + BADGE) == [], "a bot footer badge owed a pr-evidence marker")
+check(gate.check_body(PASSING + "\n" + BADGE, HTML + '<img src="https://camo.githubusercontent.com/x" alt="Show it working">', 0) == [],
+      f"a bot footer badge failed a passing body: {gate.check_body(PASSING + chr(10) + BADGE, HTML, 0)}")
+check(gate.posted_images("## TLDR\n" + BADGE.replace("pr-comments-assets.blacksmith.sh", "example.com")) == 1,
+      "an <img> from another host was skipped as a bot badge")
 check(len(gate.check_mobile("## Screenshots\n" + DESK + "\n## Verification runs\n" + CLIP)) == 2,
       "desktop-only media must fail the mobile check for both screenshots and recordings")
 check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "before and after, phone") +

@@ -245,6 +245,12 @@ COLLAPSED = re.compile(r"<details(?![^>]*\bopen\b)[^>]*>", re.I)
 # An empty-alt `![](url)` is the attachment form of a video (references/screenshot-review.md), never counted.
 MD_IMAGE = re.compile(r"!\[((?:\\.|[^\]\\\n])*)\]\(\s*<?([^\s)>]+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
 IMG_TAG = re.compile(r"<img\b", re.I)
+# Status badges a CI or review bot appends to the PR body: never evidence the author posted, so prose_mask
+# blanks them. Matched by the bot's own asset host, never by a blanket <img> skip (the fix for a Blacksmith
+# codesmith footer badge read as an unsized evidence image, 2026-12-04).
+BOT_BADGE_HOSTS = ("pr-comments-assets.blacksmith.sh",)
+BOT_BADGE = re.compile(r"<img\b[^>]*\bsrc=\"https://(?:" + "|".join(map(re.escape, BOT_BADGE_HOSTS))
+                       + r")/[^\"]*\"[^>]*>", re.I)
 THREADS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
   repository(owner:$owner,name:$name){pullRequest(number:$pr){
     reviewThreads(first:100,after:$after){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}"""
@@ -1047,7 +1053,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
 
 def prose_mask(body):
-    """body with every fenced code block, inline code span and HTML comment blanked to spaces, the same
+    """body with every fenced code block, inline code span, HTML comment and bot badge image blanked to spaces, the same
     length, so offsets of a match in it point into body."""
     out, fence = [], None
     for line in body.splitlines(keepends=True):
@@ -1063,6 +1069,7 @@ def prose_mask(body):
         out.append(re.sub(r"[^\n]", " ", line) if fence else line)
     blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
     text = re.sub(r"<!--.*?-->", blank, "".join(out), flags=re.S)
+    text = BOT_BADGE.sub(blank, text)
     return re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", blank, text)
 
 
