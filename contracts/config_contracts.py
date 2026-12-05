@@ -1170,6 +1170,9 @@ CONTRACTS: dict[str, dict] = {
             "By default the always-on remote worker takes every task or stage place lets it run, up to its slots and under the busy, "
             "thrash and overload guards; the main machine keeps Mac-only stages and work Simon drives; overflow waits in the remote "
             "machine's queue, claimed by atomic rename before start, with results kept on that machine.",
+            "Before the main machine pauses, sleeps or restarts, every remote step blocked only on a connector the main machine "
+            "resolves runs there (reads through the data broker, a ticket create through its route) with every write, spend and approval gate held, and its result reaches "
+            "the owning worker and the remote results.md; zero such items stay blocked at pause.",
             "A brief numbers its required outputs and the hand-back answers each with evidence or a reason before acceptance; a cause in a brief cites its evidence read or premise verdict, or is labelled `Unverified hypothesis:` with its confirming check, which the worker runs first.",
             "A brief quotes the raw-ask clauses and recorded Simon decisions it serves, per workflow-loops, including a brief built from an investigation's findings.",
             "A dispatch prompt names the one device, port or path a worker may touch, by id, and never the machine-wide form.",
@@ -1210,6 +1213,9 @@ CONTRACTS: dict[str, dict] = {
             "dies with the worktree — and promotes decisions and human input to the ticket before teardown.",
             "A feature is scoped across discoverability and docs, not just its mechanism.",
             "Holds the asked-for-work detail: named skills are the method, never the scope; independent items run in parallel; a verdict or plan never closes an item Simon asked to have done.",
+            "Before a step is marked BLOCKED, deferred or queued, or a worker paused, one do-it-better pass checks now (an available "
+            "machine or connector), elsewhere (a free eligible worker), cheaper (reuse proof, shortest job first on a shared resource) "
+            "and in parallel, takes the first that works with every gate held, and defers only as `deferred: <reason>; tried: a/b/c/d`.",
             "Every plan opens with BOTH the user journey AND the system journey (a ticket and PR body "
             "too), above the technical detail, reflecting the plan's current trajectory (confirmed "
             "decisions + recommended defaults for open questions) and kept in sync on every change. The "
@@ -1846,6 +1852,10 @@ CONTRACTS: dict[str, dict] = {
             "A pause for any reason, sleep included (Simon's or the Mac's), is mode B; server-eligible work beyond free server slots "
             "goes to the server's remote-queue with claim-before-start, finishing workers start the next item, launches go through "
             "worker_launch.py with the task's boundary, and the orchestrator resumes to finish Mac-only steps and reconcile results.md.",
+            "Before the Mac goes offline it sweeps every server worker's BLOCKED and DATA REQUEST lines and results.md, runs each "
+            "step blocked only on a connector the Mac resolves (read-only prod read outside the quiet window, ticket create) through "
+            "its resolved route with every gate held, sends the result to the worker and records it in results.md; briefs tell workers "
+            "to report a connector-blocked step at once; a credential the server lacks is a question to Simon, never a copy.",
         ],
     },
     "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md": {

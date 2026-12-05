@@ -109,8 +109,15 @@ staying up:
   - the orchestrator is offline until resume, so it never waits on a reply;
   - never merge or flip a PR ready; the production, paid-call and Simon-only gates still hold;
   - record each Mac-, Simulator- or Simon-only step as `BLOCKED: <reason>` and move on;
+  - report a step blocked on a connector the server lacks at once (`DATA REQUEST:` or `BLOCKED: connector <capability>`), not at PR end;
   - append each result to the server's `remote-queue/results.md`, then claim and start the next queued item;
   - clean up its processes, spaces and worktrees at the end.
+- **DO run every connector-blocked server step from the Mac before it goes offline:** sweep each server
+  worker's `BLOCKED:` and `DATA REQUEST:` lines and `results.md`, run each step the Mac's routes cover
+  (read-only prod read outside the quiet window, ticket create, other route-gated steps; every gate holds),
+  send the result to the worker and append it to `results.md` (`references/parallelization.md` § Place
+  tasks across machines). Never defer it to resume; a credential the server lacks is a question to Simon,
+  never a copy.
 - **Checkpoint Mac-only work** (simulator and Xcode steps) with Steps 2-3 above: commit and push, and
   record the exact resume step in its obligation.
 - **Stop and release Mac stacks and the simulator** (Step 4 and `references/dev-server-hygiene.md`).
@@ -119,7 +126,8 @@ TEST: either mode sends one brief per live worker (in `hc` history) and records 
 item; mode A starts one `caffeinate -w` per Mac worker; mode B leaves no running Mac-only work, and each
 Mac-only task has an obligation naming its resume step. After a pause, restart or sleep, every server-eligible
 open item has a server owner or a `queued/` file with an autonomous brief, zero server workers were paused,
-and every launch matched the task's work or personal login.
+and every launch matched the task's work or personal login. At pause, zero server items stay blocked only on
+a connector the Mac has.
 
 **On resume:** the orchestrator still resumes later to finish Mac-only steps and reconcile the server's
 `remote-queue/results.md` and `claimed/` against each obligation.

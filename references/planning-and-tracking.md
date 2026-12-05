@@ -245,13 +245,41 @@ BUILD-CHANGED part on through `/sk:work-full-detailed-workflow` to its done stat
 pushed, ready PR for code, a landed commit for config, the applied change for anything else.
 DO dispatch independent items in parallel (`references/parallelization.md` § Parallelize across tasks
 AND stages); DON'T serialize them into "one at a time, later" or hand back a queue for Simon to start.
-DON'T end the turn on a table of verdicts or plans. A REFUTED, ALREADY-DONE or DEFER verdict closes its
+DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll continue" (moved from
+`rules/process.md`: writing it is the bug; continue). A REFUTED, ALREADY-DONE or DEFER verdict closes its
 item with the evidence; a DECIDE verdict waits on Simon while every other item keeps building.
 NUMBER: an item may be listed as not done at hand-back only with one named Simon-only blocker: a
 decision, a credential, a production write or a paid call.
 TEST: every item Simon asked to have done is, at hand-back, done or blocked by a named Simon-only step;
 a verdict alone is never a completed item (the fix for a batch of asked-for follow-ups handed back as
 verdicts and plans).
+
+## Do it better before deferring
+
+Owned by `rules/process.md` § "Run to completion". Simon, 2026-12-05: "update the config to not make
+mistakes like that by seeing if things can be done better ie a planning and reasoning stage with common
+sense to not delay things unneccesairly".
+
+DO run one pass of four questions before marking any step `BLOCKED`, deferred or queued, and before
+pausing a worker. Take the first route that works:
+- **(a) now:** a machine or connector already available runs it right away (e.g. the main machine runs a
+  read-only prod read or a ticket create for a remote worker through its `connector_registry.py` route,
+  `references/parallelization.md` § Place tasks across machines).
+- **(b) elsewhere:** another eligible machine or worker with a free slot takes it
+  (`machine_allocator.py place`); a Mac restart pauses only Mac-bound work, never a server worker.
+- **(c) cheaper:** reuse proof replaces a re-run (an unchanged screen's existing video or screenshot, a
+  green check on the same head), and the shortest job goes first on a shared resource (one Simulator,
+  one lease).
+- **(d) in parallel:** independent steps start together instead of one after another.
+Every existing gate holds on every route: production writes, paid calls, Simon-only approvals,
+credential boundaries. DEFAULT: defer only when none applies, written as
+`deferred: <reason>; tried: a/b/c/d` with one clause per route saying why it failed.
+DON'T defer to the orchestrator's own later resume, "tonight" or "tomorrow" a step a live machine can run
+now.
+TEST: every BLOCKED or deferred line in a hand-back names the routes it tried, and none of them could
+have run at the time (the fix for connector steps deferred to the next day while the main machine was up,
+server workers paused on a Mac restart, a short job queued behind a long one on the one Simulator, and
+videos re-recorded where reuse proof was enough).
 
 ## Close the session
 

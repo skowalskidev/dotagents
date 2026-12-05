@@ -256,6 +256,22 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   claim-by-atomic-rename is Maildir's delivery protocol ([Maildir spec](https://cr.yp.to/proto/maildir.html);
   [rename(2) is atomic](https://man7.org/linux/man-pages/man2/rename.2.html)), the no-daemon form of a work
   queue. TEST: no item is in both `queued/` and `claimed/`, and every `done/` item has a `results.md` row.
+- **DO clear every connector-blocked remote item from the main machine BEFORE it pauses, sleeps or
+  restarts** (Simon, 2026-12-05: "can you use the connectors on this machine now to seed the remote session,
+  do the best thing"). Sweep each remote worker's `BLOCKED:` and `DATA REQUEST:` lines (`hc read`) and the
+  server's `remote-queue/results.md`. For each step blocked only on a connector the main machine resolves
+  (`connector_registry.py resolve <capability>`), run it right then: a read-only production read outside
+  the project's `quietWindow` through § Remote data requests in `references/connectors-setup.md`
+  (`data_broker.py gate`, run, `reply`); a ticket create or other route-gated step through its resolved
+  route on the main machine (the broker refuses writes). Every write, spend and per-call approval gate
+  still holds. Send the result to the owning worker and append it to
+  `results.md` (item, step, result or its path, `seeded from main`). DON'T defer a connector step to the
+  orchestrator's own resume while the main machine is still up. DON'T copy a credential or login to the
+  remote: name that gap to Simon as a question (`Questions` block), never a silent copy.
+  DO tell every remote worker in its brief to report a connector-blocked step as a `DATA REQUEST:` the
+  moment it hits it, not at the end of its PR. TEST: at pause, zero remote items stay blocked only on a
+  connector the main machine has; what stays blocked is a Mac-only step (Simulator, device) or a gate
+  only Simon clears.
 - **Remote-first: fill the workers, then the orchestrator** (Simon, 2026-12-02: "the default should be to max
   out the remote server so that it works at 100% utilization ... before we delegate to local. Such that local
   always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat

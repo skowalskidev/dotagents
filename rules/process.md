@@ -108,14 +108,14 @@ Not stop signals and the closure limit: `references/planning-and-tracking.md` §
 
 The ONLY reasons to end early: everything on the list is genuinely done; a blocker needs something only I
 can give (a credential, a prod authorization, a decision where guessing wrong wastes the work); or I
-interrupt. On a blocker, do every other item first and stop with that one named. If you find yourself
-writing "say the word and I'll continue" — that's the bug. Continue.
+interrupt. On a blocker, do every other item first and stop with that one named.
 
-**DO run an evaluation skill (a verdict, research, a prod-data check, a plan) as a stage of work I asked
-done, never its deliverable:** a build verdict builds that item to done (a PR for code) in the same run,
-independent items in parallel: `references/planning-and-tracking.md` § Asked-for work ends built.
+**DO run an evaluation skill as a stage of work I asked done, never its deliverable:**
+`references/planning-and-tracking.md` § Asked-for work ends built.
+**DO run the do-it-better check (now, elsewhere, cheaper, parallel) before any BLOCKED, deferred or
+queued step or worker pause:** same file, § Do it better before deferring.
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
-done.
+done; every BLOCKED or deferred line names `tried: a/b/c/d`.
 
 **Work in fix → verify → fix loops until a clean pass**, using the batch timing above. Re-run the affected
 check after a failure; preserve passing evidence for unaffected scope. If a loop stops converging (the
