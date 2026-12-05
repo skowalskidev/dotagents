@@ -39,10 +39,6 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    spread in proportion to capacity. Each placement is reserved for RESERVE_MINUTES under a file lock,
    so two concurrent `place` calls never claim the same last slot (--dry-run reserves nothing).
 6. Each placement names the login to start the agent with (agent + boundary), so billing matches.
-7. Default placement: the always-on worker takes every task or stage this filter lets it run, not only on a
-   pause; the orchestrator keeps Mac-only stages and work Simon drives. Overflow waits in the remote
-   machine's own queue (references/parallelization.md § Place tasks across machines). worker_launch.py
-   re-checks the login boundary live on the chosen machine before it starts the session.
 """
 import argparse
 import datetime

@@ -73,7 +73,7 @@ answering a test or review question holds no test steps and issues the hand-off 
 ## When Simon steps away
 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
-obligations, then mode A (the Mac stays on) or mode B (lid closed, restart, sleep or a pause for any reason: hand server-eligible work to autonomous server workers and the server's queue, pause none of them). Outside a pause the same default holds: the server takes every task it is eligible for (`references/parallelization.md` § Place tasks across machines).
+obligations, then mode A (the Mac stays on) or mode B (lid closed, restart or pause: hand server-eligible work to autonomous server workers, pause none of them).
 
 DO relay Simon's merge or hold to the worker that owns the PR as a signed token, never as quoted text: run
 `python3 ~/.agents/bin/decision_ledger.py list` to find the decision his typed words logged, then

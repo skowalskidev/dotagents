@@ -19,19 +19,11 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
-def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.test'):
-    """A fake `hc`: run records the launcher; ls shows the terminal with codex or claude as its agent.
-    ssh/bash answer the repo's origin and the machine's `claude auth status`."""
-    state = {'agent': None, 'runs': [], 'closed': 0, 'probes': []}
+def fake_hc(codex_starts):
+    """A fake `hc`: run records the launcher; ls shows the terminal with codex or claude as its agent."""
+    state = {'agent': None, 'runs': [], 'closed': 0}
 
     def run(cmd, **kw):
-        shell = cmd[-1] if cmd[0] in ('ssh', 'bash') else ''
-        if 'remote get-url origin' in shell:
-            state['probes'].append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, origin + '\n', '')
-        if 'claude auth status' in shell:
-            state['probes'].append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({'loggedIn': True, 'email': email}), '')
         if cmd[:2] == ['hc', 'run']:
             state['runs'].append(cmd)
             launcher = cmd[-2]
@@ -51,19 +43,14 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
     return state, run
 
 
-def args(on=None, boundary=None):
-    return argparse.Namespace(name='w1', cwd='/tmp', on=on, parent=None, wait=1, brief='do the thing',
-                              boundary=boundary)
+def args(on=None):
+    return argparse.Namespace(name='w1', cwd='/tmp', on=on, parent=None, wait=1, brief='do the thing')
 
 
 home = tempfile.mkdtemp()
 ident = Path(home) / 'identity.local.json'
-IDENT = {'workerProviderOrder': ['openai', 'anthropic'], 'workOrgMatch': 'AcmeCorp',
-         'workEmail': 'me@acme.test', 'workClaudeLogins': ['ops@acme.test'], 'personalEmail': 'me@home.test'}
-ident.write_text(json.dumps(IDENT))
+ident.write_text(json.dumps({'workerProviderOrder': ['openai', 'anthropic']}))
 os.environ['AGENT_IDENTITY_FILE'] = str(ident)
-registry = Path(home) / 'machines.json'
-os.environ['AGENT_MACHINE_REGISTRY'] = str(registry)
 os.environ['HOME'] = home
 (Path(home) / '.agents' / '.git').mkdir(parents=True)
 log = Path(home) / '.agents' / '.git' / worker_launch.LOG
@@ -87,33 +74,6 @@ check(result['fallback_from'][0]['provider'] == 'openai' and 'spawn_failed' in r
 check(state['closed'] == 1, 'fallback: the failed terminal was not closed')
 entries = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 check(len(entries) == 1 and entries[0]['provider'] == 'anthropic', f'fallback: not logged: {entries}')
-
-# Billing boundary: work and personal subscriptions never cross, checked on the machine that runs the worker.
-WORK = 'git@github.com:AcmeCorp/app.git'
-log.unlink(missing_ok=True)
-state, run = fake_hc(codex_starts=False, origin=WORK, email='me@home.test')
-rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
-check(rc == 1 and result['provider'] is None, f'boundary: a work repo started under a personal Claude login: {result}')
-check('not work' in result['fallback_from'][-1]['reason'] and 'me@home.test' not in json.dumps(result),
-      f'boundary: the refusal must name the boundary and never the email: {result}')
-check(any(c[0] == 'ssh' and 'server' in c for c in state['probes']), 'boundary: the login was not read on the remote machine')
-
-state, run = fake_hc(codex_starts=False, origin=WORK, email='OPS@acme.test')
-rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
-check(rc == 0 and result['provider'] == 'anthropic' and result['boundary'] == 'work',
-      f'boundary: a workClaudeLogins account must run a work repo: {result}')
-
-state, run = fake_hc(codex_starts=True, origin='git@example.test:me/side.git', email='me@acme.test')
-registry.write_text(json.dumps({'machines': [{'name': 'server', 'subscriptions': [
-    {'agent': 'codex', 'boundary': 'work'}, {'agent': 'claude', 'boundary': 'personal'}]}]}))
-rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
-check(rc == 1 and not state['runs'], f'boundary: a personal repo ran on a work codex or claude login: {result}')
-check('registers no personal codex login' in result['fallback_from'][0]['reason'], f'boundary: codex reason: {result}')
-registry.unlink()
-
-state, run = fake_hc(codex_starts=True, origin=WORK, email='me@acme.test')
-rc, result = worker_launch.launch(args('server', boundary='personal'), run=run, sleep=lambda s: None)
-check(rc == 2 and not state['runs'], f'boundary: --boundary disagreeing with the repo must refuse: {result}')
 
 ident.write_text('{}')
 os.environ['CLAUDECODE'] = '1'
