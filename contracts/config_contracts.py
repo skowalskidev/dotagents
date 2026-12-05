@@ -1670,7 +1670,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task-bearing prompt runs the skills that fit it, found mechanically rather than remembered.",
         "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py checks the last request at Stop, bin/kpi.py measures the miss rate.",
         "criteria": [
-            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a Skill call, a worker brief naming the skill, its signal's evidence or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
+            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a Skill call, a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
         ],
     },

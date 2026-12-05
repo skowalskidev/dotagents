@@ -187,7 +187,8 @@ def _honored(m, later):
             blob = json.dumps(tin)
             if name == "Skill" and short in str(tin.get("skill", "")):
                 return True
-            if name == "Read" and short + "/SKILL.md" in str(tin.get("file_path", "")):
+            # Reading the skill runs it; writing it means the ask was to build that skill, not use it.
+            if name in ("Read", "Write", "Edit") and short + "/SKILL.md" in str(tin.get("file_path", "")):
                 return True
             if name in ("Agent", "Task") and short in blob:
                 return True

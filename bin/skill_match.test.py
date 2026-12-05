@@ -93,6 +93,12 @@ class SkillMatchTests(unittest.TestCase):
             self.assertEqual(sm.check(path), [], honour)
             self.assertEqual(sm.adherence(path), {"matched": 1, "honored": 1})
 
+    def test_writing_the_named_skill_honours_a_create_this_skill_ask(self):
+        prompt = user("make a skill /sk:ship-screenshot-changes to capture every screen")
+        path = self.transcript([prompt, use("Write", "w1", content="---",
+                                            file_path="/x/skills/sk/skills/ship-screenshot-changes/SKILL.md")])
+        self.assertEqual(sm.check(path), [])
+
     def test_a_mid_run_message_is_honoured_by_later_work(self):
         path = self.transcript([user("PR #1719: the mobile images are too wide"),
                                 use("Bash", "g1", command="gh pr view 1719"),
