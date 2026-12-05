@@ -1545,6 +1545,19 @@ CONTRACTS: dict[str, dict] = {
             "Self-improves at the end via /sk:agent-config-update and proposes nothing when the run was clean.",
         ],
     },
+    "skills/sk/skills/meta-verify-best-most-popular-approaches-online/SKILL.md": {
+        "mission": "A mid-task UX or engineering choice comes back as a counted, primary-sourced answer, so Simon never has to ask twice to verify the most popular approach online.",
+        "purpose": "Frames one choice, tables how the platform owners and widest-adopted products handle it, counts the majority, tries to refute it and hands back a recommended option.",
+        "criteria": [
+            "States the question, 2-4 options, the decision it feeds and the target platforms in one line.",
+            "Puts at least 1 platform-owner row per target platform and at least 5 product rows chosen by a recorded adoption signal.",
+            "Backs every counted row with a primary source; marks an unsourced row UNVERIFIED and leaves it out of the count.",
+            "Counts verified rows per option and treats the target platform owner's guidance as the tiebreaker.",
+            "Seeks counter-examples and requires 2 independent verified rows before a verdict.",
+            "Hands back the verdict, the linked table, the recommended option and what would change it, with a before/after for a visible UI choice, then resumes the task.",
+            "Composes /sk:plan-research, references/research.md, engineering-standards.md and tldr-report-formats.md by name; restates none of their methods.",
+        ],
+    },
     "skills/sk/skills/ship-full-detailed-workflow/SKILL.md": {
         "mission": "A finished PR is proven to cover every ticket and the whole diff — each criterion "
                    "backed by a committed test, both journeys verified, all actionable PR feedback handled — and "

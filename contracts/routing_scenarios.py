@@ -152,6 +152,12 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is the best or most popular way to do this", "expect": "plan-research"},
     {"phrase": "is this claim true", "expect": "plan-research"},
     {"phrase": "corroborate this", "expect": "plan-research"},
+    # One UX or engineering choice checked mid-task against the leaders: narrower than plan-research,
+    # which answers an open question; this one counts a sourced table and returns to the task.
+    {"phrase": "verify online the best most popular approach", "expect": "meta-verify-best-most-popular-approaches-online"},
+    {"phrase": "what do popular apps do", "expect": "meta-verify-best-most-popular-approaches-online"},
+    {"phrase": "is no data the best label", "expect": "meta-verify-best-most-popular-approaches-online"},
+    {"phrase": "what's the industry standard", "expect": "meta-verify-best-most-popular-approaches-online"},
     {"phrase": "should we build this", "expect": "work-does-this-make-sense-to-build"},
 
     # --- Proving before building ---------------------------------------------------

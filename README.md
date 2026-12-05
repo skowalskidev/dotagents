@@ -197,6 +197,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `skills/sk/skills/work-preview-on-phone/` | The `/sk:work-preview-on-phone` skill — puts a running dev server on your phone over Tailscale Serve (tailnet-private, never Funnel), binds the server to loopback first so the LAN cannot reach it, clears the silent cross-origin allowlist trap, and mints a dev-only API credential rather than widening production's. Any repo |
 | `skills/sk/skills/work-isolate-environment/` | The `/sk:work-isolate-environment` skill — wires a project so this session's dev stack runs on its own lane of ports (`bin/port-slot.sh` allocates, this decides the per-project knobs). Any repo, personal or work, containerised or host-run |
 | `skills/sk/skills/meta-report-standup-weekly/` | The `/sk:meta-report-standup-weekly` skill — the spoken Monday standup script, sourced from git + `gh` + Linear over a window rather than from you. Collapses commits into outcomes and refuses to call a draft PR shipped |
+| `skills/sk/skills/meta-verify-best-most-popular-approaches-online/` | `/sk:meta-verify-best-most-popular-approaches-online` — one UX or engineering choice checked online mid-task: a primary-sourced table of platform owners and the widest-adopted products, the majority counted and refuted, one recommended option; composes `/sk:plan-research` |
 
 ## Native Codex setup
 
