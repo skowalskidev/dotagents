@@ -270,6 +270,9 @@ CONTRACTS: dict[str, dict] = {
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
             "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
             "With no workerProviderOrder, start workers on the chat's own provider.",
+            "Before each provider starts, read the repo's boundary from its git origin on the machine that runs it and skip a provider "
+            "whose login there is the other boundary (Claude live from claude auth status against the overlay's work and personal "
+            "accounts, Codex from the machine registry); refuse when --boundary disagrees with the repo; compare the email, never print it.",
         ],
     },
     "bin/codex-launch.py": {
@@ -1164,6 +1167,9 @@ CONTRACTS: dict[str, dict] = {
             "Inspect delegated diffs on disk without routine test execution; no per-feature, per-commit or per-worker-batch checks override the shared policy.",
             "Own setup persistence and model consistency: the top tier orchestrates on either provider, Fable designs, the mid tier resolved live at dispatch implements, all by tier with no pinned version; scope historical Claude benchmarks honestly.",
             "A subagent spec is self-contained and carries an explicit DO-NOT-TOUCH list.",
+            "By default the always-on remote worker takes every task or stage place lets it run, up to its slots and under the busy, "
+            "thrash and overload guards; the main machine keeps Mac-only stages and work Simon drives; overflow waits in the remote "
+            "machine's queue, claimed by atomic rename before start, with results kept on that machine.",
             "A brief numbers its required outputs and the hand-back answers each with evidence or a reason before acceptance; a cause in a brief cites its evidence read or premise verdict, or is labelled `Unverified hypothesis:` with its confirming check, which the worker runs first.",
             "A brief quotes the raw-ask clauses and recorded Simon decisions it serves, per workflow-loops, including a brief built from an investigation's findings.",
             "A dispatch prompt names the one device, port or path a worker may touch, by id, and never the machine-wide form.",
@@ -1837,6 +1843,9 @@ CONTRACTS: dict[str, dict] = {
             "server-eligible item (Mac-held ones included) to a server worker with an autonomous brief (orchestrator offline, "
             "no merge or ready flip, existing gates hold, BLOCKED steps with reasons, durable results file read on resume, "
             "cleanup at the end).",
+            "A pause for any reason, sleep included (Simon's or the Mac's), is mode B; server-eligible work beyond free server slots "
+            "goes to the server's remote-queue with claim-before-start, finishing workers start the next item, launches go through "
+            "worker_launch.py with the task's boundary, and the orchestrator resumes to finish Mac-only steps and reconcile results.md.",
         ],
     },
     "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md": {

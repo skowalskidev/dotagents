@@ -11,18 +11,26 @@ that provider's agent kind within --wait seconds; otherwise the terminal is clos
 tried. Every fallback is recorded in agent-worker-provider.jsonl in the config repo's Git directory with its
 reason (2026-12-03: codex was off the server's non-login PATH, `hc run` failed with spawn_failed, and workers
 fell back to Claude with no record, while Simon had asked for OpenAI first).
+
+Billing boundary at launch: the worker's repo boundary (its git origin on the machine that runs it, read
+over ssh for --on; work when it contains the overlay's workOrgMatch, else personal; --boundary must agree)
+must equal each provider's login boundary there, or that provider is skipped with the reason. Claude is
+checked live (`claude auth status` email against workEmail + workClaudeLogins or personalEmail); Codex
+by the machine registry's declared logins (machine_allocator.py). The email is compared, never printed.
 """
 import argparse
 import datetime as dt
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_setup  # noqa: E402
+import machine_allocator  # noqa: E402
 import connector_fallback  # noqa: E402
 
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
@@ -45,6 +53,77 @@ def remote_home(on, run):
     r = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', on, 'printf %s "$HOME"'],
             capture_output=True, text=True, timeout=20)
     return (r.stdout or '').strip() if r.returncode == 0 else ''
+
+
+def identity():
+    path = Path(os.environ.get('AGENT_IDENTITY_FILE') or Path.home() / '.agents' / 'identity.local.json')
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def on_machine(on, command, run):
+    """Run a shell command here or, with on, over ssh in a login shell (the non-login PATH misses CLIs)."""
+    cmd = (['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', on, 'bash -lc ' + shlex.quote(command)]
+           if on else ['bash', '-lc', command])
+    try:
+        r = run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r if r.returncode == 0 else None
+
+
+def repo_boundary(cwd, on, ident, run):
+    """work when the worker's git origin, on its own machine, contains workOrgMatch; else personal."""
+    r = on_machine(on, 'git -C %s remote get-url origin' % shlex.quote(cwd), run)
+    match = ident.get('workOrgMatch') or ''
+    return 'work' if match and r and match in (r.stdout or '') else 'personal'
+
+
+def login_boundary(email, ident):
+    email = (email or '').strip().lower()
+    work = {e.lower() for e in [ident.get('workEmail')] + list(ident.get('workClaudeLogins') or []) if e}
+    if email and email in work:
+        return 'work'
+    if email and email == (ident.get('personalEmail') or '').lower():
+        return 'personal'
+    return ''
+
+
+def registry_machine(on):
+    try:
+        machines = machine_allocator.read_registry().get('machines', [])
+    except (OSError, ValueError):
+        return None
+    if not on:
+        return next((m for m in machines if m.get('local')), None)
+    return next((m for m in machines if on in (m.get('name'), m.get('herdr'), m.get('ssh'))), None)
+
+
+def login_problem(provider, boundary, on, ident, run):
+    """'' when the provider's login on that machine bills the task's boundary, else why not."""
+    where = on or 'this machine'
+    agent = AGENT_KIND[provider]
+    machine = registry_machine(on)
+    if machine is not None:
+        logins = {s.get('boundary') for s in machine.get('subscriptions', []) if s.get('agent') == agent}
+        if boundary not in logins:
+            return f'{where} registers no {boundary} {agent} login; {boundary} work never runs on another boundary\'s subscription'
+    if provider != 'anthropic':
+        return ''
+    r = on_machine(on, 'claude auth status', run)
+    try:
+        status = json.loads(r.stdout) if r else None
+    except ValueError:
+        status = None
+    if not isinstance(status, dict) or not status.get('loggedIn'):
+        return f'could not read a signed-in Claude login on {where}'
+    found = login_boundary(status.get('email'), ident)
+    if found != boundary:
+        return (f'the Claude login on {where} is {found or "not in the identity overlay"}, not {boundary}; '
+                f'switch it with `claude auth login` there')
+    return ''
 
 
 def launcher_path(provider, on, run=subprocess.run):
@@ -98,8 +177,17 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
     problem = connector_fallback.brief_problem(args.brief, connector_cwd)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
+    ident = identity()
+    boundary = repo_boundary(args.cwd, args.on, ident, run)
+    if getattr(args, 'boundary', None) and args.boundary != boundary:
+        return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     tried = []
     for provider in order():
+        problem = login_problem(provider, boundary, args.on, ident, run)
+        if problem:
+            tried.append({'provider': provider, 'reason': problem})
+            print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
+            continue
         cmd = ['hc', 'run', '--bg', '--name', args.name, '--cwd', args.cwd]
         if args.on:
             cmd += ['--on', args.on]
@@ -112,7 +200,8 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         else:
             ok, reason = started(args.name, provider, args.wait, run, sleep)
         if ok:
-            result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'fallback_from': tried}
+            result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
+                      'fallback_from': tried}
             if tried:
                 record(dict(result, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')))
             return 0, result
@@ -132,6 +221,8 @@ def main(argv=None):
     p.add_argument('--on')
     p.add_argument('--parent')
     p.add_argument('--wait', type=int, default=60)
+    p.add_argument('--boundary', choices=('work', 'personal'),
+                   help="the placement's login boundary; refused when the repo's own boundary differs")
     p.add_argument('brief')
     args = p.parse_args(argv)
     rc, result = launch(args)
