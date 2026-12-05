@@ -1833,6 +1833,10 @@ CONTRACTS: dict[str, dict] = {
             "and records one obligation per open item; mode A (Mac stays on) keeps it awake per Mac worker with caffeinate -w; "
             "mode B (lid closed) moves non-Mac work to the server as hc-run children, checkpoints Mac-only work with its resume step, "
             "and stops Mac stacks and the simulator, never relying on a closed Mac staying awake.",
+            "A restart, reboot or pause ask is mode B: it pauses only Mac-bound work, never a server worker, hands every "
+            "server-eligible item (Mac-held ones included) to a server worker with an autonomous brief (orchestrator offline, "
+            "no merge or ready flip, existing gates hold, BLOCKED steps with reasons, durable results file read on resume, "
+            "cleanup at the end).",
         ],
     },
     "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md": {
