@@ -343,7 +343,10 @@ def followup_for(root: Path, number: str, typed: list, pr: dict) -> dict | None:
     return None
 
 
-ORDER_VERB = re.compile(r"\b(?:merg\w*|land\w*|ship\w*|deploy\w*|approve\w*|auto[- ]?merge|go ahead|hold|wait|stop|cancel\w*)\b", re.I)
+# A merge or approve stands on its own words only with a merge-family verb; bare assent ("go ahead", "ok") counts
+# only inside a merge exchange (2026-12-05: "Go ahead: #1298 base, then the heads", a recording order, armed a merge).
+MERGE_VERB = re.compile(r"\b(?:merg\w*|land\w*|ship\w*|deploy\w*|approve\w*|auto[- ]?merge)\b", re.I)
+MERGE_QUESTION = re.compile(r"[^.?!\n]*\bmerg\w*[^.?!\n]*\?", re.I)
 PREV = Path(".context") / "decisions-prev.json"
 
 
@@ -371,14 +374,15 @@ def _set_prev(root: Path, merge: bool) -> None:
     (root / PREV).write_text(json.dumps({"merge": merge}))
 
 
-def keep(prompt: str, item: dict, prev_merge: bool) -> bool:
-    """A decision stands only when it is an order: never from a question, and a merge with no order verb in its
-    quote (a clarifying fragment such as "no not X, the one you're working on now" or "ie the spacing") only
-    right after a message that itself logged a merge."""
+def keep(prompt: str, item: dict, prev_merge: bool, asked_merge: bool = False) -> bool:
+    """A decision stands only when it is an order: never from a question. A merge or approve needs a merge-family
+    verb in its quote, unless the exchange is about merging: the previous message logged a merge (a clarifying
+    fragment such as "no not X, the one you're working on now") or the previous reply asked a merge question
+    (then "go ahead" or "ok" answers it)."""
     quote = " ".join(str(item.get("quote") or "").split())
     if is_question(prompt, quote):
         return False
-    if item.get("action") in ("merge", "approve") and not ORDER_VERB.search(quote) and not prev_merge:
+    if item.get("action") in ("merge", "approve") and not MERGE_VERB.search(quote) and not (prev_merge or asked_merge):
         return False
     return True
 
@@ -420,8 +424,10 @@ def record(root: Path, payload: dict) -> None:
     prs = open_prs(root)
     pending = [{k: d.get(k) for k in ("id", "action", "target", "target_text")}
                for d in state.values() if d["status"] == "pending"]
-    got = _haiku("decision-extract", {"message": prompt[:2000], "previous_assistant": last_assistant_text(
-        str(payload.get("transcript_path") or "")), "open_prs": prs, "pending": pending})
+    previous = last_assistant_text(str(payload.get("transcript_path") or ""))
+    asked_merge = bool(MERGE_QUESTION.search(previous))
+    got = _haiku("decision-extract", {"message": prompt[:2000], "previous_assistant": previous,
+                                      "open_prs": prs, "pending": pending})
     prev_merge, logged_merge = _prev_had_merge(root), False
     for item in (got.get("data") or {}).get("decisions", []) or []:
         if not isinstance(item, dict) or item.get("action") not in ACTIONS:
@@ -429,7 +435,7 @@ def record(root: Path, payload: dict) -> None:
         quote = " ".join(str(item.get("quote") or "").split())
         if not quote or quote.lower() not in " ".join(prompt.split()).lower():
             continue  # a quote that is not in the typed message is not a decision
-        if not keep(prompt, item, prev_merge):
+        if not keep(prompt, item, prev_merge, asked_merge):
             continue  # a question, or a fragment with no order verb outside a merge exchange
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
         target = re.sub(r"\D", "", str(item.get("target") or ""))

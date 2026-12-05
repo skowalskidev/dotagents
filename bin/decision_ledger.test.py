@@ -277,6 +277,24 @@ def main() -> int:
     check(not dl.keep("can you merge #1712?", {"action": "merge", "quote": "merge #1712"}, False),
           "a merge asked as a question was kept")
 
+    # 8b. bare assent is a merge only inside a merge exchange (2026-12-05: a coordinator's recording order "Go ahead:
+    # #1298 base, then the #1647, #1298 and #1605 heads" armed a #1298 merge the commit guard would honour)
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    (PROJECT / ".context" / "decisions-prev.json").write_text('{"merge": false}')
+    stub({"decision-extract": decision("merge", "Go ahead: #1298 base", target="1298", condition="now")})
+    prompt(env, "the stack slot is free. Go ahead: #1298 base, then the #1647, #1298 and #1605 heads.")
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+          "a 'go ahead' with no merge word outside a merge exchange was logged as a merge")
+    check(not dl.keep("go ahead", {"action": "merge", "quote": "go ahead"}, False, False),
+          "bare assent with no merge exchange was kept")
+    check(dl.keep("go ahead", {"action": "merge", "quote": "go ahead"}, False, True),
+          "'go ahead' answering a merge question was dropped")
+    check(dl.keep("ok when you're done auto merge", {"action": "merge", "quote": "ok when you're done auto merge"}, False),
+          "'auto merge' order was dropped")
+    check(bool(dl.MERGE_QUESTION.search("All checks green. Merge #1712 now?"))
+          and not dl.MERGE_QUESTION.search("No merges. The stack is freed; ping me when free?"),
+          "MERGE_QUESTION misread a merge question or a status line")
+
     # 9. only Simon's typed text orders (2026-12-03: a worker's hc report "Merge order: merge #1634" was logged)
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
     stub({"decision-extract": decision("merge", "merge #1634", target="1634", condition="now")})
