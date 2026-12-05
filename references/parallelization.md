@@ -234,6 +234,28 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (swap paging at or
   over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB). Exit 75 means every eligible
   machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+- **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
+  dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
+  of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable
+  per `bin/host_platform.py`'s audit, the task's boundary and login present, no Mac-only step. The main
+  machine keeps only Mac-bound steps (Simulator, Xcode, a macOS GUI or Mac-browser login) and work Simon
+  drives interactively. Split a mixed task by stage (`--stage code` remote, `--stage native` on the Mac,
+  below). NUMBER: the remote runs at its `slots` (`machine_allocator.py status`) whenever remote-eligible
+  work is queued, and never past `place`'s busy, thrash and overload guards.
+  TEST: `balance-audit` prints no `MISPLACED:` or `MOVE QUEUED:` line while the remote has a free slot.
+- **DO queue remote-eligible work ON the remote machine when it has more than free slots:** one file per
+  item in `~/.local/state/agents/remote-queue/queued/<YYYYMMDD-HHMM>-<slug>.md` holding the autonomous brief
+  (repo, branch, boundary, scope, Simon's asks verbatim, done criteria, limits). A worker claims an item
+  BEFORE starting it with an atomic rename: `mv queued/<item> claimed/<item>.<terminal>`; a failed `mv`
+  means another worker took it, so it tries the next file (oldest first). When a worker finishes, it appends
+  its result to `~/.local/state/agents/remote-queue/results.md` (item, sha or PR link, verdict, `BLOCKED:`
+  steps), moves its claim to `done/`, then runs `machine_allocator.py place --boundary <b> --json` and, while
+  a slot is free and `queued/` is not empty, claims and starts the next item with `worker_launch.py` before it
+  exits, so the slot never sits idle and no orchestrator is needed. Briefs and results stay on that machine
+  (durable across a Mac restart); the orchestrator reads `results.md` and `claimed/` on resume. Why: the
+  claim-by-atomic-rename is Maildir's delivery protocol ([Maildir spec](https://cr.yp.to/proto/maildir.html);
+  [rename(2) is atomic](https://man7.org/linux/man-pages/man2/rename.2.html)), the no-daemon form of a work
+  queue. TEST: no item is in both `queued/` and `claimed/`, and every `done/` item has a `results.md` row.
 - **Remote-first: fill the workers, then the orchestrator** (Simon, 2026-12-02: "the default should be to max
   out the remote server so that it works at 100% utilization ... before we delegate to local. Such that local
   always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
@@ -332,6 +354,14 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     boundary. Work logins never run personal tasks and personal logins never run work tasks, because
     billing stays separate even on a machine that runs both. Each placement names the login
     (agent + boundary) to start the session with.
+  - DO start every worker through `bin/worker_launch.py` (never a bare `hc run` of a launcher), passing
+    `--boundary` from the placement's `login.boundary`: it reads the repo's boundary from its git origin on
+    the machine that runs it (work when it holds the overlay's `workOrgMatch`), skips any provider whose
+    login there is another boundary (Claude checked live with `claude auth status` against `workEmail` +
+    `workClaudeLogins` or `personalEmail`; Codex by the registry's declared login) and refuses outright when
+    `--boundary` and the repo disagree. A work repo's worker never runs on a personal subscription, nor the
+    reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
+    personal repo on a machine registering only a work Codex login.
 - **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
   `/proc/stat` delta), swap paging at or over 4 MiB/s, Linux PSI memory some avg10 at or over 20, CPU steal
   over 15%, or available RAM under 4 GiB. The load average decides only where idle is unmeasured: it lags on
@@ -603,7 +633,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
 - **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
   Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
   `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree> [--on <machine>]
-  "<brief>"`, with `--on` from `machine_allocator.py place`. It runs `hc run --bg ... --outlive-parent` with
+  --boundary <b> "<brief>"`, with `--on` and `--boundary` from `machine_allocator.py place`. It runs `hc run --bg ... --outlive-parent` with
   the launcher of the first provider in Simon's standing order (`references/agent-hosts.md` § Standing
   worker-provider order), falling back when that agent does not start; a remote terminal's address is
   `<machine>/t<n>`. The brief goes in `run`, since a send to a booting agent can be dropped.

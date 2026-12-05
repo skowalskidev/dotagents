@@ -66,9 +66,11 @@ action>`" — all durable, zero `/tmp`, zero memory.
 When Simon says he is stepping away, sleeping or closing the lid, the Orchestrator runs this instead of
 Steps 1-5 for the whole fleet. Simon, 2026-12-03: "stepping away wrap up, but the current machine stays on
 or ... the current machine is going to be offline, i.e. the lid closed". Ask which mode only when he did
-not say; "lid closed", "offline", "travelling", "restart", "reboot" or a pause until a later resume means
+not say; "lid closed", "offline", "travelling", "restart", "reboot", sleep (Simon going to sleep, or the Mac
+sleeping or closed overnight) or a pause of the main machine for ANY reason until a later resume means
 mode B. Simon, 2026-12-05: "push off all of the work that can be pushed off to the remote server so that
-it can continue finishing things off ... without requiring this orchestrator".
+it can continue finishing things off ... without requiring this orchestrator", and "pause work on my main
+machine for any reason so that work continues", "my main machine when i sleep".
 
 The practice is an on-call shift handover: written down, never from memory, covering active work,
 pending follow-ups and what done means ([GitLab on-call handover](https://handbook.gitlab.com/handbook/engineering/infrastructure/team/ops/on-call-handover),
@@ -97,14 +99,17 @@ external display, keyboard and mouse ([Apple, closed-display mode](https://suppo
 staying up:
 - **DO pause only the work that needs the Mac; never pause a worker on another always-on machine.**
 - **Move every task that does not need the Mac to the server:** `bin/host_platform.py` and
-  `machine_allocator.py place --stage code` decide eligibility; started as a child with `hc run --bg --on
-  <server> --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (`references/parallelization.md`
-  § Herdr spaces). Include eligible items a Mac worker holds (web videos, CI waits, gate recording).
+  `machine_allocator.py place --stage code` decide eligibility. Include eligible items a Mac worker holds
+  (web videos, CI waits, gate recording): checkpoint and push each, then hand it over. Start one per free
+  remote slot with `worker_launch.py --on <server> --boundary <b>` (it refuses a login of the other
+  boundary); write the rest to the server's queue (`references/parallelization.md` § Place tasks across
+  machines: `remote-queue/queued/`, claim before start), where finishing workers pull them, so the server
+  stays at its slots all night.
 - **DO send each server worker an autonomous brief** on top of the both-modes brief:
   - the orchestrator is offline until resume, so it never waits on a reply;
   - never merge or flip a PR ready; the production, paid-call and Simon-only gates still hold;
   - record each Mac-, Simulator- or Simon-only step as `BLOCKED: <reason>` and move on;
-  - append each result to a durable results file on that machine, which the orchestrator reads on resume;
+  - append each result to the server's `remote-queue/results.md`, then claim and start the next queued item;
   - clean up its processes, spaces and worktrees at the end.
 - **Checkpoint Mac-only work** (simulator and Xcode steps) with Steps 2-3 above: commit and push, and
   record the exact resume step in its obligation.
@@ -112,6 +117,10 @@ staying up:
 
 TEST: either mode sends one brief per live worker (in `hc` history) and records one obligation per open
 item; mode A starts one `caffeinate -w` per Mac worker; mode B leaves no running Mac-only work, and each
-Mac-only task has an obligation naming its resume step. After a pause or restart ask, every server-eligible
-open item has a server owner with an autonomous brief, and zero server workers were paused.
+Mac-only task has an obligation naming its resume step. After a pause, restart or sleep, every server-eligible
+open item has a server owner or a `queued/` file with an autonomous brief, zero server workers were paused,
+and every launch matched the task's work or personal login.
+
+**On resume:** the orchestrator still resumes later to finish Mac-only steps and reconcile the server's
+`remote-queue/results.md` and `claimed/` against each obligation.
 
