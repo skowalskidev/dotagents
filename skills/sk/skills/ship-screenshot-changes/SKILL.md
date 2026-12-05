@@ -49,6 +49,9 @@ Debug browser = chrome-devtools MCP attached to the test browser, launched per
 launch of an isolated instance (web context, throwaway desktop-app home, booted simulator), retakes
 included, and close it once: `screenshot-review.md` § One capture session per batch. DON'T relaunch or
 refocus the app, or touch Simon's live window, per shot.
+When the batch also needs the comparison video, record each platform's walk once, platforms in
+parallel, and take the screenshots as its keyframes: `screenshot-review.md` § Screenshots as keyframes
+of the walk recording.
 
 **Take a lane before booting anything, and before claiming 9222.** Several sessions run at once and all
 want the same ports, so `~/.agents/bin/port-slot.sh` gives this worktree its own set and

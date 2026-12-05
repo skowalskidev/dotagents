@@ -220,6 +220,33 @@ TEST: launches per side per capture batch = 1, and zero focus or view changes in
 during capture (the fix for workers that reopened Simon's live Herdr one screenshot at a time and
 switched his view mid-work, 2026-12-04).
 
+### Screenshots as keyframes of the walk recording
+
+DO, when a batch needs both refreshed screenshots and § Verification run videos, record each side's
+walk ONCE per platform and take every screenshot of a state that walk shows as a keyframe of that raw
+take, not in a second capture pass. Extract at the settled step frame from `steps.json`, full
+resolution, PNG, from the RAW take (never the composed `review.mp4`, whose bands and scaling are not
+the app): `ffmpeg -ss <step start + wait + 0.5> -i run-<slug>.mp4 -frames:v 1 shot-<n>.png`. These
+are § Review, fix and re-record until clean pass 2's step frames: extract them once and use them for
+both. Pair base and head keyframes of the same step through `pr-evidence.py shots`, callouts in
+keyframe pixels.
+DO start the platforms' recordings at once (web, iOS Simulator, Android emulator), each under its own
+`bin/local-capacity.py` lease (`references/dev-server-hygiene.md` § Machine-wide capacity); a platform
+that gets exit 75 records next, never skipped.
+DO view each keyframe and judge it against the step's expected state before it counts as the
+screenshot (§ Hand-off check applies unchanged). Re-extract a mid-transition, blurred or loading frame
+300 ms later, up to 3 times, then capture that state directly.
+NUMBER: keyframe width at least the composed frame width in § PR evidence template (780 px per
+portrait side); re-record a narrower take (a web screencast at 1x CSS pixels) at a larger
+`deviceScaleFactor`, or capture its states directly.
+DON'T run a separate screenshot session for a state the recording shows; capture directly only a state
+the walk does not reach (an error branch, a second viewport, a theme the take did not use), in the
+same § One capture session per batch.
+TEST: a batch refreshing both screenshots and the video has one recording pass per side per platform,
+every posted screenshot path traces to a keyframe of that take or to a named direct-capture reason,
+and the platforms' recording start times overlap unless a lease wait is logged (the fix for a PR
+whose screenshots and video were captured in two serial passes, 2026-12-06).
+
 ## Record useful walkthroughs
 
 DO capture each scenario as a matched base/head pair for § Verification run videos. Keep raw takes

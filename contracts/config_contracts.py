@@ -397,6 +397,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Inventory source branches and real UI states across the declared scope; require empty and full states at every selected supported layout and disclose secondary sampling.",
             "Write the full shot list first, then capture it in ONE launch per side of an isolated instance (browser context, throwaway desktop-app home, booted simulator), retakes in that session, one close; never relaunch or refocus per shot, never capture from the person's live window.",
+            "When a batch refreshes both screenshots and the comparison video, record each side's walk once per platform, platforms started at once under their own capacity leases, and take each screenshot the walk shows as a viewed and judged full-resolution keyframe of the raw take; capture directly only a state the walk does not reach.",
             "Capture at default text size: test, screenshot or record no enlarged or zoomed text (browser text zoom, 200% text, OS large text) unless Simon asks for it in that task.",
             "Build the full matrix for a Deep-tier change; capture Light and Standard changes at the scope testing-strategy.md gives their tier and record the skip.",
             "At every tier, write the changed-state list before the first capture: one row per acceptance criterion or changed output that alters what a person sees, on every surface and reply type it reaches, each with a posted before/after pair or a reason line; the tier sets depth, never which changed states get a pair.",
