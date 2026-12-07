@@ -1,26 +1,41 @@
 #!/usr/bin/env python3
 """Event-driven safety net that removes what finished sessions leave behind, and nothing else.
 
-Wired on SessionStart and SessionEnd (`hook`): it returns at once and starts ONE detached, one-shot `run`:
-the simulator lifecycle (6 below) every time, and the repo sweep at most once an hour per repo, one at a time.
-No cron, daemon or LaunchAgent: it runs only when a session starts or ends, then exits.
+Wired on SessionStart, SessionEnd and PostToolUse(Bash) (`hook`): it returns at once and starts ONE detached,
+one-shot `run`: the simulator lifecycle (6 below) every time, and the repo sweep at most once an hour per repo,
+one at a time. Two events skip that debounce, because they are the moment work becomes done:
+  - a `gh pr merge` / `gh pr close` command (PostToolUse; any other command starts nothing);
+  - a SessionEnd whose cwd was a task worktree (worker hand-back): that worktree skips the idle window.
+No cron, daemon or LaunchAgent: it runs only on those events, then exits. Each machine runs its own copy on its
+own sessions. The merge happens on one machine while the worktree may live on another, so the merge/close
+trigger also starts the same one-shot sweep over ssh on every remote machine in the machine registry
+(bin/machine_allocator.py; `AGENT_SESSION_REAPER_REMOTES` overrides), at the same repo path under $HOME.
+A merge queue lands the PR minutes after the command: when the named PR is still OPEN after the first pass,
+the run waits ONCE (`AGENT_SESSION_REAPER_MERGE_LAG`, 900 s) and sweeps again, then triggers the remotes.
 
 A sweep removes ONLY:
   1. an ordinary git worktree of that repo (never the main checkout, the session's own checkout, or a
      Conductor-managed workspace) that passes EVERY gate:
-       - branch tip is an ancestor of the local origin/<default> (no fetch; a stale ref only means fewer
-         removals), or a detached HEAD contained in origin/<default> or another remote-tracking ref;
-       - `git status --porcelain` is empty, not locked, and idle 24 h (its git dir and root untouched);
+       - DONE: the tip is an ancestor of the local origin/<default> (no fetch; a stale ref only means fewer
+         removals), a detached HEAD contained in a remote-tracking ref, OR (PR proof, for squash merges) the
+         tip equals or is an ancestor of the head of a MERGED or CLOSED pull request (`gh pr list --state all`,
+         cached 10 min; GitHub keeps every PR head at refs/pull/<N>/head, so nothing local-only is lost);
+       - never backing an OPEN pull request: its branch, its tip or a number in the folder name
+         (`walk-1911`, `1909-head`) matching an open PR retains it;
+       - `git status --porcelain` is empty, not locked, and idle 24 h (its git dir and root untouched); 2 h
+         when PR-proven; none for the worktree whose session just ended;
        - no process has its cwd inside (one `lsof -nP -d cwd` snapshot; never `lsof +D`);
        - no other worktree nests inside it;
        - every ignored path is a generated cache, a byte-identical copy of the main checkout's file, or a
          `.context` of at most 20 MB;
        - every session that worked in it (its intent-ledger asks and its transcript folder) is covered by
          an end-of-session learning record (bin/session_learning.py); the ledger's coverage is copied out
-         before the ledger goes;
+         before the ledger goes. A PR-proven worktree skips this wait: its ledger is copied to
+         state/session-learning/ledgers/ first, and the transcripts it would be learned from live outside it;
      then `git worktree remove` WITHOUT --force, and its local branch with `git branch -D` once the tip
      is re-proven (never the default branch);
-  2. a branch-only `worktree-agent-*` ref (Agent-tool isolation) whose tip is an ancestor of origin/<default>;
+  2. a branch-only `worktree-agent-*` ref (Agent-tool isolation) whose tip is an ancestor of origin/<default>,
+     and any branch-only local ref whose tip is PR-proven done and backs no open PR;
   3. an empty ~/.claude/session-env/<sid> dir older than a day whose session is covered;
   4. per-session config state via `session_learning.py prune-state` (age AND covered);
   5. Docker leftovers per `docker_sweep` (the one owner of that policy): idle rebuildable data only,
@@ -38,6 +53,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -56,6 +72,13 @@ CONDUCTOR_ROOTS = [Path(p) for p in os.environ.get("CONDUCTOR_WORKSPACE_ROOTS", 
     [HOME / "conductor" / "workspaces"]
 IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "24"))
 DEBOUNCE_S = 3600
+DONE_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_DONE_IDLE_HOURS", "2"))
+PR_CACHE_S = 600
+PR_LIMIT = 2000
+ENDED_WAIT_S = float(os.environ.get("AGENT_SESSION_REAPER_ENDED_WAIT", "15"))
+PR_DONE_CMD = re.compile(r"(^|[;&|(\s])gh\s+pr\s+(merge|close)\b(?:\s+#?([0-9]+))?")
+MERGE_LAG_S = float(os.environ.get("AGENT_SESSION_REAPER_MERGE_LAG", "900"))
+LEARNING_DIR = Path(os.environ.get("AGENT_SESSION_LEARNING_DIR") or HOME / ".agents" / "state" / "session-learning")
 MAX_REMOVALS = 30
 BUDGET_S = 900
 CONTEXT_CAP = 20 * 1024 * 1024
@@ -64,6 +87,8 @@ GENERATED_DIRS = {"node_modules", ".next", "out", "dist", "build", ".turbo", "co
                   ".ruff_cache", "DerivedData", ".build", ".wrangler", ".swc", ".parcel-cache", ".vercel",
                   ".svelte-kit", ".expo", "Pods"}
 GENERATED_FILES = re.compile(r"(^|/)(next-env\.d\.ts|[^/]*\.tsbuildinfo|\.DS_Store|[^/]*\.pyc)$")
+# exact repo-relative paths: a port-slot claim file (bin/port-slot.sh) and the Supabase CLI's temp dir
+GENERATED_PATHS = {".claude-slot.json", "supabase/.temp"}
 LOG_KEEP = 1000
 
 
@@ -186,7 +211,7 @@ def ignored_verdict(path: str, main: str) -> str:
             continue
         rel = entry[3:].rstrip("/")
         top = rel.split("/")
-        if top[-1] in GENERATED_DIRS or GENERATED_FILES.search(rel):
+        if top[-1] in GENERATED_DIRS or GENERATED_FILES.search(rel) or rel in GENERATED_PATHS:
             continue
         if rel == ".context":
             if dir_size_capped(Path(path) / rel, CONTEXT_CAP) > CONTEXT_CAP:
@@ -230,6 +255,85 @@ def tip_merged(root: str, tip: str, default: str, detached: bool) -> bool:
     return False
 
 
+def pr_list(root: str):
+    """Every PR of the repo's GitHub origin as dicts (number, state, headRefName, headRefOid), cached 10 min;
+    None when gh cannot answer (then only ancestry proves a tip done, as before)."""
+    fake = os.environ.get("AGENT_SESSION_REAPER_PRS")
+    if fake:
+        try:
+            return json.loads(Path(fake).read_text())
+        except (OSError, ValueError):
+            return None
+    cache = STATE / f"{hashlib.sha1(root.encode()).hexdigest()[:16]}.prs.json"
+    try:
+        if time.time() - cache.stat().st_mtime < PR_CACHE_S:
+            return json.loads(cache.read_text())
+    except (OSError, ValueError):
+        pass
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIMIT), "--json",
+                            "number,state,headRefName,headRefOid"], cwd=root, capture_output=True, text=True,
+                           timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return None
+    try:
+        rows = json.loads(r.stdout)
+    except ValueError:
+        return None
+    STATE.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(rows))
+    return rows
+
+
+def pr_index(rows) -> dict:
+    idx = {"done": {}, "done_by_branch": {}, "open_branches": set(), "open_oids": set(), "open_numbers": set()}
+    for r in rows or []:
+        state, oid = str(r.get("state", "")).upper(), str(r.get("headRefOid", ""))
+        if state == "OPEN":
+            idx["open_branches"].add(str(r.get("headRefName", "")))
+            idx["open_oids"].add(oid)
+            idx["open_numbers"].add(int(r.get("number", 0)))
+        elif state in ("MERGED", "CLOSED") and oid:
+            hit = (int(r.get("number", 0)), state)
+            idx["done"].setdefault(oid, hit)
+            idx["done_by_branch"].setdefault(str(r.get("headRefName", "")), []).append((oid, hit))
+    return idx
+
+
+def open_pr_reason(path: str, branch: str, tip: str, prs: dict) -> str:
+    if branch and branch in prs["open_branches"]:
+        return f"backs an open PR (branch {branch})"
+    if tip in prs["open_oids"]:
+        return "backs an open PR (tip is its head)"
+    for n in re.findall(r"(?:(?<![0-9A-Za-z])|(?<=pr))([0-9]{3,6})(?![0-9])", Path(path).name):
+        if int(n) in prs["open_numbers"]:
+            return f"named after open PR #{n}"
+    return ""
+
+
+def pr_done(root: str, tip: str, prs: dict, branch: str = "") -> str:
+    """'#N MERGED' when the whole tip is in a merged or closed PR's head (the same commit, or an ancestor of
+    a head of this branch's own PRs), else ''."""
+    hit = prs["done"].get(tip)
+    if hit:
+        return f"#{hit[0]} {hit[1]}"
+    for oid, (num, state) in prs["done_by_branch"].get(branch, []) if branch else []:
+        if git(root, "merge-base", "--is-ancestor", tip, oid)[0] == 0:
+            return f"#{num} {state}"
+    return ""
+
+
+def archive_ledger(path: str) -> None:
+    ledger = Path(path) / ".context" / "intent-ledger.md"
+    if ledger.is_file():
+        dest = LEARNING_DIR / "ledgers"
+        dest.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha1(os.path.realpath(path).encode()).hexdigest()[:12]
+        (dest / f"{Path(path).name}-{key}.md").write_bytes(ledger.read_bytes())
+
+
 def judge(wt: dict, ctx: dict) -> str:
     """'' when removable, else the reason it is retained."""
     path = wt["worktree"]
@@ -250,13 +354,20 @@ def judge(wt: dict, ctx: dict) -> str:
     tip = str(wt.get("HEAD", ""))
     if not tip:
         return "no HEAD"
-    if not tip_merged(ctx["root"], tip, ctx["default"], not branch):
+    why = open_pr_reason(path, branch, tip, ctx["prs"])
+    if why:
+        return why
+    proven = pr_done(ctx["root"], tip, ctx["prs"], branch)
+    wt["pr_proven"] = proven
+    if not proven and not tip_merged(ctx["root"], tip, ctx["default"], not branch):
         return "tip not merged"
     rc, gitdir = git(path, "rev-parse", "--absolute-git-dir")
     if rc:
         return "unreadable git dir"
-    if ctx["now"] - newest_activity(path, gitdir) < IDLE_HOURS * 3600:
-        return f"active in the last {IDLE_HOURS:g} h"
+    idle = DONE_IDLE_HOURS if proven else IDLE_HOURS
+    ended = any(inside(x, real) for x in ctx.get("ended", []))
+    if not ended and ctx["now"] - newest_activity(path, gitdir) < idle * 3600:
+        return f"active in the last {idle:g} h"
     if ctx["cwds"] is None:
         return "process cwd list unavailable"
     if any(inside(c, real) for c in ctx["cwds"]):
@@ -273,7 +384,7 @@ def judge(wt: dict, ctx: dict) -> str:
         return why
     sids, _ = sessions_in(path)
     left = unlearned(sids, path)
-    if left:
+    if left and not proven:
         return f"unlearned: {len(left)} session(s) await end-of-session learning"
     return ""
 
@@ -282,14 +393,32 @@ def remove(wt: dict, ctx: dict) -> str:
     path = wt["worktree"]
     branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
     tip = str(wt.get("HEAD", ""))
+    if wt.get("pr_proven"):
+        archive_ledger(path)
     rc, out = git(ctx["root"], "worktree", "remove", path, timeout=900)
     if rc:
         return f"git worktree remove refused: {out[:120]}"
     if branch and branch != ctx["default_name"]:
         rc2, now_tip = git(ctx["root"], "rev-parse", f"refs/heads/{branch}")
-        if rc2 == 0 and now_tip == tip and git(ctx["root"], "merge-base", "--is-ancestor", tip, ctx["default"])[0] == 0:
+        if rc2 == 0 and now_tip == tip and (
+                git(ctx["root"], "merge-base", "--is-ancestor", tip, ctx["default"])[0] == 0
+                or (pr_done(ctx["root"], tip, ctx["prs"], branch)
+                    and not open_pr_reason(path, branch, tip, ctx["prs"]))):
             git(ctx["root"], "branch", "-D", branch)
     return "removed"
+
+
+def done_refs(root: str, default_name: str, checked_out: set, prs: dict) -> list:
+    """Branch-only local heads whose tip is PR-proven done and backs no open PR."""
+    rc, out = git(root, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
+    rows = []
+    for line in out.splitlines() if rc == 0 else []:
+        name, _, tip = line.partition(" ")
+        if name in checked_out or name == default_name or name.startswith("worktree-agent-"):
+            continue
+        if not open_pr_reason("", name, tip, prs) and pr_done(root, tip, prs, name):
+            rows.append((name, tip))
+    return rows
 
 
 def agent_refs(root: str, default: str, checked_out: set) -> list:
@@ -478,7 +607,7 @@ def docker_sweep(swept: str, dry: bool, now: float) -> dict:
     return out
 
 
-def sweep(root: str, exclude: list, dry: bool) -> dict:
+def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
     root = os.path.realpath(root)
     rc, default = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     report = {"repo": root, "removed": [], "retained": {}, "dry": dry}
@@ -487,9 +616,12 @@ def sweep(root: str, exclude: list, dry: bool) -> dict:
         report["skipped"] = "no origin/HEAD"
     else:
         all_wt = worktrees(root)
+        rows = pr_list(root)
         ctx = {"root": root, "main": root, "default": default, "default_name": default.split("/", 1)[1],
                "exclude": [os.path.realpath(x) for x in exclude if x], "managed": conductor_managed(),
-               "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt}
+               "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows),
+               "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root]}
+        report["pr_proof"] = "unavailable" if rows is None else len(rows)
         for wt in all_wt:
             if len(report["removed"]) >= MAX_REMOVALS or time.time() - started > BUDGET_S:
                 report["retained"][wt["worktree"]] = "sweep budget reached"
@@ -506,10 +638,13 @@ def sweep(root: str, exclude: list, dry: bool) -> dict:
                 report["removed"].append(wt["worktree"])
         checked = {str(w.get("branch", "")).removeprefix("refs/heads/") for w in worktrees(root)}
         refs = agent_refs(root, default, checked)
+        done = done_refs(root, ctx["default_name"], checked, ctx["prs"])
         if not dry:
-            for name, tip in refs:
-                git(root, "branch", "-D", name)
+            for name, tip in refs + done:
+                if git(root, "rev-parse", f"refs/heads/{name}")[1] == tip:
+                    git(root, "branch", "-D", name)
         report["agent_refs"] = [n for n, _ in refs]
+        report["done_refs"] = [n for n, _ in done]
     now = time.time()
     report["session_env"] = sweep_session_env(now, dry)
     report["state_classified"] = learning.classify_state(now)
@@ -637,9 +772,16 @@ def hook() -> int:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0
+    event = str(payload.get("hook_event_name", ""))
+    pr = ""
+    if event == "PostToolUse":
+        m = PR_DONE_CMD.search(str((payload.get("tool_input") or {}).get("command", "")))
+        if not m:
+            return 0
+        pr = m.group(3) or "0"
     cwd = payload.get("cwd") or os.getcwd()
-    argv = [sys.executable, str(Path(__file__).resolve()), "run", "--event", str(payload.get("hook_event_name", "")),
-            "--sid", str(payload.get("session_id", "")), "--exclude", cwd]
+    argv = [sys.executable, str(Path(__file__).resolve()), "run", "--event", event,
+            "--sid", str(payload.get("session_id", "")), "--exclude", cwd] + (["--pr", pr] if pr else [])
     root = repo_root(cwd) if os.path.isdir(cwd) else ""
     if root:
         argv += ["--repo", root]
@@ -649,22 +791,77 @@ def hook() -> int:
     return 0
 
 
-def run_once(repo: str, exclude: list, event: str, sid: str) -> None:
-    """The detached body of the hook: simulator lifecycle every time, the repo sweep at most hourly."""
-    report = {"event": event, "sims": sim_lifecycle(event, sid)}
+def remotes() -> list:
+    """ssh aliases of the other machines that may hold worktrees of the same repo."""
+    if "AGENT_SESSION_REAPER_REMOTES" in os.environ:
+        return [a for a in os.environ["AGENT_SESSION_REAPER_REMOTES"].split(os.pathsep) if a]
+    try:
+        import machine_allocator
+        return [m["ssh"] for m in machine_allocator.read_registry().get("machines", [])
+                if not m.get("local") and m.get("ssh")]
+    except Exception:  # noqa: BLE001 - no registry: this machine only
+        return []
+
+
+def trigger_remotes(repo: str) -> dict:
+    """Start the merge/close one-shot on each remote machine; returns {alias: exit code}."""
+    real, home = os.path.realpath(repo), os.path.realpath(str(HOME))
+    where = ('"$HOME"/' + shlex.quote(os.path.relpath(real, home))) if inside(real, home) else shlex.quote(real)
+    remote_cmd = ('p=' + where + '; [ -d "$p/.git" ] || exit 0; '
+                  'nohup python3 "$HOME/.agents/bin/session-reaper.py" run --event PostToolUse --repo "$p" '
+                  '>/dev/null 2>&1 </dev/null &')
+    out = {}
+    for alias in remotes():
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", alias, remote_cmd],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            out[alias] = r.returncode
+        except (OSError, subprocess.TimeoutExpired):
+            out[alias] = -1
+    return out
+
+
+def pr_still_open(root: str, number: str) -> bool:
+    if not number or number == "0":
+        return False
+    rows = pr_list(root) or []
+    return any(str(r.get("number")) == number and str(r.get("state", "")).upper() == "OPEN" for r in rows)
+
+
+def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> None:
+    """The detached body of the hook: simulator lifecycle every time, the repo sweep at most hourly, except
+    right after a PR merge/close command and at the hand-back of a session that worked in a task worktree."""
+    report = {"event": event, "sims": sim_lifecycle(event, sid) if event != "PostToolUse" else {}}
     if repo:
-        key = hashlib.sha1(os.path.realpath(repo).encode()).hexdigest()[:16]
+        real = os.path.realpath(repo)
+        # SessionEnd: the ending session's own worktree is the hand-back target, not an exclusion
+        ended = [x for x in exclude if x and os.path.realpath(x) != real] if event == "SessionEnd" else []
+        if ended:
+            exclude = []
+            time.sleep(ENDED_WAIT_S)  # let the ending session's process leave its cwd
+        key = hashlib.sha1(real.encode()).hexdigest()[:16]
         stamp = STATE / f"{key}.stamp"
         try:
             fresh = time.time() - stamp.stat().st_mtime < DEBOUNCE_S
         except OSError:
             fresh = False
-        if not fresh:
-            fh, _ = lock(os.path.realpath(repo))
+        if event == "PostToolUse":
+            (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # the PR list just changed
+        if not fresh or event == "PostToolUse" or ended:
+            fh, _ = lock(real)
             if fh is not None:
                 stamp.touch()
-                report.update(sweep(repo, exclude, False))
+                report.update(sweep(repo, exclude, False, ended))
                 fh.close()
+        if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
+            if pr_still_open(real, pr):
+                time.sleep(MERGE_LAG_S)
+                (STATE / f"{key}.prs.json").unlink(missing_ok=True)
+                fh, _ = lock(real)
+                if fh is not None:
+                    report["after_merge_lag"] = sweep(repo, exclude, False, ended)["removed"]
+                    fh.close()
+            report["remotes"] = trigger_remotes(real)
     log(report)
 
 
@@ -677,6 +874,7 @@ def main(argv=None) -> int:
     r.add_argument("--exclude", action="append", default=[])
     r.add_argument("--event", default="")
     r.add_argument("--sid", default="")
+    r.add_argument("--pr", default="")
     s = sub.add_parser("sweep")
     s.add_argument("--repo", required=True)
     s.add_argument("--exclude", action="append", default=[])
@@ -692,7 +890,7 @@ def main(argv=None) -> int:
     except OSError:
         pass
     if a.cmd == "run":
-        run_once(a.repo, a.exclude, a.event, a.sid)
+        run_once(a.repo, a.exclude, a.event, a.sid, a.pr)
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

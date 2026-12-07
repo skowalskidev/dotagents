@@ -192,6 +192,11 @@
             "type": "command",
             "command": "$HOME/.agents/bin/decision_ledger.py hook",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/session-reaper.py hook",
+            "timeout": 5
           }
         ]
       },

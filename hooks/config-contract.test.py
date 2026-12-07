@@ -246,7 +246,11 @@ CRITERIA: list[tuple[str, str]] = [
     ("session-cleanup-learns-first",
      "Finished sessions clean up after themselves, learn-first: SessionStart and SessionEnd start bin/session-reaper.py, "
      "which removes only gated, merged, idle leftovers (never a Conductor workspace, a remote or --force) and only "
-     "once bin/session_learning.py records that the session was learned from."),
+     "once bin/session_learning.py records that the session was learned from. Done work is proven by its pull "
+     "request too (squash merges): a worktree or branch-only ref at a MERGED or CLOSED PR head is removed, one "
+     "backing an OPEN PR never; a PR merge/close command (PostToolUse Bash) and the hand-back SessionEnd of the "
+     "session that worked in it trigger the sweep past the debounce, and the merging machine starts the same sweep "
+     "over ssh on each registered remote machine, so a merged PR never leaves its worktree on any machine."),
     ("session-keeps-one-root-in-nested-worktrees",
      "A session keeps ONE plan and ONE ledger however its shell moves. The record is keyed by session "
      "id and anchored where the session started: both hooks, the merge guard's ledger lookup and the "
@@ -1178,8 +1182,9 @@ def check_session_cleanup_learns_first() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "session-reaper.test.py")], timeout=max(300, RUN_TIMEOUT_S))
     check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     settings = json.loads((ROOT / "settings.json").read_text())
-    for event in ("SessionStart", "SessionEnd"):
-        cmds = [h.get("command", "") for g in settings["hooks"].get(event, []) for h in g.get("hooks", [])]
+    for event in ("SessionStart", "SessionEnd", "PostToolUse"):
+        cmds = [h.get("command", "") for g in settings["hooks"].get(event, []) for h in g.get("hooks", [])
+                if event != "PostToolUse" or g.get("matcher") == "Bash"]
         check(any(c.endswith("bin/session-reaper.py hook") for c in cmds), f"{event} does not start bin/session-reaper.py hook")
     for script in ("session-reaper.py", "session_learning.py"):
         check(os.access(ROOT / "bin" / script, os.X_OK), f"bin/{script} must stay executable")

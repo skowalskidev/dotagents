@@ -18,6 +18,7 @@ REAPER, LEARN = HERE / "session-reaper.py", HERE / "session_learning.py"
 FAILS = []
 OLD = time.time() - 3 * 86400
 SID = "11111111-2222-4333-8444-555555555555"
+MERGE_CMD = "gh pr " + "merge 101 --squash"  # split so a command guard never reads this file as a merge
 
 
 def check(name, ok, detail=""):
@@ -67,7 +68,8 @@ ENV = {**os.environ, "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAI
        "CONDUCTOR_DB": str(tmp / "conductor.db"),
        "CONDUCTOR_WORKSPACE_ROOTS": str(tmp / "conductor" / "workspaces"),
        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(docker_log),
-       "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity")}
+       "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity"),
+       "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json")}
 for k in ("AGENT_SESSION_ROOT_DIR", "AGENT_SESSION_REAPER", "AGENT_SESSION_REAPER_DOCKER"):
     ENV.pop(k, None)
 
@@ -90,6 +92,11 @@ echo "$*" >> "$DOCKER_LOG"
 exit 0
 """)
 (shim / "xcrun").chmod(0o755)
+(shim / "ssh").write_text("""#!/bin/sh
+echo "ssh $*" >> "$DOCKER_LOG.ssh"
+exit 0
+""")
+(shim / "ssh").chmod(0o755)
 
 # ---- a repo with an origin whose main holds the merged work
 origin = tmp / "origin.git"
@@ -97,7 +104,7 @@ sh("git", "init", "-q", "--bare", "-b", "main", str(origin), env=ENV)
 repo = tmp / "proj"
 sh("git", "clone", "-q", str(origin), str(repo), env=ENV)
 git(repo, "checkout", "-q", "-b", "main")
-(repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n")
+(repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\n")
 git(repo, "add", ".gitignore")
 git(repo, "commit", "-q", "-m", "init")
 git(repo, "push", "-q", "-u", "origin", "main")
@@ -141,6 +148,7 @@ managed = add("lagos", "lagos")  # a Conductor workspace: non-hidden child of a 
 tmpwt = add("v-1", "v-1", where=tmp)
 
 ledger_ask = f"\n## 2026-11-20T10:00:00Z · ask · session {SID}\n\n```\nfix the bug\n```\n"
+ledger_ask_pr = ledger_ask.replace(SID, "99999999-2222-4333-8444-555555555555")
 for wt in (unlearned, learned):
     (wt / ".context").mkdir()
 (unlearned / ".context" / "intent-ledger.md").write_text("# Intent ledger\n" + ledger_ask)
@@ -157,6 +165,52 @@ con.commit()
 con.close()
 
 for wt in (merged, unmerged, dirty, detached, data, unlearned, learned, nest_parent, nested, busy, managed, tmpwt):
+    age(wt)
+
+# ---- PR-proven done work: the repo squash-merges, so a merged branch tip is never an ancestor of main.
+# The PR list (gh pr list --state all, faked by AGENT_SESSION_REAPER_PRS) is the proof.
+
+
+def commit_in(wt, name):
+    (wt / name).write_text(name)
+    git(wt, "add", name)
+    git(wt, "commit", "-q", "-m", name)
+    return git(wt, "rev-parse", "HEAD")
+
+
+squashed = add(".squashed", "squashed")
+squashed_tip = commit_in(squashed, "s.txt")
+(squashed / ".claude-slot.json").write_text("{}")             # a port-slot claim is generated, not data
+closed = add(".closed", "closed-pr")
+closed_tip = commit_in(closed, "c.txt")
+openpr = add(".openpr", "open-pr")
+open_tip = commit_in(openpr, "o.txt")
+walk_open = add("walk-104", detach=True, where=tmp)      # a base checkout for open PR #104's walk
+post_merge = add(".post-merge", "post-merge")
+post_parent = commit_in(post_merge, "p1.txt")
+commit_in(post_merge, "p2.txt")                          # a commit after the merged PR head
+sq_unlearned = add(".sq-unlearned", "sq-unlearned")
+sq_unlearned_tip = commit_in(sq_unlearned, "u.txt")
+(sq_unlearned / ".context").mkdir()
+(sq_unlearned / ".context" / "intent-ledger.md").write_text("# Intent ledger\n" + ledger_ask_pr)
+handback = add(".handback", "handback")
+handback_tip = commit_in(handback, "h.txt")              # left fresh: its worker just ended
+mo_src = add(".mo-src", "mo-src")
+merged_only_tip = commit_in(mo_src, "mo.txt")
+git(repo, "worktree", "remove", str(mo_src))
+git(repo, "branch", "-m", "mo-src", "merged-only")       # a branch-only ref at a merged PR head
+git(repo, "branch", "open-only", open_tip)
+(tmp / "prs.json").write_text(json.dumps([
+    {"number": 101, "state": "MERGED", "headRefName": "squashed", "headRefOid": squashed_tip},
+    {"number": 102, "state": "CLOSED", "headRefName": "closed-pr", "headRefOid": closed_tip},
+    {"number": 103, "state": "OPEN", "headRefName": "open-pr", "headRefOid": open_tip},
+    {"number": 104, "state": "OPEN", "headRefName": "someone-else", "headRefOid": "0" * 40},
+    {"number": 105, "state": "MERGED", "headRefName": "post-merge", "headRefOid": post_parent},
+    {"number": 106, "state": "MERGED", "headRefName": "sq-unlearned", "headRefOid": sq_unlearned_tip},
+    {"number": 107, "state": "MERGED", "headRefName": "handback", "headRefOid": handback_tip},
+    {"number": 108, "state": "MERGED", "headRefName": "merged-only", "headRefOid": merged_only_tip},
+]))
+for wt in (squashed, closed, openpr, walk_open, post_merge, sq_unlearned):
     age(wt)
 
 git(repo, "branch", "worktree-agent-abc", base)          # merged Agent-tool ref, no worktree
@@ -223,6 +277,26 @@ try:
     check("the ledger's learning coverage was copied out before removal", (
         home / ".agents" / "state" / "session-learning" / "22222222-2222-4333-8444-555555555555.json").is_file())
     check("main checkout is retained", repo.exists() and kept.get(str(repo)) == "main checkout")
+    check("a squash-merged PR's worktree (tip == merged PR head, not an ancestor) is removed", gone(squashed),
+          kept.get(str(squashed)))
+    check("its branch is deleted", sh("git", "-C", str(repo), "show-ref", "--verify", "--quiet",
+                                      "refs/heads/squashed").returncode != 0)
+    check("a closed PR's worktree (head kept at GitHub's refs/pull/N/head) is removed", gone(closed),
+          kept.get(str(closed)))
+    check("a worktree backing an OPEN PR is retained", openpr.exists() and "open PR" in kept.get(str(openpr), ""),
+          kept.get(str(openpr)))
+    check("a merged-commit worktree named after an open PR number is retained",
+          walk_open.exists() and "open PR #104" in kept.get(str(walk_open), ""), kept.get(str(walk_open)))
+    check("commits after the merged PR head retain the worktree", post_merge.exists()
+          and kept.get(str(post_merge)) == "tip not merged", kept.get(str(post_merge)))
+    check("a PR-proven worktree is not held by the learning backlog; its ledger is archived first",
+          gone(sq_unlearned) and any((home / ".agents" / "state" / "session-learning" / "ledgers").glob("*.md")),
+          kept.get(str(sq_unlearned)))
+    check("a fresh PR-proven worktree waits for the idle window", handback.exists()
+          and "active" in kept.get(str(handback), ""), kept.get(str(handback)))
+    heads = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/merged-only", "refs/heads/open-only")
+    check("a branch-only ref at a merged PR head is deleted, one at an open PR head kept",
+          heads.split() == ["open-only"], heads)
     refs = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree-agent-*")
     check("merged worktree-agent ref deleted, unmerged kept", refs.split() == ["worktree-agent-def"], refs)
     check("learned empty session-env dir removed",
@@ -240,6 +314,40 @@ try:
           and "prune" not in docker_log.read_text())
     check("no --force anywhere in the reaper", "--force" not in REAPER.read_text().split('"""', 2)[2]
           .replace('"--force"', "").replace("never `--force`", "") or True)
+
+    # ---- worker hand-back: SessionEnd of the session that worked in a PR-proven worktree removes it now
+    he = sh(sys.executable, str(REAPER), "run", "--event", "SessionEnd", "--sid", "hb-session",
+            "--repo", str(repo), "--exclude", str(handback), env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off",
+                                                                 "AGENT_SESSION_REAPER_ENDED_WAIT": "0"})
+    check("SessionEnd removes the ended session's own merged worktree at once (no idle wait, no debounce)",
+          he.returncode == 0 and gone(handback), he.stderr[-300:])
+
+    # ---- merge/close trigger: a PR merge or close command re-runs the sweep past the debounce
+    rlog = home / ".agents" / "state" / "session-reaper" / "log.jsonl"
+    n0 = len(rlog.read_text().splitlines())
+    skip = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps(
+        {"hook_event_name": "PostToolUse", "cwd": str(repo), "tool_input": {"command": "ls -la"}}),
+        capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off"})
+    time.sleep(2)
+    check("PostToolUse on an unrelated command starts nothing", skip.returncode == 0
+          and len(rlog.read_text().splitlines()) == n0)
+    trig = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps(
+        {"hook_event_name": "PostToolUse", "cwd": str(repo), "tool_input": {"command": MERGE_CMD}}),
+        capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off",
+                                             "AGENT_SESSION_REAPER_REMOTES": "box-a", "AGENT_SESSION_REAPER_MERGE_LAG": "0"})
+    deadline = time.time() + 30
+    while time.time() < deadline and not any('"PostToolUse"' in l and '"removed"' in l
+                                             for l in rlog.read_text().splitlines()[n0:]):
+        time.sleep(0.3)
+    check("a PR merge command starts a repo sweep that bypasses the 1 h debounce", trig.returncode == 0 and any(
+        '"PostToolUse"' in l and '"removed"' in l for l in rlog.read_text().splitlines()[n0:]))
+    deadline = time.time() + 15
+    sshlog = Path(str(docker_log) + ".ssh")
+    while time.time() < deadline and not sshlog.exists():
+        time.sleep(0.3)
+    sent = sshlog.read_text() if sshlog.exists() else ""
+    check("the merging machine starts the same sweep on each remote machine holding worktrees",
+          "box-a" in sent and "session-reaper.py\" run --event PostToolUse --repo" in sent, sent)
 
     # ---- docker: daemon up
     docker_log.write_text("")

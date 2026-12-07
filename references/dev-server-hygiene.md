@@ -810,9 +810,14 @@ leaves an anonymous data volume behind on every run. Stop a local stack with its
 dangling=true` gains nothing from the task (the fix for ten 6 GB anonymous Postgres volumes from runs
 without `--rm`).
 
-**The event-driven net is `bin/session-reaper.py`** (SessionStart and SessionEnd, one detached one-shot
-run; no cron, daemon or LaunchAgent). It removes only what the gates in its header pass: merged, clean,
+**The event-driven net is `bin/session-reaper.py`** (SessionStart, SessionEnd and a PR merge/close
+command, one detached one-shot run; no cron, daemon or LaunchAgent; each machine runs it on its own
+sessions, and the merge/close command also starts it over ssh on every remote machine in the machine
+registry, once more after a merge-queue lag). It removes only what the gates in its header pass: merged, clean,
 idle ordinary worktrees and their merged refs (never Conductor-managed), merged `worktree-agent-*` refs,
+worktrees and branch-only refs at a MERGED or CLOSED PR head (the squash-merge proof, from one cached
+`gh pr list --state all`; anything backing an OPEN PR, by branch, tip or a PR number in the folder name,
+is kept), the ended session's own PR-proven worktree at hand-back with no idle wait,
 empty `session-env` dirs, per-session config state, simulators a session created (`references/ios-simulator.md`
 § One warmed agent device) and idle rebuildable Docker data. Its `docker_sweep` docstring is the one
 Docker cleanup policy: unused anonymous volumes, build cache unused 7 days, unused images except the
