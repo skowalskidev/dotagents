@@ -1402,16 +1402,30 @@ def monitoring_merge_method(slug: str, base: str, command: str) -> str:
     return "" if MONITORING_FLAGS & set(words) else "with no merge queue the command must name --squash"
 
 
+CHECKS_DENIED = "this host's GitHub token cannot read check runs (a fine-grained token needs Checks: read)"
+
+
 def monitoring_pr(number: str, slug: str) -> dict:
+    """The PR as MONITORING_FIELDS reads it, or {} when unreadable. A fine-grained token without Checks
+    permission fails the whole `gh pr view` once statusCheckRollup is asked for (gh prints nothing), so
+    the PR is read again without it and carries why its checks are missing: the check list then declines
+    under that named cause instead of every cause reading as a failed lookup."""
+    def read(fields: str):
+        p = _run(["gh", "pr", "view", number, "--repo", slug, "--json", fields],
+                 capture_output=True, text=True, timeout=min(8, time_left()), env=_gh_env())
+        data = json.loads(p.stdout) if p.returncode == 0 else None
+        return (data if isinstance(data, dict) else None), p.stderr or ""
     try:
-        p = _run(["gh", "pr", "view", number, "--repo", slug, "--json", MONITORING_FIELDS],
-                           capture_output=True, text=True, timeout=min(8, time_left()), env=_gh_env())
-        pr = json.loads(p.stdout) if p.returncode == 0 else {}
+        pr, err = read(MONITORING_FIELDS)
+        if pr is None and "statusCheckRollup" in err and "not accessible" in err:
+            pr, _ = read(MONITORING_FIELDS.replace("statusCheckRollup,", ""))
+            if pr is not None:
+                pr["statusCheckRollup"], pr["checksError"] = None, CHECKS_DENIED
     except OutOfTime:
         raise
     except Exception:
-        pr = {}
-    return pr if isinstance(pr, dict) else {}
+        pr = None
+    return pr or {}
 
 
 CHECK_PAGE = 100  # gh reads at most this many contexts; a full page may be truncated
@@ -1528,7 +1542,7 @@ def _monitoring_check_causes(pr: dict, required: list):
     truncated list ends the read; any other failure reads on, so the first yielded is the hook's cause."""
     rollup = pr.get("statusCheckRollup")
     if not isinstance(rollup, list) or not rollup or not all(isinstance(c, dict) for c in rollup):
-        yield "the PR's checks could not be read"
+        yield "the PR's checks could not be read" + (f": {pr['checksError']}" if pr.get("checksError") else "")
         return
     if len(rollup) >= CHECK_PAGE:
         yield f"the PR reports {len(rollup)} checks, so the list may be truncated"

@@ -60,7 +60,7 @@ def meta(run, conclusion, started):
 # 405: the same cancel with no later run.
 RACED = [meta(100, "CANCELLED", "2026-03-01T10:00:00Z"), meta(101, "SUCCESS", "2026-03-01T10:00:06Z")]
 bots = {"401": (False, BOT, 1), "402": (False, BOT + [{"path": "site/app.ts", "changeType": "MODIFIED"}], 2),
-        "403": (True, BOT, 1), "404": (False, BOT, 1), "405": (False, BOT, 1)}
+        "403": (True, BOT, 1), "404": (False, BOT, 1), "405": (False, BOT, 1), "409": (False, BOT, 1)}
 rollups = {"404": GREEN + RACED, "405": GREEN + RACED[:1]}
 if a[:2] == ["alias", "list"]:
     print("pm: pr merge\nco: pr checkout")
@@ -80,6 +80,12 @@ if a[:2] == ["api", "graphql"]:
 if a[:2] == ["pr", "view"]:
     n = a[2].rsplit("/", 1)[-1].lstrip("#")
     repo = a[a.index("--repo") + 1] if "--repo" in a else ""
+    # 409: a fine-grained token with no Checks permission (the Linux agent host, 2026-12-07): gh fails the
+    # whole read, stdout empty, when the fields name statusCheckRollup; every other field reads.
+    if n == "409" and "statusCheckRollup" in (a[a.index("--json") + 1] if "--json" in a else ""):
+        sys.stderr.write("GraphQL: Resource not accessible by personal access token "
+                         "(repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0)\n")
+        sys.exit(1)
     if n in bots and repo in ("", "acme/bot"):
         draft, files, changed = bots[n]
         print(json.dumps({"number": int(n), "headRefName": "bot-fix", "headRefOid": "c" * 40, "state": "OPEN",
@@ -549,6 +555,9 @@ CASES = [
     (f"{G} with a cancel and no later run declines", dict(
         command=BOT_MERGE.replace("401", "405"), cwd=BOTREPO, turn=[("open", "x")], gates=[PASS_C]),
      True, "PR title issue ID concluded cancelled"),
+    (f"{G} read by a token that cannot read checks names that cause, not a lookup failure", dict(
+        command=BOT_MERGE.replace("401", "409"), cwd=BOTREPO, turn=[("open", "x")], gates=[PASS_C]),
+     True, "this host's GitHub token cannot read check runs"),
     (f"{G} repo: an app PR outside the class merges on 'merge #N' with the head pinned", dict(
         command=f"{M} 402 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
         turn=[("open", "merge #402")]), False, ""),
