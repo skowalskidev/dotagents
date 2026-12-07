@@ -18,7 +18,9 @@ of which must succeed for the merge path. The guard reads a listed workflow's pa
 The optional `botPrs` names how the bot's own PRs are told apart: the GitHub author login gh reports
 (an app's is `app/<slug>`, which no person can hold) and the head branch prefix it opens them on. A bot PR
 that also touches product paths merges with no merge word only on the full ship gate at its tier
-(hooks/git-commit-guard.py bot_fix_merge; references/git-pr-deploy.md § Monitoring-only changes).
+(hooks/git-commit-guard.py bot_fix_merge; references/git-pr-deploy.md § Monitoring-only changes). Its optional
+`gateOwners` ([{"machine": "<hc machine>", "ledgerPath": "/abs/.context/intent-ledger.md"}]) names the machines
+whose ledger may hold that gate when a remote worker runs the stages; the guard reads them itself.
 The project values live in the local overlay, never in this repo.
 
 It also owns the strict per-repository project-entry read (project_manifest) and the path globs
@@ -154,17 +156,42 @@ def validate(raw):
         return None, ("monitoringOnly.requiredChecks must list the bot's own CI checks as "
                       "\"<workflow> / <job>\", each of which must pass")
     bot = raw.get("botPrs")
-    if bot is not None and not (isinstance(bot, dict) and set(bot) <= {"author", "branchPrefix", "_comment"}
+    if bot is not None and not (isinstance(bot, dict) and set(bot) <= {"author", "branchPrefix", "gateOwners", "_comment"}
                                 and isinstance(bot.get("author"), str)
                                 and re.fullmatch(r"app/[A-Za-z0-9_.-]+", bot["author"])
                                 and isinstance(bot.get("branchPrefix"), str)
                                 and re.fullmatch(r"[A-Za-z0-9_.-]+/", bot["branchPrefix"])):
         return None, ("monitoringOnly.botPrs must be {\"author\": \"app/<slug>\", \"branchPrefix\": \"<prefix>/\"}: "
                       "a GitHub App login and a branch prefix ending in /")
+    owners, error = _gate_owners(bot.get("gateOwners") if bot is not None else None)
+    if error:
+        return None, error
     spec = {"paths": list(paths), "offlineTests": list(tests), "requiredChecks": list(checks)}
     if bot is not None:
-        spec["botPrs"] = {"author": bot["author"], "branchPrefix": bot["branchPrefix"]}
+        spec["botPrs"] = {"author": bot["author"], "branchPrefix": bot["branchPrefix"], "gateOwners": owners}
     return spec, ""
+
+
+def _gate_owners(raw):
+    """([{machine, ledgerPath}], error) for botPrs.gateOwners: the machines whose session ledger may hold the bot
+    PR's ship gate when another machine runs the stages (hooks/git-commit-guard.py reads each with
+    `hc file read --on <machine> <ledgerPath>`). Absent means none: only the merging session's own ledger counts."""
+    if raw is None:
+        return [], ""
+    shape = ("monitoringOnly.botPrs.gateOwners must list {\"machine\": \"<hc machine>\", \"ledgerPath\": "
+             "\"/abs/path/.context/intent-ledger.md\"} entries")
+    if not isinstance(raw, list):
+        return [], shape
+    owners = []
+    for o in raw:
+        if not (isinstance(o, dict) and set(o) <= {"machine", "ledgerPath", "_comment"}
+                and isinstance(o.get("machine"), str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", o["machine"])
+                and isinstance(o.get("ledgerPath"), str) and o["ledgerPath"].startswith("/")
+                and o["ledgerPath"].endswith(".md") and re.fullmatch(r"[A-Za-z0-9_./-]+", o["ledgerPath"])
+                and ".." not in o["ledgerPath"].split("/")):
+            return [], shape
+        owners.append({"machine": o["machine"], "ledgerPath": o["ledgerPath"]})
+    return owners, ""
 
 
 def path_matches(path, spec):

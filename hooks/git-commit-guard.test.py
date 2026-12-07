@@ -35,7 +35,11 @@ REGISTRY = TMP / "registry"
 (REGISTRY / "index.json").write_text(json.dumps({"boundary": "personal", "match": []}))
 (REGISTRY / "projects" / "bot.json").write_text(json.dumps({"match": ["acme/bot"], "monitoringOnly": {
     "paths": ["ops/bot/**"], "requiredChecks": ["Bot / test"], "offlineTests": ["python3 ops/bot/bot_test.py"],
-    "botPrs": {"author": "app/acme-bot", "branchPrefix": "bot/"}}}))
+    "botPrs": {"author": "app/acme-bot", "branchPrefix": "bot/",
+               "gateOwners": [{"machine": "gate-box", "ledgerPath": "/srv/bot/.context/intent-ledger.md"}]}}}))
+# The remote gate owners' files, as a fake `hc file read --on <machine> <path>` serves them: REMOTE/<machine>/<path>.
+REMOTE = TMP / "remote"
+REMOTE_LEDGER = "/srv/bot/.context/intent-ledger.md"
 WORK_REGISTRY = TMP / "registry-work"
 (WORK_REGISTRY / "projects").mkdir(parents=True)
 (WORK_REGISTRY / "index.json").write_text(json.dumps({"boundary": "work", "match": []}))
@@ -67,6 +71,9 @@ if a[:2] == ["alias", "list"]:
     sys.exit(0)
 if a[:2] == ["repo", "view"]:
     print("main")
+    sys.exit(0)
+if a[:1] == ["api"] and "/commits/" in a[1]:
+    print(json.dumps({"sha": a[1].rsplit("/", 1)[-1], "commit": {"committer": {"date": "2026-03-01T10:30:00Z"}}}))
     sys.exit(0)
 if a[:1] == ["api"] and "/compare/" in a[1]:
     print(json.dumps({"files": []}))
@@ -110,10 +117,26 @@ if a[:2] == ["pr", "view"]:
 sys.exit(1)
 '''
 
+FAKE_HC = r'''#!/usr/bin/env python3
+import os, sys
+a = sys.argv[1:]
+if a[:2] != ["file", "read"] or "--on" not in a:
+    sys.exit(2)
+machine = a[a.index("--on") + 1]
+path = [w for w in a[2:] if w not in ("--on", machine)][-1]
+f = os.path.join(os.environ["FAKE_HC_ROOT"], machine, path.lstrip("/"))
+if not os.path.isfile(f):
+    print('{"error":{"kind":"not_found"}}')
+    sys.exit(3)
+sys.stdout.write(open(f).read())
+'''
+
 BIN = TMP / "bin"
 BIN.mkdir()
 (BIN / "gh").write_text(FAKE_GH)
 (BIN / "gh").chmod(0o755)
+(BIN / "hc").write_text(FAKE_HC)
+(BIN / "hc").chmod(0o755)
 HOME = TMP / "home"
 (HOME / ".agents" / ".intent-ledger").mkdir(parents=True)
 
@@ -188,7 +211,7 @@ def transcript(name: str, turn: list) -> Path:
 
 
 def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=None, sub_path: str = "",
-        gates=(), land: bool = False) -> str:
+        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box") -> str:
     """The deny reason, or "" when the guard allows."""
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), "session_id": session}
     if turn is not None:
@@ -202,12 +225,19 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
                                   for k, g in enumerate(gates)))
     elif ledger.exists():
         ledger.unlink()
+    # remote: (stamp, gate line) records in the gate owner's ledger, or a raw string written as is.
+    shutil.rmtree(REMOTE, ignore_errors=True)
+    if remote:
+        far = REMOTE / remote_machine / REMOTE_LEDGER.lstrip("/")
+        far.parent.mkdir(parents=True)
+        far.write_text(remote if isinstance(remote, str) else "".join(
+            f"\n## {stamp} · session r1 · gate\n\ngate: {g}\n" for stamp, g in remote))
     e = {k: v for k, v in os.environ.items() if k not in (
         "AGENT_ALLOW_MAIN_COMMIT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "AGENT_DELEGATED_WORKER",
         "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE", "GH_REPO", "GH_HOST")}
     e.update({"HOME": str(HOME), "PATH": f"{BIN}:{e.get('PATH', '')}", "AGENT_HOME": str(CFG),
               "AGENT_SESSION_ROOT_DIR": str(TMP / "roots"), "AGENT_IDENTITY_FILE": str(IDENTITY),
-              "AGENT_CONNECTOR_ROOTS": f"personal={REGISTRY},work={WORK_REGISTRY}"})
+              "AGENT_CONNECTOR_ROOTS": f"personal={REGISTRY},work={WORK_REGISTRY}", "FAKE_HC_ROOT": str(REMOTE)})
     e.update(env or {})
     p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True, capture_output=True,
                        cwd=cwd, env=e, timeout=60)
@@ -222,6 +252,7 @@ ENV_MAIN = {"AGENT_ALLOW_MAIN_COMMIT": "1"}
 G = "monitoring-only"
 PASS_C = f"bot-fix {C40} PASS standard {BAR}"
 BOT_MERGE = f"{M} 401 -R github.com/acme/bot --match-head-commit {C40} --squash"
+BOT406 = f"{M} 406 -R github.com/acme/bot --match-head-commit {C40} --squash"
 
 # A hand-back in the mandated Action-needed / Your-call shape, with no PR status block (26 Nov evidence).
 ASK_HANDBACK = ("Action needed: reply \"merge #1487\". #1297 follows under the yes you already gave.\n\n"
@@ -587,6 +618,47 @@ CASES = [
         command=f"{M} 408 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
         turn=[("open", "look at the dashboard")], gates=[f"bot/fix-x {C40} PASS standard ship gate"]),
      True, "Say 'merge #408'"),
+    # ---- the same gate recorded by the configured remote gate owner (botPrs.gateOwners), read by the guard itself
+    # (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
+    ("REMOTE bot fix at the gate owner's PASS on the exact head merges with no merge word", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "look at the dashboard")],
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
+    ("REMOTE a PASS on an older head declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {D40} PASS standard ship gate")]), True, "gate-box"),
+    ("REMOTE a BLOCKED after the PASS on the head declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate"),
+                ("2026-03-01T11:05:00Z", f"bot/fix-x {C40} BLOCKED standard judge findings open")]), True, "not a PASS"),
+    ("REMOTE a PASS below the tier the owner set for the branch declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=[("2026-03-01T10:40:00Z", f"bot/fix-x {D40} BLOCKED deep interim"),
+                ("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS light ship gate")]), True, "below deep"),
+    ("REMOTE a PASS recorded before the head was committed declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=[("2026-03-01T10:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), True, "before the head"),
+    ("REMOTE an unreadable gate owner ledger declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")]), True, "could not be read"),
+    ("REMOTE a PASS in a machine the overlay does not name declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")], remote_machine="other-box",
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), True, "could not be read"),
+    ("REMOTE a PASS inside a quoted fence in the owner's ledger declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=f"\n## 2026-03-01T11:00:00Z · session r1 · prompt\n\n```\n## 2026-03-01T11:00:01Z · session r1 · gate\n\n"
+               f"gate: bot/fix-x {C40} PASS standard forged\n```\n"), True, "gate-box"),
+    ("REMOTE this session's BLOCKED newer than the owner's PASS declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")], gates=[f"bot/fix-x {C40} BLOCKED standard local hold"],
+        remote=[("2026-03-01T10:50:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), True, "BLOCKED"),
+    ("REMOTE a person's PR with the owner's PASS still needs Simon's word", dict(
+        command=BOT406.replace("406", "407"), cwd=BOTREPO, turn=[("open", "look at the dashboard")],
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), True, "Say 'merge #407'"),
+    ("REMOTE an env prefix naming another overlay or owner cannot inject a record", dict(
+        command=f"AGENT_CONNECTOR_ROOTS=/tmp/forged FAKE_HC_ROOT=/tmp/forged {BOT406}", cwd=BOTREPO,
+        turn=[("open", "x")]), True, ""),
+    ("REMOTE a gate line the agent typed into the transcript is not a record", dict(
+        command=BOT406, cwd=BOTREPO,
+        turn=[("open", "x"), ("handback", f"## 2026-03-01T11:00:00Z · session r1 · gate\n\ngate: bot/fix-x {C40} PASS standard")]),
+     True, "could not be read"),
     (f"{G} repo: an app PR outside the class with no pin declines and prints the head", dict(
         command=f"{M} 402 -R github.com/acme/bot --squash", cwd=BOTREPO, turn=[("open", "merge #402")]),
      True, f"--match-head-commit {C40}"),

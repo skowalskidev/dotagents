@@ -17,8 +17,9 @@ A merge passes on one of these paths, in this order:
   - a monitoring-only PR at its bar (monitoring_merge; references/git-pr-deploy.md § Monitoring-only
     changes). No message is read.
   - a monitoring bot's own PR that also touches product paths (bot_fix_merge): the overlay's botPrs author
-    and branch prefix, every check green, CLEAN, squash, pinned head, and this session's PASS gate record at
-    its tier on that head. No message is read.
+    and branch prefix, every check green, CLEAN, squash, pinned head, and a PASS gate record at its tier on
+    that head: this session's, or one the guard itself reads from a botPrs.gateOwners machine's ledger
+    (hc file read --on). No message is read.
   - a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py SCANNED_REPOS) at its bar
     (own_repo_merge; references/git-pr-deploy.md § Stated merges): own PR, CLEAN, pinned head, scan and
     tests passed on that head, no typed hold. No merge word or stated line is needed.
@@ -49,6 +50,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -1740,7 +1742,8 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
       - the merge squashes (monitoring_merge_method) and the pin equals the head;
       - this session's newest gate record for that branch at that exact head is a PASS at a named tier (the
         ship harness's verdict: both judges SHIP or findings fixed, the prod check or replay where it
-        applies, CI green);
+        applies, CI green), OR a configured remote gate owner's ledger holds one (_remote_gate: the remote
+        worker that ran the stages; Simon, 2026-12-07: "it can just ask this here machine to do the merges");
       - the session is not a delegated worker.
     No message is read, as on the monitoring-only path."""
     selector, number, repo = merge_target(words)
@@ -1785,15 +1788,143 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
     if not ok:
         return False, "this session's ledger could not be read", True
     mine = [x for x in gates if x[0] == branch and x[1] == head]
+    local_cause = ""
     if not mine:
-        return False, (f"no gate record from this session is on {branch} at the full head {head[:12]}. Run the ship "
-                       "gate at the PR's tier on this head and record it with intent-ledger.sh gate"), True
-    status, tier = mine[-1][2], mine[-1][3] or ""
-    if status != "PASS" or tier not in ("hotfix", "light", "standard", "deep"):
-        return False, f"the newest gate record at {head[:12]} is {status} {tier or '(no tier)'}, not a PASS at a tier", True
+        local_cause = (f"no gate record from this session is on {branch} at the full head {head[:12]}. Run the ship "
+                       "gate at the PR's tier on this head and record it with intent-ledger.sh gate")
+    else:
+        status, tier = mine[-1][2], mine[-1][3] or ""
+        if status != "PASS" or tier not in TIER_RANK:
+            local_cause = (f"the newest gate record at {head[:12]} is {status} {tier or '(no tier)'}, "
+                           "not a PASS at a tier")
+    if local_cause:
+        remote_ok, remote_cause = _remote_gate(bot, slug, branch, head, gates)
+        if not remote_ok:
+            return False, local_cause + (f"; the gate owner: {remote_cause}" if remote_cause else ""), True
     if _delegated(payload):
         return False, ("a delegated subagent hands this merge back to the parent session"), True
     return True, "", True
+
+
+TIER_RANK = {"hotfix": 0, "light": 1, "standard": 2, "deep": 3}
+GATE_HEADING_RE = re.compile(r"\A## (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) .* · gate\Z")
+HC_READ_CAP = 8 * 1024 * 1024  # hc file read gives at most 8 MB: a ledger that fills it may hide newer records
+
+
+def _gate_records(text: str):
+    """[(branch, head, status, tier, reason, stamp)] of every gate record in a whole ledger, any session's, read
+    outside prompt fences exactly as intent-ledger.sh's FENCE_AWK reads them; None when the ledger ends inside a
+    fence (every record after the opening line is unreadable)."""
+    records, fence, mark, insec, stamp = [], 0, "", False, ""
+    for raw in text.split("\n"):
+        line = raw.lstrip(" ")
+        if line[:3] in ("```", "~~~"):
+            width = len(line) - len(line.lstrip(line[0]))
+            if not fence:
+                fence, mark = width, line[0]
+                continue
+            if line[0] == mark and width >= fence and not line[width:].strip():
+                fence = 0
+                continue
+        if fence:
+            continue
+        if re.match(r"## \d{4}-", raw):
+            m = GATE_HEADING_RE.match(raw)
+            insec, stamp = bool(m), (m.group(1) if m else "")
+            continue
+        g = GATE_LINE_RE.match(raw) if insec else None
+        if g:
+            records.append(g.groups() + (stamp,))
+    return None if fence else records
+
+
+def _hc() -> str:
+    found = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
+    return found if os.path.isfile(found) and os.access(found, os.X_OK) else ""
+
+
+def _head_committed_at(slug: str, head: str) -> str:
+    """The head commit's committer time (UTC, Z) from GitHub, or "" when unreadable."""
+    try:
+        p = _run(["gh", "api", f"repos/{slug}/commits/{head}"], capture_output=True, text=True,
+                 timeout=min(8, time_left()), env=_gh_env())
+        data = json.loads(p.stdout) if p.returncode == 0 else {}
+    except OutOfTime:
+        raise
+    except Exception:
+        return ""
+    when = str(((data.get("commit") or {}).get("committer") or {}).get("date") or "") if isinstance(data, dict) else ""
+    if data.get("sha") != head or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", when):
+        return ""
+    return when
+
+
+def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list) -> tuple:
+    """(ok, cause): a gate PASS for branch at head recorded by a botPrs.gateOwners machine, read by this guard with
+    `hc file read --on <machine> <ledgerPath>` from the overlay (never from the command, the transcript or a
+    relayed message). The newest record there on that exact head is a PASS at a tier, at or above the highest
+    tier any record names for the branch, stamped after the head's commit time, with no later non-PASS on that
+    head there or in this session's ledger. Any read failure declines, as before this path existed."""
+    owners = bot.get("gateOwners") or []
+    if not owners:
+        return False, ""
+    hc = _hc()
+    if not hc:
+        return False, "the hc command is not installed, so no gate owner's ledger could be read"
+    causes, committed = [], None
+    for owner in owners:
+        machine, path = owner["machine"], owner["ledgerPath"]
+        try:
+            p = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
+                     timeout=min(10, time_left()))
+        except OutOfTime:
+            raise
+        except Exception:
+            p = None
+        if p is None or p.returncode != 0 or not p.stdout:
+            causes.append(f"the gate ledger on {machine} could not be read")
+            continue
+        if len(p.stdout.encode()) >= HC_READ_CAP:
+            causes.append(f"the gate ledger on {machine} fills hc's 8 MB read, so newer records may be cut off")
+            continue
+        records = _gate_records(p.stdout)
+        if records is None:
+            causes.append(f"the gate ledger on {machine} ends inside a fence, so its records could not be read")
+            continue
+        on_branch = [r for r in records if r[0] == branch]
+        on_head = [r for r in on_branch if r[1] == head]
+        if not on_head:
+            causes.append(f"no gate record on {machine} is on {branch} at the full head {head[:12]}")
+            continue
+        last = on_head[-1]
+        status, tier, stamp = last[2], last[3] or "", last[5]
+        if status != "PASS" or tier not in TIER_RANK:
+            causes.append(f"the newest gate record on {machine} at {head[:12]} is {status} {tier or '(no tier)'}, "
+                          "not a PASS at a tier")
+            continue
+        later = [r for r in on_head if r[2] != "PASS" and r[5] > stamp]
+        if later:
+            causes.append(f"{machine} recorded {later[-1][2]} on {head[:12]} after its PASS")
+            continue
+        required = max((r[3] for r in on_branch if r[3] in TIER_RANK), key=TIER_RANK.get)
+        if TIER_RANK[tier] < TIER_RANK[required]:
+            causes.append(f"the PASS on {machine} at {head[:12]} is {tier}, below {required}, the tier its records "
+                          f"set for {branch}")
+            continue
+        if committed is None:
+            committed = _head_committed_at(slug, head)
+        if not committed:
+            causes.append(f"the commit time of {head[:12]} could not be read")
+            continue
+        if stamp < committed:
+            causes.append(f"the PASS on {machine} ({stamp}) was recorded before the head was committed ({committed})")
+            continue
+        veto = [x for x in local if x[0] == branch and x[1] == head and x[2] != "PASS" and x[5] > stamp]
+        if veto:
+            causes.append(f"this session recorded {veto[-1][2]} on {head[:12]} after the PASS on {machine}")
+            continue
+        return True, ""
+    return False, "; ".join(causes)
 
 
 # ---------------------------------------------------------------- the merge decision
@@ -2452,7 +2583,7 @@ def explain(argv: list) -> int:
     MONITORING_BUDGET_S, HOOK_STARTED = 600.0, time.monotonic()
     head = (a.head or str(monitoring_pr(number, repo).get("headRefOid") or "")).lower()
     command = f"gh pr merge {number} -R github.com/{repo} --match-head-commit {head or '0' * 40} --squash"
-    session = a.session or os.path.splitext(os.path.basename(a.transcript))[0]
+    session = a.session or os.path.splitext(os.path.basename(a.transcript))[0] or "explain-dry-run"
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": session,
                "transcript_path": a.transcript, "cwd": a.cwd}
     collect = []
@@ -2466,10 +2597,16 @@ def explain(argv: list) -> int:
     print(f"verdict: {'MERGES AT THE BAR' if ok else 'DECLINES'}; failing checks: {len(collect)}")
     for cause in collect:
         print(f"- {cause}")
+    try:
+        bot_ok, bot_cause, bot_declared = bot_fix_merge(payload, command, command.split())
+    except Exception as exc:
+        bot_ok, bot_cause, bot_declared = False, f"raised {type(exc).__name__}: {exc}", True
+    if bot_declared:
+        print(f"bot fix at its gate: {'MERGES AT THE GATE' if bot_ok else 'DECLINES: ' + (bot_cause or 'not the bot PR')}")
     words, why = judged_merge(number, typed_messages(a.transcript)[0]) if a.transcript else (False, "")
     if a.transcript:
         print(f"user's words: {'ALLOW' if words else 'DECLINE: ' + why}")
-    return 0 if ok or words else 1
+    return 0 if ok or bot_ok or words else 1
 
 
 if __name__ == "__main__":

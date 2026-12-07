@@ -84,8 +84,20 @@ class Globs(unittest.TestCase):
         cases += [("botPrs", v) for v in ({"author": "someone", "branchPrefix": "bot/"},
                                           {"author": "app/bot", "branchPrefix": "bot"}, {"author": "app/bot"},
                                           {"author": "app/bot", "branchPrefix": "bot/", "paths": ["x"]}, "app/bot")]
+        # gateOwners: the remote machines whose ledger may hold the gate, each a plain hc machine name and an
+        # absolute .md path with no escape.
+        cases += [("botPrs", {"author": "app/bot", "branchPrefix": "bot/", "gateOwners": v})
+                  for v in ("box", [{"machine": "box"}], [{"machine": "-x", "ledgerPath": "/l.md"}],
+                            [{"machine": "box", "ledgerPath": "rel/l.md"}], [{"machine": "box", "ledgerPath": "/a/../l.md"}],
+                            [{"machine": "box", "ledgerPath": "/l.txt"}], [{"machine": "box", "ledgerPath": "/l $x.md"}],
+                            [{"machine": "box", "ledgerPath": "/l.md", "cmd": "x"}])]
         spec, error = mo.validate(dict(valid, botPrs={"author": "app/acme-bot", "branchPrefix": "bot/"}))
-        self.assertEqual((spec or {}).get("botPrs"), {"author": "app/acme-bot", "branchPrefix": "bot/"}, error)
+        self.assertEqual((spec or {}).get("botPrs"), {"author": "app/acme-bot", "branchPrefix": "bot/", "gateOwners": []},
+                         error)
+        owners = [{"machine": "gate-box", "ledgerPath": "/srv/bot/.context/intent-ledger.md", "_comment": "x"}]
+        spec, error = mo.validate(dict(valid, botPrs={"author": "app/acme-bot", "branchPrefix": "bot/", "gateOwners": owners}))
+        self.assertEqual((spec or {}).get("botPrs", {}).get("gateOwners"),
+                         [{"machine": "gate-box", "ledgerPath": "/srv/bot/.context/intent-ledger.md"}], error)
         self.assertNotIn("botPrs", mo.validate(valid)[0])
         for field, value in cases:
             spec, error = mo.validate(dict(valid, **{field: value}))

@@ -512,12 +512,19 @@ declares for its monitoring bot merges without his merge word once it meets the 
   2. Mark it ready; wait for every check on the head to finish SUCCESS or SKIPPED (a draft skips CI).
   3. Record the gate PASS with its tier (`intent-ledger.sh gate`), then run the same plain
      `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha> --squash`.
+  When a remote worker runs the stages and records the gate on its own machine, the overlay's
+  `botPrs.gateOwners` names that machine and ledger path; the merging session runs step 3's merge only
+  (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
   The guard (`bot_fix_merge`) checks the author and branch, CLEAN with every check green, squash, the
-  pinned head, this session's PASS at a tier on that head, and a parent session. A deny adds a
+  pinned head, a PASS at a tier on that head (this session's, or one it reads itself with
+  `hc file read --on <machine> <ledgerPath>` from a listed gate owner: the newest record on the head, at or
+  above every tier recorded for the branch, stamped after the head's commit, no later non-PASS there or
+  here), and a parent session. A deny adds a
   `Cause (bot fix merge at its gate):` line; fix that check. A person's PR on a bot branch, a fork, or any
   other PR in the repo still needs Simon's word. TEST: `hooks/git-commit-guard.test.py` (bot fix): the
   bot's PR at a PASS merges with no word; no gate, a BLOCKED gate, a moved head, a delegated worker, a
-  person's PR and a fork are held.
+  person's PR and a fork are held; (REMOTE) the gate owner's PASS merges, and its older-head PASS, later
+  BLOCKED, lower tier, pre-commit stamp, unreadable or unlisted ledger and a typed record are held.
 - **A delegated subagent never merges on this path; it hands the merge back to the parent session.**
   Its transcript holds the task brief, not Simon's messages and answers, so the guard declines a
   monitoring-only merge from it (`hooks/git-commit-guard.py` `_delegated`); report "#N passed the bar"
