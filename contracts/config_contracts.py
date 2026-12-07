@@ -1645,11 +1645,12 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/public_repo_scan.py": {
-        "mission": "Simon's public theme repo receives only authorized publication, and none of his work or personal names, paths, hosts or accounts ever reach it.",
-        "purpose": "Scans a PR on a repo in SCANNED_REPOS (secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed; the merge guard requires it for an unasked stated merge there.",
+        "mission": "Simon's own public tooling repos merge with no ask only on a head whose tests pass, and none of his work or personal names, paths, hosts or accounts ever reach them.",
+        "purpose": "Owns SCANNED_REPOS, the one list of Simon's own tooling repos that merge at their bar with no word; scans a PR there (the repo's own tests on the head, secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed; the merge guard requires it.",
         "criteria": [
             "A clean PR's head is recorded as pass and a stated merge of it is allowed; an unscanned head or a failed scan is held by hooks/git-commit-guard.py (stated_merge), naming the scan command.",
             "A home path, a registry machine or ssh host, the hostname or a private or Tailscale IP in the diff or in a changed image is a hold that names each hit (bin/public_repo_scan.test.py).",
+            "Every tracked *.test.py and *.test.mjs runs on the head in a throwaway detached worktree; a failing or timed-out file is a hold naming it, and the live checkout's HEAD and worktree list are unchanged after (bin/public_repo_scan.test.py).",
         ],
     },
     "bin/agent_roles.py": {
@@ -2756,11 +2757,12 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/git-commit-guard.py": {
-        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, or a stated merge of the session's own PR at its bar authorize it.",
+        "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, a PR on his own listed tooling repo at its bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
             "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
             "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
+            "A PR on a repo in bin/public_repo_scan.py SCANNED_REPOS merges with no merge word and no stated line (own_repo_merge) only through one plain `gh pr merge <N> -R github.com/<owner/name> --match-head-commit <sha>` (at most --squash) when the PR is the gh user's own, open, not a draft, CLEAN, with no changes-requested review or hold label, the pinned sha is its head, that head's scan (tests included) passed and no typed message holds #N; any other repo, a work repo included, gets no such pass (hooks/git-commit-guard.test.py own-repo-merge).",
             "Judges only commands the shell runs, from its own lexer: wrappers, bash -c, eval, command "
             "substitutions, functions, gh and git aliases, find -exec, xargs and a heredoc or here-string a "
             "shell reads are unwrapped; a heredoc body another command reads, a quoted argument, file "

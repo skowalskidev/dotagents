@@ -318,26 +318,38 @@ then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head
 no wait; Simon stops it by saying hold. The guard (`stated_merge`) checks the stated line, that the PR is
 the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested reviews and hold labels,
 that the command pins its head, and that Simon's newest word on it is no hold.
-DO merge a PR on Simon's own public theme repo (`skowalskidev/dark-night-herdr`, `SCANNED_REPOS` in
-`bin/public_repo_scan.py`) the same way, without asking: one the theme sync opened, or one a session
-opened. Work there on a branch plus a PR, never a direct push or force push to its main. Merge with
-`gh pr merge` once the repo's tests pass on the head and the scan below passes. First run
-`python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>` on it. That
-runs the secret and identity scan over its commits, then checks for this machine's home path and
-hostname, every registry machine name and ssh host, and private or Tailscale IPs, in the diff and in every
-changed image's bytes and metadata. The guard merges only a head that scan passed. A hold names each hit;
-fix the PR, rescan, and merge. Simon, 2026-12-03: "yes ofc you can automerge all of those"; 2026-12-04:
-"i want you to merge to the herd layout so you do so aotumativcally without me". If the guard holds a
-`gh pr merge` that meets this bar, stop and report the hold; never edit the guard or add an env bypass.
-TEST: `hooks/git-commit-guard.test.py` (stated-merge): a scanned-clean theme PR merges, while an unscanned
-head or a failed scan is held; `bin/public_repo_scan.test.py` flags a home path or private IP. TEST: every
-merge on that repo follows a "Merging #N (title) now" line, green tests and a passing scan on the same head,
-and no session pushes or force-pushes its main.
+DO merge a PR on Simon's own personal tooling repos at its bar with no merge word and no stated line, the
+same standing authority his `~/.agents` config repairs have. The list is `SCANNED_REPOS` in
+`bin/public_repo_scan.py` (today `skowalskidev/dark-night-herdr`, his public Herdr theme and mods; the
+handle is already public in this repo); add a repo there only on Simon's word, never a work repo. It
+covers one the theme sync opened or one a session opened. Work there on a branch plus a PR, never a direct
+push or force push to its main. The bar, in order:
+1. Close every review finding on the head (no open blocker, no changes-requested review).
+2. Install the head live and check it: `bash scripts/install.sh --check` exits 0 (or the repo's own
+   install check).
+3. Run `python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>`. It runs the repo's
+   tests (every tracked `*.test.py` and `*.test.mjs`) on the head in a throwaway worktree, the secret
+   and identity scan over its commits, and checks for this machine's home path and hostname, every
+   registry machine name and ssh host, and private or Tailscale IPs, in the diff and in every changed
+   image's bytes and metadata. A hold names each hit or failing test file; fix the PR, rescan.
+4. Merge with `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha> --squash`,
+   one plain command. The guard (`own_repo_merge`) allows it when the repo is listed, the PR is the gh
+   user's own, open, not a draft, CLEAN, free of changes-requested reviews and hold labels, the command
+   pins its head, the scan passed on that head and no message Simon typed holds it.
+Simon, 2026-12-03: "yes ofc you can automerge all of those"; 2026-12-04: "i want you to merge to the herd
+layout so you do so aotumativcally without me"; 2026-12-07: "herdr theme is always allowed to automerge like
+the config". If the guard holds a merge that meets this bar, stop and report the hold; never edit the guard
+or add an env bypass.
+TEST: `hooks/git-commit-guard.test.py` (own-repo-merge): a listed repo at its bar merges with no word; a work
+repo, an unpinned or moved head, an unscanned or failed scan, a non-CLEAN state, another owner, a hold label,
+a changes-requested review or a typed hold is held; `bin/public_repo_scan.test.py` flags a home path,
+private IP or failing test file. TEST: no session pushes or force-pushes that repo's main.
 DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
 changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
 Simon's word. The own-config exception (`bin/config-land-check.py`) and § Monitoring-only changes are
 unchanged. TEST: every merge without Simon's word has a "Merging #N" line in the message before it and
-passes `stated_merge`; a hold he types afterwards stops the next one.
+passes `stated_merge`, or is on a listed own repo and passes `own_repo_merge`; a hold he types afterwards
+stops the next one.
 Outside those paths, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to
 the remote default branch.** A reply to a hand-back that asked merge words (a `merge #N` anywhere in it,
 asks since his previous message adding up) orders exactly those PRs: "merge both", "merge them", "I told

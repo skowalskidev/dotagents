@@ -752,6 +752,63 @@ def stated_failures(only: str) -> tuple:
     return failures, len(cases) + 3
 
 
+def own_repo_failures(only: str) -> tuple:
+    """Simon's own personal tooling repos (bin/public_repo_scan.py SCANNED_REPOS) merge at their bar with no merge
+    word and no stated line (2026-12-07: "herdr theme is always allowed to automerge like the config"); any other
+    repo, a work repo included, still gets no own-repo pass, and a listed repo below its bar is held."""
+    if only and only not in "own-repo-merge":
+        return [], 0
+    import tempfile
+    g = _guard_module()
+    theme, head = "skowalskidev/dark-night-herdr", "b" * 40
+    plain = f"{M} 9 -R github.com/{theme} --match-head-commit {head} --squash"
+    base = {"state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN", "reviewDecision": "",
+            "labels": [], "author": {"login": "me"}, "headRefOid": head, "url": f"https://github.com/{theme}/pull/9"}
+    cases = [  # (label, command, pr overrides, scan result, typed, expect allowed, expect a named cause)
+        ("listed repo at its bar, no word", plain, {}, "pass", "keep the theme tidy", True, False),
+        ("work repo, no word", f"{M} 5 -R github.com/work-org/app --match-head-commit {head} --squash",
+         {"url": "https://github.com/work-org/app/pull/5"}, "pass", "build it", False, False),
+        ("listed repo, no head pin", f"{M} 9 -R github.com/{theme} --squash", {}, "pass", "build it", False, True),
+        ("listed repo, scan not passed", plain, {}, "", "build it", False, True),
+        ("listed repo, scan failed", plain, {}, "fail", "build it", False, True),
+        ("listed repo, head moved", plain, {"headRefOid": "e" * 40}, "pass", "build it", False, True),
+        ("listed repo, not CLEAN", plain, {"mergeStateStatus": "BLOCKED"}, "pass", "build it", False, True),
+        ("listed repo, another owner", plain, {"author": {"login": "teammate"}}, "pass", "build it", False, True),
+        ("listed repo, hold label", plain, {"labels": [{"name": "hold"}]}, "pass", "build it", False, True),
+        ("listed repo, changes requested", plain, {"reviewDecision": "CHANGES_REQUESTED"}, "pass", "build it", False, True),
+        ("listed repo, typed hold", plain, {}, "pass", "hold #9", False, True),
+    ]
+    failures = []
+    real = g._gh_json
+    old_home = os.environ.get("AGENT_HOME")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["AGENT_HOME"] = tmp
+        record = Path(tmp) / "state" / "public-repo-scan.jsonl"
+        record.parent.mkdir(parents=True)
+        try:
+            for i, (label, command, over, result, typed, expect, named) in enumerate(cases):
+                record.write_text(json.dumps({"repo": theme, "pr": "9", "head": head, "result": result}) + "\n"
+                                  if result else "")
+                pr = dict(base, **over)
+                g._gh_json = lambda args, where, slug, pr=pr: {"login": "me"} if args[:2] == ["api", "user"] else pr
+                msgs = g.typed_messages(str(transcript(f"own-repo-{i}", [("open-human", typed)])))[0]
+                got, cause = g.own_repo_merge(command, msgs, None)
+                if got != expect or bool(cause) != named:
+                    failures.append(f"own-repo-merge {label}: allowed={got} cause={cause!r}")
+        finally:
+            g._gh_json = real
+            if old_home is None:
+                os.environ.pop("AGENT_HOME", None)
+            else:
+                os.environ["AGENT_HOME"] = old_home
+    # End to end through the hook with the fake gh: a work repo's merge with no word is still denied.
+    reason = run(f"{M} 5 -R github.com/work-org/app --match-head-commit {head} --squash", session="own-repo-work",
+                 turn=[("open-human", "build it")])
+    if not reason:
+        failures.append("own-repo-merge work repo through the hook: allowed with no merge word")
+    return failures, len(cases) + 1
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -761,7 +818,7 @@ def main() -> int:
     more, n = skill_order_failures(only)
     failures += more
     ran += n
-    for group in (referent_failures, stated_failures):
+    for group in (referent_failures, stated_failures, own_repo_failures):
         more, n = group(only)
         failures += more
         ran += n

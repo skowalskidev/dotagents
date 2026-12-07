@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Scan a PR on one of Simon's PUBLIC repos before it merges with no ask, and record the scanned head.
+"""Scan a PR on one of Simon's own PUBLIC tooling repos before it merges with no ask, and record the scanned head.
 
-Simon, 2026-12-03, on his theme repo's sync PRs: "yes ofc you can automerge all of those". A PR on a repo in
-SCANNED_REPOS merges through the stated-merge path (hooks/git-commit-guard.py: "Merging #N", own PR, at its
-bar) only once this scan has passed on its exact head sha. It runs, in a clone of the repo:
+SCANNED_REPOS is the one list of Simon's own personal tooling repos that merge at their bar with no per-PR
+word, the same standing authority his ~/.agents config repairs have. Simon, 2026-12-03, on his theme repo's sync
+PRs: "yes ofc you can automerge all of those"; 2026-12-07: "herdr theme is always allowed to automerge like the
+config". A PR on a repo listed here merges through hooks/git-commit-guard.py (own_repo_merge, or a stated merge)
+only once this scan has passed on its exact head sha. It runs, in a clone of the repo:
+  - the repo's own tests on that head, in a throwaway detached worktree: every tracked *.test.py with python3
+    and every tracked *.test.mjs with node --test (a failing or timed-out file is a hold);
   - dotfiles/secret-scan.sh --range <base>..<head>: gitleaks and the identity guard (Simon's emails, work org,
     cloud projects, logins, from the untracked identity overlay);
   - the private strings that overlay does not hold: this machine's home path and hostname, every machine name
@@ -97,7 +101,42 @@ def scan(repo: str, pr: str, clone: Path) -> tuple:
         tmp.write_bytes(blob)
         problems += [f"image {name}: {h}" for h in hits_in(blob + b" " + image_metadata(tmp), strings)]
         tmp.unlink(missing_ok=True)
+    problems += repo_tests(clone, head)
     return head, problems
+
+
+TEST_TIMEOUT_S = 300
+
+
+def repo_tests(clone: Path, head: str) -> list:
+    """The repo's own tests on `head`, run in a throwaway detached worktree so the live checkout never moves:
+    one problem per failing, timed-out or unrunnable file. A repo with no test files adds none."""
+    import tempfile
+    problems = []
+    with tempfile.TemporaryDirectory(prefix="public-scan-tests-") as tmp:
+        tree = Path(tmp) / "tree"
+        add = run(["git", "worktree", "add", "-q", "--detach", str(tree), head], cwd=clone)
+        if add.returncode:
+            return [f"tests: could not check out {head[:12]} ({(add.stderr.strip().splitlines() or ['?'])[-1]})"]
+        try:
+            files = run(["git", "ls-files", "*.test.py", "*.test.mjs"], cwd=tree).stdout.split()
+            for name in files:
+                cmd = ["python3", name] if name.endswith(".py") else ["node", "--test", name]
+                try:
+                    got = run(cmd, cwd=tree, timeout=TEST_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    problems.append(f"tests: {name} timed out after {TEST_TIMEOUT_S} s")
+                    continue
+                except OSError as exc:
+                    problems.append(f"tests: {name} could not run ({exc})")
+                    continue
+                if got.returncode:
+                    tail = (got.stderr.strip() or got.stdout.strip()).splitlines()[-1:] or ["failed"]
+                    problems.append(f"tests: {name} exited {got.returncode} ({tail[0][:160]})")
+        finally:
+            run(["git", "worktree", "remove", "--force", str(tree)], cwd=clone)
+            run(["git", "worktree", "prune"], cwd=clone)
+    return problems
 
 
 def record(repo, pr, head, result, problems):

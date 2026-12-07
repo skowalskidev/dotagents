@@ -13,9 +13,12 @@ wrappers, `bash -c`, eval, command substitutions, gh and git aliases and stdin a
 unwrapped. A command word built at run time beside a merge word, or a shell reading code it cannot
 see (a pipe, a built string) that names a merge, is denied.
 
-A merge passes on one of two paths, in this order:
+A merge passes on one of these paths, in this order:
   - a monitoring-only PR at its bar (monitoring_merge; references/git-pr-deploy.md § Monitoring-only
     changes). No message is read.
+  - a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py SCANNED_REPOS) at its bar
+    (own_repo_merge; references/git-pr-deploy.md § Stated merges): own PR, CLEAN, pinned head, scan and
+    tests passed on that head, no typed hold. No merge word or stated line is needed.
   - Simon's own words, one deterministic rule (words_allow), no model call: among every message he typed
     in the session, the newest that orders #N merged (a present-tense merge verb, not negated, not a question,
     naming #N, or a referent such as "both" or "it" in an imperative aimed at it while the message answers a hand-back that asked a
@@ -2004,23 +2007,81 @@ def stated_merge(number: str, window: list, transcript: str, words: list, slug: 
     return True, ""
 
 
-def public_scan_passed(url: str, head: str) -> bool:
-    """True unless the PR is on one of Simon's public repos that merge with no ask (bin/public_repo_scan.py
-    SCANNED_REPOS) and its head has no recorded passing scan: no work or personal name, path, host or account,
-    images included, reaches a public repo through an unasked merge."""
+def _scan_module():
+    """bin/public_repo_scan.py, or None when it cannot load (every caller then holds a listed repo)."""
     import importlib.util
     from pathlib import Path
-    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/", url)
     try:
         spec = importlib.util.spec_from_file_location(
             "public_repo_scan", Path(__file__).resolve().parent.parent / "bin" / "public_repo_scan.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        return mod
     except (OSError, ImportError, SyntaxError):
+        return None
+
+
+def public_scan_passed(url: str, head: str) -> bool:
+    """True unless the PR is on one of Simon's public repos that merge with no ask (bin/public_repo_scan.py
+    SCANNED_REPOS) and its head has no recorded passing scan: no work or personal name, path, host or account,
+    images included, reaches a public repo through an unasked merge, and its tests passed on that head."""
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/", url)
+    mod = _scan_module()
+    if mod is None:
         return not got  # cannot load the scanner: a scanned repo stays held
     if not got or got.group(1) not in mod.SCANNED_REPOS:
         return True
     return mod.passed(got.group(1), head)
+
+
+def own_repo_merge(command: str, window: list, where) -> tuple:
+    """(allowed, cause) for a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py
+    SCANNED_REPOS), which merge at their bar with no per-PR word, like his config repairs (Simon, 2026-12-07:
+    "herdr theme is always allowed to automerge like the config"). Allowed when ALL hold, each read fresh:
+    the command is the one plain monitoring_shape form (one PR number, -R github.com/<owner/name>,
+    --match-head-commit <40-hex sha>, at most --squash), the repo is listed, no message Simon typed holds
+    #N, and the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or
+    hold label, its head equal to the pinned sha, and that head's public-repo scan (its secret, identity and
+    private-string checks plus the repo's own tests) recorded as passed. (False, "") for any other repo, so the
+    other paths decide; a listed repo below its bar gets the named cause."""
+    number, slug, pinned, why_not = monitoring_shape(command)
+    mod = _scan_module()
+    repo = slug
+    if not repo:
+        words = command.split()
+        raw = merge_target(words)[2] if len(words) > 3 else ""
+        repo = re.sub(r"^(?:https?://)?github\.com/", "", raw or "")
+    if mod is None or repo not in mod.SCANNED_REPOS:
+        return False, ""
+    if why_not:
+        return False, f"own-repo merges take one plain command: {why_not}"
+    for text, asked, _ in reversed(window):
+        if holds(text, number) and _hold_scope_covers(text, asked, number):
+            return False, f"the user's message (\"{' '.join(text.split())[:80]}\") holds merging"
+        if orders(text, number, asked):
+            break
+    pr = _gh_json(["pr", "view", number, "--json",
+                   "state,isDraft,mergeStateStatus,reviewDecision,labels,author,headRefOid,url"], where, slug) or {}
+    me = (_gh_json(["api", "user"], where, "") or {}).get("login", "")
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)/?$", str(pr.get("url", "")))
+    if not got or got.group(1) != slug or got.group(2) != number:
+        return False, f"the own-repo merge of #{number} could not read the PR on {slug}"
+    author = str((pr.get("author") or {}).get("login", ""))
+    labels = [str(lab.get("name", "")) for lab in pr.get("labels") or [] if isinstance(lab, dict)]
+    head = str(pr.get("headRefOid") or "").lower()
+    problems = [why for bad, why in (
+        (not me or author.lower() != me.lower(), f"it is {author or 'another'}'s PR, not the gh user's own"),
+        (pr.get("state") != "OPEN", "it is not open"), (pr.get("isDraft"), "it is a draft"),
+        (pr.get("mergeStateStatus") != "CLEAN", f"its merge state is {pr.get('mergeStateStatus')}, not CLEAN"),
+        (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
+        (any(HOLD_LABEL_RE.search(x) for x in labels), "it carries a hold label"),
+        (pinned != head, "the command does not pin its current head sha"),
+        (not mod.passed(slug, head), "its public-repo scan (tests included) has not passed on this head (run "
+                                     f"bin/public_repo_scan.py --repo {slug} --pr {number})"))
+        if bad]
+    if problems:
+        return False, f"#{number} on {slug} is not at its bar: {'; '.join(problems)}"
+    return True, ""
 
 
 def pinned_head(words: list) -> str:
@@ -2057,6 +2118,17 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     if ok:
         return ""
     mline = f"\nCause (monitoring-only merge): {mcause}." if declared and mcause else ""
+    try:
+        own_ok, own_cause = own_repo_merge(str((payload.get("tool_input") or {}).get("command", "")).strip(),
+                                           typed_messages(str(payload.get("transcript_path") or ""))[0], where)
+    except OutOfTime:
+        own_ok, own_cause = False, "the own-repo merge check ran out of time"
+    except Exception as exc:
+        own_ok, own_cause = False, f"the own-repo merge check failed ({type(exc).__name__})"
+    if own_ok:
+        return ""
+    if own_cause:
+        mline += f"\nCause (own-repo merge at its bar): {own_cause}."
     if _delegated(payload):
         return (f"Blocked `gh pr merge {number}`: a delegated worker reads a task brief, not the user's messages, "
                 f"so it never merges. Hand #{number} back to the parent session.{mline}")
