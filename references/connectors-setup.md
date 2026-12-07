@@ -209,7 +209,12 @@ Fields:
   `hooks/work-resource-guard.sh` denies the route's MCP tools (reads included) through `guard-facts`,
   and shell calls to the provider through `quiet-command`: a network-capable invocation naming one of
   `hosts`, invoking one of `clis`, or consuming the route's key variable. DO let offline searches,
-  Git reads and proven text-only Python edits pass when they merely mention that text. Keep unknown
+  Git reads and proven text-only Python edits pass when they merely mention that text. DO gate on the
+  target, never the key's name: a key variable counts only when consumed (`$VAR`, `VAR=`, an env read)
+  in a statement not aimed only at localhost/127.0.0.1; a CLI's local-stack subcommands (`LOCAL_CLI`,
+  e.g. `supabase status`, `db reset`) pass unless a remote flag (`--linked`, `--project-ref`) is set;
+  a `cat` heredoc write and a non-executing `sed` edit are text (the fix for a local-stack diagnostic,
+  a notes write and a launcher edit refused at :2x with no production request). Keep unknown
   scripts, substitutions and each network-capable sibling in a compound command gated; only the
   actual `connector_registry.py run` invocation delegates to its own check. TEST: the registry and
   boundary-guard suites cover offline text, curl, SDK calls, substitutions and compound commands.

@@ -892,6 +892,46 @@ def offline_python(words):
     return True
 
 
+HEREDOC_START = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def strip_data_heredocs(command):
+    """COMMAND without the bodies of heredocs `cat` writes to a file: text, never a request.
+
+    Only a quoted delimiter, or a body with no command substitution, is literal; any other consumer
+    (an interpreter, a shell) keeps its body, since that body is the code that runs.
+    """
+    lines, out, i = command.split('\n'), [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        start = HEREDOC_START.search(line)
+        if not start or (start.start() and line[start.start() - 1] == '<'):
+            continue
+        end = next((j for j in range(i, len(lines)) if lines[j].strip() == start[2]), None)
+        if end is None:
+            continue
+        body = '\n'.join(lines[i:end])
+        consumer = re.split(r'[;&|(]', line[:start.start()])[-1].split()
+        while consumer and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', consumer[0]):
+            consumer.pop(0)
+        literal = bool(start[1]) or not any(mark in body for mark in ('$(', '`'))
+        if consumer and Path(consumer[0]).name == 'cat' and literal:
+            i = end + 1
+    return '\n'.join(out)
+
+
+def sed_executes(words):
+    """True when a sed call can run a command: GNU's `e` command or `s///e` flag, or an unseen -f script."""
+    for word in words[1:]:
+        if word in {'-f', '--file'} or word.startswith('--file='):
+            return True
+        if re.search(r'(?:^|[;{}\n])\s*e(?:\s|;|$)', word) or re.search(r's(.).*?\1.*?\1[gpIiMm0-9]*e', word, re.S):
+            return True
+    return False
+
+
 def quiet_commands(command):
     """Return executable segments; substitutions or an unparsed shell retain conservative checking."""
     # A quoted delimiter proves the shell does not evaluate the Python text. Match the WHOLE command
@@ -900,10 +940,13 @@ def quiet_commands(command):
                            command, re.S)
     if heredoc and offline_python([heredoc[1], '-c', heredoc[4]]):
         return []
-    if any(mark in command for mark in ('$(', '`', '<(', '>(', '/dev/tcp/', '/dev/udp/')):
+    # A notes or file write through `cat <<EOF` is data; every fallback below still returns the
+    # ORIGINAL command, so a later `bash written.sh` sees the written text.
+    text = strip_data_heredocs(command)
+    if any(mark in text for mark in ('$(', '`', '<(', '>(', '/dev/tcp/', '/dev/udp/')):
         return [(command, None)]
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()<>\n')
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=';&|()<>\n')
         lexer.whitespace = ' \t\r'
         tokens = list(lexer)
     except ValueError:
@@ -950,6 +993,8 @@ def quiet_commands(command):
                 for assignment in assignments)
             if executable == 'git' and len(words) > 1 and words[1] in OFFLINE_GIT and not git_hook:
                 continue
+            if executable == 'sed' and not sed_executes(words):
+                continue
             if executable in {'python', 'python3'} and offline_python(words):
                 continue
             # A consumer can execute a producer's text (bash, xargs, node, etc.). Never discard that
@@ -970,6 +1015,66 @@ def command_marks(route):
     if secret.get('store') == 'local':  # the variable, never the file: one key file often serves many routes
         marks += [('key variable', v) for v in secret.get('var') or []]
     return marks
+
+
+# A quiet window guards the PRODUCTION project, so a command aimed only at a local stack never reaches it.
+LOCAL_TARGET = re.compile(r'(?:\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]|\bhost\.docker\.internal\b)')
+# Each CLI's subcommands that act on the local stack by default; a remote flag sends any of them out.
+LOCAL_CLI = {'supabase': {
+    'subcommands': {('start',), ('stop',), ('status',), ('init',), ('help',), ('migration', 'new'),
+                    ('migration', 'up'), ('functions', 'serve'), ('functions', 'new'), ('db', 'reset'),
+                    ('db', 'diff'), ('db', 'lint'), ('db', 'start'), ('test', 'db')},
+    'remote_flags': ('--linked', '--project-ref', '--project-id')}}
+
+
+def cli_stays_local(cli, rest):
+    """True when the CLI call whose arguments start REST acts only on the local stack (LOCAL_CLI)."""
+    local = LOCAL_CLI.get(cli)
+    if not local:
+        return False
+    words = re.split(r'[;&|)\n]', rest, maxsplit=1)[0].split()
+    if any(word.split('=')[0] in local['remote_flags'] for word in words):
+        return False
+    for i, word in enumerate(words):
+        if word.split('=')[0] == '--db-url':
+            value = word.partition('=')[2] or (words[i + 1] if i + 1 < len(words) else '')
+            if not LOCAL_TARGET.search(value):
+                return False
+    path = []
+    for word in words:
+        if word.startswith('-'):
+            break
+        path.append(word)
+    return not path or '--local' in words or any(tuple(path[:len(sub)]) == sub for sub in local['subcommands'])
+
+
+def key_consumed(var, candidate, hosts):
+    """True when a statement of CANDIDATE hands VAR to a process that is not aimed only at a local stack.
+
+    Consumption is an expansion ($VAR), an assignment (VAR=) or an environment read in inline code
+    (process.env.VAR, os.environ['VAR'], Deno.env.get('VAR')); a bare name is text.
+    """
+    name = re.escape(var)
+    used = re.compile(r'\$\{?%s\b|(?:^|[\s(])%s=|env[A-Za-z]*\W{0,3}(?:get\W{1,3})?%s\b' % (name, name, name))
+    for statement in re.split(r';|&&|\|\||\n', candidate):
+        if not used.search(statement):
+            continue
+        if LOCAL_TARGET.search(statement) and not any(host in statement for host in hosts):
+            continue
+        return True
+    return False
+
+
+def mark_reaches(kind, text, candidate, hosts):
+    """True when CANDIDATE reaches a route through one of its command marks (host, CLI or key variable)."""
+    if not text:
+        return False
+    if kind == 'cli':
+        return any(not cli_stays_local(text, candidate[match.end():])
+                   for match in re.finditer(CLI_WORD % re.escape(text), candidate))
+    if kind == 'key variable':
+        return key_consumed(text, candidate, hosts)
+    return text in candidate
 
 
 def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None):
@@ -998,9 +1103,9 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
             resume = quiet_resume(window, at, project)
             if resume is None:
                 continue
+            hosts = window.get('hosts') or []
             for kind, text in command_marks(route):
-                hit = any((re.search(CLI_WORD % re.escape(text), candidate) if kind == 'cli'
-                           else bool(text and text in candidate)) for candidate, _ in commands)
+                hit = any(mark_reaches(kind, text, candidate, hosts) for candidate, _ in commands)
                 if hit:
                     return quiet_message('This command reaches %s (its %s %s)' % (
                         route.get('_label') or route['id'], kind, text), window, resume, at,

@@ -3252,6 +3252,7 @@ CONTRACTS: dict[str, dict] = {
             "Reads shared-account routes too, so a shared route's boundary is enforced "
             "exactly like a project route's, and never leaks a secret value.",
             "Gate network-capable invocations matching quietWindow hosts, clis or key variables; allow offline text mentions. Check compound siblings and substitutions; delegate only the actual registry run invocation. A plain command never reads the registry.",
+            "Gate on the target, never the key name: a key variable counts only when consumed ($VAR, VAR=, an env read) in a statement not aimed only at localhost; a CLI's local-stack subcommands without a remote flag pass; `cat` heredoc writes and non-executing sed edits are text. A production host, a remote CLI call and a written script that later runs stay denied.",
             "Denies every tool (reads included) of an MCP route inside its registry quietWindow, naming the window, its "
             "reason and the UTC minute to resume, from guard-facts --tool; outside the window, for an unlisted tool or "
             "for a route with no window the decision is unchanged.",

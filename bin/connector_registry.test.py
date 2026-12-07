@@ -652,6 +652,44 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn('quiet window', self.quiet_command(command))
 
+    def test_quiet_command_gates_on_the_target_not_the_key_name(self):
+        # The fix for three refusals at :2x UTC that touched no production project: a local-stack
+        # diagnostic naming the key variable, a notes write quoting it and a launcher-script edit.
+        local_read = ("DBQ_ACCESS_TOKEN=$(supabase status -o env | sed -n 's/^SERVICE_ROLE_KEY=//p') "
+                      'curl -s -H "apikey: $DBQ_ACCESS_TOKEN" "http://127.0.0.1:54321/rest/v1/agent_reply?limit=1"')
+        for command in (
+            local_read,
+            'curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" http://localhost:54321/rest/v1/runs',
+            'supabase status -o env',
+            'supabase start && supabase db reset',
+            'npx supabase functions serve --env-file supabase/.env.local',
+            'supabase gen types typescript --local > types.ts',
+            "cat >> .context/notes.md <<'EOF'\n- the guard refused DBQ_ACCESS_TOKEN=$(cat k) for api.dbq.example\nEOF",
+            "cat > notes.md <<EOF\nlocal read named DBQ_ACCESS_TOKEN only\nEOF",
+            """sed -i '' 's/^export DBQ_ACCESS_TOKEN=.*/export DBQ_ACCESS_TOKEN="${DBQ_ACCESS_TOKEN:-}"/' launch.sh""",
+            'node scripts/check.mjs --name DBQ_ACCESS_TOKEN',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.quiet_command(command), '')
+
+    def test_quiet_command_still_blocks_every_production_request(self):
+        for command in (
+            'DBQ_ACCESS_TOKEN=$(cat k) curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" '
+            'https://abcd.api.dbq.example/v1/projects/abcd/logs',
+            'curl -H "apikey: $DBQ_ACCESS_TOKEN" http://127.0.0.1:54321/x; curl https://api.dbq.example/v1',
+            'curl http://127.0.0.1:54321/x && DBQ_ACCESS_TOKEN=$(cat k) node read-logs.mjs',
+            'node -e "fetch(process.env.DBQ_URL, {headers: {apikey: process.env.DBQ_ACCESS_TOKEN}})"',
+            'supabase db reset --linked',
+            'supabase status; supabase functions logs --project-ref fixture',
+            'supabase migration list',
+            'supabase gen types typescript --project-id fixture',
+            'supabase link --project-ref fixture',
+            "cat > s.sh <<'EOF'\ncurl https://api.dbq.example/v1\nEOF\nbash s.sh",
+            "sed 's/.*/curl https:\\/\\/api.dbq.example/e' list.txt",
+        ):
+            with self.subTest(command=command):
+                self.assertIn('quiet window', self.quiet_command(command))
+
     def test_quiet_command_delegates_only_the_registry_run_invocation(self):
         self.assertEqual(self.quiet_command(
             'python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- curl https://api.dbq.example'), '')

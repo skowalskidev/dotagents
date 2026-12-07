@@ -335,10 +335,36 @@ def main() -> int:
             ("ripgrep preprocessor executes the host call", "rg --pre 'curl https://api.dbq.example' source", inside, True),
             ("git external diff executes the host call",
              "GIT_EXTERNAL_DIFF='curl https://api.dbq.example' git diff --ext-diff", inside, True),
+            # The window guards the production project, not the key's name (the fix for a local-stack
+            # diagnostic, a notes write and a launcher edit refused at :2x UTC with no request to prod).
+            ("a local-stack read naming the key variable",
+             "DBQ_ACCESS_TOKEN=$(supabase status -o env | sed -n 's/^SERVICE_ROLE_KEY=//p') "
+             'curl -s -H "apikey: $DBQ_ACCESS_TOKEN" http://127.0.0.1:54321/rest/v1/runs', inside, False),
+            ("the provider CLI on the local stack", "supabase start && supabase db reset", inside, False),
+            ("a notes write quoting the key variable",
+             "cat >> .context/notes.md <<'EOF'\n- refused DBQ_ACCESS_TOKEN=$(cat k) for api.dbq.example\nEOF",
+             inside, False),
+            ("a launcher-script edit containing the key variable",
+             """sed -i '' 's/^export DBQ_ACCESS_TOKEN=.*/export DBQ_ACCESS_TOKEN="${DBQ_ACCESS_TOKEN:-}"/' launch.sh""",
+             inside, False),
+            ("an env-prefixed curl to the production project",
+             'DBQ_ACCESS_TOKEN=$(cat k) curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" '
+             "https://abcd.api.dbq.example/v1/projects/abcd/logs", inside, True),
+            ("a local read chained to a production read",
+             'curl -H "apikey: $DBQ_ACCESS_TOKEN" http://127.0.0.1:54321/x; curl https://api.dbq.example/v1',
+             inside, True),
+            ("the provider CLI against the linked project", "supabase db reset --linked", inside, True),
+            ("a written script run against production",
+             "cat > s.sh <<'EOF'\ncurl https://api.dbq.example/v1\nEOF\nbash s.sh", inside, True),
         ]
         for name, command, now, expected in shell_cases:
             if fires(work, quiet, command, now=now) != expected:
                 failures.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + name)
+        # File tools carry no request at all, whatever text they hold.
+        for file_tool in ("Write", "Edit"):
+            shell_cases.append((file_tool, "", inside, False))
+            if fires(work, quiet, "DBQ_ACCESS_TOKEN=$(cat k) curl https://api.dbq.example", tool=file_tool, now=inside):
+                failures.append("FALSE POSITIVE: a %s naming the key variable and host" % file_tool)
         payload = json.dumps({"tool_name": "mcp__dbq__execute_sql", "tool_input": {}})
         reason = subprocess.run(["/bin/bash", str(GUARD)], input=payload, capture_output=True, text=True, env={
             **os.environ, "CLAUDE_PROJECT_DIR": str(work), "AGENT_IDENTITY_FILE": str(quiet),
