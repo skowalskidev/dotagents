@@ -77,7 +77,8 @@ Keep host-specific authentication separate. A Conductor workspace does not merge
   `false`; `true` activates `references/project-instructions.md`, and it is rejected anywhere else),
   optional `monitor` (the daily health pulse's probes and project SQL, `references/production-monitoring.md`),
   optional `monitoringOnly` (the monitoring bot's own path globs, offline suites, required CI checks as
-  GitHub Actions `<workflow> / <job>` names, never a commit-status context, read only by
+  GitHub Actions `<workflow> / <job>` names, never a commit-status context, and an optional
+  `botPrs: {"author": "app/<slug>", "branchPrefix": "<prefix>/"}` naming the bot's own PRs, read only by
   `bin/monitoring_only.py`; `references/git-pr-deploy.md` § Monitoring-only changes), optional
   `installedBuilds.pathsIgnore` (globs, same rules as `monitoringOnly.paths`, of files no installed
   native build calls or loads, e.g. a separate marketing-site Worker; read by `bin/pr-landing-gate.py`

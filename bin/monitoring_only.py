@@ -6,7 +6,8 @@ bin/connector_registry.py) may declare the paths that belong to its monitoring b
 
   "monitoringOnly": {"paths": ["ops/bot/**", ".github/workflows/bot.yml"],
                      "offlineTests": ["python3 ops/bot/bot_test.py"],
-                     "requiredChecks": ["Bot / test"]}
+                     "requiredChecks": ["Bot / test"],
+                     "botPrs": {"author": "app/<bot app>", "branchPrefix": "bot/"}}
 
 A change is monitoring-only when EVERY file it touches matches one of `paths`. `*` and `?` stay
 inside one path segment; `**` spans segments. A workflow file is never matched by a glob: it is
@@ -14,6 +15,10 @@ listed as its literal path, and only when that workflow belongs to the bot alone
 are the bot's own suites, run as part of the monitoring-only bar (references/git-pr-deploy.md
 § Monitoring-only changes); `requiredChecks` names the bot's own CI checks ("<workflow> / <job>"), each
 of which must succeed for the merge path. The guard reads a listed workflow's path, never its content.
+The optional `botPrs` names how the bot's own PRs are told apart: the GitHub author login gh reports
+(an app's is `app/<slug>`, which no person can hold) and the head branch prefix it opens them on. A bot PR
+that also touches product paths merges with no merge word only on the full ship gate at its tier
+(hooks/git-commit-guard.py bot_fix_merge; references/git-pr-deploy.md § Monitoring-only changes).
 The project values live in the local overlay, never in this repo.
 
 It also owns the strict per-repository project-entry read (project_manifest) and the path globs
@@ -148,7 +153,18 @@ def validate(raw):
             isinstance(c, str) and re.fullmatch(r"[^/]+ / [^/]+", c) for c in checks):
         return None, ("monitoringOnly.requiredChecks must list the bot's own CI checks as "
                       "\"<workflow> / <job>\", each of which must pass")
-    return {"paths": list(paths), "offlineTests": list(tests), "requiredChecks": list(checks)}, ""
+    bot = raw.get("botPrs")
+    if bot is not None and not (isinstance(bot, dict) and set(bot) <= {"author", "branchPrefix", "_comment"}
+                                and isinstance(bot.get("author"), str)
+                                and re.fullmatch(r"app/[A-Za-z0-9_.-]+", bot["author"])
+                                and isinstance(bot.get("branchPrefix"), str)
+                                and re.fullmatch(r"[A-Za-z0-9_.-]+/", bot["branchPrefix"])):
+        return None, ("monitoringOnly.botPrs must be {\"author\": \"app/<slug>\", \"branchPrefix\": \"<prefix>/\"}: "
+                      "a GitHub App login and a branch prefix ending in /")
+    spec = {"paths": list(paths), "offlineTests": list(tests), "requiredChecks": list(checks)}
+    if bot is not None:
+        spec["botPrs"] = {"author": bot["author"], "branchPrefix": bot["branchPrefix"]}
+    return spec, ""
 
 
 def path_matches(path, spec):

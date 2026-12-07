@@ -34,7 +34,8 @@ REGISTRY = TMP / "registry"
 (REGISTRY / "projects").mkdir(parents=True)
 (REGISTRY / "index.json").write_text(json.dumps({"boundary": "personal", "match": []}))
 (REGISTRY / "projects" / "bot.json").write_text(json.dumps({"match": ["acme/bot"], "monitoringOnly": {
-    "paths": ["ops/bot/**"], "requiredChecks": ["Bot / test"], "offlineTests": ["python3 ops/bot/bot_test.py"]}}))
+    "paths": ["ops/bot/**"], "requiredChecks": ["Bot / test"], "offlineTests": ["python3 ops/bot/bot_test.py"],
+    "botPrs": {"author": "app/acme-bot", "branchPrefix": "bot/"}}}))
 WORK_REGISTRY = TMP / "registry-work"
 (WORK_REGISTRY / "projects").mkdir(parents=True)
 (WORK_REGISTRY / "index.json").write_text(json.dumps({"boundary": "work", "match": []}))
@@ -86,6 +87,14 @@ if a[:2] == ["pr", "view"]:
                           "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None,
                           "statusCheckRollup": rollups.get(n, GREEN), "files": files, "changedFiles": changed,
                           "title": "Bot fix"}))
+        sys.exit(0)
+    if n in ("406", "407", "408") and repo in ("", "acme/bot"):
+        print(json.dumps({"number": int(n), "headRefName": "bot/fix-x", "headRefOid": "c" * 40, "state": "OPEN",
+                          "isDraft": False, "baseRefName": "main", "url": f"https://github.com/acme/bot/pull/{n}",
+                          "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None,
+                          "statusCheckRollup": GREEN, "files": bots["402"][1], "changedFiles": 2,
+                          "author": {"login": "teammate" if n == "407" else "app/acme-bot"},
+                          "isCrossRepository": n == "408", "title": "Bot fix touching the app"}))
         sys.exit(0)
     if n in apps:
         branch, slug, title = apps[n]
@@ -543,6 +552,32 @@ CASES = [
     (f"{G} repo: an app PR outside the class merges on 'merge #N' with the head pinned", dict(
         command=f"{M} 402 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
         turn=[("open", "merge #402")]), False, ""),
+    # ---- the bot's own fix PR that reaches product paths: the full ship gate at its tier, no merge word
+    # (Simon, 2026-12-07: "sre bot fixes should me auto merged").
+    ("bot fix past its paths at a standard gate PASS merges with no merge word", dict(
+        command=f"{M} 406 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
+        turn=[("open", "look at the dashboard")], gates=[f"bot/fix-x {C40} PASS standard ship gate"]), False, ""),
+    ("bot fix past its paths with no gate record declines", dict(
+        command=f"{M} 406 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
+        turn=[("open", "look at the dashboard")]), True, "Cause (bot fix merge at its gate): no gate record"),
+    ("bot fix past its paths with a BLOCKED gate declines", dict(
+        command=f"{M} 406 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
+        turn=[("open", "x")], gates=[f"bot/fix-x {C40} BLOCKED standard judge findings open"]), True, "not a PASS"),
+    ("bot fix past its paths pinned to another head declines", dict(
+        command=f"{M} 406 -R github.com/acme/bot --match-head-commit {D40} --squash", cwd=BOTREPO,
+        turn=[("open", "x")], gates=[f"bot/fix-x {C40} PASS standard ship gate"]), True, "is not the PR's head"),
+    ("bot fix past its paths from a delegated worker declines", dict(
+        command=f"{M} 406 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
+        turn=[("open", "x")], gates=[f"bot/fix-x {C40} PASS standard ship gate"], sub_path="subagents/"),
+     True, "delegated"),
+    ("a person's PR on the bot branch still needs Simon's word", dict(
+        command=f"{M} 407 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
+        turn=[("open", "look at the dashboard")], gates=[f"bot/fix-x {C40} PASS standard ship gate"]),
+     True, "Say 'merge #407'"),
+    ("a bot-named PR from a fork still needs Simon's word", dict(
+        command=f"{M} 408 -R github.com/acme/bot --match-head-commit {C40} --squash", cwd=BOTREPO,
+        turn=[("open", "look at the dashboard")], gates=[f"bot/fix-x {C40} PASS standard ship gate"]),
+     True, "Say 'merge #408'"),
     (f"{G} repo: an app PR outside the class with no pin declines and prints the head", dict(
         command=f"{M} 402 -R github.com/acme/bot --squash", cwd=BOTREPO, turn=[("open", "merge #402")]),
      True, f"--match-head-commit {C40}"),

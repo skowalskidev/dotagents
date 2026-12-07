@@ -80,6 +80,13 @@ class Globs(unittest.TestCase):
                                         ["ops/*a*b*c"], [], "ops/**")]
         cases += [("requiredChecks", ["test"]), ("requiredChecks", []), ("offlineTests", []),
                   ("offlineTests", [" "]), ("offlineTests", "x")]
+        # botPrs names the bot's own PRs: a GitHub App login (no person can hold app/<slug>) and a branch prefix.
+        cases += [("botPrs", v) for v in ({"author": "someone", "branchPrefix": "bot/"},
+                                          {"author": "app/bot", "branchPrefix": "bot"}, {"author": "app/bot"},
+                                          {"author": "app/bot", "branchPrefix": "bot/", "paths": ["x"]}, "app/bot")]
+        spec, error = mo.validate(dict(valid, botPrs={"author": "app/acme-bot", "branchPrefix": "bot/"}))
+        self.assertEqual((spec or {}).get("botPrs"), {"author": "app/acme-bot", "branchPrefix": "bot/"}, error)
+        self.assertNotIn("botPrs", mo.validate(valid)[0])
         for field, value in cases:
             spec, error = mo.validate(dict(valid, **{field: value}))
             self.assertIsNone(spec, (field, value))

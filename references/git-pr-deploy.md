@@ -501,7 +501,23 @@ declares for its monitoring bot merges without his merge word once it meets the 
   write it only through `hooks/intent-ledger.sh`; and a merge run from a script file or machine config
   (a gh extension, `~/.curlrc`) is never seen, so run every merge as its own plain `gh pr merge`.
 - **DON'T merge anything else on this path.** A PR with one file outside the paths, or one that fails
-  the bar, waits for Simon's merge word as before.
+  the bar, takes the bot fix path below when it is the bot's own PR, and otherwise waits for Simon's
+  merge word as before.
+- **DO merge the bot's own fix PR that reaches past its paths once the full ship gate passes at its
+  tier, with no merge word** (Simon, 2026-12-07: "sre bot fixes should me auto merged"). The overlay's
+  `monitoringOnly.botPrs` names the bot's PRs: its GitHub App author login (`app/<slug>`, which no
+  person holds) and its head branch prefix, from the same repository (no fork). The bar, in order:
+  1. Run `/sk:ship-full-detailed-workflow` at the PR's tier on its final head: both judges SHIP or every
+     finding fixed, the prod check or replay where the change reads production data, the tests.
+  2. Mark it ready; wait for every check on the head to finish SUCCESS or SKIPPED (a draft skips CI).
+  3. Record the gate PASS with its tier (`intent-ledger.sh gate`), then run the same plain
+     `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha> --squash`.
+  The guard (`bot_fix_merge`) checks the author and branch, CLEAN with every check green, squash, the
+  pinned head, this session's PASS at a tier on that head, and a parent session. A deny adds a
+  `Cause (bot fix merge at its gate):` line; fix that check. A person's PR on a bot branch, a fork, or any
+  other PR in the repo still needs Simon's word. TEST: `hooks/git-commit-guard.test.py` (bot fix): the
+  bot's PR at a PASS merges with no word; no gate, a BLOCKED gate, a moved head, a delegated worker, a
+  person's PR and a fork are held.
 - **A delegated subagent never merges on this path; it hands the merge back to the parent session.**
   Its transcript holds the task brief, not Simon's messages and answers, so the guard declines a
   monitoring-only merge from it (`hooks/git-commit-guard.py` `_delegated`); report "#N passed the bar"

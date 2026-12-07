@@ -16,6 +16,9 @@ see (a pipe, a built string) that names a merge, is denied.
 A merge passes on one of these paths, in this order:
   - a monitoring-only PR at its bar (monitoring_merge; references/git-pr-deploy.md § Monitoring-only
     changes). No message is read.
+  - a monitoring bot's own PR that also touches product paths (bot_fix_merge): the overlay's botPrs author
+    and branch prefix, every check green, CLEAN, squash, pinned head, and this session's PASS gate record at
+    its tier on that head. No message is read.
   - a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py SCANNED_REPOS) at its bar
     (own_repo_merge; references/git-pr-deploy.md § Stated merges): own PR, CLEAN, pinned head, scan and
     tests passed on that head, no typed hold. No merge word or stated line is needed.
@@ -1189,7 +1192,7 @@ def time_left(need: float = 0.5) -> float:
 MONITORING_ENV = ("GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 
 MONITORING_FIELDS = ("number,headRefName,headRefOid,baseRefName,state,url,isDraft,mergeable,"
-                     "mergeStateStatus,reviewDecision,statusCheckRollup,files,changedFiles")
+                     "mergeStateStatus,reviewDecision,statusCheckRollup,files,changedFiles,author,isCrossRepository")
 
 GATE_LINE_RE = re.compile(r"\Agate: ([^\s]+) ([0-9a-f]+) (PASS|BLOCKED|N/A)(?: (hotfix|light|standard|deep)(?= |$))?([^\n]*)\Z")
 
@@ -1697,6 +1700,88 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
     return result()
 
 
+def _session_gates(payload: dict) -> tuple:
+    """(ok, [(branch, head, status, tier, reason, stamp)]) from this session's ledger gate records."""
+    ok, raw = _ledger_read(payload, "gates")
+    gates = []
+    # Split on the writer's own delimiter only, as monitoring_merge does.
+    for line in raw.split("\n"):
+        stamp, _, rest = line.partition(" ")
+        m = GATE_LINE_RE.match(rest)
+        if m and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp):
+            gates.append(m.groups() + (stamp,))
+    return ok, gates
+
+
+def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
+    """(allowed, cause, declared): an SRE or other monitoring bot's own fix PR that reaches past its declared
+    paths merges with no merge word once it passes the full ship gate at its tier. Simon, 2026-12-07: "sre bot
+    fixes should me auto merged" (after 18, 19, 23, 24 and 25 Nov). `declared` is True when the repo's
+    monitoringOnly entry names botPrs. Allowed only when ALL hold, each read fresh:
+      - the command is the one plain monitoring_shape form with a pinned head;
+      - the PR's author login equals botPrs.author (a GitHub App login, app/<slug>), its head branch starts
+        with botPrs.branchPrefix and lives in the same repository (no fork);
+      - monitoring_not_ready passes with no extra required check: open, not a draft, MERGEABLE, CLEAN or
+        HAS_HOOKS, review none or APPROVED, based on the default branch, every check SUCCESS or SKIPPED;
+      - the merge squashes (monitoring_merge_method) and the pin equals the head;
+      - this session's newest gate record for that branch at that exact head is a PASS at a named tier (the
+        ship harness's verdict: both judges SHIP or findings fixed, the prod check or replay where it
+        applies, CI green);
+      - the session is not a delegated worker.
+    No message is read, as on the monitoring-only path."""
+    selector, number, repo = merge_target(words)
+    hosted = re.fullmatch(r"(?:https?://)?github\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?", repo or "")
+    named = hosted.group(1) if hosted else (repo or "")
+    if not number or not named or NON_LITERAL_RE.search(selector):
+        return False, "", False
+    try:
+        mo = _monitoring_module()
+        spec, error = mo.spec_for(named)
+    except Exception as exc:
+        return False, f"bin/monitoring_only.py could not be loaded ({exc})", False
+    if error or not spec or not spec.get("botPrs"):
+        return False, "", False
+    bot = spec["botPrs"]
+    _, slug, pinned, why = monitoring_shape(command.strip())
+    if why:
+        return False, why, True
+    if slug.lower() != named.lower():
+        return False, "the command names its repository more than once", True
+    pr = monitoring_pr(number, slug)
+    read_back = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)$", str(pr.get("url", "")))
+    if not read_back or read_back.group(1).lower() != slug.lower() or read_back.group(2) != number:
+        return False, f"the PR read back is not {slug}#{number}", True
+    author = str((pr.get("author") or {}).get("login", ""))
+    branch, head = str(pr.get("headRefName") or ""), str(pr.get("headRefOid") or "").lower()
+    if author != bot["author"] or not branch.startswith(bot["branchPrefix"]) or pr.get("isCrossRepository") is not False:
+        return False, "", False  # not the bot's own PR: the other paths decide, with no bot cause line
+    not_ready = monitoring_not_ready(pr, [], monitoring_default_branch(slug))
+    if not_ready:
+        return False, not_ready, True
+    if not FULL_SHA_RE.fullmatch(head):
+        return False, "the PR's head commit could not be read", True
+    if pinned != head:
+        return False, f"--match-head-commit {pinned[:12]} is not the PR's head {head[:12]}", True
+    method = monitoring_merge_method(slug, str(pr.get("baseRefName") or ""), command)
+    if method:
+        return False, method, True
+    if session_id(payload) == "unknown":
+        return False, "the session id is missing, so its gate records cannot be read", True
+    ok, gates = _session_gates(payload)
+    if not ok:
+        return False, "this session's ledger could not be read", True
+    mine = [x for x in gates if x[0] == branch and x[1] == head]
+    if not mine:
+        return False, (f"no gate record from this session is on {branch} at the full head {head[:12]}. Run the ship "
+                       "gate at the PR's tier on this head and record it with intent-ledger.sh gate"), True
+    status, tier = mine[-1][2], mine[-1][3] or ""
+    if status != "PASS" or tier not in ("hotfix", "light", "standard", "deep"):
+        return False, f"the newest gate record at {head[:12]} is {status} {tier or '(no tier)'}, not a PASS at a tier", True
+    if _delegated(payload):
+        return False, ("a delegated subagent hands this merge back to the parent session"), True
+    return True, "", True
+
+
 # ---------------------------------------------------------------- the merge decision
 
 MERGING_FLAGS = {"--auto", "--admin", "--merge", "-m", "--squash", "-s", "--rebase", "-r", "--delete-branch", "-d",
@@ -2118,6 +2203,17 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     if ok:
         return ""
     mline = f"\nCause (monitoring-only merge): {mcause}." if declared and mcause else ""
+    try:
+        bot_ok, bot_cause, bot_declared = bot_fix_merge(payload, str((payload.get("tool_input") or {}).get(
+            "command", "")).strip(), words)
+    except OutOfTime:
+        bot_ok, bot_cause, bot_declared = False, "the bot fix checks ran out of time", True
+    except Exception as exc:
+        bot_ok, bot_cause, bot_declared = False, f"the bot fix checks hit malformed data ({type(exc).__name__})", True
+    if bot_ok:
+        return ""
+    if bot_declared and bot_cause:
+        mline += f"\nCause (bot fix merge at its gate): {bot_cause}."
     try:
         own_ok, own_cause = own_repo_merge(str((payload.get("tool_input") or {}).get("command", "")).strip(),
                                            typed_messages(str(payload.get("transcript_path") or ""))[0], where)
