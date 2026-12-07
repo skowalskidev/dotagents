@@ -15,9 +15,16 @@ WHAT IT DOES (one engine, hook events, no daemon):
                     (a PR number, else the described work verbatim), exclusions, condition, quote. They are
                     appended to <project>/.context/decisions.jsonl. A later hold or cancel supersedes. Then it
                     surfaces every logged merge decision that is ready to carry out.
+                    An explicit typed order naming a PR ("merge #1877 and #1735", "merge if ready <url>",
+                    hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR,
+                    with the head the PR had then; the Haiku step adds only what that rule cannot read.
   Stop              binds descriptive decisions to PRs that now exist (kind decision-bind) and, once per
-                    decision, blocks the stop with "carry out the logged merge".
-  PostToolUse Bash  `gh pr merge N` marks the decisions for N executed.
+                    decision, blocks the stop with "carry out the logged merge". It also follows each queued
+                    merge: MERGED marks it executed; a PR the merge queue ejected (open, no queue entry) puts
+                    the order back to pending and blocks once with "re-queue it".
+  PostToolUse Bash  `gh pr merge N` marks the decisions for N queued, never executed: only a PR GitHub
+                    reports MERGED is executed (2026-12-07: orders for #1877 and #1778, given three times each,
+                    were spent by queue runs the queue then ejected).
   Guard             hooks/git-commit-guard.py calls decision_for(): an unsuperseded merge decision bound to #N
                     whose quote is in a message Simon typed allows the merge (the guard also checks no later
                     typed message holds it). The words rule and the judged rule stay as fallbacks.
@@ -125,7 +132,7 @@ def replay(root: Path) -> dict:
                 d["status"] = "recorded"
                 covers = set(e.get("supersedes") or [])
                 for prev in out.values():
-                    if prev["status"] == "pending" and prev["action"] in ("merge", "approve") and (
+                    if prev["status"] in ("pending", "queued") and prev["action"] in ("merge", "approve") and (
                             "all" in covers or prev["id"] in covers or (d["pr"] and d["pr"] == prev["pr"])
                             or (not d["pr"] and not covers and not e.get("target_text"))):
                         prev["status"] = "superseded"
@@ -134,10 +141,16 @@ def replay(root: Path) -> dict:
             out[e["id"]]["pr"] = str(e.get("pr", ""))
         elif t == "surfaced" and e.get("id") in out:
             out[e["id"]]["surfaced"] += 1
-        elif t == "executed":
+        elif t in ("queued", "executed", "ejected"):
+            # queued: a merge run reached GitHub (the queue may still eject it); executed: GitHub reports MERGED;
+            # ejected: the queue removed it unmerged, so the order is pending again and surfaced once more.
+            frm, to = {"queued": (("pending",), "queued"), "executed": (("pending", "queued"), "executed"),
+                       "ejected": (("queued",), "pending")}[t]
             for d in out.values():
-                if d["status"] == "pending" and d["pr"] == str(e.get("pr", "")) and d["action"] == "merge":
-                    d["status"] = "executed"
+                if d["status"] in frm and d["pr"] == str(e.get("pr", "")) and d["action"] == "merge":
+                    d["status"] = to
+                    if t == "ejected":
+                        d["ejected"], d["surfaced"] = d.get("ejected", 0) + 1, 0
         elif t == "cancel" and e.get("id") in out:
             out[e["id"]]["status"] = "cancelled"
     return out
@@ -254,11 +267,12 @@ def _haiku(kind: str, data: dict) -> dict:
 def open_prs(root: Path) -> list:
     try:
         p = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "30", "--json",
-                            "number,title,headRefName"], cwd=root, capture_output=True, text=True, timeout=6)
+                            "number,title,headRefName,headRefOid"], cwd=root, capture_output=True, text=True, timeout=6)
         rows = json.loads(p.stdout) if p.returncode == 0 else []
     except Exception:
         rows = []
-    return [{"number": str(r["number"]), "title": str(r.get("title", ""))[:200], "branch": str(r.get("headRefName", ""))[:120]}
+    return [{"number": str(r["number"]), "title": str(r.get("title", ""))[:200], "branch": str(r.get("headRefName", ""))[:120],
+             "head": str(r.get("headRefOid") or "").lower() if re.fullmatch(r"[0-9a-fA-F]{40}", str(r.get("headRefOid") or "")) else ""}
             for r in rows if isinstance(r, dict) and "number" in r]
 
 
@@ -387,20 +401,45 @@ def keep(prompt: str, item: dict, prev_merge: bool, asked_merge: bool = False) -
     return True
 
 
+_GUARD = []
+
+
+def _guard():
+    """hooks/git-commit-guard.py, loaded once: the one home of the typed-text and explicit-order rules."""
+    if not _GUARD:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_guard", BIN.parent / "hooks" / "git-commit-guard.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _GUARD.append(mod)
+    return _GUARD[0]
+
+
 def typed_only(prompt: str) -> str:
     """Only what Simon typed: hooks/git-commit-guard.py own_text, the one home of that rule (system blocks, Herdr
     relays, pasted content and quotes removed; a relayed peer note is "")."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_guard", BIN.parent / "hooks" / "git-commit-guard.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.own_text(prompt)
+    return _guard().own_text(prompt)
+
+
+def explicit_orders(prompt: str) -> list:
+    """[(number, sentence, conditional)] for each PR an explicit typed order names (git-commit-guard.py
+    explicit_order): "merge #1848 #1649 #1857" gives three, "merge if ready <url>" one conditional order."""
+    g = _guard()
+    out = []
+    for a, b in g.PR_NUMBERS_RE.findall(g.APOSTROPHES and prompt.translate(g.APOSTROPHES)):
+        n = (a or b).lstrip("0")
+        if n and n not in [x[0] for x in out]:
+            sentence = g.explicit_order(prompt, n)
+            if sentence:
+                out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence))))
+    return out
 
 
 def retire(root: Path, open_numbers: set) -> None:
-    """Stop announcing a pending merge whose PR is no longer open: merged marks it executed, closed cancels it."""
+    """Stop announcing a pending or queued merge whose PR is no longer open: merged marks it executed, closed cancels
+    it."""
     for d in replay(root).values():
-        if d["status"] != "pending" or d["action"] != "merge" or not d["pr"] or d["pr"] in open_numbers:
+        if d["status"] not in ("pending", "queued") or d["action"] != "merge" or not d["pr"] or d["pr"] in open_numbers:
             continue
         try:
             p = subprocess.run(["gh", "pr", "view", d["pr"], "--json", "state"], cwd=root, capture_output=True,
@@ -414,9 +453,62 @@ def retire(root: Path, open_numbers: set) -> None:
             append(root, {"t": "cancel", "id": d["id"]})
 
 
+def queue_state(root: Path, number: str) -> str:
+    """MERGED, CLOSED, QUEUED (open with a merge-queue entry), OPEN (open, not queued) or "" when unreadable."""
+    try:
+        p = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,url"], cwd=root, capture_output=True,
+                           text=True, timeout=6)
+        pr = json.loads(p.stdout) if p.returncode == 0 else {}
+        if pr.get("state") != "OPEN":
+            return str(pr.get("state") or "")
+        got = re.search(r"github\.com/([^/]+)/([^/]+)/pull/(\d+)", str(pr.get("url", "")))
+        if not got:
+            return ""
+        q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)'
+             '{state mergeQueueEntry{state}}}}')
+        p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}", "-F", f"o={got.group(1)}", "-F",
+                            f"r={got.group(2)}", "-F", f"n={got.group(3)}"], cwd=root, capture_output=True, text=True,
+                           timeout=6)
+        node = ((json.loads(p.stdout) if p.returncode == 0 else {}).get("data") or {}).get("repository") or {}
+        node = node.get("pullRequest") or {}
+        if node.get("state") != "OPEN":
+            return str(node.get("state") or "")
+        return "QUEUED" if node.get("mergeQueueEntry") else "OPEN"
+    except Exception:
+        return ""
+
+
+def follow_queue(root: Path, session: str = "") -> list:
+    """Follow every queued merge (this session's, when given): MERGED marks it executed, CLOSED cancels it, and a
+    PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions so the Stop
+    hook asks for the re-queue. Simon's order stands across the ejection (hooks/git-commit-guard.py standing_order)."""
+    ejected = []
+    for d in replay(root).values():
+        if d["status"] != "queued" or d["action"] != "merge" or (session and d.get("session") and d["session"] != session):
+            continue
+        state = queue_state(root, d["pr"])
+        if state == "MERGED":
+            append(root, {"t": "executed", "pr": d["pr"]})
+        elif state == "CLOSED":
+            append(root, {"t": "cancel", "id": d["id"]})
+        elif state == "OPEN":
+            append(root, {"t": "ejected", "pr": d["pr"]})
+            ejected.append(d["pr"])
+    return ejected
+
+
 def record(root: Path, payload: dict) -> None:
     prompt = typed_only(str(payload.get("prompt") or "")).strip()
     _record_finish_line(root, payload, prompt)
+    explicit = explicit_orders(prompt)
+    if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
+        heads = {p["number"]: p.get("head", "") for p in open_prs(root)}
+        for n, sentence, conditional in explicit:
+            append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                          "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
+                          "condition": "when_ready" if conditional else "now", "quote": sentence[:300],
+                          "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
+        _set_prev(root, True)
     state = replay(root)
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order
@@ -427,7 +519,9 @@ def record(root: Path, payload: dict) -> None:
     previous = last_assistant_text(str(payload.get("transcript_path") or ""))
     asked_merge = bool(MERGE_QUESTION.search(previous))
     got = _haiku("decision-extract", {"message": prompt[:2000], "previous_assistant": previous,
-                                      "open_prs": prs, "pending": pending})
+                                      "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs],
+                                      "pending": pending})
+    heads, logged = {p["number"]: p.get("head", "") for p in prs}, {n for n, _, _ in explicit}
     prev_merge, logged_merge = _prev_had_merge(root), False
     for item in (got.get("data") or {}).get("decisions", []) or []:
         if not isinstance(item, dict) or item.get("action") not in ACTIONS:
@@ -437,15 +531,17 @@ def record(root: Path, payload: dict) -> None:
             continue  # a quote that is not in the typed message is not a decision
         if not keep(prompt, item, prev_merge, asked_merge):
             continue  # a question, or a fragment with no order verb outside a merge exchange
-        logged_merge = logged_merge or item["action"] in ("merge", "approve")
         target = re.sub(r"\D", "", str(item.get("target") or ""))
+        if item["action"] == "merge" and target in logged:
+            continue  # already logged from the explicit order
+        logged_merge = logged_merge or item["action"] in ("merge", "approve")
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": item["action"], "target": target, "target_text": str(item.get("target_text") or "")[:300],
                       "exclude": [re.sub(r"\D", "", str(x)) for x in (item.get("exclude") or []) if re.sub(r"\D", "", str(x))],
                       "condition": str(item.get("condition") or "now")[:80], "quote": quote[:300],
                       "supersedes": [str(x) for x in (item.get("supersedes") or [])][:10],
-                      "open_before": [p["number"] for p in prs]})
-    _set_prev(root, logged_merge)
+                      "open_before": [p["number"] for p in prs], "head": heads.get(target, "")})
+    _set_prev(root, logged_merge or bool(explicit))
 
 
 def bind(root: Path, candidates: list) -> None:
@@ -475,9 +571,13 @@ def ready(root: Path, session: str = "") -> list:
 
 def surface_text(decisions: list) -> str:
     return "\n".join(
-        f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\"). "
-        f"Carry it out without being told again: when the ship gate passes and CI is green on its head, run "
-        f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it." for d in decisions)
+        (f"Logged decision {d['id']}: #{d['pr']} left the merge queue without merging; Simon's order "
+         f"(\"{d['quote'][:80]}\") stands. Re-queue it now without asking: merge the base in if it conflicts, wait for "
+         f"CI on the new head, then run `gh pr merge {d['pr']} --match-head-commit <new head sha>`. A later "
+         "hold supersedes it." if d.get("ejected") else
+         f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\"). "
+         f"Carry it out without being told again: when the ship gate passes and CI is green on its head, run "
+         f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions)
 
 
 def decision_for(root: Path, number: str, typed: list, pr: dict | None = None) -> dict | None:
@@ -486,11 +586,12 @@ def decision_for(root: Path, number: str, typed: list, pr: dict | None = None) -
     if pr and (pr.get("title") or pr.get("headRefName")):
         bind(root, [{"number": number, "title": str(pr.get("title", ""))[:200], "branch": str(pr.get("headRefName", ""))[:120]}])
     flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
-    for d in replay(root).values():
-        if (d["status"] == "pending" and d["action"] == "merge" and d["pr"] == str(number)
-                and number not in d.get("exclude", []) and any(d["quote"].lower() in t for t in flat)):
-            return d
-    return None
+    found = None
+    for d in replay(root).values():  # the newest wins; queued counts: a queue run never spends an order
+        if (d["status"] in ("pending", "queued") and d["action"] == "merge" and d["pr"] == str(number)
+                and number not in d.get("exclude", []) and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
+            found = d
+    return found
 
 
 # ------------------------------------------------------------------ hook
@@ -516,6 +617,7 @@ def main(argv: list) -> int:
                     print(out)
             elif event == "Stop":
                 bind(root, open_prs(root))
+                follow_queue(root, str(payload.get("session_id") or ""))
                 todo = [d for d in ready(root, str(payload.get("session_id") or "")) if d["surfaced"] == 0]
                 if todo and not payload.get("stop_hook_active"):
                     for d in todo:
@@ -524,7 +626,7 @@ def main(argv: list) -> int:
             elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
                 m = re.search(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b", str((payload.get("tool_input") or {}).get("command", "")))
                 if m and not (payload.get("tool_response") or {}).get("interrupted"):
-                    append(root, {"t": "executed", "pr": m.group(1)})
+                    append(root, {"t": "queued", "pr": m.group(1)})
         except Exception:
             pass
         return 0

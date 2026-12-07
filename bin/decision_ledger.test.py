@@ -94,6 +94,25 @@ else:
 '''
 
 
+QUEUE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+if a[:2] == ["pr", "view"]:
+    print(json.dumps({"state": os.environ["Q_STATE"], "url": "https://github.com/o/r/pull/" + a[2]}))
+elif a[:2] == ["api", "graphql"]:
+    entry = {"state": "QUEUED"} if os.environ.get("Q_QUEUED") == "1" else None
+    print(json.dumps({"data": {"repository": {"pullRequest": {"state": os.environ["Q_STATE"], "mergeQueueEntry": entry}}}}))
+else:
+    print(open(os.environ["Q_PRS"]).read())
+'''
+
+
+def queue_gh(env: dict, state: str, queued: bool = False) -> None:
+    """The fake gh for following a queued merge: the PR's state and whether it sits in the merge queue."""
+    (TMP / "bin" / "gh").write_text(QUEUE_GH)
+    env.update(Q_STATE=state, Q_QUEUED="1" if queued else "0", Q_PRS=str(PRS))
+
+
 def finish_line(env: dict, dl) -> None:
     """A typed finish-line order merges the named PR and up to 3 follow-up fix PRs opened after it; the PR body's
     'Follow-up fix for #N' only binds, pasted or negated words never order, and the limit and holds apply."""
@@ -243,8 +262,25 @@ def main() -> int:
     check("Logged decision" not in other, f"another session's prompt surfaced this session's merge: {other[:160]}")
     check(hook(env, {"hook_event_name": "Stop", "session_id": "s2"}) == "", "another session's Stop blocked on it")
     hook(env, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {B} --squash"}})
-    check(prompt(env, "ok go") == "" and any(d["status"] == "executed" for d in dl.replay(PROJECT).values()),
-          "a merge run did not mark the decision executed")
+    # A merge run only QUEUES: the order stands until GitHub reports the PR merged (2026-12-07: #1877 and #1778,
+    # ordered three times each, were spent by queue runs the merge queue then ejected).
+    check(prompt(env, "ok go") == "" and any(d["status"] == "queued" for d in dl.replay(PROJECT).values()),
+          "a merge run did not mark the decision queued")
+    check(dl.decision_for(PROJECT, B, ["yes merge it"]) is not None, "a queued order stopped standing for the guard")
+    queue_gh(env, "OPEN", queued=False)
+    out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check('"block"' in out and "left the merge queue" in out and f"#{B}" in out,
+          f"an ejected merge was not surfaced for a re-queue: {out[:200]}")
+    check(any(d["status"] == "pending" and d.get("ejected") for d in dl.replay(PROJECT).values()),
+          "an ejected merge did not go back to pending")
+    hook(env, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {B} --squash"}})
+    queue_gh(env, "OPEN", queued=True)
+    check('"block"' not in hook(env, {"hook_event_name": "Stop", "session_id": "s1"}), "a merge still queued was surfaced")
+    queue_gh(env, "MERGED")
+    hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check(any(d["status"] == "executed" and d["pr"] == B for d in dl.replay(PROJECT).values()),
+          "a merged PR's order was not marked executed")
+    (TMP / "bin" / "gh").write_text(f"#!/bin/sh\ncat {PRS}\n")
 
     # 7. prefilter and fail-open
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
@@ -252,11 +288,27 @@ def main() -> int:
     prompt(env, "thanks, looks fine to me")
     check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "a message with no decision word reached the extractor")
     stub({"decision-extract": "error"})
-    prompt(env, "merge #77 please")
+    prompt(env, "ship #77 please")
     check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "an extraction error logged something")
     stub({"decision-extract": decision("merge", "not in the message", target="77")})
-    prompt(env, "merge #77 please")
+    prompt(env, "ship #77 please")
     check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "a quote absent from the typed message was logged")
+
+    # 7b. an explicit order is logged with no model step, one decision per PR it names, and a conditional one as
+    # such (2026-12-07: "merge #1848 #1649 #1857 #1903 #1778 #1729", "merge if ready <url>" and "when you're done,
+    # merge this in" were never logged, and two of those orders were never carried out).
+    stub({"decision-extract": "error"})
+    prompt(env, "merge #1848 #1649 #1857")
+    prompt(env, "merge if ready https://github.com/o/r/pull/1595")
+    prompt(env, "1656 Add the logging to the other paywalls. And when you're done, merge this in.")
+    got = {d["pr"]: d["condition"] for d in dl.replay(PROJECT).values() if d.get("kind") == "explicit"}
+    check(got == {"1848": "now", "1649": "now", "1857": "now", "1595": "when_ready", "1656": "when_ready"},
+          f"explicit orders were not logged one per PR with their condition: {got}")
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    for text in ("can you merge #1712?", "make #1712 merge ready", "don't merge #1712", "merge main into #1712"):
+        prompt(env, text)
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+          "a question, a non-order or a negation was logged as an explicit order")
 
     # 8. a question and a verb-less fragment are never orders; plain orders still are (2026-12-03: #1712 got a
     # merge logged from "does it match the other 2 tabs or should we go harder? ... ie the spacing")

@@ -15,14 +15,22 @@ see (a pipe, a built string) that names a merge, is denied.
 
 A merge passes on one of these paths, in this order:
   - a monitoring-only PR at its bar (monitoring_merge; references/git-pr-deploy.md § Monitoring-only
-    changes). No message is read.
+    changes), whoever wrote it: this session's bar PASS, or a gate owner's PASS at standard or above. No message
+    is read.
   - a monitoring bot's own PR that also touches product paths (bot_fix_merge): the overlay's botPrs author
     and branch prefix, every check green, CLEAN, squash, pinned head, and a PASS gate record at its tier on
-    that head: this session's, or one the guard itself reads from a botPrs.gateOwners machine's ledger
+    that head: this session's, or one the guard itself reads from a gateOwners machine's ledger
     (hc file read --on). No message is read.
   - a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py SCANNED_REPOS) at its bar
     (own_repo_merge; references/git-pr-deploy.md § Stated merges): own PR, CLEAN, pinned head, scan and
     tests passed on that head, no typed hold. No merge word or stated line is needed.
+  - Simon's standing order (standing_order): his newest explicit typed order naming #N ("merge #1877 and #1735",
+    "merge if ready <url>", explicit_order) or the decision ledger's pending or queued decision for it, with no
+    later typed hold. A merge run that only queued never spends it: a merge-queue ejection leaves it standing.
+    An unconditional order holds for the head it was given on and across later 2-parent merges and migration
+    restamps that leave the PR's own diff unchanged (benign_move); any other new commit needs a new word. A
+    conditional order ("merge if ready", "once it's ready just merge it") is met by the bar: CLEAN, not a draft,
+    pinned head, and a gate PASS at a tier on it (order_at_head). The Haiku judge never overrules it.
   - Simon's own words, one deterministic rule (words_allow), no model call: among every message he typed
     in the session, the newest that orders #N merged (a present-tense merge verb, not negated, not a question,
     naming #N, or a referent such as "both" or "it" in an imperative aimed at it while the message answers a hand-back that asked a
@@ -958,12 +966,21 @@ def typed_origin(entry: dict) -> bool:
     return not origin or (isinstance(origin, dict) and origin.get("kind") == "human")
 
 
+class Typed(list):
+    """typed_messages' list of (text, merge list, hand-backs); `times[i]` is message i's transcript timestamp
+    (ISO, UTC) or "", which dates an order against the PR's commits (order_at_head)."""
+
+    def __init__(self):
+        super().__init__()
+        self.times = []
+
+
 def typed_messages(path: str) -> tuple:
     """([(text, merge list it answers, hand-backs before it)], hand-backs in all) for every message Simon
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
     isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his."""
-    msgs, merge_list, handbacks, replied = [], AskList(), 0, True
+    msgs, merge_list, handbacks, replied = Typed(), AskList(), 0, True
     for line in _transcript(path):
         e = _entry(line)
         if not e:
@@ -1001,6 +1018,7 @@ def typed_messages(path: str) -> tuple:
         text = own_text(text) if text else ""
         if text:
             msgs.append((text, merge_list, handbacks))
+            msgs.times.append(str(e.get("timestamp") or ""))
             replied = True
     return msgs, handbacks
 
@@ -1161,7 +1179,8 @@ PASSED_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 #     known change types (no rename or copy) and every path inside the paths, and a head equal to the
 #     pinned sha; and the base renamed, copied or removed none of the PR's paths since it branched;
 #   - this session's newest gate record for that branch and exact head is a standard or deep PASS
-#     whose reason ends with monitoring_only.BAR_PHRASE;
+#     whose reason ends with monitoring_only.BAR_PHRASE, or the overlay's gateOwners ledger holds a PASS at
+#     standard or above on that head (_remote_gate, as on the bot fix path);
 #   - no message is read: Simon, 25 Nov, "bot fixes are always auto merge".
 # No --rebase: replaying the PR's commits one by one can undo a base change the PR's net file list never
 # shows (a commit that repeats a base change, then one that reverts it). Squash or a merge commit applies
@@ -1658,14 +1677,17 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
         return result()
     outside = mo.classify(pr.get("files"), pr.get("changedFiles"), spec)
     facts["monitoring_only"] = not outside
+    # The paths first: a PR outside them is no monitoring-only PR, so its cause names the file, never a bot check
+    # whose workflow its paths never trigger (2026-12-08: #1778, db/ files only, was refused as "the bot's own check
+    # SRE agent / test has not succeeded on every run", a check that cannot run on it).
+    if outside and fail(outside):
+        return result()
     if collect is None:
         not_ready = monitoring_not_ready(pr, spec["requiredChecks"], monitoring_default_branch(slug))
         if not_ready and fail(not_ready):
             return result()
     else:
         monitoring_not_ready(pr, spec["requiredChecks"], monitoring_default_branch(slug), collect=causes)
-    if outside and fail(outside):
-        return result()
     head, branch = str(pr.get("headRefOid") or "").lower(), str(pr.get("headRefName") or "")
     if not FULL_SHA_RE.fullmatch(head) or not branch:
         fail("the PR's head commit could not be read")
@@ -1697,17 +1719,23 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
         if m and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp):
             gates.append(m.groups() + (stamp,))
     mine = [g for g in gates if g[0] == branch and g[1] == head]
+    local_cause = ""
     if not mine:
         older = [g for g in gates if g[0] == branch and g[2] == "PASS"]
         hint = f" (this session's newest PASS for it is on {older[-1][1][:12]})" if older else ""
-        if fail(f"no gate record from this session is on {branch} at the full head {head[:12]}{hint}. "
-                "Run the monitoring-only bar on this head and record it with intent-ledger.sh gate"):
-            return result()
-        return result()
-    status, tier, reason = mine[-1][2], mine[-1][3] or "", mine[-1][4] or ""
-    if status != "PASS" or tier not in ("standard", "deep") or not reason.rstrip().endswith(mo.BAR_PHRASE):
-        if fail(f"the newest gate record at {head[:12]} is not a standard or deep PASS whose reason "
-                f"ends with \"{mo.BAR_PHRASE}\""):
+        local_cause = (f"no gate record from this session is on {branch} at the full head {head[:12]}{hint}. "
+                       "Run the monitoring-only bar on this head and record it with intent-ledger.sh gate")
+    else:
+        status, tier, reason = mine[-1][2], mine[-1][3] or "", mine[-1][4] or ""
+        if status != "PASS" or tier not in ("standard", "deep") or not reason.rstrip().endswith(mo.BAR_PHRASE):
+            local_cause = (f"the newest gate record at {head[:12]} is not a standard or deep PASS whose reason "
+                           f"ends with \"{mo.BAR_PHRASE}\"")
+    if local_cause:
+        # The overlay's gate owner (a remote worker that ran the stages) counts exactly as on the bot fix path, at
+        # the standard floor (2026-12-07: #1918, #1920 and #1921 refused with the PASS sitting on the remote worker).
+        remote_ok, remote_cause = (_remote_gate({"gateOwners": spec["gateOwners"]}, slug, branch, head, gates, "standard")
+                                   if spec.get("gateOwners") else (False, ""))
+        if not remote_ok and fail(local_cause + (f"; the gate owner: {remote_cause}" if remote_cause else "")):
             return result()
     # Simon, 25 Nov: "bot fixes are always auto merge": at the bar no message of his or anyone's holds it.
     if _delegated(payload):
@@ -1859,7 +1887,7 @@ def _head_committed_at(slug: str, head: str) -> str:
     return when
 
 
-def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list) -> tuple:
+def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "") -> tuple:
     """(ok, cause): a gate PASS for branch at head recorded by a botPrs.gateOwners machine, read by this guard with
     `hc file read --on <machine> <ledgerPath>` from the overlay (never from the command, the transcript or a
     relayed message). The newest record there on that exact head is a PASS at a tier, at or above the highest
@@ -1906,7 +1934,8 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list) -> t
         if later:
             causes.append(f"{machine} recorded {later[-1][2]} on {head[:12]} after its PASS")
             continue
-        required = max((r[3] for r in on_branch if r[3] in TIER_RANK), key=TIER_RANK.get)
+        required = max([r[3] for r in on_branch if r[3] in TIER_RANK] + ([floor] if floor in TIER_RANK else []),
+                       key=TIER_RANK.get)
         if TIER_RANK[tier] < TIER_RANK[required]:
             causes.append(f"the PASS on {machine} at {head[:12]} is {tier}, below {required}, the tier its records "
                           f"set for {branch}")
@@ -2020,7 +2049,20 @@ def holds(text: str, number: str) -> bool:
     if (BARE_HOLD_RE.match(text) and len(text.split()) <= 4) or re.search(
             rf"\b(?:hold|pause|freeze|stop)\s+(?:off\s+)?(?:on\s+)?(?:pr\s*)?#?0*{n}(?!\d)", text, re.I):
         return True
-    return bool(HOLD_MERGE_RE.search(text) and (names_pr(text, number) or not PR_REF_RE.search(text)))
+    return bool(_hold_on_merging(text) and (names_pr(text, number) or not PR_REF_RE.search(text)))
+
+
+MERGE_NOUN_RE = re.compile(r"\b(?:the|a|an|this|that|my|our|your|its|each|every)\s+(?:\w+\s+)?$", re.I)
+
+
+def _hold_on_merging(text: str) -> bool:
+    """A HOLD_MERGE_RE match whose merge word is a verb: "wait for the merge cycle" (a noun after a determiner, Simon
+    on 2026-12-07 going to sleep) holds nothing, "don't merge it" and "hold off" do."""
+    for m in HOLD_MERGE_RE.finditer(text):
+        verb = re.search(r"(?:merg|ship|deploy|land|releas|enqueue)\w*$", m.group(0), re.I)
+        if not verb or not MERGE_NOUN_RE.search(text[:m.start() + verb.start()]):
+            return True
+    return False
 
 
 def _unnamed_order(text: str) -> bool:
@@ -2051,6 +2093,100 @@ def words_allow(number: str, window: list) -> tuple:
         if holds(text, number) and _hold_scope_covers(text, asked, number):
             return False, f"the user's later message (\"{' '.join(text.split())[:80]}\") holds merging"
     return False, f"no message the user typed says merge #{number}"
+
+
+# An explicit order: "merge" or "automerge" opening its clause, optionally after lead words ("ok merge 1913",
+# "also automerge", "go ahead and merge"), naming the PR in the same sentence.
+EXPLICIT_VERB_RE = re.compile(r"\b(?:auto[- ]?)?merge\b", re.I)
+ORDER_LEAD_RE = re.compile(r"\A\W*(?:(?:ok(?:ay)?|also|yes|yeah|yep|so|then|now|please|pls|just|and|right|great|cool"
+                           r"|go ahead and|you can|i want you to|i told you to|let'?s)\W+)*\Z", re.I)
+# "merge" used as a noun or adjective, or merging something else into the PR: never an order to merge it.
+NOT_AN_ORDER_AFTER_RE = re.compile(r"\A[\s-]*(?:ready|readiness|able|queue[ds]?|conflicts?|guard|state|status|commits?"
+                                   r"|order|button|requests?|words?|checks?|gate|prep|window|main|master|origin"
+                                   r"|upstream|base|the base)\b", re.I)
+REFERENT_AFTER_RE = re.compile(r"\A\W*(?:it|this|that|them|both|these|those)\b", re.I)
+# A condition the bar satisfies: "merge if ready", "once it's ready just merge it", "when you're done, merge".
+CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|as soon as)\b[^.!?\n]{0,48}?\b(?:ready|green|done"
+                            r"|finish\w*|pass\w*|safe|clean|complete\w*|good|works?)\b", re.I)
+PR_NUMBERS_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def explicit_order(text: str, number: str) -> str:
+    """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
+    opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
+    ("merge ready", "merge queue", "merge main into"); the sentence names #N and does not exclude it ("merge #1877
+    and #1735", "merge if ready <url>", "merge #1848 #1649 #1857"), or the message names #N and no other number
+    and the verb takes a referent ("1656 ... when you're done, merge this in"). Unlike words_allow, a referent
+    never reaches a PR another message named. The sentence is returned from the original text (the ledger's
+    quote)."""
+    flat = text.translate(APOSTROPHES)
+    n = number.lstrip("0") or "0"
+    only_this = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(flat)} == {n}
+    for raw, s in zip(SENTENCE_SPLIT_RE.split(text), SENTENCE_SPLIT_RE.split(flat)):
+        if not s.strip() or s.rstrip().endswith("?") or QUESTION_RE.match(s):
+            continue
+        if re.search(rf"\b(?:not|except|excluding|apart from|other than|without|but)\W+(?:pr\s*)?#?0*{n}(?!\d)", s, re.I):
+            continue
+        named = names_pr(s, number)
+        for m in EXPLICIT_VERB_RE.finditer(s):
+            before, after = s[:m.start()], s[m.end():]
+            if not _verb_orders(s, m) or NOT_AN_ORDER_AFTER_RE.match(after):
+                continue
+            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before)):
+                continue
+            if named or (only_this and REFERENT_AFTER_RE.match(after)):
+                return " ".join(raw.split())
+    return ""
+
+
+def _held_after(number: str, window: list, at: int) -> str:
+    """The cause of a typed hold on #N after message `at` with no explicit order after it, else ""."""
+    for text, asked, _ in reversed(window[at + 1:]):
+        if explicit_order(text, number):
+            return ""
+        if holds(text, number) and _hold_scope_covers(text, asked, number):
+            return f"the user's later message (\"{' '.join(text.split())[:80]}\") holds merging"
+    return ""
+
+
+def standing_order(number: str, window: list, pr: dict, where) -> dict:
+    """Simon's newest standing order for #N: his explicit typed order (explicit_order), or the decision ledger's
+    pending or queued decision for #N (bin/decision_ledger.py decision_for, re-found in a typed message). {} when
+    there is none; {"hold": cause} when a later typed message holds it. Otherwise {at, quote, when, conditional,
+    head}: the message index, its words, its transcript time, whether the bar is its condition, and the head the
+    ledger recorded when he gave it ("" when unknown). An order stands across merge-queue ejections and benign
+    head moves (order_at_head); it is never spent by a `gh pr merge` that did not merge."""
+    found = None
+    for i in range(len(window) - 1, -1, -1):
+        sentence = explicit_order(window[i][0], number)
+        if sentence:
+            found = {"at": i, "quote": sentence, "conditional": bool(CONDITIONAL_RE.search(sentence)), "head": ""}
+            break
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+        import decision_ledger
+        logged = decision_ledger.decision_for(decision_ledger.root_of(where or os.getcwd()), number,
+                                              [t for t, _, _ in window], pr)
+    except OutOfTime:
+        raise
+    except Exception:
+        logged = None
+    if logged:
+        quote = " ".join(str(logged.get("quote") or "").lower().split())
+        hits = [i for i, (t, _, _) in enumerate(window) if quote and quote in " ".join(t.lower().replace("\u2019", "'").split())]
+        if hits and (not found or hits[-1] >= found["at"]):
+            found = {"at": hits[-1], "quote": logged.get("quote", ""), "head": str(logged.get("head") or ""),
+                     "conditional": str(logged.get("condition") or "now").lower() not in ("now", "")
+                     or bool(CONDITIONAL_RE.search(str(logged.get("quote") or "")))}
+    if not found:
+        return {}
+    held = _held_after(number, window, found["at"])
+    if held:
+        return {"hold": held}
+    times = getattr(window, "times", [])
+    found["when"] = times[found["at"]] if found["at"] < len(times) else ""
+    return found
 
 
 def _haiku(kind: str, data: dict) -> dict:
@@ -2169,9 +2305,183 @@ def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
         return False, ""
 
 
+MIGRATION_STAMP_RE = re.compile(r"(?<![0-9])\d{14}(?=_)")
+MANIFEST_NAME = "MANIFEST.txt"
+RESTAMP_COMMITS_MAX = 5  # non-merge commits read one by one after an order; more decline
+
+
+def _changed_lines(patch) -> list:
+    """The + and - lines of a patch with every 14-digit migration stamp blanked, or None without a patch."""
+    if not isinstance(patch, str):
+        return None
+    return [MIGRATION_STAMP_RE.sub("<stamp>", ln) for ln in patch.split("\n") if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
+
+
+def _own_diff(slug: str, base: str, sha: str):
+    """{path: lines} of the PR's own change at sha against its base (GitHub's three-dot compare, so the base is the
+    merge base): only + and - lines, so context and hunk offsets a main merge moved do not count. Migration stamps
+    are blanked (a restamp is a rename) and a MANIFEST.txt is left out (a restamp rewrites it). None when the compare
+    cannot be read whole."""
+    data = _gh_json(["api", f"repos/{slug}/compare/{quote(base, safe='')}...{sha}"], None, "")
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list) or len(files) >= 300:
+        return None
+    out = {}
+    for f in files:
+        path = str((f or {}).get("filename") or "") if isinstance(f, dict) else ""
+        if not path:
+            return None
+        if path.rsplit("/", 1)[-1] == MANIFEST_NAME:
+            continue
+        lines = _changed_lines(f.get("patch"))
+        out[MIGRATION_STAMP_RE.sub("<stamp>", path)] = lines if lines is not None else ["blob " + str(f.get("sha") or "")]
+    return out
+
+
+def _pure_restamp(slug: str, sha: str) -> bool:
+    """True when one non-merge commit only restamps migrations: it touches MANIFEST.txt files and migration files
+    whose paths and + / - lines are equal once their 14-digit stamps are blanked."""
+    data = _gh_json(["api", f"repos/{slug}/commits/{sha}"], None, "")
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list) or not files or len(files) >= 300:
+        return False
+    for f in files:
+        if not isinstance(f, dict):
+            return False
+        path, old = str(f.get("filename") or ""), str(f.get("previous_filename") or "")
+        if path.rsplit("/", 1)[-1] == MANIFEST_NAME:
+            continue
+        if f.get("status") == "renamed" and MIGRATION_STAMP_RE.search(path) and old and \
+                MIGRATION_STAMP_RE.sub("<stamp>", old) == MIGRATION_STAMP_RE.sub("<stamp>", path):
+            lines = _changed_lines(f.get("patch")) if f.get("patch") is not None else []
+            if lines is None or sorted(x[1:] for x in lines if x[:1] == "-") != sorted(x[1:] for x in lines if x[:1] == "+"):
+                return False
+            continue
+        lines = _changed_lines(f.get("patch"))
+        if lines is None or sorted(x[1:] for x in lines if x[:1] == "-") != sorted(x[1:] for x in lines if x[:1] == "+"):
+            return False
+    return True
+
+
+def benign_move(number: str, pr: dict, order: dict) -> tuple:
+    """(verdict, cause) for the PR's head against the head Simon ordered merged: True when nothing came after it, or
+    every later commit is a 2-parent merge or a pure migration restamp and the PR's own diff against its base is the
+    same at both heads (migration stamps and MANIFEST.txt aside); False with the commit or file that changed; None
+    when the commits or diffs cannot be read (the caller then keeps the older checks)."""
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)/?$", str(pr.get("url", "")))
+    head, base = str(pr.get("headRefOid") or "").lower(), str(pr.get("baseRefName") or "")
+    if not got or got.group(2) != str(number) or not FULL_SHA_RE.fullmatch(head) or not base:
+        return None, "the PR could not be read back"
+    slug = got.group(1)
+    commits = []
+    for page in (1, 2, 3):
+        rows = _gh_json(["api", f"repos/{slug}/pulls/{number}/commits?per_page=100&page={page}"], None, "")
+        if not isinstance(rows, list):
+            return None, "the PR's commits could not be read"
+        commits += [c for c in rows if isinstance(c, dict)]
+        if len(rows) < 100:
+            break
+    else:
+        return None, "the PR has more commits than one read covers"
+    shas = [str(c.get("sha") or "").lower() for c in commits]
+    if not shas or shas[-1] != head:
+        return None, "the PR's commits do not end at its head"
+    ordered = str(order.get("head") or "").lower()
+    if ordered:
+        if ordered not in shas:
+            return False, f"the head the order was given on ({ordered[:12]}) is no longer on the PR"
+        at = shas.index(ordered)
+    else:
+        try:
+            given = datetime.datetime.fromisoformat(str(order.get("when") or "").replace("Z", "+00:00"))
+            given = given if given.tzinfo else given.astimezone()
+            dates = [datetime.datetime.fromisoformat(str(((c.get("commit") or {}).get("committer") or {}).get("date"))
+                                                     .replace("Z", "+00:00")) for c in commits]
+        except (TypeError, ValueError):
+            return None, "the order's time or the commit times could not be read"
+        before = [i for i, d in enumerate(dates) if d <= given]
+        if not before:
+            return None, "no commit on the PR predates the order"
+        at = before[-1]
+    later = commits[at + 1:]
+    if not later:
+        return True, ""
+    plain = [c for c in later if len(c.get("parents") or []) != 2]
+    if len(plain) > RESTAMP_COMMITS_MAX:
+        return False, f"{len(plain)} non-merge commits came after the order"
+    for c in plain:
+        if not _pure_restamp(slug, str(c.get("sha") or "")):
+            return False, f"commit {str(c.get('sha'))[:12]} came after the order and is neither a merge nor a restamp"
+    then, now = _own_diff(slug, base, shas[at]), _own_diff(slug, base, head)
+    if then is None or now is None:
+        return None, "the PR's diff against its base could not be read whole"
+    if then != now:
+        changed = sorted(k for k in set(then) | set(now) if then.get(k) != now.get(k))
+        return False, f"the commits after the order change the PR's own diff ({', '.join(changed[:3])})"
+    return True, ""
+
+
+def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = "") -> str:
+    """"" when a gate PASS at a tier (at least `floor`) is recorded on branch at head: this session's newest record
+    there, else a gate owner's (_remote_gate) named by the repo's overlay (monitoringOnly gateOwners); else why not."""
+    ok, gates = _session_gates(payload) if session_id(payload) != "unknown" else (False, [])
+    mine = [x for x in gates if x[0] == branch and x[1] == head]
+    if mine and mine[-1][2] == "PASS" and mine[-1][3] in TIER_RANK and TIER_RANK[mine[-1][3]] >= TIER_RANK.get(floor, 0):
+        return ""
+    local = (f"the newest gate record from this session at {head[:12]} is {mine[-1][2]} {mine[-1][3] or '(no tier)'}"
+             if mine else f"no gate record from this session is on {branch} at the full head {head[:12]}")
+    try:
+        spec, _ = _monitoring_module().spec_for(slug)
+    except Exception:
+        spec = None
+    owners = (spec or {}).get("gateOwners") or []
+    if not owners:
+        return local
+    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor)
+    return "" if remote_ok else local + (f"; the gate owner: {remote_cause}" if remote_cause else "")
+
+
+def order_at_head(number: str, order: dict, payload: dict, words: list, slug: str, where) -> tuple:
+    """(verdict, cause) for carrying out Simon's standing order (standing_order) on the PR's current head. A
+    conditional order ("merge if ready", "once it's ready just merge it") is met by the bar: open, not a draft,
+    CLEAN, no changes requested or hold label, the pinned head is the head, and a gate PASS at a tier on it
+    (_gate_pass). An unconditional order stands while the head is the one he ordered, or only main merges and
+    restamps came after it (benign_move). None when the PR cannot be read: the caller keeps the older checks."""
+    pr = _gh_json(["pr", "view", number, "--json", "state,isDraft,mergeStateStatus,reviewDecision,labels,headRefOid,"
+                   "headRefName,baseRefName,url"], where, slug)
+    got = re.search(r"/pull/(\d+)/?$", str((pr or {}).get("url", ""))) if isinstance(pr, dict) else None
+    if not got or got.group(1) != number:
+        return None, ""
+    head, said = str(pr.get("headRefOid") or "").lower(), " ".join(str(order.get("quote") or "").split())[:80]
+    if pr.get("state") != "OPEN":
+        return False, f"#{number} is {str(pr.get('state') or 'unknown').lower()}"
+    labels = [str(x.get("name", "")) for x in pr.get("labels") or [] if isinstance(x, dict)]
+    if any(HOLD_LABEL_RE.search(x) for x in labels):
+        return False, f"#{number} carries a hold label"
+    if order.get("conditional"):
+        problems = [why for bad, why in (
+            (pr.get("isDraft"), "it is a draft"),
+            (pr.get("mergeStateStatus") not in ("CLEAN", "HAS_HOOKS"), f"its merge state is {pr.get('mergeStateStatus')}"),
+            (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
+            (pinned_head(words) != head, "the command does not pin its head sha")) if bad]
+        hosted = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str(pr.get("url", "")))
+        gate = _gate_pass(payload, hosted.group(1) if hosted else slug, str(pr.get("headRefName") or ""),
+                          head) if not problems else ""
+        problems += [gate] if gate else []
+        if problems:
+            return False, (f"your order (\"{said}\") stands and is met once #{number} is ready: "
+                           f"{'; '.join(problems)}")
+        return True, ""
+    verdict, why = benign_move(number, pr, order)
+    if verdict is False:
+        return False, (f"your order (\"{said}\") was for an earlier head of #{number}: {why}. Say 'merge #{number}' "
+                       "again for the new changes")
+    return verdict, why if verdict is None else ""
+
+
 def pr_view(number: str, slug: str, where) -> dict:
     try:
-        p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,state,url,body,createdAt",
+        p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,baseRefName,state,url,body,createdAt",
                   *(["--repo", slug] if slug else [])], cwd=where or None, capture_output=True, text=True,
                  timeout=min(6, time_left()))
         pr = json.loads(p.stdout) if p.returncode == 0 else {}
@@ -2396,7 +2706,11 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
             info = pr_view(number, slug, where)
         except OutOfTime:
             info = {}
-        allowed, cause = logged_merge(number, msgs, info, where)
+        order = standing_order(number, msgs, info, where)
+        allowed, cause = (False, order["hold"]) if order.get("hold") else (
+            order_at_head(number, order, payload, words, slug, where) if order else (None, ""))
+        if allowed is None:  # no order, or the PR could not be read: the older checks decide
+            allowed, cause = logged_merge(number, msgs, info, where)
         if not allowed and not cause:
             allowed, cause = followup_merge(number, msgs, info, where, slug)
         if not allowed and not cause:

@@ -20,7 +20,9 @@ The optional `botPrs` names how the bot's own PRs are told apart: the GitHub aut
 that also touches product paths merges with no merge word only on the full ship gate at its tier
 (hooks/git-commit-guard.py bot_fix_merge; references/git-pr-deploy.md § Monitoring-only changes). Its optional
 `gateOwners` ([{"machine": "<hc machine>", "ledgerPath": "/abs/.context/intent-ledger.md"}]) names the machines
-whose ledger may hold that gate when a remote worker runs the stages; the guard reads them itself.
+whose ledger may hold that gate when a remote worker runs the stages; the guard reads them itself. The same list
+may sit at `monitoringOnly.gateOwners`; either place serves both the bot fix path and the monitoring-only path
+(spec["gateOwners"]), so a PR inside the paths merges on the gate owner's PASS whoever wrote it.
 The project values live in the local overlay, never in this repo.
 
 It also owns the strict per-repository project-entry read (project_manifest) and the path globs
@@ -166,9 +168,13 @@ def validate(raw):
     owners, error = _gate_owners(bot.get("gateOwners") if bot is not None else None)
     if error:
         return None, error
-    spec = {"paths": list(paths), "offlineTests": list(tests), "requiredChecks": list(checks)}
+    top, error = _gate_owners(raw.get("gateOwners"))
+    if error:
+        return None, error.replace("monitoringOnly.botPrs.gateOwners", "monitoringOnly.gateOwners")
+    spec = {"paths": list(paths), "offlineTests": list(tests), "requiredChecks": list(checks),
+            "gateOwners": top or owners}
     if bot is not None:
-        spec["botPrs"] = {"author": bot["author"], "branchPrefix": bot["branchPrefix"], "gateOwners": owners}
+        spec["botPrs"] = {"author": bot["author"], "branchPrefix": bot["branchPrefix"], "gateOwners": owners or top}
     return spec, ""
 
 

@@ -47,8 +47,24 @@ IDENTITY = TMP / "identity.json"
 IDENTITY.write_text(json.dumps({"workOrgMatch": "Acme-Org"}))
 
 FAKE_GH = r'''#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 a = sys.argv[1:]
+# FAKE_PR: one PR's commit history for the standing-order cases: {"head", "commits": [pulls/N/commits rows],
+# "compare": {sha: files of base...sha}, "commit": {sha: files of that commit}}.
+PR = json.load(open(os.environ["FAKE_PR"])) if os.environ.get("FAKE_PR") else None
+if PR and a[:1] == ["api"]:
+    path = a[1]
+    if "/pulls/" in path and "/commits" in path:
+        print(json.dumps(PR["commits"] if "page=1" in path or "page=" not in path else []))
+        sys.exit(0)
+    if "/compare/" in path:
+        print(json.dumps({"files": PR["compare"].get(path.rsplit("...", 1)[-1], [])}))
+        sys.exit(0)
+    if "/commits/" in path:
+        sha = path.rsplit("/", 1)[-1]
+        print(json.dumps({"sha": sha, "files": PR.get("commit", {}).get(sha, []),
+                          "commit": {"committer": {"date": "2026-03-01T10:30:00Z"}}}))
+        sys.exit(0)
 GREEN = [{"__typename": "CheckRun", "workflowName": "CI", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS",
           "completedAt": "2026-03-01T10:05:00Z"},
          {"__typename": "CheckRun", "workflowName": "Bot", "name": "test", "status": "COMPLETED",
@@ -64,8 +80,10 @@ def meta(run, conclusion, started):
 # 405: the same cancel with no later run.
 RACED = [meta(100, "CANCELLED", "2026-03-01T10:00:00Z"), meta(101, "SUCCESS", "2026-03-01T10:00:06Z")]
 bots = {"401": (False, BOT, 1), "402": (False, BOT + [{"path": "site/app.ts", "changeType": "MODIFIED"}], 2),
-        "403": (True, BOT, 1), "404": (False, BOT, 1), "405": (False, BOT, 1), "409": (False, BOT, 1)}
-rollups = {"404": GREEN + RACED, "405": GREEN + RACED[:1]}
+        "403": (True, BOT, 1), "404": (False, BOT, 1), "405": (False, BOT, 1), "409": (False, BOT, 1),
+        "410": (False, [{"path": "db/20260301100000_x.sql", "changeType": "ADDED"}], 1)}
+# 410: a db-only bot PR whose bot check never ran (its workflow's paths skip db/), 2026-12-08's #1778.
+rollups = {"404": GREEN + RACED, "405": GREEN + RACED[:1], "410": GREEN[:1]}
 if a[:2] == ["alias", "list"]:
     print("pm: pr merge\nco: pr checkout")
     sys.exit(0)
@@ -111,8 +129,10 @@ if a[:2] == ["pr", "view"]:
         sys.exit(0)
     if n in apps:
         branch, slug, title = apps[n]
-        print(json.dumps({"number": int(n), "headRefName": branch, "headRefOid": "b" * 40, "state": "OPEN",
-                          "url": f"https://github.com/{slug}/pull/{n}", "title": title}))
+        print(json.dumps({"number": int(n), "headRefName": branch, "headRefOid": (PR or {}).get("head", "b" * 40),
+                          "state": "OPEN", "url": f"https://github.com/{slug}/pull/{n}", "title": title,
+                          "baseRefName": "main", "isDraft": False, "mergeStateStatus": "CLEAN", "labels": [],
+                          "reviewDecision": None}))
         sys.exit(0)
 sys.exit(1)
 '''
@@ -925,6 +945,110 @@ def own_repo_failures(only: str) -> tuple:
     return failures, len(cases) + 1
 
 
+B40, E40, F40 = "b" * 40, "e" * 40, "f" * 40
+JUDGE_SAYS_NO = TMP / "judge-no.json"
+JUDGE_SAYS_NO.write_text(json.dumps({"merge-order": {"ok": False, "reason": "No message orders PR 1186 merged"}}))
+
+
+def _history(commits, compare, commit=None, head=B40):
+    """A FAKE_PR file: commits as (sha, committed, parents)."""
+    path = TMP / f"pr-{len(list(TMP.glob('pr-*.json')))}.json"
+    path.write_text(json.dumps({"head": head, "compare": compare, "commit": commit or {}, "commits": [
+        {"sha": sha, "parents": [{"sha": "p"}] * parents, "commit": {"committer": {"date": when}}}
+        for sha, when, parents in commits]}))
+    return str(path)
+
+
+FILE = lambda name, *lines: {"filename": name, "status": "modified", "sha": "x",
+                             "patch": "@@ -1 +1 @@\n" + "\n".join(lines)}
+
+
+def standing_order_failures(only: str) -> tuple:
+    """Simon's explicit order stands until it merges (2026-12-08 audit, .context/merge-guard-audit-2026-12-08.md):
+    the Haiku judge never overrules it, a merge-queue ejection never spends it, a main merge or a migration restamp
+    keeps it, a conditional order is met by the bar, and the monitoring-only path takes the gate owner's PASS.
+    Each 'allowed' case was denied by the guard before this change, with the real block text quoted in its label.
+    Negatives: a hold, a new non-merge commit, another PR, the agent's own text and a non-order all stay denied."""
+    if only and only not in "standing-order":
+        return [], 0
+    judge = {"CLAUDE_HAIKU_JUDGE": "on", "CLAUDE_HAIKU_JUDGE_STUB": str(JUDGE_SAYS_NO),
+             "CLAUDE_HAIKU_JUDGE_HOME": str(TMP / "hj")}
+    cmd = f"{M} 1186 --match-head-commit {B40} --squash"
+    same = {"c1" * 20: [FILE("app.ts", "+a")], B40: [FILE("app.ts", "+a")]}
+    # c1 committed before the order (10:00:00), then the main merge B40 at 10:30.
+    merged_main = _history([("c1" * 20, "2026-03-01T09:00:00Z", 1), (B40, "2026-03-01T10:30:00Z", 2)], same)
+    stamped = _history([("c1" * 20, "2026-03-01T09:00:00Z", 1), (B40, "2026-03-01T10:30:00Z", 1)],
+                       {"c1" * 20: [FILE("db/20260301090000_x.sql", "+a")], B40: [FILE("db/20260301103000_x.sql", "+a")]},
+                       {B40: [{"filename": "db/20260301103000_x.sql", "previous_filename": "db/20260301090000_x.sql",
+                               "status": "renamed", "changes": 0},
+                              FILE("db/MANIFEST.txt", "-20260301090000_x.sql", "+20260301103000_x.sql")]})
+    new_code = _history([("c1" * 20, "2026-03-01T09:00:00Z", 1), (B40, "2026-03-01T10:30:00Z", 1)],
+                        {"c1" * 20: [FILE("app.ts", "+a")], B40: [FILE("app.ts", "+a", "+b")]},
+                        {B40: [FILE("app.ts", "+b")]})
+    untouched = _history([(B40, "2026-03-01T09:00:00Z", 1)], {B40: [FILE("app.ts", "+a")]})
+    gate = (f"feat-b {B40} PASS standard ship gate",)
+    cases = [  # (label, kw for run, expect denied, text the reason must hold)
+        ('(e) a 6-PR list order the judge refused ("No message orders PR 1903 merged")',
+         dict(command=cmd, turn=[("open-human", "merge #1848 #1649 #1186 #1903 #1778 #1729")],
+              env={**judge, "FAKE_PR": untouched}), False, ""),
+        ('(a,d) order stands after an ejection and a main merge ("No message orders PR 1877 merged")',
+         dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186 ie bot fixes should be "
+                                  "auto merged"), ("handback", "Queued #1186."), ("open-human", "what is next?"),
+                                 ("open-human", "is the paywall test live?")],
+              env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("(a) order stands across a pure migration restamp",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], env={**judge, "FAKE_PR": stamped}), False, ""),
+        ("(e) conditional order met by the bar ('make it merge ready ... not merge orders')",
+         dict(command=cmd, turn=[("open-human", "merge if ready https://github.com/acme/web/pull/1186"),
+                                 ("open-human", "ok make it merge ready")], gates=gate,
+              env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("(e) a referent order in a message naming only #1186 ('when you are done, merge this in')",
+         dict(command=cmd, turn=[("open-human", "1186 Add the logging to the other paywalls. And when you're done, "
+                                  "merge this in.")], gates=gate, env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("'wait for the merge cycle' is no hold (2026-12-07: #1920 and #1921 refused after it)",
+         dict(command=cmd, turn=[("open-human", "merge #1920 #1921 #1186"),
+                                 ("open-human", "but i want to go to sleep and not wait for the merge cycle to test")],
+              env={**judge, "FAKE_PR": untouched}), False, ""),
+        ("conditional order before the bar: held, naming what is missing",
+         dict(command=cmd, turn=[("open-human", "merge if ready https://github.com/acme/web/pull/1186")],
+              env={**judge, "FAKE_PR": merged_main}), True, "stands and is met once"),
+        ("a new non-merge commit after the order needs a new word",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], env={**judge, "FAKE_PR": new_code}), True,
+         "neither a merge nor a restamp"),
+        ("a later typed hold beats the standing order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "hold #1186")],
+              env={**judge, "FAKE_PR": merged_main}), True, "holds merging"),
+        ("an order for other PRs is no order for #1186",
+         dict(command=cmd, turn=[("open-human", "merge #1877 and #1735")], env={**judge, "FAKE_PR": untouched}),
+         True, ""),
+        ("an exclusion is no order ('merge them all but not #1186')",
+         dict(command=cmd, turn=[("open-human", "merge #1877 and #1735 but not #1186")],
+              env={**judge, "FAKE_PR": untouched}), True, ""),
+        ("the agent's own text never orders",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", "Action needed: type merge #1186"),
+                                 ("peer-meta", "merge #1186")], env={**judge, "FAKE_PR": untouched}), True, ""),
+        ("'make #1186 merge ready' is no order",
+         dict(command=cmd, turn=[("open-human", "make #1186 merge ready")], env={**judge, "FAKE_PR": untouched}),
+         True, ""),
+        ('(c) monitoring-only on the gate owner\'s PASS ("no gate record from this session is on ...")',
+         dict(command=BOT_MERGE, turn=[("open-human", "build it")],
+              remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS standard every stage ran")]), False, ""),
+        ("(c) a gate owner's light PASS is below the monitoring-only floor",
+         dict(command=BOT_MERGE, turn=[("open-human", "build it")],
+              remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), True, "below standard"),
+        ("a bot PR outside the paths names the file, not a check its paths never run (#1778)",
+         dict(command=f"{M} 410 -R github.com/acme/bot --match-head-commit {C40} --squash",
+              turn=[("open-human", "build it")]), True, "outside"),
+    ]
+    failures, ran = [], 0
+    for label, kw, denied, expect in cases:
+        ran += 1
+        reason = run(session=f"so{ran}", **kw)
+        if bool(reason) != denied or (expect and expect not in reason):
+            failures.append(f"standing-order {label}: denied={bool(reason)} reason={reason[:300]!r}")
+    return failures, ran
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -934,7 +1058,7 @@ def main() -> int:
     more, n = skill_order_failures(only)
     failures += more
     ran += n
-    for group in (referent_failures, stated_failures, own_repo_failures):
+    for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures):
         more, n = group(only)
         failures += more
         ran += n

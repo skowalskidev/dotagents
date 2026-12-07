@@ -2774,9 +2774,25 @@ CONTRACTS: dict[str, dict] = {
             "dequeue and a GraphQL read; denies a REST merge (non-GET pulls/N/merge, merges, a "
             "refs/heads/main write) and a GraphQL mergePullRequest, enqueuePullRequest, "
             "enablePullRequestAutoMerge or mergeBranch, names inside string literals excluded.",
-            "A monitoring-only PR merges with no message read only on today's bar, unchanged: monitoring_merge "
-            "(its comment lists the conditions), BAR_PHRASE on the pinned head's gate PASS, required checks, "
-            "CLEAN, declared paths and a parent (not delegated) session.",
+            "A monitoring-only PR merges with no message read only on its bar: monitoring_merge "
+            "(its comment lists the conditions), BAR_PHRASE on the pinned head's gate PASS from this session or a "
+            "PASS at standard or above in an overlay-listed gateOwners ledger (read by _remote_gate as on the bot "
+            "fix path), required checks, CLEAN, declared paths and a parent (not delegated) session. The paths are "
+            "checked before the checks, so a PR outside them is refused naming the file (hooks/git-commit-guard.test.py "
+            "standing-order (c) cases).",
+            "Simon's standing order decides before the ledger and judge chain (standing_order): his newest explicit "
+            "typed order naming #N (explicit_order: 'merge' or 'automerge' opening its clause, not negated, not a "
+            "question, not a noun such as 'merge ready' or 'merge main into', #N named and not excluded, or a "
+            "referent when the message names only #N) or the ledger's pending or queued decision for #N, with no "
+            "later typed hold (a merge word after a determiner, 'wait for the merge cycle', holds nothing). The "
+            "Haiku judge never overrules it and a queue run never spends it. An unconditional order holds on the "
+            "head it was given on and across later 2-parent merges and pure migration restamps that leave the PR's "
+            "own diff against its base unchanged (benign_move, MANIFEST.txt and 14-digit stamps aside); any other "
+            "new commit denies, asking for a new word. A conditional order ('merge if ready', 'when you're done, "
+            "merge it') passes only on the bar: open, not a draft, CLEAN, no changes requested or hold label, "
+            "pinned head, a gate PASS at a tier on it from this session or a gateOwners ledger. Unreadable commits "
+            "fall back to the older chain (hooks/git-commit-guard.test.py standing-order, each allowed case "
+            "denied by the guard before 2026-12-08).",
             "Any failed or cancelled check on the head declines that bar, except a cancel superseded_cancels "
             "proves replaced: its run id reads from detailsUrl and a later-created run of the same workflow, "
             "started no earlier, ran the same job name to SUCCESS with every check SUCCESS or SKIPPED. A "
@@ -3512,7 +3528,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/decision_ledger.py": {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
-        "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit extracts decisions with one Haiku step, Stop binds them to new PRs and surfaces the merge once, PostToolUse marks a PR merge executed, and the merge guard reads it.",
+        "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit logs explicit orders with no model step and extracts the rest with one Haiku step, Stop binds them to new PRs, surfaces the merge once and follows queued merges, PostToolUse marks a PR merge queued, and the merge guard reads it.",
         "criteria": [
             "forward signs a decision this ledger logged from a typed prompt (bound to a PR) into a relay token; receive verifies it on the worker machine; relayed_for lets the worker guard merge only that PR and repo while the newest unexpired relay is a merge; relayed text is never an order (git-pr-deploy.md Relayed merge orders).",
             "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
@@ -3520,7 +3536,8 @@ CONTRACTS: dict[str, dict] = {
             "A merge or approve decision stands only with a merge-family verb in its quote (merge, land, ship, deploy, approve, auto-merge) or inside a merge exchange (the previous message logged a merge, or the previous reply asked a merge question); bin/decision_ledger.test.py case 8b replays the 5 Dec 2026 recording order 'Go ahead: #1298 base, then the heads' and logs nothing.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only the hook writes a decision, from a typed prompt.",
-            "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it executed.",
+            "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
+            "An explicit typed order naming PRs (hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
         ],
     },

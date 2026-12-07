@@ -451,6 +451,26 @@ branch and breaks a branch that keeps going (GitHub and GitLab both document thi
 more to a squashed branch. TEST: after a squash merge the hand-back names the leftover branch and its
 gate result.
 
+### Simon's merge order stands until the PR merges
+
+Simon, 2026-12-08: "fix the config because I've already told you to merge ... look through all of the times
+... that I've asked you to merge things and you didn't merge them". Audit: `.context/merge-guard-audit-2026-12-08.md`
+in the project (5 PRs ejected from the queue and never re-queued, 10 refusals of orders he had typed).
+DO treat his order as standing until GitHub reports the PR MERGED: "merge #N", "merge #a #b #c", "merge if
+ready <url>", "once it's ready, just merge it", "when you're done, merge this in". The guard's
+`standing_order` reads it; a queue run never spends it and the Haiku judge never overrules it.
+DO re-queue an ejected merge at once, unasked: merge the base in (merge, never rebase), restamp migrations if
+they collide, wait for CI on the new head, then run `gh pr merge <N> -R github.com/<owner>/<name>
+--match-head-commit <new head> --squash`. The Stop hook (`bin/decision_ledger.py follow_queue`) blocks once per
+ejection with "left the merge queue without merging" until you do. TEST: no PR he ordered sits open, out of
+the queue and green, for longer than one CI run.
+DO ask for a new word only when the guard names a real change: an unconditional order holds on the head he
+gave it on and across later 2-parent merges and pure migration restamps that leave the PR's own diff against
+its base unchanged (`benign_move`); any other commit after it needs his word again. A conditional order is
+met by the bar (CLEAN, not a draft, pinned head, a gate PASS at a tier on it, this session's or a
+gateOwners machine's). A typed hold, another owner's PR, a teammate's hold, a Deploy TLDR production switch
+and a PR he said never to merge still need his explicit word; no agent-written text creates an order.
+
 ## Monitoring-only changes — merge at the bar, no merge word
 
 Simon's standing authorization (2026-11-18): a monitoring-bot fix is like a config fix, automatic
@@ -469,7 +489,10 @@ declares for its monitoring bot merges without his merge word once it meets the 
   open monitoring-only PRs among the newest 100 (one gh call per session, silent when none). Add each
   to the living plan as "run the monitoring-only bar on #N and merge when it passes". Skip a PR another live session owns.
 - **DO run the bar on the PR's final head:** `references/testing-strategy.md` § Size the checks to the
-  change, monitoring-only bar. Mark a draft ready only once the bar passes.
+  change, monitoring-only bar. Mark a draft ready only once the bar passes. Whoever wrote the PR (the bot or
+  a session fixing the bot), a PASS at standard or above recorded by an overlay `gateOwners` machine (the remote
+  worker that ran the stages) counts as this session's bar PASS (2026-12-07: #1918, #1920 and #1921 refused
+  with the PASS on the remote worker).
 - **DO record the gate last, then at once run exactly `gh pr merge <N> -R github.com/<owner>/<name>
   --match-head-commit <full head sha> --squash`** (`-s` is the same; never `--merge`, whose merge commit
   makes an ancestor PR's head part of main so GitHub marks that PR merged too, nor `--rebase`, which
