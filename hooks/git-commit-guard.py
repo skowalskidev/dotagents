@@ -2077,13 +2077,17 @@ def orders(text: str, number: str, asked: set) -> bool:
 def holds(text: str, number: str) -> bool:
     """A typed message that holds merging #N, as narrow as the order rule: a short standalone hold ("wait",
     "pause for now"), "hold #N", or a hold aimed at merging (HOLD_MERGE_RE) for #N or no PR in particular.
-    A hold word about other work ("doesn't stop till it works", "stop the bot posting alerts") never holds."""
+    A hold word about other work ("doesn't stop till it works", "stop the bot posting alerts") never holds, and
+    neither does a question: "did i already approve all those merges before if so then fix config to stop asking
+    to merge" (2026-12-08) asks about his approval and holds nothing."""
     text = text.translate(APOSTROPHES)
     n = number.lstrip("0") or "0"
-    if (BARE_HOLD_RE.match(text) and len(text.split()) <= 4) or re.search(
-            rf"\b(?:hold|pause|freeze|stop)\s+(?:off\s+)?(?:on\s+)?(?:pr\s*)?#?0*{n}(?!\d)", text, re.I):
+    told = " ".join(s for s in SENTENCE_SPLIT_RE.split(text)
+                    if s.strip() and not s.rstrip().endswith("?") and not QUESTION_RE.match(s))
+    if (BARE_HOLD_RE.match(told) and len(told.split()) <= 4) or re.search(
+            rf"\b(?:hold|pause|freeze|stop)\s+(?:off\s+)?(?:on\s+)?(?:pr\s*)?#?0*{n}(?!\d)", told, re.I):
         return True
-    return bool(_hold_on_merging(text) and (names_pr(text, number) or not PR_REF_RE.search(text)))
+    return bool(_hold_on_merging(told) and (names_pr(told, number) or not PR_REF_RE.search(told)))
 
 
 MERGE_NOUN_RE = re.compile(r"\b(?:the|a|an|this|that|my|our|your|its|each|every)\s+(?:\w+\s+)?$", re.I)
@@ -2094,9 +2098,15 @@ def _hold_on_merging(text: str) -> bool:
     on 2026-12-07 going to sleep) holds nothing, "don't merge it" and "hold off" do."""
     for m in HOLD_MERGE_RE.finditer(text):
         verb = re.search(r"(?:merg|ship|deploy|land|releas|enqueue)\w*$", m.group(0), re.I)
+        if verb and ASKING_RE.search(m.group(0)) and not re.match(r"(?:didn'?t|didnt|did not|never)\b", m.group(0), re.I):
+            continue  # "stop asking to merge": the hold aims at the asking, not the merge
         if not verb or not MERGE_NOUN_RE.search(text[:m.start() + verb.start()]):
             return True
     return False
+
+
+ASKING_RE = re.compile(r"\b(?:ask\w*|tell\w*|tellin\w*|prompt\w*|request\w*|making me|make me|bother\w*|repeat\w*)\b",
+                       re.I)
 
 
 def _unnamed_order(text: str) -> bool:

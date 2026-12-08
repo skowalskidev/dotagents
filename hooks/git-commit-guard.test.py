@@ -1091,6 +1091,14 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
                               "status": "renamed", "changes": 0},
                              FILE("db/MANIFEST.txt", "-20261207090000_x.sql", "+20261208120000_x.sql")]})}),
          False, ""),
+        ("#1728: 'did i already approve all those merges ... stop asking to merge' is a question, no hold",
+         dict(command=cmd, turn=[("open-human", "merge #1186"),
+                                 ("open-human", "did i already approve all those merges before if so then fix config "
+                                                "to stop asking to merge after i give the green light")],
+              env={**judge, "FAKE_PR": on_head}), False, ""),
+        ("'stop merging #1186' still holds",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "stop merging #1186")],
+              env={**judge, "FAKE_PR": on_head}), True, "holds merging"),
         *followup_cases(judge),
     ]
 

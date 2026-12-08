@@ -869,7 +869,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A config repair lands only after the task check it cites is fixed and verified green; the lesson is recorded meanwhile, except a defect blocking the fix itself.",
             "Automatically repair evidence-backed own-config defects, validate, merge, push, activate and clean up under rules/self-healing-config.md; ask only outside its scope.",
-            "Run config learning and bounded analysis once at the session's end on Simon's go, never per task batch, so it never slows the work; fix at once only an evidenced config defect blocking the current task. The active session owns repairs while delegated participants return evidence.",
+            "Run config learning and bounded analysis once at the session's end on Simon's go, never per task batch, so it never slows the work. The active session owns repairs while delegated participants return evidence.",
+            "Simon's instruction is carried out first, by any route that works now within the guards; a repair of the config defect in its way runs in parallel, in the background, and never gates his ask (Simon, 2026-12-08: 'act on what I said, and the fix comes as a follow-up').",
             "Event-driven. No cron, no periodic scan, no scheduled sweep.",
             "Keeps BOTH triggers: a part that underperformed, and a part that fitted the task and "
             "was never invoked. The second is invisible unless checked for — a rule that misfires "
