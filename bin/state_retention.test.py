@@ -71,7 +71,8 @@ def ledger_case():
     session_learning.covered = lambda sid: sid == LEARNED
     rec = TMP / "learned.json"
     rec.write_text("{}")
-    session_learning._path = lambda sid: rec  # the learning record was written just now
+    os.utime(rec, (NOW - 86400, NOW - 86400))
+    session_learning._path = lambda sid: rec  # the learning record was written a day ago
     text = "# Intent ledger\n\npreamble\n\n\n"
     text += entry(10, f"ask · session {LEARNED}", "```\nold learned ask\n## 2026-01-01T00:00:00Z · reconcile\n```")
     text += entry(10, f"ask · session {OPEN_SID}", "```\nold unlearned ask\n```")
@@ -108,7 +109,7 @@ def ledger_case():
     path.write_text(big)
     sr.compact_ledger(root)
     check(path.stat().st_size <= sr.CAP_BYTES, f"cap holds once only protected entries remain: {path.stat().st_size}")
-    check("```\nlast\n```" in path.read_text(), "an ask after the newest learning note stays")
+    check("```\nlast\n```" in path.read_text(), "an ask made after the session's learning record stays")
     # a held lock is never compacted
     Path(str(path) + ".lock").mkdir()
     check(sr.compact_ledger(root).get("skipped") == "locked", "a locked ledger is skipped")

@@ -17,7 +17,7 @@ So: the live file is the snapshot of OPEN state; closed records move to a gzip a
 unique is deleted); generated caches and finished sessions' scratch are deleted, because they are rebuildable.
 
 WHAT `compact` DOES for one repo root (each step skips a file another writer holds the lock on):
-  1. intent ledger: a learned session's asks before the newest learning note, and peer, reconcile, pivot, plan,
+  1. intent ledger: asks made before their session's learning record, and peer, reconcile, pivot, plan,
      sources and learning notes, move to the archive after 3 days (1 day while the file is over CAP_BYTES);
      receipts and gates after 14 days. Never archived: an unlearned session's ask, any ask after the newest
      learning note, every design note, the newest entry of each kind, the newest receipt per (skill, branch)
@@ -163,7 +163,7 @@ OPEN_CLAUSE = re.compile(r"^\s*[-*]?\s*(.+?)\s*->\s*open\s*:", re.I | re.M)
 
 
 def ledger_keep(entries: list, tight: bool, cache: dict) -> list:
-    """A keep flag per entry. Never archived: an unlearned session's ask, an ask after the newest learning note,
+    """A keep flag per entry. Never archived: an ask made after its session's learning record (or with none),
     every design note (hooks/intent-ledger.sh design_check reads them all), the newest entry of each kind, the
     newest receipt per (skill, branch) and gate per branch (Kafka: the last value per key), and the oldest
     reconcile listing each clause the newest reconcile still has open (bin/obligations.py ages it from there)."""
@@ -174,7 +174,6 @@ def ledger_keep(entries: list, tight: bool, cache: dict) -> list:
             m = RECEIPT_KEY.search(e["text"])
             if m:
                 last_key[(m.group(1), m.group(2), m.group(3) if m.group(1) == "receipt" else "")] = i
-    learned_upto = newest.get("learning", -1)
     first_open = set()
     if "reconcile" in newest:
         clauses = {c.strip().lower() for c in OPEN_CLAUSE.findall(entries[newest["reconcile"]]["text"])}
@@ -186,8 +185,7 @@ def ledger_keep(entries: list, tight: bool, cache: dict) -> list:
     protected = set(last_key.values()) | first_open | set(newest.values())
     keep = []
     for i, e in enumerate(entries):
-        if e["kind"] == "ask" and (e["ts"] >= _learned_at(e["sid"], cache)
-                                   or ("learning" in newest and i > learned_upto)):
+        if e["kind"] == "ask" and e["ts"] >= _learned_at(e["sid"], cache):  # unlearned, or asked after the learning
             keep.append(True)
             continue
         if e["kind"] == "design" or i in protected:

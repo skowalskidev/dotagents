@@ -214,7 +214,7 @@ machine, so no session prunes by hand and nothing runs on a timer.
 - Windows: a learned session's asks before its learning 3 days; notes 3 days; receipts and gates 14
   days; decisions while pending or queued, holds 30 days, finish-line orders kept; done sections of a
   live plan move at once, a plan with every section done moves whole after 3 idle days.
-- Never archived: an unlearned ask, an ask after the newest learning note, design notes, the newest
+- Never archived: an ask made after its session's learning record (or with none), design notes, the newest
   entry of each kind, the newest receipt per (skill, branch) and gate per branch, the oldest reconcile
   listing a clause still open, and fallback ledgers (`intent-ledger.<sid>.md`).
 - Caps: intent ledger 1 MiB (a second 1-day pass when over), config logs 4 MB (4 gzip rotations).
