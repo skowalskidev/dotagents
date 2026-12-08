@@ -10,7 +10,7 @@ identity.local.json, default ~/.config/agents/machines.json (mode 600). Each mac
 
 Commands (all read-only on the machines; only the registry and the timing log are written):
   register --name N [--local | --ssh ALIAS] [--herdr NAME] --boundary work|personal|shared
-           [--sub claude:work ...] [--runs work,personal]
+           [--sub claude:work ...] [--runs work,personal] [--cpu-budget 0.5]
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
@@ -19,6 +19,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
                               machine; exit 3 = refused, 75 = all busy
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
+  cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
@@ -26,7 +27,8 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
 2. Busy: load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
-   available RAM under SLOT_RAM_GIB. A busy machine takes no new task.
+   available RAM under SLOT_RAM_GIB. A busy machine takes no new task. A machine with a provider CPU budget
+   (`cpu_budget`) takes nothing once its 15-minute load per core reaches the budget (budget_reason).
 3. Score = the smaller of the CPU free share (1 - load_per_core / busy line) and the RAM free share
    (available / total, CPU only on macOS) (Kubernetes LeastAllocated: the least relatively loaded
    machine wins), ties to the stronger machine. Each placement adds its expected
@@ -67,6 +69,14 @@ SLOT_RAM_GIB = 4
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
 BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund the VPS"
+# A provider CPU-credit budget: `cpu_budget` on a registry entry is the share of the machine's vCPUs it may use
+# SUSTAINED (0..1). A burstable VPS earns credits under a baseline and is throttled to a floor once they run out
+# (Hostinger KVM 2-8: earns under 60% of allocated CPU, a full balance is ~3 h at 100%, throttled to 30%;
+# https://www.hostinger.com/support/how-cpu-credits-work-on-hostinger-vps/). The box enforces the same number as a
+# systemd CPUQuota on its user slice (cmd_cpu_slice); the allocator stops placing there once the 15-minute load per
+# core reaches it, or once steal shows a throttle in force. Evidence (2026-12-07): ~85% for 5 h, then steal ~60% and
+# usable CPU ~28% from 22:30 to 03:30. This overrides "max out the server" for a budgeted machine only.
+CPU_BUDGET_SLICE = 'user-%d.slice'
 STRONG_STRENGTH = 0.5   # at least half the strongest eligible machine's cores-and-RAM score
 KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator', 'web-e2e': 'headless-browser'}
 # A need the orchestrator can answer as a one-off read never pins a task to it: the worker runs the task and asks
@@ -348,9 +358,27 @@ def needs_filter(machine, task, machines, loads=None):
     return None, brokered
 
 
+def budget_reason(machine, load):
+    """Why a machine with a provider CPU budget (`cpu_budget`) takes no new work, or None: the 15-minute load per
+    core at or over the budget (sustained use the credits cannot pay for), or steal over BUSY_STEAL_PERCENT (the
+    provider throttle is already in force). A hard no like thrash: new work goes elsewhere or waits."""
+    budget = machine.get('cpu_budget')
+    if not budget:
+        return None
+    fifteen = load.get('load15_per_core')
+    if fifteen is not None and fifteen >= budget:
+        return 'provider CPU budget: 15-min load %.2f per core at or over %.2f' % (fifteen, budget)
+    if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
+        return 'provider CPU throttle: steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+    return None
+
+
 def busy_reason(machine, load):
     """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
     only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
+    budget = budget_reason(machine, load)
+    if budget:
+        return budget
     os_name = machine['audit'].get('os', 'linux')
     limit = BUSY_LOAD_PER_CORE.get(os_name, 1.0)
     if load.get('cpu_idle_percent') is None and load['load_per_core'] >= limit:
@@ -415,6 +443,9 @@ def worker_full_reason(machine, load):
     """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
     worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
     t = thresholds()
+    budget = budget_reason(machine, load)
+    if budget:
+        return budget
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
         return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
     used = _cpu_used_share(machine, load)
@@ -613,7 +644,7 @@ def place(machines, loads, task, count=1):
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load):
+            if thrash_reason(load) or budget_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load)
                 continue
             full = busy_reason(machine, load) if lead else worker_full_reason(machine, load)
@@ -711,10 +742,46 @@ def cmd_register(args):
     machine = {'name': args.name, 'local': args.local, 'ssh': args.ssh, 'herdr': args.herdr,
                'boundary': args.boundary, 'subscriptions': subs,
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role}
+    if args.cpu_budget:
+        machine['cpu_budget'] = args.cpu_budget
     audit(machine)
     data['machines'].append(machine)
     write_registry(data)
     print('registered %s (%s)%s' % (args.name, args.boundary, '' if machine.get('audit') else '; audit failed'))
+    return 0
+
+
+def cpu_slice_quota(machine):
+    """The systemd CPUQuota for a budgeted machine: cpu_budget x its vCPUs, in percent of one CPU (100% = one CPU,
+    https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html), or None."""
+    budget = machine.get('cpu_budget')
+    cores = ((machine.get('audit') or {}).get('hardware') or {}).get('cores')
+    if not budget or not cores:
+        return None
+    return '%d%%' % round(100 * budget * cores)
+
+
+def cmd_cpu_slice(args):
+    """Print (or with --apply, set) the CPUQuota on this user's slice from this machine's own registry entry, so the
+    box's cap and the allocator's line are one number. Covers Herdr's units, ssh-started stacks and Chromium alike.
+    `systemctl set-property` persists the value under /etc/systemd/system.control and applies it live."""
+    data = read_registry()
+    machine = next((m for m in data['machines'] if m.get('local')), None)
+    if not machine:
+        raise SystemExit('this machine is not registered here; run register --local first')
+    quota = cpu_slice_quota(machine)
+    unit = CPU_BUDGET_SLICE % os.getuid()
+    if not quota:
+        print('%s: no cpu_budget; no quota' % machine['name'])
+        return 0
+    cmd = ['sudo', '-n', 'systemctl', 'set-property', unit, 'CPUQuota=' + quota]
+    print(' '.join(cmd))
+    if not args.apply:
+        return 0
+    subprocess.run(cmd, check=True)
+    shown = subprocess.run(['systemctl', 'show', unit, '-p', 'CPUQuotaPerSecUSec'], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    print(shown)
     return 0
 
 
@@ -990,7 +1057,12 @@ def main(argv=None):
     p.add_argument('--sub', action='append')
     p.add_argument('--runs')
     p.add_argument('--role', choices=ROLES, default='worker', help='orchestrator (one per fleet) or worker')
+    p.add_argument('--cpu-budget', type=float, help='sustained share of vCPUs a burstable VPS may use (0..1), '
+                   'e.g. 0.5 for Hostinger KVM 2-8; see references/remote-machine-setup.md § CPU budget')
     p.set_defaults(fn=cmd_register)
+    p = sub.add_parser('cpu-slice', help="print, or with --apply set, this machine's user-slice CPUQuota from its cpu_budget")
+    p.add_argument('--apply', action='store_true')
+    p.set_defaults(fn=cmd_cpu_slice)
     p = sub.add_parser('audit')
     p.add_argument('--name')
     p.set_defaults(fn=cmd_audit)

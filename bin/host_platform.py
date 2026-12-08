@@ -411,6 +411,7 @@ def load():
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
     idle = smoothed_idle(idle) if idle is not None else None
     return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
+            'load15_per_core': round(avg[2] / cores, 2),
             'mem_available_gib': _gib(info.get('MemAvailable')),
             'steal_percent': steal,
             'cpu_idle_percent': idle,

@@ -400,6 +400,46 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(result['placements'][0]['strength'], 1.0)
 
 
+class ProviderCpuBudget(unittest.TestCase):
+    """A burstable VPS (cpu_budget) stops taking work once its 15-minute load per core reaches the budget, so the
+    sustained CPU stays under the provider's credit baseline (2026-12-07: ~85% for 5 h on a 4-vCPU Hostinger box,
+    then a throttle to 30% from 22:30 to 03:30)."""
+    BOX = dict(LINUX, cpu_budget=0.5)
+    MAC_ROOM = dict(IDLE_MAC, cpu_idle_percent=80, swap_io_mib_s=0.0)
+
+    def test_sustained_load_at_the_budget_routes_work_to_the_mac(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=40, psi_memory_some10=0.0, load15_per_core=0.5)
+        result = alloc.place([MAC, self.BOX], {'mac': self.MAC_ROOM, 'box': box}, task())
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertIn('provider CPU budget', result['busy']['box'])
+        self.assertIn('provider CPU budget', alloc.busy_reason(self.BOX, box))
+
+    def test_under_the_budget_the_box_still_fills_first(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=40, psi_memory_some10=0.0, load15_per_core=0.49)
+        result = alloc.place([MAC, self.BOX], {'mac': self.MAC_ROOM, 'box': box}, task())
+        self.assertEqual(result['placements'][0]['name'], 'box')
+
+    def test_a_throttled_box_takes_nothing_even_when_every_machine_is_past_its_line(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=10, psi_memory_some10=0.0, load15_per_core=0.3, steal_percent=60)
+        mac = dict(self.MAC_ROOM, cpu_idle_percent=2)
+        result = alloc.place([MAC, self.BOX], {'mac': mac, 'box': box}, task())
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertIn('provider CPU throttle', result['busy']['box'])
+
+    def test_no_budget_keeps_the_max_out_default(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=40, psi_memory_some10=0.0, load15_per_core=0.9)
+        result = alloc.place([MAC, LINUX], {'mac': self.MAC_ROOM, 'box': box}, task())
+        self.assertEqual(result['placements'][0]['name'], 'box')
+        self.assertIsNone(alloc.budget_reason(LINUX, box))
+
+    def test_the_slice_quota_is_the_same_number(self):
+        self.assertEqual(alloc.cpu_slice_quota(self.BOX), '200%')  # 0.5 x 4 vCPU = 2 CPUs
+        self.assertIsNone(alloc.cpu_slice_quota(LINUX))
+
+    def test_the_load_probe_reports_the_15_minute_average(self):
+        self.assertIn('load15_per_core', alloc.host_platform.load())
+
+
 class Learning(unittest.TestCase):
     def sample(self, mode, seconds, load=0.2, os_name='linux'):
         return {'mode': mode, 'seconds': seconds, 'load_per_core': load, 'os': os_name, 'kind': 'general'}
