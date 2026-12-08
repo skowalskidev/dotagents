@@ -643,9 +643,29 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   field: a machine header naming the host, and a cloud badge plus the host name in the theme's blue
   `remote` colour (text plus colour, as VS Code Remote-SSH, Zed and iTerm2 badges show the host; WCAG
   1.4.1). DON'T add "☁️ ", `(server)` or another prefix: it duplicates the marker.
-- **DO read `herdr-app ls` first and reuse the space already holding the task** (same name, folder or
-  branch): `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create
-  a new space only for a task with none. DON'T start a duplicate.
+- **DO read `herdr-app ls` first and reuse the space already holding the task**, matched by its PR
+  number, branch or task name, never by folder alone (every worker in one checkout shares a folder):
+  `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create a new space
+  only for a task with none. DON'T start a duplicate.
+- **DO start one fresh worker per independent job, in parallel up to the target machine's free
+  `slots`** (`machine_allocator.py place`); queue only past that (exit 75). Jobs on two PRs are
+  independent; a later job on the same PR (merge-main, gate, restamp, screenshots, a fix round) goes to
+  that PR's worker or a fresh one by § One isolated worker per deliverable's resume table. Name each
+  worker for its PR or branch (`pr1931-gate`).
+  DON'T name a worker for a kind of work (`main-merges`, `gates`), and DON'T `hc send` a job for a
+  second PR into a worker holding another: it runs them one after another and carries every earlier
+  job's history into each request. WHY: one job per ephemeral worker is the Kubernetes Job and GitHub
+  ephemeral-runner model (below), and a fresh context per independent task is what Claude Code and
+  Codex subagents give (§ One isolated worker per deliverable).
+  DON'T keep a standing coordinator worker on a remote machine to spawn the per-PR children: launch each
+  PR's worker there yourself with `worker_launch.py --on <machine>`, and let the remote queue's
+  self-claim cover the time the main machine is away (§ Place tasks across machines). WHY: a coordinator
+  is the middle tier § There is no middle tier rejects; it holds a slot and a growing context while
+  writing no code (speed), and every order through it is a relay the merge guard reads as quoted text,
+  not the user's word (coverage).
+  TEST: no worker terminal receives jobs for two PRs; with N independent jobs and S free slots,
+  min(N, S) workers run at once (the fix for one server worker, `main-merges`, running 4 PRs' merge and
+  gate jobs in a row on 2026-12-08 while the server reported free slots).
 - **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
   Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
   `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree> [--on <machine>]
@@ -1285,7 +1305,53 @@ itself with the committed harness. It removes each worker's worktree and merged 
 (`references/dev-server-hygiene.md` § Track what you started).
 DO send fixes as one numbered round to the SAME worker, resumed with its context (Claude Code:
 `SendMessage` to its agent id). Each item cites `file:line` and states the expected result.
-DON'T start a fresh worker for a fix round: it re-reads everything and drops the decisions already made.
+DON'T start a fresh worker for a fix round the resume table below sends to the same worker: it re-reads
+everything and drops the decisions already made.
+
+**Resume or start fresh: decide each follow-up by this table, top row first.** Simon interleaves
+follow-ups on old tasks with new work, so this runs on every follow-up, mid-run ones too.
+
+| Follow-up | Do | Why it wins on `KPIS.md` |
+|---|---|---|
+| Another deliverable (another PR, ticket or job) | fresh worker, its own brief | quality: no earlier job's history in its context; speed: runs beside the others instead of after them |
+| Same deliverable; worker at 200k tokens or over, compacted, or a report already lost | fresh worker + handoff file | quality: recall falls as context grows, and a compaction summary already dropped detail |
+| Same deliverable; worker idle past its prompt-cache lifetime and at 100k tokens or over | fresh worker + handoff file | speed: a cold resume re-sends the whole history uncached; the handoff file is a few thousand tokens |
+| Same deliverable, any other case | resume the same worker | quality: keeps the decisions it made; speed: no re-discovery, warm cache |
+
+Read the tokens from `total_tokens` in the worker's last completion notice (a Herdr worker: its
+context meter in `hc read`). Cache lifetime: 5 min for a Claude Code subagent unless
+`subagentPromptCacheTtl` is `1h`, about 1 h for a subscription session
+([Claude Code best practices](https://code.claude.com/docs/en/best-practices), [agent teams](https://code.claude.com/docs/en/agent-teams)).
+The 200k and 100k lines are seeds: tune them only from `orchestrator_log.py` rows, with evidence.
+WHY: recall falls as context grows (context rot, [Anthropic, Effective context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents));
+near the limit Anthropic's research system spawns "fresh subagents with clean contexts" through careful
+handoffs ([Anthropic, multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system));
+a resumed Claude Code subagent keeps "its full conversation history", which is the decisions a fix
+round needs ([Claude Code subagents](https://code.claude.com/docs/en/sub-agents)); Cognition's
+"share context" principle holds inside one deliverable, never across two
+([Cognition, Don't build multi-agents](https://cognition.com/blog/dont-build-multi-agents)).
+
+**DO keep a handoff file per deliverable, so a fresh worker starts cheap:** every worker writes
+`~/.local/state/agents/worker-reports/<worker name>.md` on its own machine at each finish, before it
+returns, sends or prints its report line, and overwrites it each round:
+1. objective: Simon's words verbatim, then `My reading:`;
+2. deliverable: PR link, branch, head sha, worktree path;
+3. decisions taken, each with a one-line why;
+4. done test: the command and its last result;
+5. open items as numbered `file:line` lines, and `BLOCKED:` steps;
+6. out of scope: the do-not-touch list;
+7. where to report.
+
+A fresh worker's brief is § Give every agent a precise, self-contained spec plus that file's path and
+the new follow-up; it reads the file and the branch, never the old transcript. When a completion notice,
+`hc send` or `REPORT TO ORCHESTRATOR:` line is missing, read the file (`hc exec --on <machine> cat
+<path>` for a remote worker) instead of resuming the worker to ask. WHY: subagents "store their work in
+external systems, then pass lightweight references back" (same research post); the file survives a
+resume, a compaction and the worktree's removal.
+TEST: no resumed worker is at 200k tokens or over or receives a second deliverable; every fresh
+worker for an existing deliverable was briefed with its handoff file; every report the orchestrator acts
+on traces to a delivered message or the file (the fix for a resumed attribution subagent past 900k
+tokens and 600 tool calls whose reports stopped arriving).
 DO keep an isolated worker's worktree until the ask it serves is handed back; remove it at that
 hand-back's cleanup, not on the worker's completion notice. Removing it makes the worker
 un-resumable (the harness refuses `SendMessage` once the worktree is gone), so the next fix round

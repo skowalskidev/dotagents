@@ -43,7 +43,10 @@ answering a test or review question holds no test steps and issues the hand-off 
    spaces), with a brief that names the skills its references/skill-stack.md row routes it to
    (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
-   approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
+   approval step is added: the worker proceeds. Start one fresh worker per independent job (one per PR),
+   all at once up to the machine's free slots, named for its PR, never a worker per kind of work, and
+   resume a worker only for its own deliverable under the token cap (`references/parallelization.md`
+   § Herdr spaces and § One isolated worker per deliverable). Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
    it under `Not started` and record the wait with `orchestrator_log.py wait`. When two tasks compete for
@@ -89,7 +92,8 @@ with `--cwd <worktree>` and `--add-dir` for other directories they need (`refere
 § Herdr spaces).
 
 DO end finished workers, learning first: every brief ends "When done, run your end-of-session learning,
-remove your worktree and report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
+remove your worktree, write your report to `~/.local/state/agents/worker-reports/<your name>.md` and
+report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
 verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
 have it learn first; one that already ended unlearned goes through the all-sessions pass on your next
 turn, and a merged or landed event runs the same check for its owner). Keep only workers with

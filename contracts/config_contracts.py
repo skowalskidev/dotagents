@@ -1185,6 +1185,7 @@ CONTRACTS: dict[str, dict] = {
             "A multi-stage worker continues past each skill report to its final report, and its brief never lists the built-in /security-review, which the orchestrator owns.",
             "Give each independent deliverable its own isolated worktree worker in parallel; the orchestrator edits no product code, checks head, clean status and owned-file diff on disk, and captures the screen itself.",
             "Send fixes as numbered file:line rounds to the same resumed worker; answer worker questions with the recommended option recorded as a decision, asking Simon only for product or data decisions.",
+            "Start one fresh worker per independent job (one per PR), named for its PR, in parallel up to the machine's free slots, launched by the orchestrator with no standing remote coordinator; decide each follow-up by the resume table (another deliverable, 200k tokens or compacted, or a cold cache at 100k tokens or over: a fresh worker with the handoff file; else resume); every worker writes a seven-part handoff file per deliverable that the orchestrator reads when a message is missing.",
             "Give each finished deliverable a fresh reviewer briefed with the diff range and risk checklist, never builder conclusions; each verified finding returns to the builder as one commit with a regression test.",
             "One planner, flat leaf workers. No middle tier.",
             "Resolve each install, build and test runtime inside its actual child directory and shell before starting the batch.",
