@@ -79,7 +79,7 @@ echo
 echo "3. Wiring"
 chmod +x "$ROOT"/hooks/*.sh "$ROOT"/hooks/*.py "$ROOT"/bin/*.py "$ROOT"/.githooks/* 2>/dev/null && did "hooks + launchers + git-hooks made executable"
 git -C "$ROOT" config core.hooksPath .githooks 2>/dev/null && did "secret-scan + commit-msg gate enabled (core.hooksPath)"
-git -C "$ROOT" config fetch.prune true 2>/dev/null && did "git fetch prunes remote branches deleted upstream (fetch.prune)"
+git config --global fetch.prune true 2>/dev/null && did "every repo's git fetch prunes remote branches deleted upstream (global fetch.prune)"
 # Codex reads ~/.agents/skills. With the repo AT ~/.agents the sk plugin is already there.
 if [ "$ROOT" != "$HOME/.agents" ]; then
   mkdir -p "$HOME/.agents/skills"
