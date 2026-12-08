@@ -123,6 +123,13 @@ why = nl.gate(recent, "launchd")
 check("already succeeded" in why or "not the home machine" in why, f"gate recent: {why}")
 check("already succeeded" not in nl.gate(recent, "manual"), "manual ignores the same-day gate")
 
+# notBefore holds every launchd start before it (install's RunAtLoad), never a manual one.
+held = {"notBefore": "2026-12-09T04:00:00"}
+why = nl.gate(held, "launchd")
+check("held until" in why or "not the home machine" in why, f"notBefore gate: {why}")
+check("held until" not in nl.gate(held, "manual"), "manual ignores notBefore")
+check("held until" not in nl.gate({"notBefore": "2026-12-09T03:00:00"}, "launchd"), "past notBefore runs")
+
 # SessionStart line: a new summary shows once, then nothing.
 nl.write_summary({"at": nl.iso(NOW), "status": "ok", "line": "OK: two fixes landed", "landed": ["abc1234"]})
 line = nl.session_line()

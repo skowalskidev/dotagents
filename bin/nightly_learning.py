@@ -31,7 +31,9 @@ Commands:
   session-line           one SessionStart line: an unseen morning summary, or a stale-run warning
   plist                  print the LaunchAgent plist
   install | uninstall    write and load (or unload and remove) the LaunchAgent; the one sanctioned daemon
-  schedule-catch-up      mark the next run as the full catch-up (bigger caps)
+  schedule-catch-up [--not-before ISO]
+                         mark the next run as the full catch-up (bigger caps); launchd starts before
+                         --not-before are no-ops, so install's RunAtLoad cannot start it early
 
 Standard library only; Python 3.9+. NIGHTLY_LEARNING_HOME / NIGHTLY_LEARNING_NOW override paths and the
 clock for tests.
@@ -516,6 +518,14 @@ def gate(bm: dict, trigger: str) -> str:
         return f"home check failed: {exc}"
     if not home:
         return f"not the home machine ({why})"
+    not_before = bm.get("notBefore")
+    if trigger != "manual" and not_before:
+        try:
+            nb = dt.datetime.fromisoformat(not_before).timestamp()
+        except ValueError:
+            nb = 0.0
+        if now() < nb:
+            return f"held until {not_before} (the first run is scheduled; install's RunAtLoad must not start it)"
     last = bm.get("lastSuccess")
     if trigger != "manual" and last:
         try:
@@ -584,6 +594,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) 
         bm = advance(bm, manifest, processed)
         bm["lastSuccess"] = at
         bm["nextMode"] = "normal"
+        bm.pop("notBefore", None)
         record_sessions(manifest, processed, f"nightly learning {run_dir.name}: "
                         + (", ".join(result.get("landed") or []) or "no change"))
     bm["lastRun"] = {"at": at, "status": "ok" if ok else "failed", "trigger": trigger, "mode": mode,
@@ -606,6 +617,7 @@ def status() -> dict:
     bm = load_bookmark()
     return {"bookmark": str(BOOKMARK), "sources": {k: v.get("throughIso") for k, v in (bm.get("sources") or {}).items()},
             "lastSuccess": bm.get("lastSuccess"), "lastRun": bm.get("lastRun"), "nextMode": bm.get("nextMode"),
+            "notBefore": bm.get("notBefore"),
             "installed": PLIST.exists(), "nextRun": f"{RUN_HOUR:02d}:{RUN_MINUTE:02d} local, or at wake/login after a miss"}
 
 
@@ -683,8 +695,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("run")
     p.add_argument("--trigger", default="manual", choices=("launchd", "manual"))
     p.add_argument("--catch-up", action="store_true"); p.add_argument("--dry-run", action="store_true")
-    for name in ("status", "session-line", "plist", "install", "uninstall", "schedule-catch-up"):
+    for name in ("status", "session-line", "plist", "install", "uninstall"):
         sub.add_parser(name)
+    p = sub.add_parser("schedule-catch-up")
+    p.add_argument("--not-before", default="", help="local ISO time; launchd starts before it are no-ops")
     a = ap.parse_args(argv)
     if a.cmd == "init":
         bm = init_bookmark(a.force)
@@ -710,8 +724,11 @@ def main(argv=None) -> int:
     elif a.cmd == "schedule-catch-up":
         bm = load_bookmark() if BOOKMARK.exists() else init_bookmark()
         bm["nextMode"] = "catch-up"
+        if a.not_before:
+            dt.datetime.fromisoformat(a.not_before)  # refuse a malformed time before writing it
+            bm["notBefore"] = a.not_before
         _write_json(BOOKMARK, bm)
-        print("next run: full catch-up caps", CAPS["catch-up"])
+        print("next run: full catch-up caps", CAPS["catch-up"], "not before", a.not_before or "the next slot")
     return 0
 
 

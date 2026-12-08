@@ -1775,7 +1775,8 @@ CONTRACTS: dict[str, dict] = {
             "advance moves a mark only over the contiguous prefix of finished items, and run calls it only when "
             "the agent's result.json says status ok; a failed run or pull leaves the mark unmoved.",
             "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
-            "a launchd start within 20 h of a success; a manual run ignores the 20 h gate.",
+            "a launchd start within 20 h of a success or before the bookmark's notBefore (set by schedule-catch-up "
+            "--not-before, cleared on success); a manual run ignores both gates.",
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
