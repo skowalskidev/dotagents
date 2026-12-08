@@ -9,7 +9,7 @@ from pathlib import Path
 
 _T = tempfile.mkdtemp()
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
-                  OBLIGATIONS_PR_STATES="{}")
+                  OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
 os.environ.pop("HC_TERMINAL_ID", None)
 spec = importlib.util.spec_from_file_location("ob", Path(__file__).resolve().parent / "obligations.py")
 ob = importlib.util.module_from_spec(spec)
@@ -226,6 +226,30 @@ tr2.write_text("\n".join(json.dumps(e) for e in [
 ]) + "\n")
 check([a for _, _, a in ob.transcript_asks(tr2)] == ["merge #1924 and smoke prod after", "also the teammate items, in priority order"],
       f"backfill keeps typed and mid-turn queued asks, never relays, notifications or pastes: {ob.transcript_asks(tr2)}")
+
+# Replay 5 (2026-12-08 13:0x UTC): the server worker holding the merge orders died unnoticed; its asks must go
+# OVERDUE at once with a re-dispatch, not after the 4 h worker window.
+DEAD = f"""## {utc(20)} · reconcile
+- [Simon] merge #1877 -> open: t4b re-merging main, then queue | owner: server/t4b | when: msg:t4b-heads
+- [Simon] merge #1857 -> open: t4c queues it | owner: server/t4c | when: msg:t4c
+"""
+os.environ["OBLIGATIONS_LIVE"] = json.dumps([
+    {"address": "server/t4b", "agent": "zsh", "state": "live", "where": "merges / 1"},   # agent exited, shell left
+    {"address": "server/t4c", "agent": "claude-code", "state": "live", "where": "queue / 1"}])
+rows, _ = ob.collect(root, DEAD, "s1", now=T)
+dead = [r for r in rows if r["id"] == "#1877"]
+check(dead and dead[0]["status"] == "overdue" and "re-dispatch" in dead[0]["next"],
+      f"a clause whose owner's agent is gone is OVERDUE at once with a re-dispatch: {rows}")
+check([r["status"] for r in rows if r["id"] == "#1857"] == ["worker"], f"a live owner inside 4 h is left to work: {rows}")
+os.environ["OBLIGATIONS_LIVE"] = json.dumps([{"address": "server/t4c", "agent": "claude-code", "state": "live", "where": "q / 1"}])
+rows, _ = ob.collect(root, DEAD, "s1", now=T)
+check([r["status"] for r in rows if r["id"] == "#1877"] == ["overdue"], "a terminal missing from hc ls counts as dead")
+vs = [{"ts": T - 120, "ask": "merge #1877", "verdict": "open", "owner": "server/t4b", "closed": False, "breach": False},
+      {"ts": T - 3600, "ask": "Slack trigger", "verdict": "none", "owner": "", "closed": False, "breach": False}]
+ar = ob.ask_rows(vs, json.loads(os.environ["OBLIGATIONS_LIVE"]), T)
+check([r["status"] for r in ar] == ["overdue", "overdue"], f"every open ask names a live owner, else OVERDUE: {ar}")
+os.environ["OBLIGATIONS_LIVE"] = ""
+check(ob.owner_alive("server/t4b", ob.live_terminals()) is None, "hc unavailable: no owner is judged dead")
 
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

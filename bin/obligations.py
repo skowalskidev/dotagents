@@ -422,6 +422,51 @@ def _scheduled(root):
         return []
 
 
+AGENT_APPS = ("claude-code", "codex")
+
+
+def live_terminals():
+    """[{address, agent, state, where}] from one `hc ls --json` (cached 60 s), or None when hc cannot answer (then no
+    owner is judged dead). OBLIGATIONS_LIVE stubs it in tests."""
+    stub = os.environ.get("OBLIGATIONS_LIVE")
+    if stub is not None:
+        return json.loads(stub) if stub else None
+    cache = LOG.parent / "obligation-hc-ls.json"
+    try:
+        got = json.loads(cache.read_text())
+        if time.time() - got["t"] < 60:
+            return got["terminals"]
+    except (OSError, ValueError, KeyError):
+        pass
+    import subprocess
+    try:
+        p = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=5)
+        rows = json.loads(p.stdout).get("terminals") if p.returncode == 0 else None
+    except Exception:
+        rows = None
+    if rows is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"t": time.time(), "terminals": rows}))
+        except OSError:
+            pass
+    return rows
+
+
+def owner_alive(owner, terminals):
+    """True when an agent still runs in the owner's terminal (address, its tail after the machine, or its space name),
+    False when the terminal is gone or only a shell is left (the agent exited), None when unknown."""
+    if terminals is None:
+        return None
+    o = (owner or "").strip().lower()
+    for t in terminals:
+        addr = str(t.get("address", "")).lower()
+        space = str(t.get("where", "")).lower().split(" / ")[0]
+        if o and o in (addr, addr.rsplit("/", 1)[-1], space):
+            return t.get("state") == "live" and t.get("agent") in AGENT_APPS
+    return False
+
+
 def collect(root, ledger_text="", session="", now=None, include_old=False):
     """Every open obligation as {id, source, owner, kind, item, next, age_min, status} where status is overdue,
     waiting, worker, simon or blocked."""
@@ -432,6 +477,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
     prs = pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
         "open", "blocked")] + [d["pr"] for d in orders])
     shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
+    terms = live_terminals() if any(owner_kind(d["owner"]) == "worker" for d in rows) else None
     out = []
 
     def push(d, status):
@@ -454,10 +500,14 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
                 and not (d["when"] and d["when"][0] == "time"):
             continue
         kind, age_s = owner_kind(d["owner"]), now - d["since"]
-        if d["id"] in shown:  # the intent-ledger hook already shows it as OBLIGATIONS DUE
-            continue
+        if d["id"] in shown and not (kind == "worker" and owner_alive(d["owner"], terms) is False):
+            continue  # the intent-ledger hook already shows it as OBLIGATIONS DUE
         if d["state"] == "blocked" or kind == "simon":
             push(d, "simon" if kind == "simon" else "blocked")
+        elif kind == "worker" and d["state"] == "open" and owner_alive(d["owner"], terms) is False:
+            d["next"] = (f"owner {d['owner']} is gone (no live agent in hc ls): re-dispatch it this turn "
+                         f"(machine_allocator.py place, hc run) and write the new owner: {d['next']}")
+            push(d, "overdue")
         elif kind != "self":  # a worker's clause, or an ownerless one: t1 chases it once stale
             if kind == "none" or age_s > DEFAULT_WITHIN_H * 3600:
                 d["next"] = f"check on {d['owner'] or 'its owner'} (hc read; ask for a resend or reassign): {d['next']}"
@@ -820,7 +870,9 @@ def ask_verdicts(asks, ledger_text, now=None):
                 best = (stamp, line)
         verdict = VERDICT_RE.search(best[1]).group(1).lower() if best else "none"
         closed = verdict in CLOSING
+        who = OWNER.search(best[1]) if best else None
         rows.append({"ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
+                     "owner": who.group(1).strip() if who else "",
                      "line": best[1][:200] if best else "", "closed": bool(closed),
                      "breach": not closed and verdict != "blocked" and now - t > ASK_SLA_H * 3600})
     return rows
@@ -840,6 +892,27 @@ def ask_stats(texts, now=None):
             "asksOpenPastSla": breach}
 
 
+def ask_rows(verdicts, terminals, now, root=""):
+    """Open asks as obligation rows. Every open ask names a live owner: none named past OVERDUE_MIN, or an owner with
+    no live agent (hc ls), is OVERDUE at once with a re-dispatch next action (2026-12-08: the server worker holding
+    about 12 merge orders died unnoticed and five PRs sat ownerless for hours)."""
+    out = []
+    for r in verdicts:
+        if r["closed"] or r["verdict"] == "blocked":
+            continue
+        age, kind = now - r["ts"], owner_kind(r.get("owner"))
+        row = {"id": "ask", "source": "ask", "owner": r.get("owner", ""), "item": r["ask"], "root": root,
+               "age_min": int(age / 60), "kind": kind, "next": "give it a verdict and a live owner", "status": "waiting"}
+        if kind == "worker" and owner_alive(r["owner"], terminals) is False:
+            row.update(status="overdue", next=f"owner {r['owner']} is gone: re-dispatch it this turn and write the new owner")
+        elif kind == "simon":
+            row["status"] = "simon"
+        elif r["breach"] or (kind == "none" and age > OVERDUE_MIN * 60):
+            row["status"] = "overdue"
+        out.append(row)
+    return out
+
+
 def index(remote=(), now=None):
     """The ledger of ledgers: every registered ledger on this machine (each session's hooks register theirs), and each
     remote machine's own index through `hc exec`, as one list of open obligations and unclosed asks."""
@@ -850,11 +923,8 @@ def index(remote=(), now=None):
         text = Path(ledger).read_text(encoding="utf-8")
         rows, _ = collect(root, text, now=now)
         out += [{**r, "root": str(root)} for r in rows]
-        out += [{"id": "ask", "source": "ask", "owner": "t1", "item": r["ask"], "next": "give it a verdict",
-                 "status": "overdue" if r["breach"] else "waiting", "age_min": int((now - r["ts"]) / 60),
-                 "root": str(root)} for r in ask_verdicts([a for a in ledger_asks(text)
-                                                           if now - a[0] <= ASK_WINDOW_D * 86400], text, now)
-                if not r["closed"] and r["verdict"] != "blocked"]
+        out += ask_rows(ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now),
+                        live_terminals(), now, str(root))
     import subprocess
     for machine in remote:
         try:

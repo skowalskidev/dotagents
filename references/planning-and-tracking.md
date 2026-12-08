@@ -262,6 +262,11 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   merge orders and hand-offs, and each remote box's own `index` through `hc exec`. An ask open past 4 h with no
   `blocked` verdict is OVERDUE (the SLA timer; a stated blocker pauses it). `obligations.py asks --transcript
   <session>.jsonl --open` backfills from a transcript.
+- **Every open ask names a live owner.** Each check reads `hc ls --json` once (cached 60 s): an owner whose
+  terminal is gone, or holds only a shell (its agent exited), makes its open items OVERDUE at once with "re-dispatch
+  it this turn" (`machine_allocator.py place`, `hc run`, then write the new owner); an ask with no owner is OVERDUE
+  after 30 min. When `hc` cannot answer, no owner is judged dead. Lesson, 8 Dec: the server worker holding about 12
+  merge orders died unnoticed and five PRs sat ownerless for hours.
 - Practice (mainstream, primary sources): one intake where every request becomes a ticket with an SLA timer that
   starts on create, pauses while waiting on the requester and stops on resolution ([Jira Service Management,
   Setting up SLAs](https://confluence.atlassian.com/servicemanagementserver102/setting-up-slas-1473873888.html));
