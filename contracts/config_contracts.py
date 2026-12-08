@@ -310,6 +310,7 @@ CONTRACTS: dict[str, dict] = {
             "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
             "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
             "Cite each third-party tool's official page for every claim about it.",
+            "A burstable VPS gets a provider CPU budget under the credit baseline with margin and a user-slice CPUQuota of the same number, from its registry entry, with the provider's own pages cited (bin/machine_allocator.test.py ProviderCpuBudget).",
         ],
     },
     "references/workflow-loops.md": {
@@ -3348,6 +3349,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "Places nothing on a machine with a cpu_budget once its 15-minute load per core reaches that budget or its steal is over 15%, and the cpu-slice command derives the box's systemd CPUQuota from the same budget (bin/machine_allocator.test.py ProviderCpuBudget).",
             "Places nothing on a thrashing machine or an overloaded one (run queue 1.5 times its busy line with measured idle CPU under 5%), except Mac-only native work on an overloaded Mac; with every machine so, the task queues for a --wait-min caller.",
             "Each registry machine carries one role label, orchestrator or worker, and validate_roles requires exactly one orchestrator; show prints every machine with its role and exits 1 when that fails; role prints this machine's (its local entry); set-role moves the orchestrator role; the labels are never master or slave (bin/machine_allocator.test.py).",
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
