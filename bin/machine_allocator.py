@@ -77,6 +77,12 @@ BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund t
 # core reaches it, or once steal shows a throttle in force. Evidence (2026-12-07): ~85% for 5 h, then steal ~60% and
 # usable CPU ~28% from 22:30 to 03:30. This overrides "max out the server" for a budgeted machine only.
 CPU_BUDGET_SLICE = 'user-%d.slice'
+# The orchestrator takes Linux-capable work only while its load is under its core count (Simon 2026-12-08: "my
+# MacBook is getting tapped out ... push as much as you can to the remote server"; evidence: the Mac at load 524 on
+# 8 cores while web stacks and merge-prep runs sat on it). Past it, such work waits for a worker; work only the Mac
+# can run (iOS simulator, the test browser session, a local Docker or Stripe stack, the Mac's logins: no worker
+# passes the hard filters) still lands there under its own lease.
+ORCHESTRATOR_MAX_LOAD_PER_CORE = 1.0
 STRONG_STRENGTH = 0.5   # at least half the strongest eligible machine's cores-and-RAM score
 KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator', 'web-e2e': 'headless-browser'}
 # A need the orchestrator can answer as a one-off read never pins a task to it: the worker runs the task and asks
@@ -521,8 +527,9 @@ def stretch(machine, load):
 # Nomad binpack, https://developer.hashicorp.com/nomad/api-docs/operator/scheduler).
 # worker_full_idle_percent: a worker takes new work until CPU idle drops under this (about 95% busy) or it thrashes;
 # CPU near 100% with no memory stall is saturated but productive.
-# The orchestrator has NO extra cap (Simon 2026-12-02: "There shouldn't be a cap ... still allow it to be to 100"):
-# once workers are full it takes work under its ordinary busy line, and past it while not thrashing, like any machine.
+# The orchestrator has no CPU-percent cap (Simon 2026-12-02: "There shouldn't be a cap ... still allow it to be to
+# 100"): once workers are full it takes work under its busy line, and past it while not thrashing, but never work a
+# worker could run once its load reaches its core count (ORCHESTRATOR_MAX_LOAD_PER_CORE).
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
               'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
@@ -646,6 +653,10 @@ def place(machines, loads, task, count=1):
             lead = is_orchestrator(machine, names)
             if thrash_reason(load) or budget_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load)
+                continue
+            if lead and any_worker and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE:
+                busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
+                                         'can run waits for one' % load['load_per_core'])
                 continue
             full = busy_reason(machine, load) if lead else worker_full_reason(machine, load)
             strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
