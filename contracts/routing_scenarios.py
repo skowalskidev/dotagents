@@ -569,7 +569,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "config-metrics-log.sh", "session-reaper.py"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "repo_freshness.py"]},
     # Stop is the one event where a wrong matcher is unrecoverable from inside the session it hits,
     # so it is pinned: reconciliation, links, scenario handoff proof and branch/decision gates.
     {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "config-branch-gate.py", "decision_ledger.py"]},
@@ -577,7 +577,7 @@ HOOK_ROUTING: list[dict] = [
     # because the list grows, and a hook added to the wrong event silently never runs.
     {"event": "SessionStart", "tool": None,
      "expect": ["agent_runtime.py", "config-status.sh", "session-connectors.sh", "orphan-worker-sweep.sh",
-                "port-registry-sweep.sh", "session-identity.sh", "worktree-freshness.sh", "session-reaper.py",
+                "port-registry-sweep.sh", "session-identity.sh", "repo_freshness.py", "worktree-freshness.sh", "session-reaper.py",
                 "scheduled_tasks.py"]},
 ]
 
