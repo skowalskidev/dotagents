@@ -288,7 +288,10 @@ Owned by `rules/communication.md` § Close the session. Detail:
 - **Close what the session made before the archive line:** its merged branch (detach its own worktree,
   then `git branch -d`), and any tag, remote or remote branch that has served its purpose. The worktree
   itself goes when Simon archives the session. The Stop hook blocks once while the session's branch is
-  merged but still exists. TEST: `git branch --merged origin/main` lists only main at hand-back (the
+  merged but still exists. In each project repo the session pushed to, run
+  `python3 ~/.agents/bin/merged_branches.py sweep --apply` (`references/git-pr-deploy.md`
+  § Merged-branch sweep). TEST: a second sweep prints no `delete` row, and
+  `git branch --merged origin/main` lists only main at hand-back (the
   fix for a rename session that left its branch, a rollback tag and a stale remote behind).
 - **End-of-session learning comes before the archive line, always, and runs on its own when nothing
   needs Simon.** Once every ask is delivered and verified, append a reconcile note with one verdict per

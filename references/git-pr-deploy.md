@@ -497,7 +497,8 @@ declares for its monitoring bot merges without his merge word once it meets the 
   --match-head-commit <full head sha> --squash`** (`-s` is the same; never `--merge`, whose merge commit
   makes an ancestor PR's head part of main so GitHub marks that PR merged too, nor `--rebase`, which
   replays commits the file list does not show), and no `--delete-branch` (it switches and pulls the local
-  checkout; the repo's own branch deletion runs instead), as its own Bash command. The flag is required
+  checkout, and a queued merge returns before merging so it deletes nothing; the repo's own branch
+  deletion runs instead and § Merged-branch sweep clears the rest), as its own Bash command. The flag is required
   when the base has no merge queue; a queue on the base must squash. A PR GitHub
   would not merge or enqueue at once (merge state other than CLEAN or HAS_HOOKS: behind, blocked, a review outstanding)
   declines, since `gh pr merge` would turn on auto-merge instead; update the branch and rerun the bar.
@@ -785,6 +786,29 @@ then require the remote still names the proven tip. Bind deletion to that SHA wi
 This expected-tip condition guards deletion; it never authorizes rewriting remote history. If the
 remote moved, retain it and refresh ownership/merge proof; never renew the lease without that review.
 TEST: a remote advanced after proof is retained, even when its old cached tip passed the merge gate.
+
+### Merged-branch sweep: clear what GitHub's auto-delete leaves
+
+GitHub's **Automatically delete head branches** (`delete_branch_on_merge`) deletes the remote head at
+merge ([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches)).
+It never deletes a local branch or a closed-unmerged PR's head, and a push after the merge re-creates
+the deleted head. `--delete-branch` on the merge command deletes both only when the merge happens in
+that call ([gh manual](https://cli.github.com/manual/gh_pr_merge)); a merge queue merges later.
+- **DO run `python3 ~/.agents/bin/merged_branches.py check-push <branch>` before pushing to a PR branch
+  you did not just create;** exit 1 means its PR is merged or closed: branch from `origin/<default>`
+  and open a new PR. TEST: no push lands on a merged PR's head (the fix for a head re-created two
+  minutes after its queue merge deleted it).
+- **DO run `python3 ~/.agents/bin/merged_branches.py sweep --apply` in each project repo the session
+  pushed to, at session end** (`references/planning-and-tracking.md` § Close the session). It covers
+  only the GitHub user's own PRs, applies § Deleting a merged branch safely's proofs, tags a closed
+  PR's tip that its `refs/pull/<N>/head` lacks as `archive/<branch>` before deleting, keeps any branch
+  with an open PR (any author), checked out in a worktree or carrying post-merge commits, then runs
+  `git fetch --prune`. Simon's 2026-12-08 ask is the standing authorization for these deletions.
+  TEST: a second `sweep` prints no `delete` row; every `keep` row names its reason.
+- **DO keep `fetch.prune=true` globally** (`dotfiles/bootstrap.sh` sets it): every fetch then drops
+  `origin/*` refs deleted upstream ([git-fetch PRUNING](https://git-scm.com/docs/git-fetch#_pruning)).
+- **DON'T change a team repo's `delete_branch_on_merge`;** it is an admin setting. Report it when off,
+  with the toggle (Settings → General → Pull Requests → Automatically delete head branches).
 
 ### Task-owned ref-only closure
 
