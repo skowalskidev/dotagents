@@ -3,8 +3,8 @@
 
 At most HEAVY_SLOTS owners hold a heavy lease at once, one lease per owner, and at most
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
-by `prioritize` reserves one slot while absent; other owners use spare slots. Session workers share
-that owner. One supervised priority command may progress through CPU contention within the
+by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
+its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
 heavy-slot cap. CPU idle and swap PAGING decide admission. Free memory and swap in use are never read:
 macOS keeps little memory free and swap files persist, and a memory-warning gate refused builds with
 ample headroom; active paging is thrash.
@@ -437,28 +437,40 @@ def claude_projects_dir():
     return Path(configured) if configured is not None else Path.home() / ".claude/projects"
 
 
-def agent_transcript_owned(checkout, workspaces):
+def session_prefix(owner):
+    """The session id prefix an owner label starts with (its first 8 hex digits), or '' for a plain label."""
+    return owner[:8] if SESSION_OWNER.fullmatch(owner[:8]) else ""
+
+
+def agent_transcript_owned(checkout, workspaces, session=""):
     """An Agent-tool worker worktree (<repo>/.claude/worktrees/agent-<id>, or a path inside it) belongs to
     a prioritized session whose transcript records that agent:
-    ~/.claude/projects/<slug(workspace)>/<session>/subagents/agent-<id>.jsonl. A missing or unreadable
-    transcript directory is not ownership, and a sibling checkout never matches."""
+    ~/.claude/projects/<slug(workspace)>/<session>/subagents/agent-<id>.jsonl. With `session` (a session id
+    prefix) only that session's transcripts count, so a second session in the same checkout never matches.
+    A missing or unreadable transcript directory is not ownership, and a sibling checkout never matches."""
     parts = Path(checkout).parts
     agents = [match.group(1) for index in range(len(parts) - 2)
               if parts[index] == ".claude" and parts[index + 1] == "worktrees"
               for match in [AGENT_WORKTREE.fullmatch(parts[index + 2])] if match]
+    return agents_recorded(agents, workspaces, session)
+
+
+def agents_recorded(agents, workspaces, session=""):
+    """True when a transcript of a session in one of the workspaces (only `session`'s, when given) records one
+    of the agent ids."""
     if not agents:
         return False
     projects = claude_projects_dir()
     for workspace in workspaces:
         try:
             sessions = [entry for entry in (projects / re.sub(r"[^A-Za-z0-9]", "-", workspace)).iterdir()
-                        if entry.is_dir()]
+                        if entry.is_dir() and entry.name.startswith(session)]
         except OSError:
             continue
-        for session in sessions:
+        for entry in sessions:
             for agent in agents:
                 try:
-                    if (session / "subagents" / ("agent-%s.jsonl" % agent)).is_file():
+                    if (entry / "subagents" / ("agent-%s.jsonl" % agent)).is_file():
                         return True
                 except OSError:
                     continue
@@ -467,8 +479,13 @@ def agent_transcript_owned(checkout, workspaces):
 
 def priority_scope(record, owner):
     """True when this caller holds the priority, False when it does not, None when its checkout ownership
-    is unknown (a failed probe). A session checkout owns its nested linked worktrees and its own agent
-    worktrees, never sibling repositories; unknown never grants priority and never aborts admission."""
+    is unknown (a failed probe). An explicit --owner wins over the working directory and always names its own
+    lease: another owner is in the priority only as a proven worker of the priority owner's session (an agent
+    worktree or agent id its transcript records, or a `<session-id>-<slice>` label with that session's id) in a
+    prioritized checkout, never by merely running inside it or in a worktree nested in it (the fix for another
+    session's lease, started under the prioritized main checkout, landing under the priority owner and
+    blocking its timing run). The priority owner's own checkout owns its nested linked worktrees, never
+    sibling repositories; unknown never grants priority and never aborts admission."""
     if not record:
         return False
     if record["workspaces"] is None:
@@ -477,6 +494,13 @@ def priority_scope(record, owner):
         checkout = checkout_path(Path.cwd())
     except (GateError, OSError):
         return None
+    if owner != record["owner"]:
+        session = session_prefix(record["owner"])
+        if agent_transcript_owned(checkout, record["workspaces"], session):
+            return True
+        return checkout in record["workspaces"] and bool(session) and (
+            owner.startswith(session + "-") or (AGENT_WORKTREE.fullmatch("agent-" + owner) is not None
+                                                and agents_recorded([owner], record["workspaces"], session)))
     if checkout in record["workspaces"] or agent_transcript_owned(checkout, record["workspaces"]):
         return True
     try:
@@ -729,6 +753,44 @@ def admission_guard(what):
     _, reason = host_reading()
     if reason:
         raise Busy("%s deferred: %s; run serially or retry at the next task boundary" % (what, reason))
+
+
+BACKGROUND_RECHECK_SECONDS = 180
+
+
+def background_defer_reason(root, sample=None):
+    """Why background work (a config landing suite) must wait now, or None. Simon's priority is front of the line
+    for every Mac resource, so a live priority grant defers it before the host is even sampled; then the
+    ordinary host gate (CPU idle, load, swap paging) with no priority allowance. An unreadable state defers too."""
+    try:
+        with locked(root):
+            priority = read_priority(root)
+    except GateError as exc:
+        return "capacity state unreadable (%s)" % exc
+    if priority:
+        return "Simon's priority %s is front of the line" % priority_text(priority)
+    try:
+        return host_reading(sample=sample)[1]
+    except GateError as exc:
+        return str(exc)
+
+
+def background_wait(root, what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, sample=None):
+    """Hold background work until background_defer_reason clears: one status line on the first deferral, a
+    re-check every `recheck` seconds, Busy once max_seconds pass. Returns True when it waited."""
+    deadline = time.monotonic() + max_seconds
+    reason = background_defer_reason(root, sample)
+    if not reason:
+        return False
+    print("%s waits as background work: %s; rechecks every %d min, up to %d min" % (
+        what, reason, max(1, round(recheck / 60)), round(max_seconds / 60)), file=sys.stderr, flush=True)
+    while reason:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Busy("%s deferred: %s; gave up after %d min" % (what, reason, round(max_seconds / 60)))
+        sleep(min(recheck, left))
+        reason = background_defer_reason(root, sample)
+    return True
 
 
 def legacy_slot_dir():
@@ -1907,10 +1969,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         priority = read_priority(root)
         scope = priority_scope(priority, owner)
         is_priority = scope is True
-        requested_owner = owner
-
-        if is_priority:
-            owner = priority["owner"]
+        requested_owner = owner  # an explicit --owner always names its own lease, priority worker or not
         states = [read_state(root, slot=name) for name in SLOTS]
         held = [lease for lease in states if lease]
         allowance_held = allowance_token(root) if reason else None
@@ -2640,6 +2699,10 @@ def main(argv=None):
     sub.add_parser("status")
     sub.add_parser("jobs", help="parallel jobs a build or test runner may use now, from smoothed CPU idle (1-4)")
     sub.add_parser("cpu", help="one read-only line: GO or DEFER from CPU idle and load (when idle confirms it); memory is never read; exit 75 on DEFER")
+    background_parser = sub.add_parser("background-wait", help="background work (config landing suites) waits while "
+                                       "Simon's priority is held or the host is loaded; exit 75 after --max-min")
+    background_parser.add_argument("--what", default="background work")
+    background_parser.add_argument("--max-min", type=float, default=240)
     sub.add_parser("watchdog", help="read-only runaway report: hot processes, unleased simulators, extra test browsers, idle stacks")
     stack_parser = sub.add_parser("stack-acquire", help="lease a local Docker dev stack before starting it")
     stack_parser.add_argument("--owner", required=True)
@@ -2761,6 +2824,10 @@ def main(argv=None):
             line, reason = host_reading()
             print(line + ("" if reason is None else "; " + reason))
             return BUSY if reason else 0
+        elif args.action == "background-wait":
+            if not math.isfinite(args.max_min) or args.max_min < 0:
+                raise GateError("--max-min must be a finite number at or above 0")
+            background_wait(root, args.what, args.max_min * 60)
         elif args.action == "jobs":
             print(host_platform.build_jobs(sample_host()[0]))
         elif args.action == "watchdog":

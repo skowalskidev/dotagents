@@ -1395,7 +1395,7 @@ class AutoReleaseTests(unittest.TestCase):
             self.assertEqual(gate.read_state(self.root)["owner"], "vip")
             with mock.patch.object(gate, "cpu_idle_percent", return_value=5):
                 with self.assertRaisesRegex(gate.Busy, "ownership is unknown"):
-                    gate.acquire(self.root, "vip-worker", os.getpid(), None, child_pending=True)
+                    gate.acquire(self.root, "vip", os.getpid(), None, child_pending=True)
         gate.write_state(self.root, None, gate.LEASE_SLOT)
         del token
 
@@ -1466,6 +1466,37 @@ class PriorityTests(unittest.TestCase):
         fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.addCleanup(os.close, fd)
+
+    def test_background_work_waits_while_a_priority_is_held_then_runs(self):
+        """Simon's priority is front of the line: a config suite defers while any grant is live, even on an idle
+        host, re-checks on its interval, and runs once the grant clears."""
+        gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+        self.assertIn("Simon's priority 914113e1", gate.background_defer_reason(self.root, sample=(90, 0, 8, None)))
+        checks = []
+
+        def clear_on_second_check(seconds):
+            checks.append(seconds)
+            if len(checks) == 2:
+                gate.prioritize(self.root, "914113e1", 0, True)
+
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertTrue(gate.background_wait(self.root, "config suite", 3600, recheck=180,
+                                                 sleep=clear_on_second_check, sample=(90, 0, 8, None)))
+        self.assertEqual(checks, [180, 180])
+        self.assertEqual(err.getvalue().count("\n"), 1, "one status line, not one per re-check")
+        self.assertIn("config suite waits as background work: Simon's priority", err.getvalue())
+        self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(90, 0, 8, None)))
+
+    def test_background_work_waits_on_a_loaded_host_and_gives_up_with_exit_75(self):
+        self.assertIn("CPU idle 5%", gate.background_defer_reason(self.root, sample=(5, 0, 8, None)))
+        with self.assertRaisesRegex(gate.Busy, "config suite deferred: .*gave up after 0 min"):
+            gate.background_wait(self.root, "config suite", 0, sleep=lambda _: None, sample=(5, 0, 8, None))
+        gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+        result = self.cli("background-wait", "--what", "config suite", "--max-min", "0")
+        self.assertEqual(result.returncode, gate.BUSY, result.stderr)
+        self.assertIn("config suite deferred: Simon's priority 914113e1", result.stderr)
+        self.cli("prioritize", "--owner", "914113e1", "--clear")
+        self.assertEqual(self.cli("background-wait", "--max-min", "0").returncode, 0)
 
     def test_priority_owner_runs_beside_the_holder_and_nothing_is_stopped(self):
         holder = gate.acquire(self.root, "holder", os.getpid(), None)
@@ -2991,20 +3022,45 @@ class SessionOwnershipTests(unittest.TestCase):
         self.host["sessions"] = []
         self.assertEqual(len(gate.stack_sweep(False)), 3)
 
-    def test_priority_covers_worker_labels_and_nested_worktrees_not_siblings(self):
+    def test_priority_covers_its_owner_in_nested_worktrees_and_session_labels_not_siblings(self):
         probe = mock.patch.object(gate, "observe_booted", return_value=[])
         probe.start()
         self.addCleanup(probe.stop)
-        gate.prioritize(self.root, "session", 30, False, str(self.checkout))
+        gate.prioritize(self.root, "914113e1", 30, False, str(self.checkout))
         record = gate.read_priority(self.root)
         for workspace in (self.checkout, self.checkout / "apps/api", self.nested):
             with mock.patch.object(gate.Path, "cwd", return_value=workspace):
-                self.assertTrue(gate.priority_matches(record, "different-worker-label"))
-                token = gate.acquire(self.root, "different-worker-label", os.getpid(), None)
-                self.assertEqual(gate.read_state(self.root)["owner"], "session")
-                with self.assertRaisesRegex(gate.Busy, "one owner"):
-                    gate.acquire(self.root, "second-worker", os.getpid(), None)
-                gate.release(self.root, token)
+                self.assertTrue(gate.priority_matches(record, "914113e1"))
+        with mock.patch.object(gate.Path, "cwd", return_value=self.checkout):
+            self.assertTrue(gate.priority_matches(record, "914113e1-review"), "the session's own slice label")
+            token = gate.acquire(self.root, "914113e1-review", os.getpid(), None)
+            self.assertEqual(gate.read_state(self.root)["owner"], "914113e1-review", "an explicit owner keeps its lease")
+            gate.release(self.root, token)
+        for workspace in (self.sibling, self.unrelated):
+            with mock.patch.object(gate.Path, "cwd", return_value=workspace):
+                self.assertFalse(gate.priority_matches(record, "914113e1"), "a copied label cannot grant session priority")
+
+    def test_explicit_owner_beats_the_priority_checkout_in_two_nested_worktrees(self):
+        """Another session's --owner, run in the prioritized checkout or a worktree nested in it, keeps its own
+        lease and never queues the priority owner behind its own name (the fix for #1979's proof taking the
+        #1938 priority owner's lease twice)."""
+        probe = mock.patch.object(gate, "observe_booted", return_value=[])
+        probe.start()
+        self.addCleanup(probe.stop)
+        second = self.checkout / ".context/wt/second"
+        self.git("-C", str(self.checkout), "worktree", "add", "-q", "--detach", str(second))
+        gate.prioritize(self.root, "914113e1", 30, False, str(self.checkout))
+        record = gate.read_priority(self.root)
+        with mock.patch.object(gate, "host_reading", return_value=(None, None)):
+            for workspace in (self.checkout, self.nested, second):
+                with mock.patch.object(gate.Path, "cwd", return_value=workspace):
+                    for owner in ("e9268729-pr1979", "plain-label"):
+                        self.assertFalse(gate.priority_matches(record, owner), (workspace, owner))
+                        other = gate.acquire(self.root, owner, os.getpid(), None)
+                        self.assertEqual(gate.read_state(self.root)["owner"], owner)
+                        mine = gate.acquire(self.root, "914113e1", os.getpid(), None)
+                        gate.release(self.root, mine)
+                        gate.release(self.root, other)
         for workspace in (self.sibling, self.unrelated):
             with mock.patch.object(gate.Path, "cwd", return_value=workspace):
                 self.assertFalse(gate.priority_matches(record, "session"), "a copied label cannot grant session priority")
@@ -3034,7 +3090,8 @@ class SessionOwnershipTests(unittest.TestCase):
         self.assertEqual(record["workspaces"], [str(self.checkout), str(self.sibling)])
         for workspace in (self.checkout, self.sibling):
             with mock.patch.object(gate.Path, "cwd", return_value=workspace):
-                self.assertTrue(gate.priority_matches(record, "worker"))
+                self.assertTrue(gate.priority_matches(record, "session"))
+                self.assertFalse(gate.priority_matches(record, "worker"), "an explicit other owner wins")
         with mock.patch.object(gate.Path, "cwd", return_value=self.unrelated):
             self.assertFalse(gate.priority_matches(record, "session"))
             text = gate.deferral_text("CPU idle 5% is below 20%", record, False, True, None, "session")
@@ -3065,7 +3122,10 @@ class SessionOwnershipTests(unittest.TestCase):
         self.transcript(other, "b5267979a3a79ae5")
         gate.prioritize(self.root, "session", 30, False, str(self.sibling))
         record = gate.read_priority(self.root)
-        for workspace in (self.sibling, mine, mine / "apps/api"):
+        with mock.patch.object(gate.Path, "cwd", return_value=self.sibling):
+            self.assertTrue(gate.priority_matches(record, "session"))
+            self.assertFalse(gate.priority_matches(record, "worker"), "a plain label in the checkout is not a worker")
+        for workspace in (mine, mine / "apps/api"):
             with mock.patch.object(gate.Path, "cwd", return_value=workspace):
                 self.assertTrue(gate.priority_matches(record, "worker"), workspace)
         for workspace in (foreign, unknown, other, self.checkout / "apps/api"):
@@ -3078,6 +3138,22 @@ class SessionOwnershipTests(unittest.TestCase):
                 self.addCleanup((self.base / "unreadable").chmod, 0o755)
             with mock.patch.object(gate.Path, "cwd", return_value=mine):
                 self.assertFalse(gate.priority_matches(record, "session"))
+
+    def test_only_the_priority_sessions_own_agents_count_when_two_sessions_share_a_checkout(self):
+        self.host["projects"] = str(self.base / "projects")
+        ours, theirs = self.agent_worktree("a1111111aaaaaaaa"), self.agent_worktree("b2222222bbbbbbbb")
+        self.transcript(self.checkout, "a1111111aaaaaaaa", session="914113e1-0000-0000-0000-000000000000")
+        self.transcript(self.checkout, "b2222222bbbbbbbb", session="e9268729-0000-0000-0000-000000000000")
+        self.transcript(self.checkout, "c3333333cccccccc", session="914113e1-0000-0000-0000-000000000000")
+        gate.prioritize(self.root, "914113e1", 30, False, str(self.checkout))
+        record = gate.read_priority(self.root)
+        with mock.patch.object(gate.Path, "cwd", return_value=ours):
+            self.assertTrue(gate.priority_matches(record, "a1111111aaaaaaaa"))
+        with mock.patch.object(gate.Path, "cwd", return_value=theirs):
+            self.assertFalse(gate.priority_matches(record, "b2222222bbbbbbbb"))
+        with mock.patch.object(gate.Path, "cwd", return_value=self.checkout):
+            self.assertTrue(gate.priority_matches(record, "c3333333cccccccc"), "its recorded agent id in the checkout")
+            self.assertFalse(gate.priority_matches(record, "b2222222bbbbbbbb"), "another session's agent id")
 
     def test_unknown_ownership_or_sessions_stop_no_stack_and_never_raise(self):
         self.running(str(self.nested))

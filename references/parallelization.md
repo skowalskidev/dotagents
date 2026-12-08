@@ -980,6 +980,17 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
   launch. e.g. two build workers ran while a diff review, a prod-data reach estimate and per-surface
   walks sat unlaunched until Simon said capacity was unused. TEST: at every check-in under a priority
   ask, no ready stage is unlaunched while a heavy slot or agent slot is free.
+- **DO put Simon's priority at the front of the line for every Mac resource, and queue every other heavy
+  job behind it, config landings included.** The moment he names work priority, run `local-capacity.py
+  prioritize` for it; every other build, suite, walk or simulator run waits, or goes to another machine
+  (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
+  runs it on the registered remote host when one answers, and before any run on the Mac it calls
+  `local-capacity.py background-wait`, which waits while any priority grant is live or the host gate
+  defers, re-checks every 3 min, prints one status line and exits 75 after 240 min. DON'T start a config
+  suite, or any other non-priority heavy job, on the Mac beside priority work. TEST: with a grant live, no
+  config suite starts on the Mac (`bin/config-land-check.test.py`
+  `test_a_land_check_defers_its_suite_while_a_priority_is_held`; the fix for eight config landers running
+  suites beside two priority PRs on a Mac at load 500, 2026-12-08).
 - **Cap an in-session fan-out at 10 concurrent.** `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` is 10 here (60 per session total); at most 10 background agents run at once and the rest queue. Launching many more than 10 in ONE batch gets the excess REJECTED, not queued (observed: 20 launched → 19 accepted, the 20th errored `You can run 10 subagents at once`). DO cut the work into ≤10 slices, or dispatch in waves of ≤10 and expect ~N/10 waves of wall-clock. TEST: no single launch batch exceeds 10 agents unless the waves are deliberate.
 
 ## Parallelize verification, not just agents
@@ -1166,7 +1177,10 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   worker never to reuse one copied from a message, status line or another agent's output:** one owner
   holds one lease, so a copied id queues the real owner behind its own name. `local-capacity.py` prints
   `capacity warning:` when `--owner` names another checkout's priority grant or simulator claim; a
-  worker that sees it stops and reruns under its own id. TEST: no brief contains a literal owner id (the
+  worker that sees it stops and reruns under its own id. An explicit `--owner` always names its own lease:
+  it shares the priority only as a proven worker of the priority session (its agent worktree or agent id in
+  that session's transcript, or a `<session-id>-<slice>` label), never by running inside the prioritized
+  checkout or a worktree nested in it. TEST: no brief contains a literal owner id (the
   fix for a ship agent that ran builds and the simulator under the priority holder's id and blocked the
   priority task twice).
 - **DO scope a worker's outward actions to its own PR, and write that scope into the brief.** It
