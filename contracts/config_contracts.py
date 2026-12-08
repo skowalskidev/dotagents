@@ -3584,9 +3584,9 @@ CONTRACTS: dict[str, dict] = {
                    "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
                    "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
         "criteria": [
-            "Moves closed records to a monthly gzip archive instead of deleting them; keeps unlearned sessions' asks 14 days, receipts and gates 14 days, the newest entry of each kind always, and every decision still pending or queued.",
+            "Moves closed records to a monthly gzip archive instead of deleting them; never archives an unlearned ask, an ask after the newest learning note, a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",
             "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
-            "Never compacts a file whose lock is held, never touches a git worktree, and never deletes a cache or scratch folder changed in the last 24 h (48 h for scratch) or holding a process cwd; with no cwd snapshot it deletes nothing.",
+            "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",
             "Event-driven only through the reaper sweep; no cron, daemon or LaunchAgent; logs/state-retention.jsonl records sizes and counts, never ledger text.",
         ],
     },

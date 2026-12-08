@@ -49,7 +49,9 @@ Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NO
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import hmac
 import json
@@ -99,14 +101,25 @@ def _sig(entry: dict) -> str:
     return hmac.new(_key(), body.encode(), hashlib.sha256).hexdigest()
 
 
+@contextlib.contextmanager
+def store_lock(root: Path):
+    """The one lock on the store: every append and bin/state_retention.py's compaction take it (flock)."""
+    lock = root / STORE.with_name(STORE.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def append(root: Path, entry: dict) -> None:
     entry = {**entry, "ts": entry.get("ts") or now()}
     entry["sig"] = _sig(entry)
     path = root / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with store_lock(root):  # opened under the lock, so an append never lands on a file compaction replaced
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def replay(root: Path) -> dict:
@@ -588,35 +601,56 @@ REPROMPT_S = 6 * 3600
 PROMPTED = Path(".context") / "decisions-prompted.json"
 
 
-def prompt_text(root: Path, decisions: list, now_s: float | None = None, write: bool = False) -> str:
-    """What the prompt hook prints: full lines for new, ejected or REPROMPT_S-stale orders, one summary line for
-    the rest. Closed orders never appear (ready() lists only pending ones)."""
-    t = dt.datetime.fromisoformat(now()).timestamp() if now_s is None else now_s
+def _prompted(root: Path) -> dict:
     try:
         seen = json.loads((root / PROMPTED).read_text())
+        return seen if isinstance(seen, dict) else {}
     except (OSError, ValueError):
-        seen = {}
-    full = [d for d in decisions if d.get("ejected", 0) > seen.get(d["id"] + ":ejected", 0)
+        return {}
+
+
+def _now_s(now_s: float | None) -> float:
+    return dt.datetime.fromisoformat(now()).timestamp() if now_s is None else now_s
+
+
+def to_show(root: Path, decisions: list, now_s: float | None = None) -> list:
+    """The orders to print in full: new, ejected since last shown, or last shown REPROMPT_S ago."""
+    t, seen = _now_s(now_s), _prompted(root)
+    return [d for d in decisions if d.get("ejected", 0) > seen.get(d["id"] + ":ejected", 0)
             or t - float(seen.get(d["id"], 0)) >= REPROMPT_S]
+
+
+def prompt_text(root: Path, decisions: list, now_s: float | None = None) -> str:
+    """What the prompt hook prints: full lines for new, ejected or REPROMPT_S-stale orders, one summary line for
+    the rest. Closed orders never appear (ready() lists only pending ones)."""
+    full = to_show(root, decisions, now_s)
     rest = [d for d in decisions if d not in full]
     lines = [surface_text(full)] if full else []
     if rest:
         prs = ", ".join(dict.fromkeys(f"#{d['pr']}" for d in rest))
         lines.append(f"Standing merge orders, unchanged since last shown ({prs}): carry each out when its ship gate "
                      "and CI pass; `decision_ledger.py list` shows the quotes.")
-    if write:
-        live = {d["id"] for d in decisions}
-        keep = {k: v for k, v in seen.items() if k.split(":")[0] in live}
-        for d in full:
-            keep[d["id"]] = t
-            if d.get("ejected"):
-                keep[d["id"] + ":ejected"] = d.get("ejected", 1)
-        try:
-            (root / PROMPTED).parent.mkdir(parents=True, exist_ok=True)
-            (root / PROMPTED).write_text(json.dumps(keep))
-        except OSError:
-            pass
     return "\n".join(x for x in lines if x)
+
+
+def mark_prompted(root: Path, decisions: list, now_s: float | None = None) -> None:
+    """Record the full lines as shown, AFTER the hook printed them. Entries of every order still pending in the
+    store stay (any session's), so sessions sharing one store never re-send each other's orders."""
+    t, seen = _now_s(now_s), _prompted(root)
+    full = to_show(root, decisions, t)
+    live = {d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued")}
+    keep = {k: v for k, v in seen.items() if k.split(":")[0] in live}
+    for d in full:
+        keep[d["id"]] = t
+        if d.get("ejected"):
+            keep[d["id"] + ":ejected"] = d["ejected"]
+    try:
+        (root / PROMPTED).parent.mkdir(parents=True, exist_ok=True)
+        tmp = (root / PROMPTED).with_name(PROMPTED.name + ".tmp")
+        tmp.write_text(json.dumps(keep))
+        os.replace(tmp, root / PROMPTED)
+    except OSError:
+        pass
 
 
 def decision_for(root: Path, number: str, typed: list, pr: dict | None = None) -> dict | None:
@@ -652,9 +686,12 @@ def main(argv: list) -> int:
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                out = prompt_text(root, ready(root, str(payload.get("session_id") or "")), write=True)
+                mine = ready(root, str(payload.get("session_id") or ""))
+                out = prompt_text(root, mine)
                 if out:
                     print(out)
+                    sys.stdout.flush()
+                mark_prompted(root, mine)
             elif event == "Stop":
                 bind(root, open_prs(root))
                 follow_queue(root, str(payload.get("session_id") or ""))

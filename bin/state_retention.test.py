@@ -69,34 +69,46 @@ def ledger_case():
     sr.session_learning_covered = None
     import session_learning
     session_learning.covered = lambda sid: sid == LEARNED
+    rec = TMP / "learned.json"
+    rec.write_text("{}")
+    session_learning._path = lambda sid: rec  # the learning record was written just now
     text = "# Intent ledger\n\npreamble\n\n\n"
     text += entry(10, f"ask · session {LEARNED}", "```\nold learned ask\n## 2026-01-01T00:00:00Z · reconcile\n```")
     text += entry(10, f"ask · session {OPEN_SID}", "```\nold unlearned ask\n```")
     text += entry(10, "reconcile", "- old reconcile -> done")
-    text += entry(10, "receipt", "receipt: sk:ship-pr main abc")
+    text += entry(20, "receipt", "receipt: sk:ship-pr main abc")
+    text += entry(20, "receipt", "receipt: sk:ship-pr feature def")
+    text += entry(15, "receipt", "receipt: sk:ship-pr feature 123")
+    text += entry(20, "design", "board: /tmp/board.html")
+    text += entry(9, "reconcile", "- ship the widget -> open: build it | owner: t1")
     text += entry(9, "pivot", "- the only pivot")
     text += entry(5, "reconcile", "- middle reconcile -> done")
     text += entry(0.1, f"ask · session {LEARNED}", "```\nfresh ask\n```")
-    text += entry(0.1, "reconcile", "- newest reconcile -> open: x")
+    text += entry(0.1, "reconcile", "- newest reconcile -> done\n- ship the widget -> open: build it | owner: t1")
     path = root / ".context" / "intent-ledger.md"
     path.write_text(text)
     r = sr.compact_ledger(root)
     live, arch = path.read_text(), archived(root, "intent-ledger")
-    check(r.get("archived") == 3, f"three expired entries archived, got {r}")
+    check(r.get("archived") == 4, f"four expired entries archived, got {r}")
     check("old learned ask" in arch and "old learned ask" not in live, "a learned session's old ask moves to the archive")
     check("## 2026-01-01T00:00:00Z · reconcile" in arch, "a heading inside a prompt fence stays inside its ask")
-    check("old unlearned ask" in live, "an unlearned session's ask stays 14 days")
-    check("receipt: sk:ship-pr main abc" in live, "receipts stay 14 days")
+    check("old unlearned ask" in live, "an unlearned session's ask stays")
+    check("receipt: sk:ship-pr main abc" in live and "receipt: sk:ship-pr feature 123" in live,
+          "the newest receipt per (skill, branch) stays however old")
+    check("receipt: sk:ship-pr feature def" in arch, "an older receipt for the same key archives after 14 days")
+    check("board: /tmp/board.html" in live, "design notes stay")
+    check("ship the widget" in live, "the first reconcile listing a still-open clause stays")
     check("the only pivot" in live, "the newest entry of a kind always stays")
     check("middle reconcile" in arch and "old reconcile" in arch and "newest reconcile" in live, "older reconciles archive")
     check(live.startswith("# Intent ledger\n\npreamble"), "the preamble stays")
     check(sorted((live + arch).count("## ") for _ in [0]) == [text.count("## ")], "no entry lost or duplicated")
     # cap: a large learned history over CAP_BYTES compacts with the 1-day window
-    big = "# Intent ledger\n\n" + "".join(entry(2, f"ask · session {LEARNED}", "```\n" + "x" * 2000 + "\n```") for _ in range(700))
-    big += entry(0.1, f"ask · session {LEARNED}", "```\nlast\n```")
+    big = "# Intent ledger\n\n" + entry(3, "learning", "session learning: done") + "".join(entry(2, f"ask · session {LEARNED}", "```\n" + "x" * 2000 + "\n```") for _ in range(700))
+    big += entry(1.5, "learning", "session learning: done") + entry(0.1, f"ask · session {LEARNED}", "```\nlast\n```")
     path.write_text(big)
     sr.compact_ledger(root)
     check(path.stat().st_size <= sr.CAP_BYTES, f"cap holds once only protected entries remain: {path.stat().st_size}")
+    check("```\nlast\n```" in path.read_text(), "an ask after the newest learning note stays")
     # a held lock is never compacted
     Path(str(path) + ".lock").mkdir()
     check(sr.compact_ledger(root).get("skipped") == "locked", "a locked ledger is skipped")
@@ -105,7 +117,7 @@ def ledger_case():
 
 def decisions_case():
     root = project("decisions")
-    old = (dt.datetime.fromtimestamp(NOW) - dt.timedelta(days=8)).replace(microsecond=0).isoformat()
+    old = (dt.datetime.fromtimestamp(NOW) - dt.timedelta(days=31)).replace(microsecond=0).isoformat()
     for i, (action, pr) in enumerate([("merge", "10"), ("merge", "11"), ("hold", "12"), ("merge", "13")]):
         dl.append(root, {"t": "decision", "id": f"d{i}", "action": action, "target": pr, "target_text": "",
                          "quote": f"merge {pr}", "condition": "now", "exclude": [], "supersedes": [], "ts": old})
@@ -124,17 +136,25 @@ def prompt_delta_case(root):
     ready = dl.ready(root)
     t = NOW
     full = dl.surface_text(ready)
-    first = dl.prompt_text(root, ready, now_s=t, write=True)
-    second = dl.prompt_text(root, ready, now_s=t + 60, write=True)
-    later = dl.prompt_text(root, ready, now_s=t + dl.REPROMPT_S + 1, write=True)
+    def shown(ds, at):
+        out = dl.prompt_text(root, ds, now_s=at)
+        dl.mark_prompted(root, ds, now_s=at)
+        return out
+    first = shown(ready, t)
+    second = shown(ready, t + 60)
+    later = shown(ready, t + dl.REPROMPT_S + 1)
     check(first == full, "a new order is shown in full")
     check(len(second.encode()) <= 300 and "#11" in second and "Logged decision" not in second,
           f"an unchanged order costs one short line: {len(second.encode())} bytes")
     check(later == full, "the full text returns after REPROMPT_S")
     ejected = [{**ready[0], "ejected": 1}]
-    check("left the merge queue" in dl.prompt_text(root, ejected, now_s=t + dl.REPROMPT_S + 70, write=True),
+    check("left the merge queue" in shown(ejected, t + dl.REPROMPT_S + 70),
           "an ejection is shown in full at once")
     check(dl.prompt_text(root, [], now_s=t) == "", "no standing order prints nothing")
+    dl.mark_prompted(root, [], now_s=t + dl.REPROMPT_S + 80)
+    check("#11" in dl.prompt_text(root, ready, now_s=t + dl.REPROMPT_S + 90) and
+          "Logged decision" not in dl.prompt_text(root, ready, now_s=t + dl.REPROMPT_S + 90),
+          "another session's prompt keeps this session's shown marks while the order is pending")
 
 
 def caches_case():
@@ -147,11 +167,21 @@ def caches_case():
     live = root / ".context" / "live" / "node_modules"
     live.mkdir(parents=True)
     old = NOW - 3 * 86400
-    for p in (dd / "Build" / "x.o", dd / "Build", dd, live):
+    fresh = root / ".context" / "run2" / "derived-data" / "Build"
+    fresh.mkdir(parents=True)
+    (fresh / "new.o").write_bytes(b"1")
+    for p in (fresh, fresh.parent):
+        os.utime(p, (old, old))
+    wt = root / ".context" / "wt" / "node_modules"
+    wt.mkdir(parents=True)
+    (root / ".context" / "wt" / ".git").write_text("gitdir: x")
+    for p in (dd / "Build" / "x.o", dd / "Build", dd, live, wt):
         os.utime(p, (old, old))
     r = sr.prune_caches(root, cwds={os.path.realpath(live.parent)})
     check(not dd.exists() and keep.exists(), f"idle derived data goes, evidence stays: {r}")
     check(live.exists(), "a cache whose folder holds a process cwd stays")
+    check(fresh.exists(), "a cache with a recently written file deep inside stays")
+    check(wt.exists(), "a cache inside a worktree stays")
     check(sr.prune_caches(root, cwds=None)["removed"] == [], "no cwd snapshot removes nothing")
 
 
@@ -160,7 +190,7 @@ def scratch_case():
     old_dir, new_dir = base / "proj" / "old-session", base / "proj" / "new-session"
     for d in (old_dir, new_dir):
         (d / "tasks").mkdir(parents=True)
-    old = NOW - 3 * 86400
+    old = NOW - 8 * 86400
     for p in (old_dir / "tasks", old_dir):
         os.utime(p, (old, old))
     os.environ["AGENT_SCRATCH_ROOTS"] = str(base)
@@ -190,6 +220,13 @@ def plan_case():
     check([s["id"] for s in after["sections"]] == ["s1", "after-run-analysis"], f"done sections leave a live plan: {r}")
     check('"s0"' in archived(root, "plan-sections"), "done sections are archived")
     old = NOW - 4 * 86400
+    os.utime(plan, (old, old))
+    sr.compact_plans(root)
+    check(plan.exists(), "an idle plan with an open section stays")
+    _, _, st = wd.read_plan(plan)
+    st["sections"][0]["status"] = "done"
+    st["sections"][0]["criteria"] = [{**c, "passed": True, "evidence": "sha abc1234"} for c in st["sections"][0]["criteria"]]
+    wd.update(plan, st, st["revision"])
     os.utime(plan, (old, old))
     sr.compact_plans(root)
     check(not plan.exists() and (sr.archive_dir(root) / "plans" / plan.name).exists(), "a plan idle 3 days is archived whole")

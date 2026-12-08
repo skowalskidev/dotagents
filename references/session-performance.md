@@ -211,14 +211,17 @@ DO keep every file the config writes bounded the way log and event stores are: t
 open records, closed ones move to a dated, compressed archive, and rebuildable data is deleted.
 `bin/state_retention.py` owns the windows and caps; every `bin/session-reaper.py` sweep runs it, on each
 machine, so no session prunes by hand and nothing runs on a timer.
-- Windows: a learned session's asks 3 days, an unlearned one's 14; notes 3 days, the newest of each kind
-  always; receipts and gates 14 days; decisions while pending or queued, holds 7 days, finish-line
-  orders 14 days after they merge; a plan idle 3 days moves to the archive whole, done sections of a
-  live plan move at once.
+- Windows: a learned session's asks before its learning 3 days; notes 3 days; receipts and gates 14
+  days; decisions while pending or queued, holds 30 days, finish-line orders kept; done sections of a
+  live plan move at once, a plan with every section done moves whole after 3 idle days.
+- Never archived: an unlearned ask, an ask after the newest learning note, design notes, the newest
+  entry of each kind, the newest receipt per (skill, branch) and gate per branch, the oldest reconcile
+  listing a clause still open, and fallback ledgers (`intent-ledger.<sid>.md`).
 - Caps: intent ledger 1 MiB (a second 1-day pass when over), config logs 4 MB (4 gzip rotations).
 - Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
-  `.next`) idle 24 h with no process cwd in their folder, Claude Code scratch of sessions idle 48 h,
-  expired haiku-judge cache files, `state/remote-evidence/<host>` copies older than 14 days.
+  `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
+  Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
+  `state/remote-evidence/<host>` copies older than 30 days. Archives themselves are kept.
 - A prompt hook re-injects only the delta: a standing order prints in full when it is logged, ejected
   or 6 h stale, and as one line naming its PR otherwise; a merged, closed or superseded order prints
   nothing.

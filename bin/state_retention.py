@@ -17,33 +17,34 @@ So: the live file is the snapshot of OPEN state; closed records move to a gzip a
 unique is deleted); generated caches and finished sessions' scratch are deleted, because they are rebuildable.
 
 WHAT `compact` DOES for one repo root (each step skips a file another writer holds the lock on):
-  1. intent ledger: entries past their window move to the archive. Windows: an ask of a session with an
-     end-of-session learning record 3 days, of an unlearned session 14 days; peer, reconcile, pivot, plan,
-     sources, learning and design notes 3 days, always keeping the newest of each kind; receipts and gates
-     14 days. Over CAP_BYTES, a second pass uses 1 day for everything but unlearned asks, receipts and gates.
-     Coverage verdicts are copied out first (bin/session_learning.py record-ledger).
-  2. per-session ledgers (intent-ledger.<sid>.md, written when the lock was contended) of a learned session idle
-     a day: appended to the archive, then removed.
-  3. decisions.jsonl: keeps the signed lines of every decision still pending or queued, finish-line decisions
-     executed in the last 14 days (bin/decision_ledger.py followup_for reads them), holds and cancels of the last
-     7 days, and everything from the last 24 h; replay() of the kept file must equal the old one for every kept
-     id or nothing is written.
-  4. plans: in the active plan, done dashboard sections move to the archive (revision-checked update); a plan
-     untouched for 3 days, with its dashboard files, moves to the archive whole.
-  5. generated caches under .context (Xcode derived data, node_modules, .next) idle 24 h with no process cwd in
-     their parent folder: deleted.
-Machine-wide (`compact --machine`, once per run): expired haiku-judge cache files (past their own TTL),
-logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies past 14 days, and Claude Code scratch dirs
-of sessions idle 48 h with no process inside.
-Never: a git worktree, a tracked file, a file whose lock is held, a running process's folder.
-
+  1. intent ledger: a learned session's asks before the newest learning note, and peer, reconcile, pivot, plan,
+     sources and learning notes, move to the archive after 3 days (1 day while the file is over CAP_BYTES);
+     receipts and gates after 14 days. Never archived: an unlearned session's ask, any ask after the newest
+     learning note, every design note, the newest entry of each kind, the newest receipt per (skill, branch)
+     and gate per branch, and the oldest reconcile listing each clause still open. Coverage verdicts are copied
+     out first (bin/session_learning.py record-ledger); if that fails nothing is archived. Fallback ledgers
+     (intent-ledger.<sid>.md) are left alone: the merge guard reads them until they are folded back.
+  2. decisions.jsonl, under the flock decision_ledger.append takes: keeps every decision still pending or
+     queued, every finish-line decision, holds and cancels of the last 30 days, and everything from the last
+     24 h; replay() of the kept file must equal the old one for every kept id or nothing is written.
+  3. plans: in a live plan, done sections with no files attached move to the archive (revision-checked
+     update); a plan whose every section is done and that is untouched for 3 days moves whole, with its
+     dashboard files, under the dashboard's flock.
+  4. generated caches under .context (Xcode derived data, node_modules, .next): deleted when nothing under
+     them changed for 24 h and no process cwd sits in their top folder under .context; never inside a worktree.
+Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
+(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies past 30 days, and
+Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process inside.
+Archives are never deleted (soft archive); measure reports their size.
 Wired: bin/session-reaper.py sweep calls compact() on every repo sweep (SessionStart, SessionEnd, a PR merge or
 close, hourly at most), on every machine, the remote ones through its merge trigger. No cron, no daemon.
 CLI: measure [--root DIR] | compact [--root DIR] [--machine] [--dry-run]
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import gzip
 import hashlib
 import importlib.util
@@ -67,8 +68,9 @@ CAP_BYTES = 1024 * 1024          # SLO: active intent ledger at most 1 MiB once 
 PLAN_CAP_BYTES = 64 * 1024       # SLO: active plan at most 64 KiB
 DECISIONS_CAP_BYTES = 32 * 1024  # SLO: decisions.jsonl at most 32 KiB
 LOG_CAP = 4 * 1024 * 1024
+SCRATCH_IDLE_D = 7               # a live session idle over a weekend keeps its background-task output
 LOG_KEEP = 4
-WINDOW_D = {"ask": 3, "ask-unlearned": 14, "receipt": 14, "gate": 14}
+WINDOW_D = {"ask": 3, "receipt": 14, "gate": 14}
 DEFAULT_WINDOW_D = 3
 TIGHT_WINDOW_D = 1
 HEAD = re.compile(r"^## (\d{4}-\d\d-\d\dT[0-9:]+Z) · (.+)$")
@@ -134,7 +136,7 @@ def ledger_entries(text: str) -> tuple:
                 entries.append(cur)
                 continue
             f = FENCE.match(bare)
-            if f and set(bare.strip()) <= {f.group(1)[0]}:
+            if f:  # a fence with an info string opens too, as in hooks/intent-ledger.sh FENCE_AWK
                 fence = f.group(1)
         if cur is None:
             pre.append(line)
@@ -143,32 +145,58 @@ def ledger_entries(text: str) -> tuple:
     return "".join(pre), entries
 
 
-def _covered(sid: str, cache: dict) -> bool:
+def _learned_at(sid: str, cache: dict) -> float:
+    """When the session's end-of-session learning record was first written, or 0 when it has none."""
     if sid not in cache:
+        cache[sid] = 0.0
         try:
             import session_learning
-            cache[sid] = bool(sid) and sid != "unknown" and session_learning.covered(sid)
+            if sid and sid != "unknown" and session_learning.covered(sid):
+                cache[sid] = session_learning._path(sid).stat().st_mtime
         except Exception:
-            cache[sid] = False
+            pass
     return cache[sid]
 
 
+RECEIPT_KEY = re.compile(r"^(receipt|gate): (\S+)(?: (\S+))?", re.M)
+OPEN_CLAUSE = re.compile(r"^\s*[-*]?\s*(.+?)\s*->\s*open\s*:", re.I | re.M)
+
+
 def ledger_keep(entries: list, tight: bool, cache: dict) -> list:
-    """A keep flag per entry. The newest entry of each non-ask kind always stays."""
-    t, newest = now(), {}
+    """A keep flag per entry. Never archived: an unlearned session's ask, an ask after the newest learning note,
+    every design note (hooks/intent-ledger.sh design_check reads them all), the newest entry of each kind, the
+    newest receipt per (skill, branch) and gate per branch (Kafka: the last value per key), and the oldest
+    reconcile listing each clause the newest reconcile still has open (bin/obligations.py ages it from there)."""
+    t, newest, last_key = now(), {}, {}
     for i, e in enumerate(entries):
-        if e["kind"] not in ("ask",):
-            newest[e["kind"]] = i
+        newest[e["kind"]] = i
+        if e["kind"] in ("receipt", "gate"):
+            m = RECEIPT_KEY.search(e["text"])
+            if m:
+                last_key[(m.group(1), m.group(2), m.group(3) if m.group(1) == "receipt" else "")] = i
+    learned_upto = newest.get("learning", -1)
+    first_open = set()
+    if "reconcile" in newest:
+        clauses = {c.strip().lower() for c in OPEN_CLAUSE.findall(entries[newest["reconcile"]]["text"])}
+        for c in clauses:
+            for i, e in enumerate(entries):
+                if e["kind"] == "reconcile" and c in e["text"].lower():
+                    first_open.add(i)
+                    break
+    protected = set(last_key.values()) | first_open | set(newest.values())
     keep = []
     for i, e in enumerate(entries):
-        if e["kind"] == "ask":
-            key = "ask" if _covered(e["sid"], cache) else "ask-unlearned"
-        else:
-            key = e["kind"]
-        days = WINDOW_D.get(key, DEFAULT_WINDOW_D)
-        if tight and key not in ("ask-unlearned", "receipt", "gate"):
+        if e["kind"] == "ask" and (e["ts"] >= _learned_at(e["sid"], cache)
+                                   or ("learning" in newest and i > learned_upto)):
+            keep.append(True)
+            continue
+        if e["kind"] == "design" or i in protected:
+            keep.append(True)
+            continue
+        days = WINDOW_D.get(e["kind"], DEFAULT_WINDOW_D)
+        if tight and e["kind"] not in ("receipt", "gate"):
             days = TIGHT_WINDOW_D
-        keep.append(newest.get(e["kind"]) == i or t - e["ts"] < days * DAY)
+        keep.append(t - e["ts"] < days * DAY)
     return keep
 
 
@@ -201,8 +229,8 @@ def compact_ledger(root: Path, dry: bool = False) -> dict:
         try:
             import session_learning
             session_learning.record_ledger(path)  # coverage verdicts leave before their notes do
-        except Exception:
-            pass
+        except Exception as e:  # a verdict not copied out must not be archived: retry next sweep
+            return {"skipped": f"record_ledger failed: {type(e).__name__}", "bytes": before}
         pre, entries = ledger_entries(path.read_text(errors="replace"))
         cache: dict = {}
         keep = ledger_keep(entries, False, cache)
@@ -223,19 +251,6 @@ def compact_ledger(root: Path, dry: bool = False) -> dict:
         _unlock(path)
 
 
-def compact_session_ledgers(root: Path, dry: bool = False) -> int:
-    n, cache = 0, {}
-    for p in (root / ".context").glob("intent-ledger.*.md"):
-        sid = p.name[len("intent-ledger."):-len(".md")]
-        if now() - p.stat().st_mtime < DAY or not _covered(sid, cache):
-            continue
-        if not dry:
-            archive_append(root, "intent-ledger", p.read_text(errors="replace"))
-            p.unlink()
-        n += 1
-    return n
-
-
 # ------------------------------------------------------------------ decisions.jsonl
 def compact_decisions(root: Path, dry: bool = False) -> dict:
     path = root / ".context" / "decisions.jsonl"
@@ -243,59 +258,73 @@ def compact_decisions(root: Path, dry: bool = False) -> dict:
         return {}
     dl = _load("_decision_ledger", "decision_ledger.py")
     before = path.stat().st_size
-    if _locked(path):
-        return {"skipped": "locked", "bytes": before}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        state = dl.replay(root)
-        t = now()
-        keep_ids = set()
-        for d in state.values():
-            age = t - _stamp(str(d.get("ts", "")))
-            if (d["status"] in ("pending", "queued") or age < DAY
-                    or (d.get("kind") == "finish-line" and d["status"] == "executed" and age < 14 * DAY)
-                    or (d["action"] in ("hold", "cancel") and age < 7 * DAY)):
-                keep_ids.add(d["id"])
-        kept_prs = {state[i]["pr"] for i in keep_ids if state[i].get("pr")}
-        out, gone = [], []
-        for line in lines:
-            try:
-                e = json.loads(line)
-            except ValueError:
-                gone.append(line)
-                continue
-            recent = t - _stamp(str(e.get("ts", ""))) < DAY
-            if (recent or e.get("id") in keep_ids
-                    or (e.get("t") in ("queued", "executed", "ejected") and str(e.get("pr", "")) in kept_prs)):
-                out.append(line)
-            else:
-                gone.append(line)
-        if not gone:
-            return {"bytes": before, "archived": 0}
-        tmp = path.with_name(".decisions.jsonl.compact")
-        tmp.write_text("".join(x + "\n" for x in out), encoding="utf-8")
-        probe = tmp.with_name(".decisions-probe")
-        probe.mkdir(exist_ok=True)
-        (probe / ".context").mkdir(exist_ok=True)
-        os.replace(tmp, probe / ".context" / "decisions.jsonl")
-        after = dl.replay(probe)
-        same = all(after.get(i, {}).get("status") == state[i]["status"] and after.get(i, {}).get("pr") == state[i]["pr"]
-                   for i in keep_ids)
-        if not same or dry:
-            shutil.rmtree(probe, ignore_errors=True)
-            return {"bytes": before, "archived": 0 if not same else len(gone), "refused": not same, "dry": dry}
-        if path.stat().st_size != before:  # a hook appended meanwhile (it takes no lock): retry next sweep
-            shutil.rmtree(probe, ignore_errors=True)
-            return {"bytes": before, "archived": 0, "skipped": "appended during compaction"}
-        archive_append(root, "decisions", "".join(x + "\n" for x in gone))
-        os.replace(probe / ".context" / "decisions.jsonl", path)
+    with dl.store_lock(root):  # the lock decision_ledger.append takes, so no append lands mid-rewrite
+        return _compact_decisions(root, path, dl, before, dry)
+
+
+def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> dict:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    state = dl.replay(root)
+    t = now()
+    keep_ids = set()
+    for d in state.values():
+        age = t - _stamp(str(d.get("ts", "")))
+        if (d["status"] in ("pending", "queued") or age < DAY
+                or d.get("kind") == "finish-line"  # followup_for reads it for as long as follow-ups can open
+                or (d["action"] in ("hold", "cancel") and age < 30 * DAY)):
+            keep_ids.add(d["id"])
+    kept_prs = {state[i]["pr"] for i in keep_ids if state[i].get("pr")}
+    out, gone = [], []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            gone.append(line)
+            continue
+        recent = t - _stamp(str(e.get("ts", ""))) < DAY
+        if (recent or e.get("id") in keep_ids
+                or (e.get("t") in ("queued", "executed", "ejected") and str(e.get("pr", "")) in kept_prs)):
+            out.append(line)
+        else:
+            gone.append(line)
+    if not gone:
+        return {"bytes": before, "archived": 0}
+    tmp = path.with_name(".decisions.jsonl.compact")
+    tmp.write_text("".join(x + "\n" for x in out), encoding="utf-8")
+    probe = tmp.with_name(".decisions-probe")
+    probe.mkdir(exist_ok=True)
+    (probe / ".context").mkdir(exist_ok=True)
+    os.replace(tmp, probe / ".context" / "decisions.jsonl")
+    after = dl.replay(probe)
+    same = all(after.get(i, {}).get("status") == state[i]["status"] and after.get(i, {}).get("pr") == state[i]["pr"]
+               for i in keep_ids)
+    if not same or dry:
         shutil.rmtree(probe, ignore_errors=True)
-        return {"bytes": before, "after": path.stat().st_size, "archived": len(gone), "kept": len(out)}
-    finally:
-        _unlock(path)
+        return {"bytes": before, "archived": 0 if not same else len(gone), "refused": not same, "dry": dry}
+    archive_append(root, "decisions", "".join(x + "\n" for x in gone))
+    os.replace(probe / ".context" / "decisions.jsonl", path)
+    shutil.rmtree(probe, ignore_errors=True)
+    return {"bytes": before, "after": path.stat().st_size, "archived": len(gone), "kept": len(out)}
 
 
 # ------------------------------------------------------------------ plans and dashboards
+def _archive_plan(root: Path, plan: Path, wd) -> bool:
+    """Move a finished plan and its dashboard files under the dashboard's own flock (workflow-dashboard.py update),
+    re-checking it is still finished and untouched once the lock is held."""
+    with plan.with_suffix(plan.suffix + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _, _, state = wd.read_plan(plan)
+        if any(s.get("status") != "done" and s.get("id") != "after-run-analysis" for s in state["sections"]) \
+                or now() - plan.stat().st_mtime <= 3 * DAY:
+            return False
+        dest = archive_dir(root) / "plans"
+        dest.mkdir(exist_ok=True)
+        for f in (plan, wd.canonical_dashboard_path(plan), wd.runtime_receipt_path(plan)):
+            if f.exists():
+                shutil.move(str(f), str(dest / f.name))
+    return True
+
+
 def compact_plans(root: Path, dry: bool = False) -> dict:
     ctx = root / ".context"
     if not ctx.is_dir():
@@ -307,18 +336,12 @@ def compact_plans(root: Path, dry: bool = False) -> dict:
             content = plan.read_text()
             if not wd.BLOCK.search(content):
                 continue
-            idle = now() - plan.stat().st_mtime
-            siblings = [wd.canonical_dashboard_path(plan), wd.runtime_receipt_path(plan)]
-            if idle > 3 * DAY:
-                if not dry:
-                    dest = archive_dir(root) / "plans"
-                    dest.mkdir(exist_ok=True)
-                    for f in [plan, *siblings]:
-                        if f.exists():
-                            shutil.move(str(f), str(dest / f.name))
-                report["archived_plans"].append(plan.name)
-                continue
             _, _, state = wd.read_plan(plan)
+            open_ = [s for s in state["sections"] if s.get("status") != "done" and s.get("id") != "after-run-analysis"]
+            if not open_ and now() - plan.stat().st_mtime > 3 * DAY:  # finished and idle: the whole record goes
+                if not dry and _archive_plan(root, plan, wd):
+                    report["archived_plans"].append(plan.name)
+                continue
             # A done section that carries files (links, before/target/current images) stays: the export refuses
             # an unreferenced mockup, and after-run-analysis must stay (workflow-dashboard.py update).
             done = [s for s in state["sections"] if s.get("status") == "done" and s.get("id") != "after-run-analysis"
@@ -351,12 +374,21 @@ def _busy(path: Path, cwds) -> bool:
 
 
 def _recent(path: Path, seconds: float) -> bool:
-    """True when the folder or any direct child changed within `seconds` (cheap: no recursive walk)."""
+    """True when anything under `path` changed within `seconds`; stops at the first recent entry."""
+    cutoff = now() - seconds
     try:
-        stamps = [path.stat().st_mtime] + [c.stat().st_mtime for c in path.iterdir()]
+        if path.stat().st_mtime > cutoff:
+            return True
+        for dirpath, dirs, files in os.walk(path):
+            for name in dirs + files:
+                try:
+                    if os.lstat(os.path.join(dirpath, name)).st_mtime > cutoff:
+                        return True
+                except OSError:
+                    pass
     except OSError:
         return True
-    return now() - max(stamps) < seconds
+    return False
 
 
 def generated_caches(ctx: Path, depth: int = 5) -> list:
@@ -367,9 +399,11 @@ def generated_caches(ctx: Path, depth: int = 5) -> list:
         except OSError:
             return
         for c in children:
+            if (c / ".git").exists():  # a worktree, whatever its name, is the reaper's, never ours
+                continue
             if c.name in GENERATED:
                 found.append(c)
-            elif level < depth and not (c / ".git").exists():  # a nested worktree is the reaper's, never ours
+            elif level < depth:
                 walk(c, level + 1)
     walk(ctx, 1)
     return found
@@ -387,12 +421,15 @@ def _du(path: Path) -> int:
 
 
 def prune_caches(root: Path, cwds, dry: bool = False) -> dict:
+    """A cache goes when nothing under it changed for a day and no process cwd sits in its top folder under
+    .context (one task's whole evidence folder) or in the cache itself."""
     ctx = root / ".context"
     out = {"removed": [], "bytes": 0}
     if not ctx.is_dir():
         return out
     for c in generated_caches(ctx):
-        if _recent(c, DAY) or _busy(c.parent, cwds):
+        top = ctx / c.relative_to(ctx).parts[0]
+        if _busy(top, cwds) or _recent(c, DAY):
             continue
         size = _du(c)
         if not dry:
@@ -402,7 +439,26 @@ def prune_caches(root: Path, cwds, dry: bool = False) -> dict:
     return out
 
 
+@contextlib.contextmanager
+def _machine_lock():
+    """One machine-wide sweep at a time (several repos' reaper sweeps can start together); None when busy."""
+    lock = AGENTS / "state" / "state-retention.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield None
+            return
+        yield fh
+
+
 def machine(cwds, dry: bool = False) -> dict:
+    with _machine_lock() as held:
+        return _machine(cwds, dry) if held else {"skipped": "another sweep holds the machine lock"}
+
+
+def _machine(cwds, dry: bool = False) -> dict:
     out = {}
     try:
         import haiku_judge
@@ -424,7 +480,7 @@ def machine(cwds, dry: bool = False) -> dict:
             continue
         dest = AGENTS / "logs" / "archive"
         dest.mkdir(exist_ok=True)
-        stamp = dt.datetime.fromtimestamp(now()).strftime("%Y%m%d%H%M")
+        stamp = dt.datetime.fromtimestamp(now()).strftime("%Y%m%d%H%M%S")
         moved = f.with_name(f".{f.name}.rotating")
         os.replace(f, moved)  # writers append by path, so the next line opens a fresh file
         with open(moved, "rb") as src, gzip.open(dest / f"{f.stem}-{stamp}.jsonl.gz", "wb") as dst:
@@ -434,7 +490,7 @@ def machine(cwds, dry: bool = False) -> dict:
             old.unlink()
     out["logs_rotated"] = rotated
     ev = AGENTS / "state" / "remote-evidence"
-    old_ev = [d for d in ev.glob("*") if d.is_dir() and not _recent(d, 14 * DAY)] if ev.is_dir() else []
+    old_ev = [d for d in ev.glob("*") if d.is_dir() and not _recent(d, 30 * DAY)] if ev.is_dir() else []
     if not dry:
         for d in old_ev:
             shutil.rmtree(d, ignore_errors=True)
@@ -453,7 +509,7 @@ def scratch_roots() -> list:
 
 def prune_scratch(cwds, dry: bool = False) -> dict:
     """Claude Code's per-session temp dirs (<tmp>/claude-<uid>/<project>/<session>/ and s/<n>/) of sessions idle
-    48 h with no process inside. The session's transcript, not the temp dir, decides idleness when it exists."""
+    SCRATCH_IDLE_D days with no process inside (Claude Code runs from the project folder, so idleness decides). The session's transcript, not the temp dir, decides idleness when it exists."""
     out = {"removed": 0, "bytes": 0}
     projects = HOME / ".claude" / "projects"
     for base in scratch_roots():
@@ -469,7 +525,7 @@ def prune_scratch(cwds, dry: bool = False) -> dict:
                         [d.stat().st_mtime] + [c.stat().st_mtime for c in d.iterdir()]))
                 except OSError:
                     continue
-                if idle < 2 * DAY or _busy(d, cwds):
+                if idle < SCRATCH_IDLE_D * DAY or _busy(d, cwds):
                     continue
                 out["bytes"] += _du(d)
                 out["removed"] += 1
@@ -510,7 +566,6 @@ def compact(root: Path, cwds="snapshot", dry: bool = False, machine_wide: bool =
     report = {"at": dt.datetime.fromtimestamp(now()).isoformat(timespec="seconds"), "dry": dry,
               "before": measure(root)}
     for name, fn in (("ledger", lambda: compact_ledger(root, dry)),
-                     ("session_ledgers", lambda: compact_session_ledgers(root, dry)),
                      ("decisions", lambda: compact_decisions(root, dry)),
                      ("plans", lambda: compact_plans(root, dry)),
                      ("caches", lambda: prune_caches(root, cwds, dry))):
