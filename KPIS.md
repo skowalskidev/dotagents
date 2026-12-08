@@ -37,6 +37,8 @@ which is why benchmarking tools prefer counted work to timers.
 | Ask coverage | Delegated clauses whose trigger fired (`when: landed\|ready\|merged`) still open at turn end | = 0 | same; the lander writes `landed` events |
 | Ask coverage | Open delegated clause age, p90 hours (each overdue past its `within:`, default 4 h, is surfaced) | ≤ 8 | `obligations.py stats`, read by `kpi.py units` → `obligations` |
 | Ask coverage | Delegated clauses closed with the owner's evidence (sha, #PR, link), per day | measured | same |
+| Ask coverage | This session's open items (orders, hand-offs, own clauses) with no progress past 30 min, not acted on or marked blocked at turn end | = 0 | `bin/obligations.py hook`: OVERDUE lines on every prompt, Stop blocks once per overdue set |
+| Ask coverage | Replies promising a later check with no scheduled task or registered item that turn | = 0 | `bin/obligations.py hook` at Stop |
 | Quality | Rework rate (keyword proxy, read beside the transcript): requests followed by a correction ("no", "you didn't", "still", "fix that") | ≤ 0.05 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Quality | Contract criteria failing on main | = 0 | `bin/config-land-check.py` |
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |

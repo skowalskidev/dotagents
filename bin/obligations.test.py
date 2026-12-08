@@ -7,6 +7,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+_T = tempfile.mkdtemp()
+os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
+                  OBLIGATIONS_PR_STATES="{}")
+os.environ.pop("HC_TERMINAL_ID", None)
 spec = importlib.util.spec_from_file_location("ob", Path(__file__).resolve().parent / "obligations.py")
 ob = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ob)
@@ -69,6 +73,111 @@ check('- "roles json"' not in rows, f"a done carrying a sha closes: {rows}")
 st = ob.stats([DELEGATED, LEDGER], [], NOW)
 check(st["openDelegated"] == 4 and st["delegatedUnowned"] == 1 and st["openAgeHoursP90"] == 5.0,
       f"stats over both ledgers: {st}")
+
+
+# Replay 3 (2026-12-08): one open-obligations view; this session's stale items surface as OVERDUE.
+import datetime as dt
+import json
+import time
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import decision_ledger
+
+T = time.time()
+
+
+def utc(mins_ago):
+    return dt.datetime.fromtimestamp(T - mins_ago * 60, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def local(mins_ago):
+    return dt.datetime.fromtimestamp(T - mins_ago * 60).replace(microsecond=0).isoformat()
+
+
+def status(rows, needle):
+    return [r["status"] for r in rows if needle in r["item"] or needle in r["id"]]
+
+
+root = Path(tempfile.mkdtemp())
+os.environ["CLAUDE_PROJECT_DIR"] = str(root)
+(root / ".context").mkdir()
+# An order Simon typed 40 min ago for #1924; CI went green, nothing queued it.
+decision_ledger.append(root, {"t": "decision", "id": "f2eb2a49", "session": "s1", "action": "merge", "kind": "explicit",
+                              "target": "1924", "target_text": "", "exclude": [], "condition": "now",
+                              "quote": "Okay, merge this in", "supersedes": [], "open_before": ["1924"], "head": "",
+                              "ts": local(40)})
+rows, _ = ob.collect(root, "", "s1", now=T)
+check(status(rows, "o-f2eb2a49") == ["overdue"], f"an order green but not queued for 40 min is OVERDUE: {rows}")
+check("gh pr merge 1924" in ob.overdue_text(rows), "its next action is the queue command")
+decision_ledger.append(root, {"t": "queued", "pr": "1924"})
+rows, _ = ob.collect(root, "", "s1", now=T)
+check(status(rows, "o-f2eb2a49") == ["waiting"], f"once queued it waits on the queue, not overdue: {rows}")
+
+# A worker's hand-back arrives as an hc message; the reply skips it.
+made = ob.record_handoffs(root, '<hc from="server/t4b">#1940 PASS standard at 0fddb7db0, CI 18/18, ready to queue</hc>', "s1")
+check(len(made) == 1 and made[0]["next"].startswith("hand #1940 at 0fddb7db0"), f"a READY hand-back becomes an item: {made}")
+check(any(e["kind"] == "ready" for e in ob.events()), "it also writes the ready event that fires when: ready: clauses")
+check(ob.record_handoffs(root, '<hc from="t5">screenshots running, 3 of 9</hc>') == [], "a progress note is not a hand-back")
+rows, _ = ob.collect(root, "", "s1", now=T + 10 * 60)
+check(status(rows, "#1940") == ["waiting"], f"10 min after the hand-back it waits: {rows}")
+rows, _ = ob.collect(root, "", "s1", now=T + 31 * 60)
+check(status(rows, "#1940") == ["overdue"], f"a skipped hand-back is OVERDUE after {ob.OVERDUE_MIN} min: {rows}")
+os.environ["OBLIGATIONS_PR_STATES"] = json.dumps({"1940": "MERGED"})
+rows, _ = ob.collect(root, "", "s1", now=T + 31 * 60)
+check(status(rows, "#1940") == [], f"a merged PR closes its hand-back: {rows}")
+os.environ["OBLIGATIONS_PR_STATES"] = "{}"
+
+# A lost hand-back: the worker's walk never reported back.
+LOST = f"""## {utc(300)} · reconcile
+- [rec-native] starting #1938 sim walk -> open: rec-native walking draft #1938 at d264908d7 | owner: rec-native | when: msg:1938-walk
+- [t4b] #1940 PASS standard at 0fddb7db0 (CI 18/18) -> blocked: needs Simon's 'merge #1940' | owner: Simon | when: reply:merge-1940
+- [t1] smoke prod after #1894 deploy -> open: walk /app/start in the test browser | owner: t1
+## {utc(5)} · reconcile
+- [Simon] hide the composer -> done: #1923 34c24af1b
+"""
+rows, _ = ob.collect(root, LOST, "s1", now=T)
+check(status(rows, "#1938") == ["overdue"] and "check on rec-native" in ob.overdue_text(rows),
+      f"a worker clause silent for 5 h is OVERDUE for t1 to chase, though a newer reconcile omits it: {rows}")
+check(status(rows, "#1894") == ["overdue"], f"t1's own clause with no event to wait on is OVERDUE after 30 min: {rows}")
+check([r["status"] for r in rows if r["source"] == "ledger" and r["id"] == "#1940"] == ["simon"]
+      and not any(r["status"] == "overdue" and r["kind"] == "simon" for r in rows),
+      f"a Simon-owned item is listed under needs Simon, never overdue for t1: {rows}")
+ob.store_add(root, {"t": "block", "id": "#1894", "reason": "deploy still running"})
+rows, _ = ob.collect(root, LOST, "s1", now=T + 60)
+check(status(rows, "#1894") == ["blocked"], f"a block with its reason quiets it: {rows}")
+rows, _ = ob.collect(root, LOST, "s1", now=T + (ob.DEFAULT_WITHIN_H * 60 + 5) * 60)
+check("overdue" in status(rows, "#1894"), f"a block resurfaces after {ob.DEFAULT_WITHIN_H} h: {rows}")
+ob.store_add(root, {"t": "close", "id": "#1938", "evidence": "https://github.com/x/y/pull/1938"})
+rows, _ = ob.collect(root, LOST, "s1", now=T + 120)
+check(status(rows, "#1938") == [], f"a close with evidence drops it: {rows}")
+
+# A promised 13:00 check with nothing scheduled is flagged; a CronCreate this turn clears it.
+REPLY = "Drop is weekday-shaped, not the new arm. I'll re-read at 13:00 UTC with the #1661 watch."
+check(ob.promises(REPLY) == ["I'll re-read at 13:00 UTC with the #1661 watch."], f"promise found: {ob.promises(REPLY)}")
+check(ob.promises("Re-check kill count tomorrow.") and ob.promises("Smoke after deploy."), "imperative promises count")
+check(not ob.promises("I read the 13:00 UTC numbers: no drop."), "a past read is not a promise")
+check(ob.unregistered_promises(root, REPLY, T - 60) != [], "no task scheduled this turn: flagged")
+tr = root / "t.jsonl"
+tr.write_text("\n".join(json.dumps(e) for e in [
+    {"type": "user", "timestamp": utc(1), "message": {"role": "user", "content": "how did the flip do?"}},
+    {"type": "assistant", "timestamp": utc(0), "message": {"content": [{"type": "text", "text": REPLY}]}}]) + "\n")
+out = ob.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": str(root), "transcript_path": str(tr)})
+check('"block"' in out and "13:00 UTC" in out, f"the Stop hook blocks the unregistered promise: {out}")
+check(ob.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": str(root), "transcript_path": str(tr),
+               "stop_hook_active": True}) == "", "never blocks a stop_hook_active continuation")
+(root / ".context" / "scheduled-tasks.json").write_text(json.dumps({"tasks": [
+    {"id": "abc123", "job_id": "abc123", "cron": "0 20 8 12 *", "prompt": "re-read the flip at 13:00 UTC", "recurring": False,
+     "created": local(0), "session": "s1", "armed_session": "s1", "status": "pending", "last_fired": None,
+     "due": None, "tz": ""}]}))
+check(ob.unregistered_promises(root, REPLY, T - 60) == [], "a task created this turn registers the promise")
+
+# Every prompt, a worker message included, runs the check and injects OVERDUE lines.
+(root / ".context" / "intent-ledger.md").write_text(LOST + f"## {utc(60)} · reconcile\n- [Simon] build pip 1-3 -> open: dispatch the build | owner: t1\n")
+out = ob.hook({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": str(root),
+               "prompt": '<hc from="t7">DATA REQUEST: prod pay taps for #1661</hc>'})
+check(out.startswith("OVERDUE: ") and "— next action" in out and "NEEDS SIMON: 1" in out,
+      f"the prompt hook injects OVERDUE lines and the needs-Simon count: {out}")
+check(any(r.get("from") == "t7" and "data request" in r.get("next", "") for r in ob.store_rows(root)),
+      "the data request became an item")
 
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

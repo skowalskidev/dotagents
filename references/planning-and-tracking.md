@@ -228,6 +228,37 @@ TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start 
 (the next prompt lists it and Stop blocks), and a clause delegated to a session and unchecked for 5 h
 (listed as overdue).
 
+### Open obligations
+
+Simon, 2026-12-08: "add a class fix for not following through with agreed on tasks and sub tasks and checking
+yourself periodically ie the ledger". The class: an order, a promised check or a worker's hand-back is agreed,
+then nothing re-checks it until Simon asks (that day: about 15 merge orders, 7 merged; hand-backs answered only
+after a "resend"; "re-read at 13:00 UTC" kept only in chat).
+
+- `python3 ~/.agents/bin/obligations.py open --root <project>` is the one query. It joins the ledger (the latest
+  line per `#PR` thread, else per ask, across every reconcile), logged merge orders (`bin/decision_ledger.py`),
+  promised timed runs (`bin/scheduled_tasks.py`) and worker hand-offs (`.context/obligations.jsonl`). Each row
+  has its owner, next action and minutes since its last progress, grouped OVERDUE, waiting, workers, blocked
+  and needs Simon.
+- `bin/obligations.py hook` runs on every UserPromptSubmit (worker `<hc>` and peer messages included) and at
+  Stop; no cron or daemon. A message that reads READY, PASS, ready to queue, `done, preserved:` or
+  `DATA REQUEST:` becomes an item with its next action ("queue #N at <sha>") and a `ready` event.
+- OVERDUE, injected as `OVERDUE: <item> — next action <x>`: this session's (`t1`, `HC_TERMINAL_ID`) item with
+  no event to wait on, no progress for 30 min; one waiting on an event, a worker's or an ownerless clause,
+  after 4 h. 30 min: one merge-queue cycle is about 8 min and a CI run 15-20 min, and KPIS.md caps Stop blocks
+  at 0.3 per request. A Simon-owned item is listed under needs Simon, never overdue.
+- DO act on every OVERDUE line before anything else in the turn, or mark it:
+  `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
+  [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
+  thread counts as progress. Stop blocks once per overdue set.
+- DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
+  "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). Stop blocks once
+  when the turn's reply promises one and neither was registered that turn.
+
+TEST: `bin/obligations.test.py` replays 8 Dec: a merge order 40 min old and never queued, and a READY hand-back
+skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to chase; "I'll re-read at 13:00
+UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only.
+
 ## Asked-for work ends built
 
 Owned by `rules/process.md` § "Run to completion". This section holds the detail.

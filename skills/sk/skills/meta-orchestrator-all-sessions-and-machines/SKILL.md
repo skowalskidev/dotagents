@@ -34,9 +34,10 @@ answering a test or review question holds no test steps and issues the hand-off 
 2. **Read every link in the message first** (`references/planning-and-tracking.md` § Read every link
    at intake), then **reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
    `Other sessions working`. Each delegated or deferred clause carries `owner:` and, when it waits on an
-   event, `when:`; act first on every clause the `OBLIGATIONS DUE` hook line lists, and close one only on its
-   owner's sha, PR or link (`references/planning-and-tracking.md` § Delegated and deferred asks). Write
-   `obligations.py event ready|merged` when a worker reports READY or a PR merges.
+   event, `when:`; act first on every clause the `OBLIGATIONS DUE` and `OVERDUE` hook lines list, and close one
+   only on its owner's sha, PR or link (`references/planning-and-tracking.md` §§ Delegated and deferred asks,
+   Open obligations). A worker's READY becomes an item by itself; write `obligations.py event merged` when a PR
+   merges, and CronCreate each timed check you promise as you promise it.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
    --kind <k> --size <s> --json`, then start the worker as your child: `hc run --bg --name <slug> --cwd
    <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
