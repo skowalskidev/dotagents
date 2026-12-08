@@ -205,6 +205,33 @@ resume ready authorized work on the next task boundary without repeating approva
 force a push, discard user work, or report a capacity-deferred check as passed.
 TEST: every finding is fixed and synced, no change is justified, or one exact blocker is retained.
 
+## State retention
+
+DO keep every file the config writes bounded the way log and event stores are: the live file holds the
+open records, closed ones move to a dated, compressed archive, and rebuildable data is deleted.
+`bin/state_retention.py` owns the windows and caps; every `bin/session-reaper.py` sweep runs it, on each
+machine, so no session prunes by hand and nothing runs on a timer.
+- Windows: a learned session's asks 3 days, an unlearned one's 14; notes 3 days, the newest of each kind
+  always; receipts and gates 14 days; decisions while pending or queued, holds 7 days, finish-line
+  orders 14 days after they merge; a plan idle 3 days moves to the archive whole, done sections of a
+  live plan move at once.
+- Caps: intent ledger 1 MiB (a second 1-day pass when over), config logs 4 MB (4 gzip rotations).
+- Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
+  `.next`) idle 24 h with no process cwd in their folder, Claude Code scratch of sessions idle 48 h,
+  expired haiku-judge cache files, `state/remote-evidence/<host>` copies older than 14 days.
+- A prompt hook re-injects only the delta: a standing order prints in full when it is logged, ejected
+  or 6 h stale, and as one line naming its PR otherwise; a merged, closed or superseded order prints
+  nothing.
+Practice it follows: logrotate's `rotate`/`maxsize`/`olddir`
+([man logrotate](https://man7.org/linux/man-pages/man8/logrotate.8.html)), journald's `SystemMaxUse` and
+`MaxRetentionSec` ([journald.conf](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html)),
+Kafka log compaction keeping the last value per key ([Confluent docs](https://docs.confluent.io/kafka/design/log_compaction.html)),
+event-store snapshots ([Azure Architecture Center](https://learn.microsoft.com/en-us/azure/architecture/patterns/event-sourcing)),
+and compaction plus structured notes outside the context window
+([Anthropic](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+TEST: `python3 ~/.agents/bin/state_retention.py measure --root <repo>` shows the intent ledger at most
+1 MiB once only protected entries remain and `decision_prompt_bytes` at most 300 after the first prompt.
+
 ## Reconcile asynchronous reports
 
 DO let one explicitly assigned coordinator own shared fixes. Use the same `--batch` on every command

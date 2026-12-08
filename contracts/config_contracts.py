@@ -3575,6 +3575,19 @@ CONTRACTS: dict[str, dict] = {
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
+            "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
+        ],
+    },
+    "bin/state_retention.py": {
+        "mission": "State files stay bounded and every turn re-reads only open records, with nothing unique lost.",
+        "purpose": "Compacts a repo's intent ledger, decisions.jsonl and living plan into a gzip archive under "
+                   "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
+                   "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
+        "criteria": [
+            "Moves closed records to a monthly gzip archive instead of deleting them; keeps unlearned sessions' asks 14 days, receipts and gates 14 days, the newest entry of each kind always, and every decision still pending or queued.",
+            "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
+            "Never compacts a file whose lock is held, never touches a git worktree, and never deletes a cache or scratch folder changed in the last 24 h (48 h for scratch) or holding a process cwd; with no cwd snapshot it deletes nothing.",
+            "Event-driven only through the reaper sweep; no cron, daemon or LaunchAgent; logs/state-retention.jsonl records sizes and counts, never ledger text.",
         ],
     },
     "bin/session-root.test.sh": {

@@ -65,6 +65,8 @@ never trades one unit's SLI for another's.
 | Rebalancing | Moves that lost time (handoff + actual over the stay estimate) | ≤ 0.2 | `state/orchestrator-log.jsonl` |
 | Admission | Hours heavy steps waited for a slot, per week | down | `state/local-capacity/telemetry.jsonl` |
 | Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
+| State retention | Active intent ledger bytes per repo once only protected entries remain | ≤ 1 MiB | `bin/state_retention.py`, run by every reaper sweep; `logs/state-retention.jsonl` |
+| State retention | Bytes the decision hook injects per prompt with no new or ejected order | ≤ 300 | `bin/decision_ledger.py prompt_text`; `state_retention.py measure` |
 | Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
 | Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
 | Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |

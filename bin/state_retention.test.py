@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Pins bin/state_retention.py and the prompt delta in bin/decision_ledger.py on synthetic state: closed records
+leave the live files for a gzip archive (nothing unique is lost), open ones stay, the size caps hold once only
+protected entries remain, a held lock is never compacted, and an unchanged standing order costs one short line
+per prompt instead of its full text."""
+from __future__ import annotations
+
+import datetime as dt
+import gzip
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+TMP = Path(tempfile.mkdtemp(prefix="state-retention-"))
+os.environ.update({"AGENT_STATE_ARCHIVE": str(TMP / "archive"), "DECISION_LEDGER_HOME": str(TMP / "keys"),
+                   "AGENT_SESSION_LEARNING_DIR": str(TMP / "learning"), "AGENT_HOME": str(TMP / "agents")})
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+FAILURES: list = []
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, BIN / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sr = load("state_retention", "state_retention.py")
+dl = load("decision_ledger", "decision_ledger.py")
+NOW = time.time()
+LEARNED, OPEN_SID = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+
+
+def check(ok, msg):
+    if not ok:
+        FAILURES.append(msg)
+        print("FAIL:", msg)
+
+
+def ts(days_ago):
+    return dt.datetime.fromtimestamp(NOW - days_ago * 86400, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def entry(days_ago, head, body):
+    return f"## {ts(days_ago)} · {head}\n\n{body}\n\n"
+
+
+def project(name):
+    root = TMP / name
+    (root / ".context").mkdir(parents=True)
+    return root
+
+
+def archived(root, name):
+    out = ""
+    for p in sorted((sr.ARCHIVE / sr.slug(root)).glob(f"{name}-*.gz")):
+        with gzip.open(p, "rt") as f:
+            out += f.read()
+    return out
+
+
+def ledger_case():
+    root = project("ledger")
+    sr.session_learning_covered = None
+    import session_learning
+    session_learning.covered = lambda sid: sid == LEARNED
+    text = "# Intent ledger\n\npreamble\n\n\n"
+    text += entry(10, f"ask · session {LEARNED}", "```\nold learned ask\n## 2026-01-01T00:00:00Z · reconcile\n```")
+    text += entry(10, f"ask · session {OPEN_SID}", "```\nold unlearned ask\n```")
+    text += entry(10, "reconcile", "- old reconcile -> done")
+    text += entry(10, "receipt", "receipt: sk:ship-pr main abc")
+    text += entry(9, "pivot", "- the only pivot")
+    text += entry(5, "reconcile", "- middle reconcile -> done")
+    text += entry(0.1, f"ask · session {LEARNED}", "```\nfresh ask\n```")
+    text += entry(0.1, "reconcile", "- newest reconcile -> open: x")
+    path = root / ".context" / "intent-ledger.md"
+    path.write_text(text)
+    r = sr.compact_ledger(root)
+    live, arch = path.read_text(), archived(root, "intent-ledger")
+    check(r.get("archived") == 3, f"three expired entries archived, got {r}")
+    check("old learned ask" in arch and "old learned ask" not in live, "a learned session's old ask moves to the archive")
+    check("## 2026-01-01T00:00:00Z · reconcile" in arch, "a heading inside a prompt fence stays inside its ask")
+    check("old unlearned ask" in live, "an unlearned session's ask stays 14 days")
+    check("receipt: sk:ship-pr main abc" in live, "receipts stay 14 days")
+    check("the only pivot" in live, "the newest entry of a kind always stays")
+    check("middle reconcile" in arch and "old reconcile" in arch and "newest reconcile" in live, "older reconciles archive")
+    check(live.startswith("# Intent ledger\n\npreamble"), "the preamble stays")
+    check(sorted((live + arch).count("## ") for _ in [0]) == [text.count("## ")], "no entry lost or duplicated")
+    # cap: a large learned history over CAP_BYTES compacts with the 1-day window
+    big = "# Intent ledger\n\n" + "".join(entry(2, f"ask · session {LEARNED}", "```\n" + "x" * 2000 + "\n```") for _ in range(700))
+    big += entry(0.1, f"ask · session {LEARNED}", "```\nlast\n```")
+    path.write_text(big)
+    sr.compact_ledger(root)
+    check(path.stat().st_size <= sr.CAP_BYTES, f"cap holds once only protected entries remain: {path.stat().st_size}")
+    # a held lock is never compacted
+    Path(str(path) + ".lock").mkdir()
+    check(sr.compact_ledger(root).get("skipped") == "locked", "a locked ledger is skipped")
+    Path(str(path) + ".lock").rmdir()
+
+
+def decisions_case():
+    root = project("decisions")
+    old = (dt.datetime.fromtimestamp(NOW) - dt.timedelta(days=8)).replace(microsecond=0).isoformat()
+    for i, (action, pr) in enumerate([("merge", "10"), ("merge", "11"), ("hold", "12"), ("merge", "13")]):
+        dl.append(root, {"t": "decision", "id": f"d{i}", "action": action, "target": pr, "target_text": "",
+                         "quote": f"merge {pr}", "condition": "now", "exclude": [], "supersedes": [], "ts": old})
+    dl.append(root, {"t": "executed", "pr": "10", "ts": old})
+    dl.append(root, {"t": "queued", "pr": "13", "ts": old})
+    before = dl.replay(root)
+    r = sr.compact_decisions(root)
+    after = dl.replay(root)
+    check(set(after) == {"d1", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
+    check(all(after[i]["status"] == before[i]["status"] for i in after), "kept orders replay to the same status")
+    check('"d0"' in archived(root, "decisions") and '"d2"' in archived(root, "decisions"), "closed orders are archived")
+    return root
+
+
+def prompt_delta_case(root):
+    ready = dl.ready(root)
+    t = NOW
+    full = dl.surface_text(ready)
+    first = dl.prompt_text(root, ready, now_s=t, write=True)
+    second = dl.prompt_text(root, ready, now_s=t + 60, write=True)
+    later = dl.prompt_text(root, ready, now_s=t + dl.REPROMPT_S + 1, write=True)
+    check(first == full, "a new order is shown in full")
+    check(len(second.encode()) <= 300 and "#11" in second and "Logged decision" not in second,
+          f"an unchanged order costs one short line: {len(second.encode())} bytes")
+    check(later == full, "the full text returns after REPROMPT_S")
+    ejected = [{**ready[0], "ejected": 1}]
+    check("left the merge queue" in dl.prompt_text(root, ejected, now_s=t + dl.REPROMPT_S + 70, write=True),
+          "an ejection is shown in full at once")
+    check(dl.prompt_text(root, [], now_s=t) == "", "no standing order prints nothing")
+
+
+def caches_case():
+    root = project("caches")
+    dd = root / ".context" / "run" / "derived-data"
+    (dd / "Build").mkdir(parents=True)
+    (dd / "Build" / "x.o").write_bytes(b"0" * 1000)
+    keep = root / ".context" / "run" / "receipt.json"
+    keep.write_text("{}")
+    live = root / ".context" / "live" / "node_modules"
+    live.mkdir(parents=True)
+    old = NOW - 3 * 86400
+    for p in (dd / "Build" / "x.o", dd / "Build", dd, live):
+        os.utime(p, (old, old))
+    r = sr.prune_caches(root, cwds={os.path.realpath(live.parent)})
+    check(not dd.exists() and keep.exists(), f"idle derived data goes, evidence stays: {r}")
+    check(live.exists(), "a cache whose folder holds a process cwd stays")
+    check(sr.prune_caches(root, cwds=None)["removed"] == [], "no cwd snapshot removes nothing")
+
+
+def scratch_case():
+    base = TMP / "scratch"
+    old_dir, new_dir = base / "proj" / "old-session", base / "proj" / "new-session"
+    for d in (old_dir, new_dir):
+        (d / "tasks").mkdir(parents=True)
+    old = NOW - 3 * 86400
+    for p in (old_dir / "tasks", old_dir):
+        os.utime(p, (old, old))
+    os.environ["AGENT_SCRATCH_ROOTS"] = str(base)
+    r = sr.prune_scratch(cwds=set())
+    check(not old_dir.exists() and new_dir.exists(), f"an idle session's scratch goes, a fresh one stays: {r}")
+    os.environ["AGENT_SCRATCH_ROOTS"] = ""
+    check(sr.scratch_roots() == [], "an empty AGENT_SCRATCH_ROOTS disables the scratch sweep")
+
+
+def main():
+    scratch_case()
+    ledger_case()
+    root = decisions_case()
+    prompt_delta_case(root)
+    caches_case()
+    print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
