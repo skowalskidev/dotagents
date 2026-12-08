@@ -91,6 +91,7 @@ Exit 2: usage error, or a fetch failed (a fetch failure never passes).
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -623,7 +624,7 @@ def check_runs_above_screenshots(order):
     return ["Verification runs: place this section (the comparison video) directly above ## Screenshots"]
 
 
-def check_comparison_video(body, runs, head=None, order=()):
+def check_comparison_video(body, runs, head=None, order=(), carry=None):
     """The single comparison-video row; media playback itself is verified in the recording browser."""
     errors = []
     prefix = "Verification runs: "
@@ -683,7 +684,7 @@ def check_comparison_video(body, runs, head=None, order=()):
     if absent:
         errors.append(prefix + "no " + ", ".join(absent) + " line")
     if head:
-        errors += check_section_head(order, "Verification runs", head)
+        errors += check_section_head(order, "Verification runs", head, carry)
     return errors
 
 
@@ -805,26 +806,28 @@ def check_hotfix(found, changed):
     return out
 
 
-def check_matrix_head(order, head):
-    """Missing-row strings when the Test matrix heading does not name the PR's current head sha."""
+def check_matrix_head(order, head, carry=None):
+    """Missing-row strings when the Test matrix heading does not name the PR's current head sha, unless carry(named)
+    says the evidence carries to it (evidence_carries)."""
     title = next((text for _, text, _ in order if matches(text, SECTIONS["Test matrix"])), "")
     named = HEAD_NAMED.search(title)
     if not named:
         return [f"Test matrix: the heading names no head sha; write '## Test matrix (head {head[:9]})'"]
-    if not head.lower().startswith(named.group(1).lower()):
+    if not head.lower().startswith(named.group(1).lower()) and not (carry and carry(named.group(1))):
         return [f"Test matrix: the heading names head {named.group(1)} but the PR head is {head[:9]}; "
                 "rewrite the body from the current diff and re-shoot (/sk:ship-pr § Rewrite the body "
                 "when the PR changes)"]
     return []
 
 
-def check_section_head(order, row, head):
-    """Missing-row strings when a section heading does not name the PR's current head sha."""
+def check_section_head(order, row, head, carry=None):
+    """Missing-row strings when a section heading does not name the PR's current head sha, unless carry(named) says
+    the evidence carries to it (evidence_carries)."""
     title = next((text for _, text, _ in order if matches(text, SECTIONS[row])), "")
     named = HEAD_NAMED.search(title)
     if not named:
         return [f"{row}: the heading names no head sha; write '## {SECTIONS[row]} (head {head[:9]})'"]
-    if not head.lower().startswith(named.group(1).lower()):
+    if not head.lower().startswith(named.group(1).lower()) and not (carry and carry(named.group(1))):
         return [f"{row}: the heading names head {named.group(1)} but the PR head is {head[:9]}; re-measure "
                 "every board on the current head and rewrite the section"]
     return []
@@ -882,7 +885,7 @@ def check_design_match(text, boards=(), claimed=False):
 
 
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=()):
+               design_boards=(), carry=None):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -895,6 +898,9 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     ("## Test matrix (head <sha>)"), so a body written for an earlier head fails.
 
     design_boards: board names the session's design note recorded; each needs a PASS Design match row.
+
+    carry: carry(named_sha) is True when evidence written for that earlier head still holds at the head
+    (evidence_carries: Simon ordered the PR merged and every later commit is catch-up only).
     """
     missing = []
     found, order = sections(body)
@@ -957,7 +963,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing += check_hotfix(found, list(changed or ()))
 
     if matrix is not None and head:
-        missing += check_matrix_head(order, head)
+        missing += check_matrix_head(order, head, carry)
 
     missing += check_regression(found.get("Regression check"), list(modified or ()), light)
 
@@ -1013,7 +1019,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     if visible:
         if runs and not VIDEO.search(runs) and route_reason(runs):
             missing.append(ROUTE_MSG.format("Verification runs"))
-        missing += check_comparison_video(body, runs, head, order)
+        missing += check_comparison_video(body, runs, head, order, carry)
         if len(re.findall(r"<video\b", body_html or "", re.I)) != 1:
             missing.append("Verification runs: rendered body must contain exactly one video player")
     elif runs is None:
@@ -1039,7 +1045,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     claimed = DESIGN_CLAIM.search(prose_mask(body)) is not None
     missing += check_design_match(design, tuple(design_boards or ()), claimed)
     if design is not None and head and table_blocks(design):
-        missing += check_section_head(order, "Design match", head)
+        missing += check_section_head(order, "Design match", head, carry)
 
     collapsed = len(COLLAPSED.findall(body_html or ""))
     if collapsed:
@@ -1163,6 +1169,88 @@ def check_mobile(body):
     return rows
 
 
+# Evidence carries across catch-up commits once Simon ordered the PR merged (2026-12-08: "after I tell you to merge
+# something ... you should [not] update the videos or screenshots in the PR. Like, that's just a waste of time").
+CATCH_UP_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|e2e|spec|fixtures|docs?|dev-docs|adr)/|[._-](?:test|spec)\.[a-z0-9]+$"
+                           r"|\.md$|^\.github/|^\.circleci/|(?:^|/)(?:lefthook\.ya?ml|codecov\.ya?ml|\.fallow[^/]*"
+                           r"|\.gitleaksignore)$", re.I)
+MIGRATION_STAMP = re.compile(r"(?<![0-9])\d{14}(?=_)")
+
+
+def catch_up_commit(commit, files):
+    """"" when one commit after the evidence head is catch-up only: a 2-parent merge (main merged in, conflicts resolved
+    inside it), a migration renumber (MANIFEST.txt and renames whose names differ only in the 14-digit stamp, with no
+    content change), or test, CI and docs files only; else the first file that can change what a person sees."""
+    if len(commit.get("parents") or []) >= 2:
+        return ""
+    if not files:
+        return "files that could not be read"
+    for f in files:
+        name, old = str(f.get("filename") or ""), str(f.get("previous_filename") or "")
+        if name.rsplit("/", 1)[-1] == "MANIFEST.txt" or CATCH_UP_PATH.search(name):
+            continue
+        if (f.get("status") == "renamed" and old and not f.get("changes")
+                and MIGRATION_STAMP.sub("#", old) == MIGRATION_STAMP.sub("#", name) != name):
+            continue
+        return name
+    return ""
+
+
+def evidence_carries(commits, named, files_of):
+    """(True, "") when evidence written for head `named` still holds at the PR's head: `named` is one of the PR's
+    commits and every later one is catch-up only (catch_up_commit); else (False, why). files_of(sha) lists a
+    commit's files."""
+    shas = [str(c.get("sha") or "").lower() for c in commits]
+    at = next((i for i, sha in enumerate(shas) if sha.startswith(named.lower())), None)
+    if at is None:
+        return False, f"head {named} is not on the PR"
+    for c in commits[at + 1:]:
+        why = catch_up_commit(c, [] if len(c.get("parents") or []) >= 2 else files_of(c["sha"]))
+        if why:
+            return False, f"commit {str(c['sha'])[:9]} changes {why}"
+    return True, ""
+
+
+def merge_ordered(repo, pr, root=None):
+    """True when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
+    prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import decision_ledger
+        bare = getattr(decision_ledger, "binds_nothing", lambda quote: False)
+        state = decision_ledger.replay(decision_ledger.root_of(root or os.getcwd()))
+        if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
+               and not bare(d.get("quote", "")) for d in state.values()):
+            return True
+        return bool(decision_ledger.relayed_for(str(pr), repo))
+    except Exception:
+        return False
+
+
+def carry_for(repo, pr, head):
+    """carry(named) for check_body, or None when Simon has not ordered the PR merged."""
+    if not head or not merge_ordered(repo, pr):
+        return None
+    cache = {}
+
+    def files_of(sha):
+        if sha not in cache:
+            cache[sha] = gh("api", f"repos/{repo}/commits/{sha}").get("files") or []
+        return cache[sha]
+
+    def carry(named):
+        try:
+            commits = cache.setdefault("_commits", gh("api", f"repos/{repo}/pulls/{pr}/commits?per_page=100"))
+            ok, why = evidence_carries(commits, named, files_of)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            ok, why = False, str(err)[:160]
+        print(f"pr-landing-gate: note {repo}#{pr}: evidence for head {named} "
+              + ("carries to the head (merge ordered, catch-up commits only)" if ok else f"does not carry: {why}"),
+              file=sys.stderr)
+        return ok
+    return carry
+
+
 def gh_out(*args):
     r = subprocess.run(["gh", *args], capture_output=True, text=True)
     if r.returncode != 0:
@@ -1246,7 +1334,7 @@ def main():
               file=sys.stderr)
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
-                         args.design_board)
+                         args.design_board, carry_for(args.repo, args.pr, head))
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:

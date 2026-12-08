@@ -31,6 +31,8 @@ move; no gate with a local command fails in the first CI run after the merge.
 DO run `/sk:ship-screenshot-changes` over `git diff <current base>...<head>`, the PR's WHOLE diff,
 never only the latest follow-up's commits. BEFORE comes from the current base, AFTER from the head
 stage 1 produced; add a journey clip for every flow the PR shows.
+DO skip this step once Simon ordered the PR merged and every later commit is catch-up only
+(`references/screenshot-review.md` § Evidence carries once Simon ordered the merge).
 DON'T carry forward a capture from an older head as current; this refresh is the full re-shoot
 `/sk:ship-pr` § Rewrite the body when the PR changes requires.
 TEST: every changed surface in the whole diff has a pair or a reason line, and every AFTER records

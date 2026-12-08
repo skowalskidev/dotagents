@@ -958,6 +958,30 @@ def own_text(text: str) -> str:
     return "" if PEER_OPENER_RE.match(text) else text
 
 
+ECHO_MIN_CHARS = 20  # a shorter line ("merge #1830") is his own even when a reply once said the same words
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text or "").translate(APOSTROPHES).replace("*", "").replace("`", "").lower().split())
+
+
+def strip_echoes(text: str, said: list) -> str:
+    """Simon's typed text with every line removed that repeats an earlier assistant message (a reply he pasted back
+    to ask about it): a line of at least ECHO_MIN_CHARS characters, quote and bullet marks aside, found inside any
+    assistant text of the session. Only his own new words can order a merge (2026-12-08: a pasted reply, "#1830,
+    #1834, #1833, #1728 and #1655 pass their final check with your waiver", logged five merge orders)."""
+    if not text or not said:
+        return text
+    corpus = [_flat(s) for s in said if s]
+    keep = []
+    for line in text.split("\n"):
+        core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
+        if len(core) >= ECHO_MIN_CHARS and any(core in c for c in corpus):
+            continue
+        keep.append(line)
+    return "\n".join(keep).strip()
+
+
 def typed_origin(entry: dict) -> bool:
     """True when a user entry is a prompt Simon typed: no origin (older Claude Code) or origin kind "human"
     (Claude Code 2.1.33x tags every typed prompt so). A task notification, a peer delivery or any other
@@ -980,12 +1004,14 @@ def typed_messages(path: str) -> tuple:
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
     isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his."""
-    msgs, merge_list, handbacks, replied = Typed(), AskList(), 0, True
+    msgs, merge_list, handbacks, replied, said = Typed(), AskList(), 0, True, []
     for line in _transcript(path):
         e = _entry(line)
         if not e:
             continue
         kind, message = e.get("type"), e.get("message") or {}
+        if kind == "assistant" and not e.get("isSidechain"):
+            said.append(part_text(message.get("content")))
         if kind == "assistant" and message.get("stop_reason") == "end_turn":
             handbacks += 1
             found = handback_merge_list(part_text(message.get("content")))
@@ -1015,7 +1041,7 @@ def typed_messages(path: str) -> tuple:
             elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
                                                        for x in content):
                 text = part_text(content)
-        text = own_text(text) if text else ""
+        text = strip_echoes(own_text(text), said) if text else ""
         if text:
             msgs.append((text, merge_list, handbacks))
             msgs.times.append(str(e.get("timestamp") or ""))
@@ -2126,7 +2152,7 @@ CONDITION_OPEN_RE = re.compile(r"\b(?:if|when|whenever|once|after|as soon as|as 
 BAR_WORDS = frozenset("""if when whenever once after as soon it its s re ve is are they you we the all ci check checks
 checked test tests tested gate ready green done finish finished pass passes passed passing safe clean complete
 completed good works work verified reviewed just merge merged auto automerge in this then and ok okay please go ahead
-so now""".split())
+so now their his her""".split())
 CONDITION_SPLIT_RE = re.compile(r"\s*,?\s*\band\b\s*|\s*;\s*", re.I)
 CONDITIONS_MET_RE = re.compile(r"\bconditions? met:\s*(.+)", re.I)
 # What lets a merge word bind: a referent or "all". "merge v", "ok merge" name none (2026-12-08: "merge v" was

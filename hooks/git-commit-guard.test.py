@@ -954,6 +954,9 @@ def own_repo_failures(only: str) -> tuple:
 
 
 B40, E40, F40 = "b" * 40, "e" * 40, "f" * 40
+PASTED_REPLY = ("#1830, #1186, #1833, #1728 and #1655 pass their final check with your waiver quoted word for word, "
+                "then merge once their checks pass.")
+PASTED_1830 = PASTED_REPLY  # the coordinator's reply Simon pasted back on 8 Dec (#1186 stands in for #1830)
 JUDGE_SAYS_NO = TMP / "judge-no.json"
 JUDGE_SAYS_NO.write_text(json.dumps({"merge-order": {"ok": False, "reason": "No message orders PR 1186 merged"}}))
 
@@ -1075,6 +1078,19 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
                   {"0a489a9" + "0" * 33: [FILE("app_test.ts", "+spy()")],
                    "7bf571993f7e5100ed9681d77de58b7202ca8ebe": [FILE("app_test.ts", "+const countingSpy = spy()")]},
                   head="7bf571993f7e5100ed9681d77de58b7202ca8ebe")}), False, ""),
+        ("#1830: his conditional order carries across a catch-up merge and a migration renumber, the coordinator's "
+         "reply pasted back under it ordering nothing",
+         dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186 If it's the case that, Once "
+                                  "the offers are loaded, that none of them are declined or error out."),
+                                 ("handback", PASTED_1830), ("open-human", PASTED_1830 + "\n\ni already told you to merge "
+                                                             "it right?")],
+              gates=(f"feat-b {B40} PASS standard ship gate; conditions met: offers loaded, none declined or erroring",),
+              env={**judge, "FAKE_PR": _history(
+                  [(c1, t0, 1), ("m1" * 20, t1, 2), (B40, t1, 1)],
+                  {}, {B40: [{"filename": "db/20261208120000_x.sql", "previous_filename": "db/20261207090000_x.sql",
+                              "status": "renamed", "changes": 0},
+                             FILE("db/MANIFEST.txt", "-20261207090000_x.sql", "+20261208120000_x.sql")]})}),
+         False, ""),
         *followup_cases(judge),
     ]
 
@@ -1187,6 +1203,14 @@ def standing_order_failures(only: str) -> tuple:
         ("the agent's own text never orders",
          dict(command=cmd, turn=[("open-human", "status?"), ("handback", "Action needed: type merge #1186"),
                                  ("peer-meta", "merge #1186")], env={**judge, "FAKE_PR": untouched}), True, ""),
+        ("a reply he pasted back with a question under it orders nothing (2026-12-08, five orders logged)",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", PASTED_REPLY),
+                                 ("open-human", PASTED_REPLY + "\n\nwhy does #1728 need a waiver at all?")],
+              env={**judge, "FAKE_PR": untouched}), True, ""),
+        ("his own 'merge #1186' after the pasted reply still orders",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", PASTED_REPLY),
+                                 ("open-human", PASTED_REPLY + "\n\nok"), ("open-human", "merge #1186")],
+              env={**judge, "FAKE_PR": untouched}), False, ""),
         ("'make #1186 merge ready' is no order",
          dict(command=cmd, turn=[("open-human", "make #1186 merge ready")], env={**judge, "FAKE_PR": untouched}),
          True, ""),
