@@ -74,7 +74,8 @@ GREEN = [{"__typename": "CheckRun", "workflowName": "CI", "name": "ci", "status"
           "conclusion": "SUCCESS", "completedAt": "2026-03-01T10:05:00Z"}]
 BOT = [{"path": "ops/bot/bot.py", "changeType": "MODIFIED"}]
 apps = {"1186": ("feat-b", "acme/web", "New onboarding"), "77": ("theirs", "acme/web", "Docs cleanup"),
-        "402": ("bot-fix", "acme/bot", "Bot plus app")}
+        "402": ("bot-fix", "acme/bot", "Bot plus app"),
+        "1971": ("poi-1724-empty-arms-baseline", "acme/web", "[POI-1724] Keep a synthetic walk with no named arm as a baseline")}
 def meta(run, conclusion, started):
     return {"__typename": "CheckRun", "workflowName": "PR metadata", "name": "PR title issue ID",
             "status": "COMPLETED", "conclusion": conclusion, "startedAt": started, "completedAt": started,
@@ -132,11 +133,13 @@ if a[:2] == ["pr", "view"]:
         sys.exit(0)
     if n in apps:
         branch, slug, title = apps[n]
-        print(json.dumps({"number": int(n), "headRefName": branch, "headRefOid": (PR or {}).get("head", "b" * 40),
-                          "state": "OPEN", "url": f"https://github.com/{slug}/pull/{n}", "title": title,
-                          "baseRefName": "main", "isDraft": False,
-                          "mergeStateStatus": (PR or {}).get("mergeState", "CLEAN"), "labels": [],
-                          "reviewDecision": None, "statusCheckRollup": (PR or {}).get("rollup", GREEN)}))
+        view = {"number": int(n), "headRefName": branch, "headRefOid": (PR or {}).get("head", "b" * 40),
+                "state": "OPEN", "url": f"https://github.com/{slug}/pull/{n}", "title": title,
+                "baseRefName": "main", "isDraft": False,
+                "mergeStateStatus": (PR or {}).get("mergeState", "CLEAN"), "labels": [],
+                "reviewDecision": None, "statusCheckRollup": (PR or {}).get("rollup", GREEN)}
+        view.update((PR or {}).get("view", {}))  # a follow-up PR's author, body and createdAt
+        print(json.dumps(view))
         sys.exit(0)
 sys.exit(1)
 '''
@@ -1063,6 +1066,56 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
         ("'i didn't tell you to merge #1186' after 'merge #1186' voids the order",
          dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "i didn't tell you to merge #1186")],
               gates=gate, env={**judge, "FAKE_PR": seven}), True, "holds merging"),
+        ("#1969 'merge 1969' at 0a489a9, then the worker's test-only commit 7bf571993f7e with CI green and a gate PASS",
+         dict(command=f"{M} 1186 --match-head-commit {'7bf571993f7e5100ed9681d77de58b7202ca8ebe'} --squash",
+              turn=[("open-human", "merge 1186")],
+              gates=("feat-b 7bf571993f7e5100ed9681d77de58b7202ca8ebe PASS standard ship gate",),
+              env={**judge, "FAKE_PR": _history(
+                  [("0a489a9" + "0" * 33, t0, 1), ("7bf571993f7e5100ed9681d77de58b7202ca8ebe", t1, 1)],
+                  {"0a489a9" + "0" * 33: [FILE("app_test.ts", "+spy()")],
+                   "7bf571993f7e5100ed9681d77de58b7202ca8ebe": [FILE("app_test.ts", "+const countingSpy = spy()")]},
+                  head="7bf571993f7e5100ed9681d77de58b7202ca8ebe")}), False, ""),
+        *followup_cases(judge),
+    ]
+
+
+def followup_cases(judge: dict) -> list:
+    """#1781 -> #1971 (2026-12-08, "I already told you to not ask me again"): a follow-up PR this config's agents
+    opened to finish a review finding on a PR he ordered merged inherits that order at its own green gate."""
+    head = "a680fdda52e687ed58455fe17d19a6d56560c590"
+    body = ("[POI-1724](https://linear.app/x/issue/POI-1724)\n\n| Change | Before | After | Why |\n|---|---|---|---|\n"
+            "| A synthetic walk where no answer named an experiment arm saves an empty arm record | ... | ... | A review "
+            "finding on #1781, which merged before the fix landed |\n\n**Do:** merge on green.")
+
+    def fu(author="simon-dev", created="2026-03-01T11:00:00Z", text=body, commit_author="simon-dev"):
+        return _history([(head, "2026-03-01T11:00:00Z", 1, commit_author)], {}, head=head,
+                        view={"author": {"login": author}, "body": text, "createdAt": created})
+
+    cmd = f"{M} 1971 --match-head-commit {head} --squash"
+    order = [("open-human", "merge https://github.com/acme/web/pull/1781")]
+    gate = (f"poi-1724-empty-arms-baseline {head} PASS standard ship gate",)
+    return [
+        ("#1971 follow-up of #1781 inherits the order at its green gate, no new word",
+         dict(command=cmd, turn=order, gates=gate, env={**judge, "FAKE_PR": fu()}), False, ""),
+        ("#1971 before its gate waits, the inherited order standing",
+         dict(command=cmd, turn=order, env={**judge, "FAKE_PR": fu()}), True, "carries to its follow-up #1971"),
+        ("#1971 with a teammate's commit on it inherits nothing",
+         dict(command=cmd, turn=order, gates=gate, env={**judge, "FAKE_PR": fu(commit_author="teammate")}), True,
+         "not this config's agents"),
+        ("#1971 opened by a teammate inherits nothing",
+         dict(command=cmd, turn=order, gates=gate, env={**judge, "FAKE_PR": fu(author="teammate")}), True, ""),
+        ("#1971 opened before the order is no follow-up of it",
+         dict(command=cmd, turn=order, gates=gate, env={**judge, "FAKE_PR": fu(created="2026-03-01T09:00:00Z")}),
+         True, ""),
+        ("#1971 citing a PR he never ordered inherits nothing",
+         dict(command=cmd, turn=[("open-human", "merge #1500")], gates=gate,
+              env={**judge, "FAKE_PR": fu(text="Fixes the review finding on #1781.")}), True, ""),
+        ("a hold on #1781 after the order voids the inheritance",
+         dict(command=cmd, turn=order + [("open-human", "hold #1781")], gates=gate, env={**judge, "FAKE_PR": fu()}),
+         True, "holds merging"),
+        ("'i didn't tell you to merge #1971' voids it",
+         dict(command=cmd, turn=order + [("open-human", "i didn't tell you to merge #1971")], gates=gate,
+              env={**judge, "FAKE_PR": fu()}), True, "holds merging"),
     ]
 
 

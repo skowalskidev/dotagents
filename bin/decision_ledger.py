@@ -640,6 +640,19 @@ def surface_text(decisions: list) -> str:
          f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions)
 
 
+def parent_order(root: Path, number: str, typed: list) -> dict | None:
+    """The newest merge decision bound to parent #N, pending, queued or EXECUTED, whose quote is in a typed message,
+    with no model call: a follow-up PR that finishes #N's review findings inherits it (hooks/git-commit-guard.py
+    inherited_order). A cancelled or superseded order passes nothing on."""
+    flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
+    found = None
+    for d in replay(root).values():
+        if (d["status"] in ("pending", "queued", "executed") and d["action"] == "merge" and d["pr"] == str(number)
+                and not binds_nothing(d["quote"]) and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
+            found = d
+    return found
+
+
 def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, bind_ok: bool = True) -> dict | None:
     """The unsuperseded merge decision bound to #N whose quote is in a message Simon typed, or None. A decision
     already bound to #N is found with no model call; only when there is none is the PR being merged offered to the

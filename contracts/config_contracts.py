@@ -2800,6 +2800,13 @@ CONTRACTS: dict[str, dict] = {
             "nothing and the deny asks which PR (hooks/git-commit-guard.test.py standing-order: conflict-only main "
             "merge, restamp, seven fix commits, rebuild dropping files, conditions, foreign and bot commits, hold, "
             "red CI, slow gate-owner read, 'merge v' and the 8 Dec retraction sequence).",
+            "A follow-up PR with no order of its own inherits its parent's (inherited_order): its title or body cites "
+            "the parent (#N or link), Simon typed an order for the parent (explicit, or the ledger's pending, queued or "
+            "executed decision via decision_ledger.parent_order) with no later hold or retraction on the parent or on "
+            "it, it opened after that order, its author and every commit's author or committer is the gh account, and "
+            "it is at the same bar as order_at_head (pin, green CI, gate PASS, parent conditions met). Another owner's "
+            "follow-up, a foreign commit, an earlier-opened PR or an unordered parent inherits nothing "
+            "(hooks/git-commit-guard.test.py standing-order, #1781 -> #1971 cases).",
             "Any failed or cancelled check on the head declines that bar, except a cancel superseded_cancels "
             "proves replaced: its run id reads from detailsUrl and a later-created run of the same workflow, "
             "started no earlier, ran the same job name to SUCCESS with every check SUCCESS or SKIPPED. A "

@@ -474,6 +474,10 @@ a tier is recorded on it (this session's or a gateOwners machine's) and the comm
 DO end the gate reason with `conditions met: <entry>; <entry>` when his order sets conditions beyond the bar
 ("merge #1785 If it makes the interface consistent, and it was a legitimate regression"): one entry per
 clause, or the guard holds it naming the count. TEST: `hooks/git-commit-guard.test.py --only standing-order`.
+DO merge a follow-up PR that finishes review findings on a PR he ordered merged at its own green gate, with no
+new word: cite the parent (`#N` or its link) in its body, open it after his order, and author it and every commit
+as the gh account. The guard's `inherited_order` passes it on the same bar (the fix for #1971, finishing
+#1781's MEDIUM finding, held for a second word: "I already told you to not ask me again").
 DO ask for a new word only when the guard names a commit by someone else (another author or a bot) after the
 order, or his later typed hold or cancel. A teammate's hold, another owner's PR, a Deploy TLDR production
 switch and a PR he said never to merge still need his explicit word; no agent-written text creates an order.

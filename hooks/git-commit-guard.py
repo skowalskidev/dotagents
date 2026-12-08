@@ -2644,6 +2644,115 @@ def order_at_head(number: str, order: dict, payload: dict, words: list, slug: st
     return True, ""
 
 
+PARENT_REF_RE = re.compile(r"(?:#|/pull/)(\d+)\b")
+
+
+def _aware(stamp: str):
+    try:
+        d = datetime.datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.astimezone()
+
+
+def _parent_order(parent: str, window: list, where) -> dict:
+    """Simon's order for a parent PR, merged or not: {quote, when, at, hold}, or {}. His explicit typed order first,
+    else the ledger's pending, queued or executed decision (decision_ledger.parent_order), no model call."""
+    times = getattr(window, "times", [])
+    for i in range(len(window) - 1, -1, -1):
+        sentence = explicit_order(window[i][0], parent)
+        if sentence:
+            return {"quote": sentence, "at": i, "when": times[i] if i < len(times) else "",
+                    "hold": _held_after(parent, window, i)}
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+        import decision_ledger
+        d = decision_ledger.parent_order(decision_ledger.root_of(where or os.getcwd()), parent, [t for t, _, _ in window])
+    except Exception:
+        d = None
+    if not d:
+        return {}
+    quote = " ".join(str(d.get("quote") or "").lower().split())
+    hits = [i for i, (t, _, _) in enumerate(window) if quote and quote in " ".join(t.lower().replace("’", "'").split())]
+    if not hits:
+        return {}
+    return {"quote": d.get("quote", ""), "at": hits[-1], "when": str(d.get("ts") or ""),
+            "hold": _held_after(parent, window, hits[-1])}
+
+
+def inherited_order(number: str, window: list, payload: dict, words: list, slug: str, where) -> tuple:
+    """(verdict, cause) for a follow-up PR this config's agents opened to finish a review finding on a PR Simon
+    ordered merged (2026-12-08: #1971 finishing #1781's MEDIUM finding, "I already told you to not ask me again").
+    It inherits the parent's order when ALL hold: its title or body cites the parent (#N or its link); he typed an
+    order for the parent (merged or not) with no later hold or retraction on the parent or on this PR; this PR
+    opened after that order; its author and every commit's author or committer is the gh account; and it is at its
+    bar (open, not a draft, no changes requested or hold label, pinned head, CI green, a gate PASS at a tier on the
+    head, each condition of the parent's order recorded met). (None, "") when it cites no ordered parent."""
+    pr = _gh_json(["pr", "view", number, "--json", PR_ORDER_FIELDS + ",statusCheckRollup,author,title,body,createdAt"],
+                  where, slug)
+    if not isinstance(pr, dict):
+        pr = _gh_json(["pr", "view", number, "--json", PR_ORDER_FIELDS + ",author,title,body,createdAt"], where, slug)
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)/?$", str((pr or {}).get("url", ""))) if isinstance(pr, dict) else None
+    if not got or got.group(2) != number:
+        return None, ""
+    text = f"{pr.get('title') or ''}\n{pr.get('body') or ''}"
+    parent, order = "", {}
+    for cited in dict.fromkeys(PARENT_REF_RE.findall(text)):
+        if cited.lstrip("0") != number.lstrip("0"):
+            order = _parent_order(cited.lstrip("0"), window, where)
+            if order:
+                parent = cited.lstrip("0")
+                break
+    if not order:
+        return None, ""
+    said = " ".join(str(order.get("quote") or "").split())[:80]
+    if order.get("hold"):
+        return False, f"#{number} follows up #{parent}, and {order['hold']}"
+    for text_, asked, _ in window[order["at"] + 1:]:
+        if holds(text_, number) and _hold_scope_covers(text_, asked, number) and PR_REF_RE.search(text_):
+            return False, f"the user's later message (\"{' '.join(text_.split())[:80]}\") holds merging"
+    head = str(pr.get("headRefOid") or "").lower()
+    me = _own_login(where)
+    if not me:
+        return False, f"#{number} follows up #{parent}, but the gh account could not be read; rerun the same command"
+    author = str((pr.get("author") or {}).get("login") or "").lower()
+    if author != me:
+        return None, ""  # another owner's follow-up inherits nothing: his word decides
+    opened, given = _aware(pr.get("createdAt")), _aware(order.get("when"))
+    if not opened or not given or opened < given:
+        return None, ""  # not opened after the order: no follow-up of it
+    rows = []
+    for page in (1, 2, 3):
+        got_rows = _gh_json(["api", f"repos/{got.group(1)}/pulls/{number}/commits?per_page=100&page={page}"], None, "")
+        if not isinstance(got_rows, list):
+            return False, f"#{number} follows up #{parent}, but its commits could not be read; rerun the same command"
+        rows += [c for c in got_rows if isinstance(c, dict)]
+        if len(got_rows) < 100:
+            break
+    foreign = _foreign_commits(rows, me)
+    if foreign:
+        c = foreign[-1]
+        return False, (f"#{number} follows up #{parent}, but commit {str(c.get('sha'))[:12]} by {_who(c)}, not this "
+                       f"config's agents, is on it. Say 'merge #{number}' for it")
+    labels = [str(x.get("name", "")) for x in pr.get("labels") or [] if isinstance(x, dict)]
+    problems = [why for bad, why in (
+        (pr.get("state") != "OPEN", f"it is {str(pr.get('state') or 'unknown').lower()}"),
+        (any(HOLD_LABEL_RE.search(x) for x in labels), "it carries a hold label"),
+        (pr.get("isDraft"), "it is a draft"),
+        (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
+        (pinned_head(words) != head, f"the command does not pin its head (--match-head-commit {head})")) if bad]
+    problems += _ci_problems(pr)
+    if not problems:
+        found = {}
+        gate = _gate_pass(payload, got.group(1), str(pr.get("headRefName") or ""), head, found=found)
+        problems += [gate] if gate else [x for x in [conditions_unmet(found.get("reason", ""),
+                                                                      order_conditions(order.get("quote")))] if x]
+    if problems:
+        return False, (f"your order for #{parent} (\"{said}\") carries to its follow-up #{number}, merged once it is "
+                       f"at its bar on {head[:12]}: {'; '.join(problems)}")
+    return True, ""
+
+
 def pr_view(number: str, slug: str, where) -> dict:
     try:
         p = _run(["gh", "pr", "view", number, "--json", "number,title,headRefName,headRefOid,baseRefName,state,url,body,createdAt",
@@ -2832,6 +2941,16 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
                     if not pin:
                         return ""
                     order_said = (False, pin.split(": ", 1)[-1].rstrip("."))
+            else:  # a follow-up PR of an ordered parent inherits its order
+                verdict, why = inherited_order(number, msgs, payload, words, slug, where)
+                if verdict is True:
+                    pin = _pin_problem(number, slug, where, words)
+                    if not pin:
+                        return ""
+                    verdict, why = False, pin.split(": ", 1)[-1].rstrip(".")
+                if verdict is False:
+                    order = {"inherited": True, **({"hold": why} if "holds merging" in why else {})}
+                    order_said = (False, why)
         except OutOfTime:
             return (f"Blocked `gh pr merge {number}`: checking the user's standing order ran out of time. The order "
                     "stands: rerun the same command once; do not ask him to repeat it.")
