@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """contracts/agent_roles.json is the one roles source and routes Simon's messages both ways (2026-12-03)."""
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -28,6 +29,13 @@ check(ar.route(roles, "orchestrator", "update the config") == "handle", "the Orc
 for ask in ("should i test something?", "what should I test now", "is anything ready for review", "put me through to the reviewer"):
     check(ar.route(roles, "orchestrator", ask) == "down reviewer",
           f"a test or review question typed in the Orchestrator must go down to the Reviewer: {ask!r}")
+for ask in ("bring up the test when ready for me to walk", "I want to walk #1938 myself",
+            "/sk:test-copilot the experience walk on 1931", "send me the preview for 1938",
+            "let me test it myself on my phone"):
+    check(ar.route(roles, "orchestrator", ask) == "down reviewer",
+          f"a walk or preview ask on a PR typed in the Orchestrator must go to the Reviewer, not a setup agent: {ask!r}")
+check("spawns nothing for that walk" in json.loads((ROOT / "contracts" / "agent_roles.json").read_text())
+      ["forwarding"]["down"], "the down-forwarding text must keep walk setup with the Reviewer")
 check(ar.route(roles, "orchestrator", "the test suite is flaky on main") == "handle",
       "a config or CI test topic stays with the Orchestrator")
 check(ar.route(roles, "reviewer", "next item on the review belt, here are my criticisms") == "handle",

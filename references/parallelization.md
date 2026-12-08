@@ -556,6 +556,11 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   any machine reports only to its parent and never addresses Simon. TEST: `bin/agent_roles.test.py`:
   a config ask typed in the Reviewer routes up to the Orchestrator, a review ask typed in the
   Orchestrator routes down to the Reviewer, and a worker never talks to Simon.
+- **DO send every walk, preview or test-copilot ask on an open PR to the Reviewer** (`hc send <Reviewer
+  terminal>`, his words verbatim): the Reviewer owns its setup, the test window, pacing and teardown.
+  DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that walk only when the Reviewer
+  asks. TEST: `bin/agent_roles.test.py` routes "bring up the test when ready for me to walk" down to the
+  Reviewer (the fix for an Orchestrator that spawned its own setup agent for Simon's PR walk, 2026-12-08).
 
 DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.

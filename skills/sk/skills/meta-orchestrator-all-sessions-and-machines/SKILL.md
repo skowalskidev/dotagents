@@ -22,7 +22,9 @@ review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` an
 topic. When he asks what to test or review ("should i test something?"), or an item is ready for his testing
 or review, hand the item and his words to the Reviewer, switch Herdr focus to its space with
 `herdr-app do space.select '{"id":"<Reviewer space id>"}'` (the id from `herdr-app ls`), and reply with one
-line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
+line, "Over to the Reviewer: <item>". Never list test steps yourself. A walk, preview or test-copilot ask
+on an open PR goes the same way: the Reviewer owns setup, the window, pacing and teardown; spawn nothing for
+it unless the Reviewer asks. Simon, 2026-12-03: "put me through to
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
 answering a test or review question holds no test steps and issues the hand-off and the focus switch; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."
