@@ -497,8 +497,26 @@ def follow_queue(root: Path, session: str = "") -> list:
     return ejected
 
 
+def assistant_texts(path: str) -> list:
+    """Every assistant text of the session's main chain (transcript), the source of truth for what was not typed."""
+    out = []
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            e = json.loads(line)
+            if e.get("type") == "assistant" and not e.get("isSidechain"):
+                parts = (e.get("message") or {}).get("content")
+                out.append("\n".join(c.get("text", "") for c in parts if isinstance(c, dict) and c.get("type") == "text")
+                           if isinstance(parts, list) else str(parts or ""))
+    except Exception:
+        pass
+    return out
+
+
 def record(root: Path, payload: dict) -> None:
-    prompt = typed_only(str(payload.get("prompt") or "")).strip()
+    # A reply he pasted back to ask about it is not his order: only his own new words count (git-commit-guard.py
+    # strip_echoes, 2026-12-08: five merge orders logged from a pasted reply).
+    prompt = _guard().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
+                                   assistant_texts(str(payload.get("transcript_path") or "")))
     _record_finish_line(root, payload, prompt)
     explicit = explicit_orders(prompt)
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them

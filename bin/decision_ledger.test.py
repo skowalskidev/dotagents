@@ -372,6 +372,24 @@ def main() -> int:
     gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
 
     finish_line(env, dl)
+
+    # 11. a reply Simon pasted back is not his order (2026-12-08: five merge orders logged from the coordinator's own
+    # sentence, pasted with a new question under it); his own short order typed after it still logs.
+    said = ("#1830, #1834, #1833, #1728 and #1655 pass their final check with your waiver quoted word for word, "
+            "then merge once their checks pass.")
+    tpath = TMP / "pasted-transcript.jsonl"
+    tpath.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                                   "content": [{"type": "text", "text": "Status:\n" + said}]}}) + "\n")
+    stub({"decision-extract": "error"})
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    hook(env, {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": str(tpath),
+               "prompt": said + "\n\nwhy does #1728 need a waiver at all?"})
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+          "a pasted assistant reply logged merge orders")
+    hook(env, {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": str(tpath),
+               "prompt": "merge #1830"})
+    check(any(d["pr"] == "1830" and d.get("kind") == "explicit" for d in dl.replay(PROJECT).values()),
+          "his own 'merge #1830' after the paste was not logged")
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
 

@@ -946,6 +946,8 @@ def own_repo_failures(only: str) -> tuple:
 
 
 B40, E40, F40 = "b" * 40, "e" * 40, "f" * 40
+PASTED_REPLY = ("#1830, #1186, #1833, #1728 and #1655 pass their final check with your waiver quoted word for word, "
+                "then merge once their checks pass.")
 JUDGE_SAYS_NO = TMP / "judge-no.json"
 JUDGE_SAYS_NO.write_text(json.dumps({"merge-order": {"ok": False, "reason": "No message orders PR 1186 merged"}}))
 
@@ -1027,6 +1029,14 @@ def standing_order_failures(only: str) -> tuple:
         ("the agent's own text never orders",
          dict(command=cmd, turn=[("open-human", "status?"), ("handback", "Action needed: type merge #1186"),
                                  ("peer-meta", "merge #1186")], env={**judge, "FAKE_PR": untouched}), True, ""),
+        ("a reply he pasted back with a question under it orders nothing (2026-12-08, five orders logged)",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", PASTED_REPLY),
+                                 ("open-human", PASTED_REPLY + "\n\nwhy does #1728 need a waiver at all?")],
+              env={**judge, "FAKE_PR": untouched}), True, ""),
+        ("his own 'merge #1186' after the pasted reply still orders",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", PASTED_REPLY),
+                                 ("open-human", PASTED_REPLY + "\n\nok"), ("open-human", "merge #1186")],
+              env={**judge, "FAKE_PR": untouched}), False, ""),
         ("'make #1186 merge ready' is no order",
          dict(command=cmd, turn=[("open-human", "make #1186 merge ready")], env={**judge, "FAKE_PR": untouched}),
          True, ""),
