@@ -1660,6 +1660,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
+            "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one.",
         ],
     },
     "bin/routing_check.py": {
@@ -3423,13 +3424,14 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every headless claude or codex session an agent starts is recorded as a worker, so none is counted as one of Simon's sessions or left behind unlearned.",
         "purpose": "PreToolUse Bash guard: denies a command that reaches the claude/codex binary in print or exec "
                    "mode outside the launcher function, or runs a script that spawns one, unless "
-                   "AGENT_DELEGATED_WORKER is set.",
+                   "AGENT_DELEGATED_WORKER is set; and an hc run that would start a role agent as the caller's child.",
         "criteria": [
             "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
             "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
             "Passes the plain `claude -p` launcher function, the marker in the command or script, the launchers by "
             "path, scripts under this config's bin/, and text that only mentions the words.",
             "Fails open on a malformed payload.",
+            "Denies hc run of a role agent (a --name or role= label naming a role with a space, a template named for it, or a brief naming its skill) and points to agent_roles.py send; passes task workers and the helper itself.",
         ],
     },
     "bin/agents-link.sh": {

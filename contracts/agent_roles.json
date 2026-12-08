@@ -36,7 +36,7 @@
   ],
   "forwarding": {
     "up": "Hand the escalation target ALL the context you hold plus Simon's words verbatim: write a file (his words verbatim, the asks, the evidence with links, the cause if known, owning sources to check), send its path with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
-    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic. For the Reviewer (what to test or review, or an item ready for his testing): hand it the item and his words, switch Herdr focus to its space (herdr-app do space.select '{\"id\":\"<Reviewer space id>\"}'), and reply one line; never walk him through tests yourself.",
+    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic. For a role agent such as the Reviewer (what to test, review, see or preview, or an item ready for his testing): hand it the item and his words with python3 ~/.agents/bin/agent_roles.py send <role> --cwd <repo root> \"<message>\" (it starts the role top-level in its own tab when none is live, shows its space, and types nothing into a blocked one), never hc run, and reply one line; never walk him through tests yourself.",
     "worker": "Report to the parent with the hc send named in the task's reach (hc send $HC_TERMINAL_ID as the parent wrote it); never address Simon."
   }
 }

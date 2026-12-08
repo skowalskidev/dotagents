@@ -42,5 +42,16 @@ for name, r in roles.items():
               f"parallelization.md Agent roles table does not match agent_roles.json for {name}")
         skill = (ROOT / "skills" / "sk" / "skills" / r["skill"] / "SKILL.md").read_text()
         check("contracts/agent_roles.json" in skill, f"{r['skill']} does not read contracts/agent_roles.json")
+# find: the live role agent, never its space's leftover shell, a remote row or a child in another space.
+fleet = [
+    {"address": "t34", "agent": "zsh", "state": "live", "where": "Reviewer / 1"},
+    {"address": "t5n", "agent": "claude-code", "state": "live", "parent": "t1", "where": "Orchestrator / 1"},
+    {"address": "box/t9", "agent": "claude-code", "state": "live", "where": "Reviewer / 1"},
+    {"address": "t60", "agent": "claude-code", "state": "live", "where": "Reviewer / 2", "labels": {"role": "reviewer"}},
+]
+check((ar.find(roles, "reviewer", fleet) or {}).get("address") == "t60", "find picks the labelled live Reviewer agent")
+check(ar.find(roles, "reviewer", fleet[:3]) is None, "a shell, a child elsewhere and a remote row are no Reviewer")
+check((ar.find(roles, "reviewer", [{"address": "t61", "agent": "codex", "state": "live", "where": "Reviewer / 1"}])
+       or {}).get("address") == "t61", "a parentless agent in the Reviewer space is the Reviewer")
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

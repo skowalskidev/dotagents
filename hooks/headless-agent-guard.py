@@ -15,6 +15,9 @@ WHAT IT BLOCKS, unless AGENT_DELEGATED_WORKER appears in the command or the scri
   - a script the command runs (python3 x.py, bash x.sh, node x.mjs, ./x) whose text spawns
     `claude -p` / `--print` or `codex exec`, in shell or in an argv list.
 A plain `claude -p ...` at the start of a command passes: it is the launcher function.
+It also denies `hc run` of a role agent (a role in contracts/agent_roles.json with a space: --name or a
+`role=` label naming it, a template named for it, or a brief naming its skill): hc run parents the agent to
+the caller, so it shows as a child row and dies with it. bin/agent_roles.py start|send is the one way.
 Scripts under this config's own bin/ pass: each sets the marker or runs with hooks off.
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -93,13 +96,73 @@ def spawning_script(command, cwd):
     return ""
 
 
+ROLES_FILE = HERE.parent / "contracts" / "agent_roles.json"
+HC_RUN = re.compile(r"(?:^|[;&|(`]\s*|\s)hc\s+run\b")
+
+
+def role_launch(command):
+    """The role an `hc run` in this command starts, or ""."""
+    if not HC_RUN.search(command):
+        return ""
+    try:
+        roles = [r for r in json.loads(ROLES_FILE.read_text())["roles"] if r.get("space")]
+    except (OSError, ValueError, KeyError):
+        return ""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    for i in range(len(tokens) - 1):
+        if tokens[i] != "hc" or tokens[i + 1] != "run":
+            continue
+        args, j, program = tokens[i + 2:], 0, ""
+        names, labels = set(), set()
+        while j < len(args):
+            a = args[j]
+            if a in (";", "&&", "||", "|"):
+                break
+            if a in ("--name", "--label", "--cwd", "--on", "--parent", "--timeout") and j + 1 < len(args):
+                (names if a == "--name" else labels if a == "--label" else set()).add(args[j + 1].lower())
+                j += 2
+                continue
+            if a.startswith("--name="):
+                names.add(a.split("=", 1)[1].lower())
+            elif a.startswith("--label="):
+                labels.add(a.split("=", 1)[1].lower())
+            elif not a.startswith("-") and not program:
+                program = a.lower()
+            j += 1
+        for r in roles:
+            role = r["role"].lower()
+            if role in names or f"role={role}" in labels or program == role or \
+                    (r.get("skill") and r["skill"] in command):
+                return r["role"]
+    return ""
+
+
+def deny(reason):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": reason}}))
+    return 0
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
         if payload.get("tool_name") != "Bash":
             return 0
         command = payload.get("tool_input", {}).get("command", "")
-        if not isinstance(command, str) or not command.strip() or MARKER in command:
+        if not isinstance(command, str) or not command.strip():
+            return 0
+        role = role_launch(command)
+        if role:
+            return deny(
+                f"Blocked: `hc run` starts the {role} role agent as the caller's child, so Herdr shows it as a row "
+                f"under the caller, not its own Team agent, and it ends with the caller. Run "
+                f"`python3 ~/.agents/bin/agent_roles.py send {role} --cwd <repo> \"<message>\"` instead: it sends "
+                "to the live one, or starts it top-level in its own tab of its role's space "
+                "(references/parallelization.md § Agent roles).")
+        if MARKER in command:
             return 0
         cwd = payload.get("cwd") or os.getcwd()
         where = ""
