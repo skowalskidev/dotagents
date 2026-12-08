@@ -982,7 +982,10 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
   ask, no ready stage is unlaunched while a heavy slot or agent slot is free.
 - **DO put Simon's priority at the front of the line for every Mac resource, and queue every other heavy
   job behind it, config landings included.** The moment he names work priority, run `local-capacity.py
-  prioritize` for it; every other build, suite, walk or simulator run waits, or goes to another machine
+  prioritize --owner <your id> --pr <N>` with one `--pr` per PR he named: the grant stays live while any
+  of them is open and clears itself when all are merged or closed, or on his clear (a dead owner, no
+  open PR updated and no owner transcript for 6 h, ends it too). A grant with no PR expires on its
+  `--minutes`, so name the PRs. Every other build, suite, walk or simulator run waits, or goes to another machine
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
   runs it on the registered remote host when one answers, and before any run on the Mac it calls
   `local-capacity.py background-wait`, which waits while any priority grant is live or the host gate

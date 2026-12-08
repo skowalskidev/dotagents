@@ -1467,6 +1467,61 @@ class PriorityTests(unittest.TestCase):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.addCleanup(os.close, fd)
 
+    def pr_host(self, prs, transcripts=None):
+        host = self.root.parent / "host.json"
+        host.write_text(json.dumps({"prs": prs, "transcripts": transcripts or {"914113e1": 60}}))
+        return mock.patch.object(gate, "HOST_FIXTURE", host)
+
+    def expire(self):
+        with gate.locked(self.root):
+            fd = gate.secure_open(self.root / "priority.json")
+            record = json.loads(os.read(fd, 4097))
+            os.close(fd)
+            scope = gate.read_priority_scope(self.root, record)
+            gate.write_priority(self.root, dict(record, expires=time.time() - 1, workspaces=scope), keep_prs=True)
+
+    def test_a_pr_bound_priority_stays_until_its_prs_merge(self):
+        """Simon's priority on named PRs outlives every timer while one is open and clears once all are merged or
+        closed (the fix for a #1938/#1931 grant that expired at the 180-minute cap mid-work)."""
+        now = time.time()
+        with self.pr_host({"1938": {"state": "OPEN", "updated": now}, "1931": {"state": "MERGED", "updated": now}}):
+            print_out = gate.prioritize(self.root, "914113e1", 60, False, workspace="/", prs=[1938, 1931])
+            self.assertIn("held while any of PR #1931, #1938 is open", print_out)
+            for _ in range(10):  # ten expiries, 5 hours of re-checks: still live
+                self.expire()
+                with gate.locked(self.root):
+                    record = gate.read_priority(self.root)
+                self.assertIsNotNone(record)
+                self.assertEqual(record["workspaces"], ["/"], "renewal keeps the session scope")
+                self.assertGreater(record["expires"], time.time() + 25 * 60)
+        with self.pr_host({"1938": {"state": "MERGED", "updated": now}, "1931": {"state": "CLOSED", "updated": now}}):
+            self.expire()
+            with gate.locked(self.root):
+                self.assertIsNone(gate.read_priority(self.root))
+                self.assertIsNone(gate.read_priority_prs(self.root))
+
+    def test_a_pr_bound_priority_survives_a_failed_probe_and_ends_only_for_a_dead_owner(self):
+        old = time.time() - 7 * 3600
+        gate.prioritize(self.root, "914113e1", 60, False, workspace="/", prs=[1938])
+        with self.pr_host({}), mock.patch.object(gate, "pr_states", side_effect=gate.GateError("gh down")):
+            self.expire()
+            with gate.locked(self.root):
+                self.assertIsNotNone(gate.read_priority(self.root), "a failed probe keeps Simon's priority")
+        with self.pr_host({"1938": {"state": "OPEN", "updated": old}}, {"914113e1": 60}):
+            self.expire()
+            with gate.locked(self.root):
+                self.assertIsNotNone(gate.read_priority(self.root), "a live owner keeps a quiet PR's priority")
+        with self.pr_host({"1938": {"state": "OPEN", "updated": old}}, {"914113e1": 7 * 3600}):
+            self.expire()
+            with gate.locked(self.root):
+                self.assertIsNone(gate.read_priority(self.root), "no PR activity and no owner for 6 h ends it")
+
+    def test_a_timed_priority_without_prs_still_expires(self):
+        gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+        self.expire()
+        with gate.locked(self.root):
+            self.assertIsNone(gate.read_priority(self.root))
+
     def test_background_work_waits_while_a_priority_is_held_then_runs(self):
         """Simon's priority is front of the line: a config suite defers while any grant is live, even on an idle
         host, re-checks on its interval, and runs once the grant clears."""
