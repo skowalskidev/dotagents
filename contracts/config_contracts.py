@@ -3557,6 +3557,17 @@ CONTRACTS: dict[str, dict] = {
             "Skips AGENT_DELEGATED_WORKER=1 and fails open: malformed input prints nothing and exits 0. bin/scheduled_tasks.test.py replays the 27 Nov 2026 missed 7am resume and covers restart-before-time, firing, delete, recurring catch-up, expiry and fail-open.",
         ],
     },
+    "bin/merged_branches.py": {
+        "mission": "Simon's merged and closed PR branches disappear from origin and his machine, and no unmerged work is lost.",
+        "purpose": "Session-end sweep of the GitHub user's own merged or closed PR branches in a project repo, "
+                   "plus a pre-push check that refuses re-creating a merged PR's deleted head.",
+        "criteria": [
+            "Deletes a remote or local branch only when its tip is contained in the PR head, in origin/<default>, or merging it into origin/<default> changes nothing; remote deletion is bound to the proven tip with --force-with-lease (bin/merged_branches.test.py).",
+            "A closed PR's remote tip that its PR head lacks is pushed to tags archive/<branch> before the branch is deleted.",
+            "Keeps every branch with an open PR from any author, every branch checked out in a worktree, the default branch and every tip carrying post-merge commits; a branch's own remote-tracking ref never counts as proof.",
+            "sweep without --apply changes nothing; --apply ends with git fetch --prune; check-push exits 1 for a merged or closed PR's branch and 0 for an open or new one.",
+        ],
+    },
     "bin/session_park.py": {
         "mission": "Simon's machine keeps the memory for live work: finished or idle sessions step aside under pressure and come back on demand.",
         "purpose": "Under memory pressure, park done or idle agent sessions oldest idle first, record their resume commands, measure the effect and tune the policy.",
