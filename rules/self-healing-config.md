@@ -28,7 +28,8 @@ question is presented for a validated in-scope change.
 
 DO land an evidence-backed safeguard change (guard hook, deny rule, approval gate, security rule)
 in EITHER direction, tighten, loosen or revert, via `/sk:agent-config-update` and
-`/sk:agent-config-sync`, unasked (WHY: `references/session-performance.md` § Finish a config repair). Each change:
+`/sk:agent-config-sync`, unasked. Simon, 2026-11-22: "the reverts or any updates should be automatic
+... ensure that future updates in either direction are automatic". Each change:
 1. names its evidence and exact behaviour before and after in its commit body;
 2. is listed under `Safeguard changes:` in the session's hand-back;
 3. leaves no runtime approval only Simon gives grantable by an agent (inline prefix, own marker).

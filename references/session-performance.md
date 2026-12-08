@@ -186,10 +186,6 @@ remaining blocker. For project-specific lessons, use the project's policy;
 this standing config authorization does not grant new remote or production actions in that project.
 (Moved from `rules/self-healing-config.md` § Finish the repair.)
 
-WHY safeguard changes land in either direction: Simon, 2026-11-22: "the reverts or any updates should be
-automatic ... ensure that future updates in either direction are automatic" (moved from
-`rules/self-healing-config.md` § Safeguard changes).
-
 DO read the owning contract and current source before editing. Keep one owner per concern; when
 another active session owns the same fix, attach the finding to its plan instead of creating a
 competing branch. Never stage unrelated WIP. Land another session's branch only when it is ADOPTABLE.
