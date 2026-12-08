@@ -53,8 +53,43 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   boundary, each login and the role (a new remote machine is a `worker` unless he names it the
   orchestrator), on both the home machine's registry and the machine's own (`--local` there)
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
+- **DO give a burstable VPS its provider CPU budget at registration** (`--cpu-budget`, § CPU budget on a
+  burstable VPS below), then cap the box to the same number.
 TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
+
+## CPU budget on a burstable VPS
+
+A shared-vCPU VPS runs on CPU credits: it is throttled, never stopped, once sustained use outruns them.
+Hostinger KVM 2, 4 and 8 earn credits under 60% of allocated CPU, a full balance lasts about 3 hours at
+100%, an empty one throttles the VPS to 30% (KVM 1: 40%), and the limit lifts once the balance is back to
+20% ([CPU credits](https://www.hostinger.com/support/how-cpu-credits-work-on-hostinger-vps/)). The VPS
+"keeps running" while limited, the throttle shows as CPU steal, and "Remove limitations" works once a week
+([CPU use limit](https://www.hostinger.com/support/6899741-what-is-the-cpu-use-limit-for-vps-at-hostinger/),
+[CPU steal](https://www.hostinger.com/support/9615642-understanding-cpu-steal-and-its-impact-on-vps-at-hostinger/)).
+A bigger plan raises the absolute CPU at every level, not the 3-hour burst. Evidence (2026-12-07, a 4-vCPU
+box): about 85% busy for 5 hours, then steal near 60% and usable CPU near 28% from 22:30 to 03:30; no reboot,
+no killed agent (the OOM kills that week were deno test runs, a memory problem, not the provider).
+
+- **DO register the box with `--cpu-budget` set under the provider's credit baseline with a 10-point
+  margin** (Hostinger KVM 2-8: `0.5`). A cap at or under the throttle floor (30%) only throws capacity away:
+  the throttle itself never goes lower.
+- **DO cap the user's whole slice to the same number on the box**, from its own registry entry:
+  `~/.agents/bin/machine_allocator.py cpu-slice --apply` runs `sudo systemctl set-property user-<uid>.slice
+  CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), which persists under `/etc/systemd/system.control`
+  and covers Herdr's units, ssh-started stacks and Chromium. The CFS quota is the kernel's bandwidth control
+  ([systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
+  [cgroup v2 cpu.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files)); `nice` only
+  reorders work inside the VM and does not lower total use.
+- **The allocator then stops placing there** once the box's 15-minute load per core reaches the budget, or
+  once steal is over 15% (the throttle is on), and sends the task to the Mac (`budget_reason`).
+- **DO re-check after a heavy day:** `LC_ALL=C sar -u` on the box; a `%steal` column over 15% for an hour
+  under the cap means the baseline is lower than documented. Then remove the cap
+  (`sudo systemctl set-property user-<uid>.slice CPUQuota=`) and the budget rather than lowering them under
+  the throttle floor.
+TEST: `systemctl show user-$(id -u).slice -p CPUQuotaPerSecUSec` prints `2s` on a 4-vCPU box with budget 0.5;
+`machine_allocator.test.py ProviderCpuBudget` passes; `machine_allocator.py status` names `provider CPU budget`
+for the box while its 15-minute load per core is at or over the budget.
 
 ## 3 · GitHub and git identity
 
@@ -187,7 +222,10 @@ Run each, and hand back one pass table, one row per check:
    § Host platform.
 5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
 6. **Load benchmark:** run three full test suites at once with `vmstat 5` logging; keep the box
-   when average CPU steal is under 10%, ask for a refund over 15% sustained. Stop `vmstat` after.
+   when average CPU steal is under 10%, ask for a refund over 15% sustained. Stop `vmstat` after. On a
+   burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
+   (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
+6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
