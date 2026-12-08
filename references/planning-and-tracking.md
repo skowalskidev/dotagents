@@ -255,9 +255,28 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). Stop blocks once
   when the turn's reply promises one and neither was registered that turn.
 
+- **Ledger of ledgers.** Every typed ask is one row from the moment Simon types it until a reconcile verdict
+  closes it: `done` with evidence, `dropped` by Simon, or `superseded` with a link; a bundled prompt gives one
+  row per list item, a message queued mid-turn its own row. `obligations.py index [--remote <machines>]` rolls
+  up every ledger the hooks registered on this machine (each session's, the Reviewer's and workers'), their
+  merge orders and hand-offs, and each remote box's own `index` through `hc exec`. An ask open past 4 h with no
+  `blocked` verdict is OVERDUE (the SLA timer; a stated blocker pauses it). `obligations.py asks --transcript
+  <session>.jsonl --open` backfills from a transcript.
+- Practice (mainstream, primary sources): one intake where every request becomes a ticket with an SLA timer that
+  starts on create, pauses while waiting on the requester and stops on resolution ([Jira Service Management,
+  Setting up SLAs](https://confluence.atlassian.com/servicemanagementserver102/setting-up-slas-1473873888.html));
+  capture "any and everything that has your attention into a collection tool" ([GTD](https://gettingthingsdone.com/what-is-gtd/));
+  a feature list agents edit "only by changing the status of a passes field" ([Anthropic](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents));
+  execution "to completion" from a replayed event history ([Temporal](https://docs.temporal.io/temporal)); Claude
+  Code's own task list ([TaskCreate, TaskList](https://code.claude.com/docs/en/tools-reference)) and OpenAI
+  Agents SDK sessions ([sessions](https://openai.github.io/openai-agents-python/sessions/)) persist state but stop
+  at one session. WIP limits ([Kanban Guide](https://kanban.university/kanban-guide/)) govern flow, not loss: here,
+  OVERDUE work goes before new work.
+
 TEST: `bin/obligations.test.py` replays 8 Dec: a merge order 40 min old and never queued, and a READY hand-back
 skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to chase; "I'll re-read at 13:00
-UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only.
+UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
+closed only by a verdict, a blocker pausing its SLA.
 
 ## Asked-for work ends built
 

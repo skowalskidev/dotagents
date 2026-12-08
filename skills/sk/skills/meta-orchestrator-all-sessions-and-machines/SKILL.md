@@ -37,7 +37,8 @@ answering a test or review question holds no test steps and issues the hand-off 
    event, `when:`; act first on every clause the `OBLIGATIONS DUE` and `OVERDUE` hook lines list, and close one
    only on its owner's sha, PR or link (`references/planning-and-tracking.md` §§ Delegated and deferred asks,
    Open obligations). A worker's READY becomes an item by itself; write `obligations.py event merged` when a PR
-   merges, and CronCreate each timed check you promise as you promise it.
+   merges, and CronCreate each timed check you promise as you promise it. `obligations.py index --remote
+   <machines>` is the ledger of ledgers: every ask Simon typed, anywhere, until a verdict closes it.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
    --kind <k> --size <s> --json`, then start the worker as your child: `hc run --bg --name <slug> --cwd
    <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr

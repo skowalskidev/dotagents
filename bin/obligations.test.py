@@ -179,5 +179,53 @@ check(out.startswith("OVERDUE: ") and "— next action" in out and "NEEDS SIMON:
 check(any(r.get("from") == "t7" and "data request" in r.get("next", "") for r in ob.store_rows(root)),
       "the data request became an item")
 
+# Replay 4 (2026-12-08): the ledger of ledgers. Every typed ask is one row until a verdict closes it.
+ASKS = f"""## {utc(600)} · ask · session s9
+
+```
+build pip 1-3
+```
+
+## {utc(590)} · ask · session s9
+
+```
+- add a Slack trigger for the SRE bot
+- desktop shots for #1968
+```
+
+## {utc(580)} · ask · session s9
+
+```
+ok
+```
+
+## {utc(570)} · reconcile
+- [Simon] build pip 1-3 -> done: #1970 https://github.com/x/y/pull/1970
+- [Simon] desktop shots for #1968 -> blocked: a teammate owns the desktop build | owner: Simon
+"""
+got = ob.ledger_asks(ASKS)
+check([a for _, _, a in got] == ["build pip 1-3", "add a Slack trigger for the SRE bot", "desktop shots for #1968"],
+      f"one row per ask, a bundled prompt split, an ack dropped: {got}")
+rows = {r["ask"]: r for r in ob.ask_verdicts(got, ASKS, T)}
+check(rows["build pip 1-3"]["closed"], f"a done verdict closes its ask: {rows}")
+check(not rows["add a Slack trigger for the SRE bot"]["closed"] and rows["add a Slack trigger for the SRE bot"]["breach"],
+      f"an ask with no verdict past {ob.ASK_SLA_H} h breaches: {rows}")
+check(rows["desktop shots for #1968"]["verdict"] == "blocked" and not rows["desktop shots for #1968"]["breach"],
+      "a stated blocker pauses the SLA (Jira SLA pause)")
+st = ob.ask_stats([ASKS], T)
+check(st == {"asksTyped": 3, "asksClosed": 1, "askClosedRatio": 0.333, "asksOpenPastSla": 1}, f"ask KPI: {st}")
+tr2 = root / "t2.jsonl"
+tr2.write_text("\n".join(json.dumps(e) for e in [
+    {"type": "user", "timestamp": utc(30), "sessionId": "s9", "message": {"content": "merge #1924 and smoke prod after"}},
+    {"type": "user", "timestamp": utc(29), "sessionId": "s9", "message": {"content": '<hc from="t4">#1924 PASS, ready to queue</hc>'}},
+    {"type": "user", "timestamp": utc(28), "sessionId": "s9", "message": {"content": "<task-notification>done</task-notification>"}},
+    {"type": "user", "timestamp": utc(27), "sessionId": "s9", "isMeta": True, "message": {"content": "Stop hook feedback: x"}},
+    {"type": "attachment", "timestamp": utc(26), "sessionId": "s9",
+     "attachment": {"type": "queued_command", "prompt": "also the teammate items, in priority order"}},
+    {"type": "user", "timestamp": utc(25), "sessionId": "s9", "message": {"content": '<pasted_content id="a1"> - a pasted list\n- of notes </pasted_content id="a1">'}},
+]) + "\n")
+check([a for _, _, a in ob.transcript_asks(tr2)] == ["merge #1924 and smoke prod after", "also the teammate items, in priority order"],
+      f"backfill keeps typed and mid-turn queued asks, never relays, notifications or pastes: {ob.transcript_asks(tr2)}")
+
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

@@ -202,7 +202,7 @@ def stats(texts, evts, now=None):
     ages.sort()
     p90 = round(ages[min(len(ages) - 1, int(0.9 * len(ages)))], 1) if ages else None
     return {"delegatedUnowned": unowned, "firedUnactioned": fired, "openDelegated": len(ages),
-            "openAgeHoursP90": p90, "delegatedDoneLast24h": done24}
+            "openAgeHoursP90": p90, "delegatedDoneLast24h": done24, **ask_stats(texts, now)}
 
 
 def register(ledger, path=None):
@@ -660,6 +660,9 @@ def hook(payload):
     root = _root(payload.get("cwd"))
     sid = str(payload.get("session_id") or "")
     ev = payload.get("hook_event_name")
+    ledger = Path(root) / ".context" / "intent-ledger.md"
+    if ledger.exists():
+        register(ledger.resolve())  # every session's ledger joins the ledger of ledgers (`index`)
     if ev == "UserPromptSubmit":
         record_handoffs(root, str(payload.get("prompt") or ""), sid)
         rows, _ = collect(root, _ledger_text(root), sid)
@@ -702,6 +705,170 @@ def render(rows, old):
 
 
 
+# ------------------------------------------------------------------ ledger of ledgers: one row per typed ask (2026-12-08)
+# Practice: a single intake where every request becomes a ticket with an SLA timer that starts on create, pauses while
+# waiting on the requester and stops on resolution (Jira Service Management "Setting up SLAs",
+# https://confluence.atlassian.com/servicemanagementserver102/setting-up-slas-1473873888.html); capture everything
+# into one collection tool (GTD, https://gettingthingsdone.com/what-is-gtd/); a durable history replayed so work runs
+# "to completion" (Temporal, https://docs.temporal.io/temporal); a feature list agents may only flip from failing to
+# passing, never remove (Anthropic, https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents).
+ASK_SLA_H = DEFAULT_WITHIN_H  # an ask open this long with no stated blocker breaches; blocked pauses it (JSM pause)
+ASK_WINDOW_D = 14             # KPIS.md window
+CLOSING = ("done", "dropped", "superseded")
+VERDICT_RE = re.compile(r"->\s*(open|blocked|done|dropped|superseded)\s*:", re.I)
+ASK_HEAD = re.compile(r"^## (\d{4}-\S+) · ask · session (\S+)")
+NOT_SIMON = re.compile(r"<(hc|task-notification|system-reminder|system_instruction|agent-message|cross-session-message|"
+                       r"command-name|command-message|command-args|local-command-std(?:out|err)|bash-input|"
+                       r"bash-std(?:out|err)|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
+PEER_OPENER = re.compile(r"\A\W*(another claude session|(from|relayed from|forwarded from|message from)\s+(the\s+)?"
+                         r"[A-Za-z0-9._-]+\s+session\b|\[?(peer|agent) message\b|stop hook feedback|"
+                         r"\[(request interrupted|image)|this session is being continued|caveat: the messages below|"
+                         r"<artifact-content-authored-by-others|post-merge suite (passed|failed))", re.I)
+ACK = re.compile(r"\A\W*(ok(ay)?|yes|yep|yeah|y|k|thanks?( you)?|ty|cool|great|nice|sure|good|perfect|done|go|"
+                 r"continue|proceed|test|just fyi|fyi|which is fine|got it)\W*\Z", re.I)
+LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.+)$", re.M)
+WORD = re.compile(r"[a-z0-9#]{3,}")
+STOP = set("the and for that this with you your are was but not have has had its from they them then what when "
+           "will can all any just also into out our get got let lets make need want should would could does did "
+           "there their here about which been being than only some more very".split())
+
+
+def own_words(text):
+    """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
+    s = NOT_SIMON.sub("", text or "").strip()
+    return "" if not s or PEER_OPENER.search(s) or ACK.match(s) else s
+
+
+LIST_MAX = 1200  # a longer prompt with a list is a pasted document (a handoff, a report), one row
+
+
+def split_asks(text):
+    """One row per ask: each list item of a bundled prompt, else the prompt."""
+    items = [m.group(1).strip() for m in LIST_ITEM.finditer(text)] if len(text) <= LIST_MAX else []
+    return items if len(items) >= 2 else [text]
+
+
+def ledger_asks(ledger_text, session=""):
+    """[(epoch, session, ask)] from the intent ledger's recorded `ask` sections."""
+    out, cur, buf, fence = [], None, [], False
+    for line in ledger_text.splitlines() + ["## end"]:
+        if line.startswith("## "):
+            if cur and buf:
+                for a in split_asks(own_words("\n".join(buf))):
+                    out.append((cur[0], cur[1], a)) if a else None
+            m = ASK_HEAD.match(line)
+            cur = (_stamp(m.group(1)), m.group(2)) if m and (not session or m.group(2) == session) else None
+            buf, fence = [], False
+            continue
+        if cur is not None:
+            if FENCE.match(line):
+                fence = not fence
+                continue
+            if fence:
+                buf.append(line)
+    return [r for r in out if r[2]]
+
+
+def transcript_asks(path):
+    """[(epoch, session, ask)] Simon typed into one transcript: prompts and the messages queued mid-turn."""
+    out = []
+    try:
+        handle = open(path, encoding="utf-8")
+    except OSError:
+        return out
+    with handle:
+        for line in handle:
+            if '"user"' not in line and "queued_command" not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            text = ""
+            if e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain"):
+                c = (e.get("message") or {}).get("content")
+                text = c if isinstance(c, str) else "\n".join(
+                    x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
+            elif e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
+                text = str(e["attachment"].get("prompt") or "")
+            for a in split_asks(own_words(text)):
+                if a:
+                    out.append((_local(e.get("timestamp", "")) or 0, e.get("sessionId", ""), a))
+    return out
+
+
+def _tokens(text):
+    return {w for w in WORD.findall(text.lower()) if w not in STOP}
+
+
+def ask_verdicts(asks, ledger_text, now=None):
+    """Each ask with its newest matching reconcile verdict. A reconcile line matches when it was written after the ask
+    and shares 40% of the ask's first 12 content words (min 2), or quotes the ask's opening words."""
+    now = _now(now)
+    lines = [(stamp, line) for stamp, ls in reconciles(ledger_text) for line in ls if VERDICT_RE.search(line)]
+    idx = [(stamp, line, _tokens(line.split("->")[0]), line.split("->")[0].lower()) for stamp, line in lines]
+    rows = []
+    for t, sid, ask in asks:
+        words = [w for w in WORD.findall(ask.lower()) if w not in STOP][:12]
+        want, head = set(words), " ".join(ask.lower().split())[:40]
+        best = None
+        for stamp, line, toks, pre in idx:
+            if stamp is None or stamp < t - 60:
+                continue
+            hit = (len(want) >= 2 and len(want & toks) >= max(2, round(len(want) * 0.4))) or (len(head) > 12 and head in pre)
+            if hit:
+                best = (stamp, line)
+        verdict = VERDICT_RE.search(best[1]).group(1).lower() if best else "none"
+        closed = verdict in CLOSING
+        rows.append({"ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
+                     "line": best[1][:200] if best else "", "closed": bool(closed),
+                     "breach": not closed and verdict != "blocked" and now - t > ASK_SLA_H * 3600})
+    return rows
+
+
+def ask_stats(texts, now=None):
+    """KPIS.md: asks closed with a verdict / asks typed, and asks open past the SLA with no stated blocker."""
+    now = _now(now)
+    typed = closed = breach = 0
+    for text in texts:
+        asks = [a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400]
+        rows = ask_verdicts(asks, text, now)
+        typed += len(rows)
+        closed += sum(r["closed"] for r in rows)
+        breach += sum(r["breach"] for r in rows)
+    return {"asksTyped": typed, "asksClosed": closed, "askClosedRatio": round(closed / typed, 3) if typed else None,
+            "asksOpenPastSla": breach}
+
+
+def index(remote=(), now=None):
+    """The ledger of ledgers: every registered ledger on this machine (each session's hooks register theirs), and each
+    remote machine's own index through `hc exec`, as one list of open obligations and unclosed asks."""
+    now = _now(now)
+    out = []
+    for ledger in registered():
+        root = Path(ledger).resolve().parent.parent
+        text = Path(ledger).read_text(encoding="utf-8")
+        rows, _ = collect(root, text, now=now)
+        out += [{**r, "root": str(root)} for r in rows]
+        out += [{"id": "ask", "source": "ask", "owner": "t1", "item": r["ask"], "next": "give it a verdict",
+                 "status": "overdue" if r["breach"] else "waiting", "age_min": int((now - r["ts"]) / 60),
+                 "root": str(root)} for r in ask_verdicts([a for a in ledger_asks(text)
+                                                           if now - a[0] <= ASK_WINDOW_D * 86400], text, now)
+                if not r["closed"] and r["verdict"] != "blocked"]
+    import subprocess
+    for machine in remote:
+        try:
+            p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
+                                "--json"], capture_output=True, text=True, timeout=30)
+            out += [{**r, "root": f"{machine}:{r.get('root', '')}"} for r in json.loads(p.stdout or "[]")]
+        except Exception:
+            out.append({"id": "remote", "source": "remote", "owner": "t1", "item": f"{machine} index unreadable",
+                        "next": f"hc read the {machine} sessions by hand", "status": "overdue", "age_min": 0,
+                        "root": machine})
+    return out
+
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -728,6 +895,15 @@ def main(argv):
         c.add_argument("--owner", default="")
         c.add_argument("--root")
     sub.add_parser("hook")
+    ak = sub.add_parser("asks", help="one row per typed ask with its verdict; --open lists those with no closing verdict")
+    ak.add_argument("--root")
+    ak.add_argument("--transcript", help="read the asks from a session transcript (backfill), not the ledger")
+    ak.add_argument("--since", help="ISO time; asks before it are skipped")
+    ak.add_argument("--open", action="store_true")
+    ak.add_argument("--json", action="store_true")
+    ix = sub.add_parser("index", help="the ledger of ledgers: every registered ledger, plus --remote machines")
+    ix.add_argument("--remote", default="", help="comma-separated hc machine names")
+    ix.add_argument("--json", action="store_true")
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
@@ -743,6 +919,24 @@ def main(argv):
             out = ""  # fails open: a hook error never stops a turn
         if out:
             print(out)
+        return 0
+    if a.cmd == "asks":
+        root = _root(a.root)
+        text = _ledger_text(root)
+        asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
+        since = _local(a.since) if a.since else 0
+        rows = [r for r in ask_verdicts([x for x in asks if x[0] >= since], text) if not a.open or not r["closed"]]
+        if a.json:
+            print(json.dumps(rows))
+        else:
+            import datetime as dt
+            for r in rows:
+                print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
+            print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
+        return 1 if a.open and rows else 0
+    if a.cmd == "index":
+        rows = index([m for m in a.remote.split(",") if m])
+        print(json.dumps(rows, default=str) if a.json else render(rows, 0))
         return 0
     if a.cmd in ("open", "add", "close", "block"):
         root = _root(a.root)

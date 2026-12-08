@@ -39,6 +39,8 @@ which is why benchmarking tools prefer counted work to timers.
 | Ask coverage | Delegated clauses closed with the owner's evidence (sha, #PR, link), per day | measured | same |
 | Ask coverage | This session's open items (orders, hand-offs, own clauses) with no progress past 30 min, not acted on or marked blocked at turn end | = 0 | `bin/obligations.py hook`: OVERDUE lines on every prompt, Stop blocks once per overdue set |
 | Ask coverage | Replies promising a later check with no scheduled task or registered item that turn | = 0 | `bin/obligations.py hook` at Stop |
+| Ask coverage | Asks closed with a verdict (done with evidence, dropped by Simon, superseded with a link) / asks typed, one row per ask in the ledger of ledgers | = 100% | `obligations.py stats` → `kpi.py units` → `obligations.askClosedRatio`; `obligations.py index` lists the open rows |
+| Ask coverage | Asks open past their SLA (4 h) with no stated blocker; a `blocked` verdict pauses the timer | = 0 | same → `obligations.asksOpenPastSla` |
 | Quality | Rework rate (keyword proxy, read beside the transcript): requests followed by a correction ("no", "you didn't", "still", "fix that") | ≤ 0.05 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Quality | Contract criteria failing on main | = 0 | `bin/config-land-check.py` |
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |
