@@ -10,7 +10,8 @@ because the routing context named only the quick path's gate list and no brief c
 A prompt is draft feedback when it names open work (a PR, preview, screenshot, mockup, or this/the
 screen, page or design) AND a visible change (move, overlay, padding, colour, size, position, copy...), or says "draft
 mode"; an exit word ("done", "implement", "ship it", "implementation mode") wins and prints nothing.
-A worker brief is draft when it carries a `Mode: draft` line.
+A worker brief is draft when it carries a `Mode: draft` line. A restore ask ("original", "as it was", "keep
+the design") adds the BASELINE clause: the before image is the earliest approved one, never a prior head.
 """
 
 import re
@@ -24,6 +25,8 @@ VISUAL = re.compile(
     r"wider|narrower|taller|shorter|colou?r|font|bold|icon|button|the x|close x|position|sticky|fixed|hide|"
     r"show|layout|copy|wording|label|rounded|radius|shadow|border|top|bottom|left|right|overlap|clipped|"
     r"cut off|too (?:big|small|long|close)|order)\b", re.I)
+RESTORE = re.compile(r"\b(original(?:ly)?|as it was|as before|keep the design|restore|put it back|revert the design)\b",
+                     re.I)
 EXPLICIT = re.compile(r"\bdraft mode\b", re.I)
 EXIT = re.compile(r"(^\s*(done|implement\b|ship it)|implementation mode|\bi'?m done\b|\bthat'?s all\b)", re.I | re.M)
 WORKER = re.compile(r"^\s*mode:\s*draft\b", re.I | re.M)
@@ -41,16 +44,26 @@ WORKER_LINE = ("DRAFT MODE (your brief says Mode: draft; references/workflow-loo
                "Mode: implementation.")
 
 
+BASELINE = ("BASELINE (Simon asked for the original; references/screenshot-review.md § Baseline for a restore "
+            "ask): compare against the earliest approved image of that screen (the PR's first evidence "
+            "screenshots, the approved mockup, or the pre-change production capture), never the previous head "
+            "and never main once main holds the change; each caption names the baseline file.")
+
+
 def is_draft(text):
     if EXIT.search(text):
         return False
-    return bool(EXPLICIT.search(text) or (WORK.search(text) and VISUAL.search(text)))
+    return bool(EXPLICIT.search(text) or (WORK.search(text) and (VISUAL.search(text) or RESTORE.search(text))))
 
 
 def line(text, worker=False):
     if worker:
-        return WORKER_LINE if WORKER.search(text) else ""
-    return LINE if is_draft(text) else ""
+        found = WORKER_LINE if WORKER.search(text) else ""
+    else:
+        found = LINE if is_draft(text) else ""
+    if found and RESTORE.search(text):
+        found += " " + BASELINE
+    return found
 
 
 def main(argv):

@@ -749,6 +749,16 @@ whose phone shots filled the page: "the mobile ones are too wide i think you're 
 using the relevant skills".
 TEST: `bin/pr-landing-gate.test.py`: a bare full-width phone image fails; size-images output passes.
 
+## Baseline for a restore ask
+
+DO compare against the earliest approved image of the screen when Simon says "original", "as it was",
+"as before" or "keep the design": the PR's first evidence screenshots, the approved mockup, or the
+production capture from before the change. DON'T use the previous head, and DON'T use main once main
+holds the change; both already carry what he wants undone. Each before/after caption names the baseline
+file. `bin/draft_mode.py` adds this as a `BASELINE` line to the routing context and to a `Mode: draft`
+brief. TEST: every restore before/after names an approved baseline file older than the change (the fix
+for a restore compared to the prior change's screenshots twice, 2026-12-08).
+
 ## Hand-off check: every state of the artifact you hand over
 
 DO run `python3 ~/.agents/bin/visual-check.py <artifact.html|URL> --out <dir>` on the exact file or URL

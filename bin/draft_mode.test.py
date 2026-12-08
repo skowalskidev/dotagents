@@ -38,6 +38,18 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual(dm.line("PR #1938\nMove the X to an overlay.", worker=True), "")
 
 
+class BaselineTests(unittest.TestCase):
+    def test_a_restore_ask_compares_to_the_earliest_approved_image(self):
+        prompt = "on #1938 keep the design as originally, the X was fine as it was"
+        out = dm.line(prompt)
+        self.assertTrue(out.startswith(dm.LINE) and dm.BASELINE in out, out)
+        for phrase in ("earliest approved image", "never the previous head", "never main", "names the baseline file"):
+            self.assertIn(phrase, dm.BASELINE)
+        brief = "Mode: draft\nPR #1938: restore the original header."
+        self.assertIn(dm.BASELINE, dm.line(brief, worker=True))
+        self.assertNotIn("BASELINE", dm.line("on #1938 move the X to an overlay"))
+
+
 class IntakeTests(unittest.TestCase):
     def intake(self, prompt, **env):
         with tempfile.TemporaryDirectory() as tmp:

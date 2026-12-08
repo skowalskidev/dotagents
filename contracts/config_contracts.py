@@ -1678,6 +1678,7 @@ CONTRACTS: dict[str, dict] = {
             "prompt prints the DRAFT MODE line when the text names open work (a PR number, PR, preview, screenshot, mockup, or this/the screen, page or design) and a visible change, or says draft mode; it prints nothing for new work, a question or an exit word (done, implement, ship it, implementation mode) (bin/draft_mode.test.py).",
             "The line bounds a relayed worker brief: it starts with Mode: draft, one edit, the affected test file, at most 3 screenshots, full checks only on the exit word; prompt --worker prints the worker bounds only for a brief with a Mode: draft line.",
             "hooks/task-intake.sh puts the line first in Simon's routing context and in a delegated worker's notice (bin/draft_mode.test.py IntakeTests).",
+            "A restore ask (original, as it was, as before, keep the design, restore) adds the BASELINE clause to either line: compare to the earliest approved image of the screen, never the previous head or a main that holds the change, captions naming the baseline file (bin/draft_mode.test.py BaselineTests).",
         ],
     },
     "bin/skill_match.py": {
