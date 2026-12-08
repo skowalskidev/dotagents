@@ -574,6 +574,30 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   reuses) a space named `Reviewer` on the orchestrator machine with the Reviewer skill, hands it the
   brief, and goes back to its own work. It never runs the belt itself. Simon: "this is gonna be
   another agent ... such that the orchestrator agent is not tied up".
+- **DO start a role agent (the Reviewer, or any role in `contracts/agent_roles.json`) as a TOP-LEVEL
+  agent in its own space named exactly for its role, never as your child:**
+  `herdr-app do space.new '{"name":"Reviewer","folder":"<absolute repo root>","argv":["<absolute home>/.agents/bin/claude-launch.py"],"task":"/sk:meta-reviewer-conveyor-belt-review-priority-queue <brief>","focus":false}'`.
+  A space made this way has no parent, so Herdr's Team section and the Dark Night role marks (both read
+  the space name) show it as its own team agent, and the workers it starts with `hc run` nest under it.
+  Task workers keep `worker_launch.py` and nest under you.
+  DON'T start a role agent with `hc run` or `worker_launch.py`: both set the caller as its parent, so it
+  shows as an unnamed child row under Orchestrator, and Herdr has no command that re-parents a live
+  terminal (the fix for a Reviewer started with `hc run --bg claude`, shown as "Claude Code" under
+  Orchestrator on 2026-12-08).
+- **DO hand every review, preview or "show me" ask to the live Reviewer, found by its space:** `hc ls
+  --json`, the agent terminal whose `where` starts with `Reviewer`; start one with the command above only
+  when none is live. Send it with `hc send <terminal>`: Simon's words verbatim, the PR link, head sha,
+  what to check and how to reach the preview (URL or stack, test browser tab). Then keep the build work.
+  DON'T stand up the preview yourself or through a subagent, e.g. "I want to see #1922 in test Chrome
+  before I greenlight it" goes to the Reviewer (the fix for a preview an orchestrator subagent stood up,
+  whose review item was then lost in chat). Simon: "the reviewer is already an agent ... you should have
+  opened that up and given it to it".
+- **DON'T type into a role agent whose status is `blocked`** (a permission or mode dialog): `hc read` it
+  and tell Simon in one line the dialog text and `hc attach <terminal>`; the dialog is his (the fix for a
+  Reviewer left on two auto-mode prompts).
+  TEST: `hc ls --json` shows the Reviewer agent with `where` `Reviewer / 1` and no `parent`, its workers
+  carry its address as `parent`, and every review or preview ask in an Orchestrator turn ends in an
+  `hc send` to that terminal, never in a preview the Orchestrator started.
 - **DO keep each role to its own topics with Simon (single responsibility).** The Reviewer talks to
   him only about belt items: order line, card, human steps, criticisms, merge words, belt decisions.
   The Orchestrator owns every other topic and every other question to Simon. The Reviewer forwards

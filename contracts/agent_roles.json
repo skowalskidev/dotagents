@@ -9,7 +9,9 @@
       "routes_down": {"review belt": "reviewer", "what to test": "reviewer", "what should i test": "reviewer",
                       "should i test": "reviewer", "test something": "reviewer", "ready to test": "reviewer",
                       "ready for testing": "reviewer", "to review": "reviewer", "ready for review": "reviewer",
-                      "put me through to the reviewer": "reviewer"},
+                      "put me through to the reviewer": "reviewer",
+                      "want to see": "reviewer", "let me see": "reviewer", "show me #": "reviewer",
+                      "let me try": "reviewer", "greenlight": "reviewer", "in test chrome": "reviewer"},
       "escalates_to": null,
       "talks_to_simon": true
     },

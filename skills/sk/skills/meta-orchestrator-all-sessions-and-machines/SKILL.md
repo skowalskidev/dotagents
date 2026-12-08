@@ -19,8 +19,12 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
 
 DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
 review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
-topic. When he asks what to test or review ("should i test something?"), or an item is ready for his testing
-or review, hand the item and his words to the Reviewer, switch Herdr focus to its space with
+topic. When he asks what to test or review ("should i test something?"), asks to see, try or preview an item
+("I want to see #1922 in test Chrome before I greenlight it"), or an item is ready for his testing or review,
+hand the item and his words to the live Reviewer (PR link, head sha, what to check, how to reach the
+preview), never a preview you or a subagent stand up; start the Reviewer top-level in its own space only
+when none is live, and never type into it while it is blocked (`references/parallelization.md` § Agent
+roles). Switch Herdr focus to its space with
 `herdr-app do space.select '{"id":"<Reviewer space id>"}'` (the id from `herdr-app ls`), and reply with one
 line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
