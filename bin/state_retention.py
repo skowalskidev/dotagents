@@ -319,14 +319,18 @@ def compact_plans(root: Path, dry: bool = False) -> dict:
                 report["archived_plans"].append(plan.name)
                 continue
             _, _, state = wd.read_plan(plan)
-            done = [s for s in state["sections"] if s.get("status") == "done"]
+            # A done section that carries files (links, before/target/current images) stays: the export refuses
+            # an unreferenced mockup, and after-run-analysis must stay (workflow-dashboard.py update).
+            done = [s for s in state["sections"] if s.get("status") == "done" and s.get("id") != "after-run-analysis"
+                    and not any(s.get(k) for k in ("links", "before", "target", "current", "previewUrl"))]
             if not done or len(done) == len(state["sections"]):  # an all-done plan keeps its record until it idles
                 continue
             report["done_sections"] += len(done)
             if dry:
                 continue
             archive_append(root, "plan-sections", json.dumps({"plan": plan.name, "at": now(), "sections": done}) + "\n")
-            new = {**state, "sections": [s for s in state["sections"] if s.get("status") != "done"]}
+            gone = {s["id"] for s in done}
+            new = {**state, "sections": [s for s in state["sections"] if s.get("id") not in gone]}
             wd.update(plan, new, state["revision"])
             wd.export_dashboard(plan)
         except Exception as e:  # a plan another writer is mid-update on is retried next sweep

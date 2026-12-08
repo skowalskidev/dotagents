@@ -170,7 +170,33 @@ def scratch_case():
     check(sr.scratch_roots() == [], "an empty AGENT_SCRATCH_ROOTS disables the scratch sweep")
 
 
+def plan_case():
+    root = project("plan")
+    (root / ".git").mkdir()
+    wd = load("wd", "workflow-dashboard.py")
+    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+    wd.initialize(root, "Plan", "plan")
+    plan = next((root / ".context").glob("*-plan.md"))
+    _, _, state = wd.read_plan(plan)
+    secs = [wd.new_section(f"s{i}", f"Step {i}", "x", "y", status="todo") for i in range(3)]
+    for i in (0, 2):
+        secs[i]["status"] = "done"
+        secs[i]["criteria"] = [{**c, "passed": True, "evidence": "sha abc1234"} for c in secs[i]["criteria"]]
+    secs[1]["status"] = "doing"
+    state = {**state, "sections": secs + [x for x in state["sections"] if x["id"] == "after-run-analysis"]}
+    wd.update(plan, state, state["revision"])
+    r = sr.compact_plans(root)
+    _, _, after = wd.read_plan(plan)
+    check([s["id"] for s in after["sections"]] == ["s1", "after-run-analysis"], f"done sections leave a live plan: {r}")
+    check('"s0"' in archived(root, "plan-sections"), "done sections are archived")
+    old = NOW - 4 * 86400
+    os.utime(plan, (old, old))
+    sr.compact_plans(root)
+    check(not plan.exists() and (sr.archive_dir(root) / "plans" / plan.name).exists(), "a plan idle 3 days is archived whole")
+
+
 def main():
+    plan_case()
     scratch_case()
     ledger_case()
     root = decisions_case()
