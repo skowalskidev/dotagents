@@ -108,7 +108,9 @@ word and the whole queue is built.
    background agent on that same fan-out;** a Light PR records `Flow walk: skipped (tier light)`.
    The landing gate waits on it. TEST: such a PR's `## Regression check`
    holds a `### Flow walk` table with zero `regression` rows, or the skip line.
-7. **`/sk:ship-screenshot-changes`** — at the PR's tier, on EVERY PR in the run, unprompted, capture each
+7. **`/sk:ship-screenshot-changes`** — skipped for a PR Simon ordered merged whose later commits are
+   catch-up only (`references/screenshot-review.md` § Evidence carries once Simon ordered the merge); else
+   at the PR's tier, on EVERY PR in the run, unprompted, capture each
    changed visible surface under `references/screenshot-review.md` § Visible surfaces (screens,
    server-rendered answers, team-facing bot posts and admin output) and native surfaces, captured on
    the iOS Simulator by default under `references/testing-strategy.md` § Native simulator suites. Post captured images,

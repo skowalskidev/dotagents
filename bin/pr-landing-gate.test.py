@@ -1349,6 +1349,45 @@ check(gate.check_phone_images(SIZED) == [], f"pr-evidence-sized phone images mus
 WIDE = SIZED.replace('width="300"', 'width="800"')
 check(any("over 400 px" in r for r in gate.check_phone_images(WIDE)), "a phone image at 800 px must fail")
 
+
+# Evidence carries across catch-up commits once Simon ordered the PR merged (2026-12-08). Today's shapes: #1830 and
+# #1834 got one main merge after the order; #1833 a main merge, then a commit touching an e2e spec and an ADR.
+def _c(sha, parents=1):
+    return {"sha": sha, "parents": [{"sha": "p"}] * parents}
+
+
+CARRY_FILES = {
+    "4a84eeef4e" + "0" * 30: [{"filename": "site/web/e2e/three-tabs.spec.ts", "status": "modified", "changes": 6},
+                              {"filename": "dev-docs/adr/0169-three-tabs-draw-from-the-tokens.md", "status": "modified",
+                               "changes": 3}],
+    "v1" * 20: [{"filename": "site/web/app/menu.tsx", "status": "modified", "changes": 4}],
+    "r1" * 20: [{"filename": "db/MANIFEST.txt", "status": "modified", "changes": 2},
+                {"filename": "db/20261208120000_arms.sql", "previous_filename": "db/20261207090000_arms.sql",
+                 "status": "renamed", "changes": 0}],
+    "t1" * 20: [{"filename": "supabase/functions/ask/ask_test.ts", "status": "modified", "changes": 2},
+                {"filename": ".github/workflows/deploy.yml", "status": "modified", "changes": 1}]}
+for label, commits, named, want in (
+        ("#1830 one main merge", [_c("44440dc712" + "0" * 30), _c("6f11602de4" + "0" * 30, 2)], "44440dc712", True),
+        ("#1834 one main merge", [_c("707efb10ed" + "0" * 30), _c("6a00682711" + "0" * 30, 2)], "707efb10ed", True),
+        ("#1833 main merge then an e2e spec and ADR commit",
+         [_c("26744a15cb" + "0" * 30), _c("0150a9d556" + "0" * 30, 2), _c("4a84eeef4e" + "0" * 30)], "26744a15cb", True),
+        ("a migration renumber", [_c("a" * 40), _c("r1" * 20)], "aaaaaaaaa", True),
+        ("a test-only and CI fix", [_c("a" * 40), _c("t1" * 20)], "aaaaaaaaa", True),
+        ("a commit changing a screen", [_c("a" * 40), _c("t1" * 20), _c("v1" * 20)], "aaaaaaaaa", False),
+        ("an evidence head not on the PR", [_c("a" * 40)], "bbbbbbbbb", False)):
+    ok, why = gate.evidence_carries(commits, named, CARRY_FILES.get)
+    check(ok is want, f"evidence carry, {label}: got {ok} ({why})")
+check("site/web/app/menu.tsx" in gate.evidence_carries([_c("a" * 40), _c("v1" * 20)], "aaaaaaaaa", CARRY_FILES.get)[1],
+      "a visible change must name the file that needs new evidence")
+STALE = PASSING.replace("## Test matrix\n", "## Test matrix (head 26744a15c)\n", 1)
+CARRY_HEAD = "4a84eeef4e" + "0" * 30
+check(any(r.startswith("Test matrix: the heading names head") for r in gate.check_body(STALE, HTML, 0, head=CARRY_HEAD)),
+      "a stale head with no merge order must still fail")
+check(not any(r.startswith("Test matrix: the heading names head") for r in gate.check_body(
+    STALE, HTML, 0, head=CARRY_HEAD, carry=lambda named: named.startswith("26744a15c"))),
+      "#1833: evidence at the ordered head must carry to the catch-up head")
+check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
+
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
     sys.exit(1)

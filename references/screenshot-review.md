@@ -84,6 +84,20 @@ TEST: a moved head/base with identical runtime reuses original labels; a changed
 only its affected takes; capture mode, bundle identity, writer and any memory queue appear in take notes
 and the hand-back.
 
+### Evidence carries once Simon ordered the merge
+
+DO keep every video, screenshot, Verification runs section and Test matrix head line as they are once
+Simon ordered the PR merged, when each commit after the evidence head is catch-up only: a main merge
+(conflicts resolved inside it), a migration renumber, or test, CI and docs files. Re-record nothing.
+`bin/pr-landing-gate.py` (`carry_for`, `evidence_carries`) reads his signed order from the decision
+ledger and passes the section heads written for the ordered head.
+DO capture only the delta when a commit after the order changes what a person sees: the take or screen
+that file reaches, with a new head line on that section, never the whole set.
+WHY: Simon, 2026-12-08: "after I tell you to merge something ... update the videos or screenshots in the
+PR ... that's just a waste of time". TEST: `bin/pr-landing-gate.test.py` evidence carry cases: #1830 and
+#1834 (one main merge) and #1833 (a main merge, then an e2e spec and ADR commit) carry; a commit changing
+`site/web/app/menu.tsx` does not, naming the file.
+
 ## Visible surfaces, and when none exists
 
 DO count as a visible surface every output a person sees that the diff can change: app screens;

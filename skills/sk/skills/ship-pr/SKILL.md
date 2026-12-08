@@ -110,6 +110,8 @@ banner, copy or layout from main lands in every AFTER shot). Check it with `git 
 base> --stat` against the surfaces in `## Screenshots`. Re-derive each
 section from `git diff <base>...<head>` and the code at the head, never from the old body. Re-shoot
 under `references/screenshot-review.md` § Refresh after the follow-up batch.
+**DO leave the body and every capture as they are once Simon ordered the PR merged and the later commits
+are catch-up only:** `references/screenshot-review.md` § Evidence carries once Simon ordered the merge.
 **DON'T patch the few lines you remember changing.** Every untouched section is a current claim
 about superseded code, and the reviewer cannot tell which lines are still true.
 **DO keep the write safe; the rewrite covers OUR sections' content, never a blind overwrite:**
