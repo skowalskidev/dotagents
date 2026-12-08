@@ -1757,6 +1757,37 @@ CONTRACTS: dict[str, dict] = {
             "pass, the index file, a non-memory path and a bad payload with the judge off.",
         ],
     },
+    "bin/nightly_learning.py": {
+        "mission": "No learning from a past session is lost: every transcript and log is learned from within a "
+                   "night of the Mac being awake, missed nights and weeks included, and the config changes only "
+                   "when something durable turns up.",
+        "purpose": "The nightly config learning (Simon, 2026-12-08): a launchd LaunchAgent at 03:30 local plus "
+                   "RunAtLoad; a per-source bookmark in state/learning-bookmark.json; a capped batch of digests "
+                   "for one headless agent that gates, judges and lands config-only fixes and finds waste; a "
+                   "morning summary for the next SessionStart.",
+        "criteria": [
+            "init sets each local source's mark just before its oldest log and each remote source's to 0, and "
+            "never moves an existing bookmark without --force.",
+            "collect takes items newer than the mark oldest first, stops at the token and item caps (a quarter "
+            "between 07:00 and 22:00), holds a source at its first transcript written in the last 2 h, and passes "
+            "a transcript bin/session_learning.py recorded after its last write, or with no typed message, "
+            "without agent work.",
+            "advance moves a mark only over the contiguous prefix of finished items, and run calls it only when "
+            "the agent's result.json says status ok; a failed run or pull leaves the mark unmoved.",
+            "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
+            "a launchd start within 20 h of a success; a manual run ignores the 20 h gate.",
+            "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
+            "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
+            "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
+            "in state/nightly-learning/proposals.md.",
+            "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
+            "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
+            "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
+            "the last success is over 3 days old.",
+            "Writes only under state/ and ~/Library/LaunchAgents; standard library only; keep "
+            "bin/nightly_learning.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/finish_line_ledger.py": {
         "mission": "The finish-line skill's merge bar improves from evidence: each verdict is checked against "
                    "what later happened to its PR.",
@@ -2841,6 +2872,12 @@ CONTRACTS: dict[str, dict] = {
             "enable, LaunchAgents/Daemons writes, launchctl load and bootstrap); list and remove pass.",
             "Overridable only by AGENT_ALLOW_DAEMON=1 in the session's starting environment, which "
             "Simon sets; a AGENT_ALLOW_DAEMON=1 prefix or env assignment inside the command is denied.",
+            "Judges each command segment (split on &&, ||, ;, | and newlines) on its own; the one sanctioned "
+            "job, the nightly learning Simon asked for, passes only as `~/.agents/bin/nightly_learning.py "
+            "install` from the live checkout or a launchctl bootstrap, enable or kickstart naming "
+            "com.agents.nightly-learning while the installed plist equals bin/nightly_learning.py's template; "
+            "a chained second install, an edited plist or a shell write of the plist is denied; "
+            "hooks/background-process-guard.test.py covers each.",
             "Fails open on a malformed payload.",
         ],
     },
@@ -3074,7 +3111,8 @@ CONTRACTS: dict[str, dict] = {
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
-                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
+                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
