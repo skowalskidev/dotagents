@@ -27,10 +27,10 @@ A merge passes on one of these paths, in this order:
   - Simon's standing order (standing_order): his newest explicit typed order naming #N ("merge #1877 and #1735",
     "merge if ready <url>", explicit_order) or the decision ledger's pending or queued decision for it, with no
     later typed hold. A merge run that only queued never spends it: a merge-queue ejection leaves it standing.
-    An unconditional order holds for the head it was given on and across later 2-parent merges and migration
-    restamps that leave the PR's own diff unchanged (benign_move); any other new commit needs a new word. A
-    conditional order ("merge if ready", "once it's ready just merge it") is met by the bar: CLEAN, not a draft,
-    pinned head, and a gate PASS at a tier on it (order_at_head). The Haiku judge never overrules it.
+    It is checked FIRST, with no model call. It carries across new heads made by this config's own agents (author
+    or committer is the gh account) once the pinned new head has green CI and a gate PASS, plus "conditions met:"
+    entries for conditions beyond the bar (order_at_head); a commit by anyone else, or a later typed hold or
+    retraction, voids it. The Haiku judge never overrules it. A merge word naming no PR ("merge v") binds nothing.
   - Simon's own words, one deterministic rule (words_allow), no model call: among every message he typed
     in the session, the newest that orders #N merged (a present-tense merge verb, not negated, not a question,
     naming #N, or a referent such as "both" or "it" in an imperative aimed at it while the message answers a hand-back that asked a
@@ -1887,7 +1887,7 @@ def _head_committed_at(slug: str, head: str) -> str:
     return when
 
 
-def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "") -> tuple:
+def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None) -> tuple:
     """(ok, cause): a gate PASS for branch at head recorded by a botPrs.gateOwners machine, read by this guard with
     `hc file read --on <machine> <ledgerPath>` from the overlay (never from the command, the transcript or a
     relayed message). The newest record there on that exact head is a PASS at a tier, at or above the highest
@@ -1952,6 +1952,8 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
         if veto:
             causes.append(f"this session recorded {veto[-1][2]} on {head[:12]} after the PASS on {machine}")
             continue
+        if found is not None:
+            found["reason"] = last[4]
         return True, ""
     return False, "; ".join(causes)
 
@@ -1966,7 +1968,7 @@ MERGE_VERB_RE = re.compile(r"\b(?:merg\w*|ship\w*|deploy\w*|land\w*|releas\w*|pu
 BARE_HOLD_RE = re.compile(r"^\W*(?:stop|hold|wait|pause|cancel|halt|freeze|not now|not yet)\b", re.I)
 # A hold aimed at merging: a hold word up to 3 words before a merge verb ("don't merge", "hold off on merging",
 # "wait before merging"), "hold off", or a dequeue. A verb inside a slash command ("/sk:ship-…") is not one.
-HOLD_MERGE_RE = re.compile(r"\b(?:don't|dont|do not|never|stop|hold|wait|pause|cancel|halt|freeze|not yet|not now)"
+HOLD_MERGE_RE = re.compile(r"\b(?:don't|dont|do not|didn't|didnt|did not|never|stop|hold|wait|pause|cancel|halt|freeze|not yet|not now)"
                            r"(?:\s+\S+){0,3}?\s+(?:merg|ship|deploy|land|releas|enqueue)\w*|\bhold off\b"
                            r"|\b(?:un-?|de-?)queue\w*", re.I)
 PR_REF_RE = re.compile(r"(?:#|\bprs?\s*#?\s*|\bpull requests?\s*#?\s*|/pulls?/)(\d+)\b", re.I)
@@ -2007,9 +2009,15 @@ def _gives_order(sentence: str) -> bool:
 
 
 def _verb_orders(sentence: str, m) -> bool:
-    """This merge-verb match is used as one: not past tense, not negated, not a noun after a determiner."""
+    """This merge-verb match is used as one: not past tense, not negated, not a noun after a determiner, not
+    inside a retraction ("i didn't tell you to merge them all")."""
     return (not m.group(0).lower().endswith("ed") and not _negated_before(sentence, m.start())
-            and not re.search(r"(?:\b(?:the|a|an|this|that|my|our|your|its)\W+|[/:-])$", sentence[:m.start()], re.I))
+            and not re.search(r"(?:\b(?:the|a|an|this|that|my|our|your|its)\W+|[/:-])$", sentence[:m.start()], re.I)
+            and not RETRACTED_BEFORE_RE.search(sentence[:m.start()].translate(APOSTROPHES)))
+
+
+RETRACTED_BEFORE_RE = re.compile(r"\b(?:didn'?t|did not|never)\s+(?:tell|told|ask|asked|say|said|want|wanted)\b"
+                                 r"[^.!?\n]{0,24}$", re.I)
 
 
 def _referent_order(sentence: str) -> bool:
@@ -2110,6 +2118,70 @@ CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|as soon as)\b[^.!
                             r"|finish\w*|pass\w*|safe|clean|complete\w*|good|works?)\b", re.I)
 PR_NUMBERS_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+# A condition the bar does not prove: "merge #1785 If it makes the interface consistent, and it, was a legitimate
+# regression, and it was not intentional", "merge <url> But ensure that it does not regress the happy paths"
+# (2026-12-08). Each clause needs its own entry in the gate PASS reason's "conditions met:" list (order_conditions).
+CONDITION_OPEN_RE = re.compile(r"\b(?:if|when|whenever|once|after|as soon as|as long as|so long as|provided|assuming"
+                               r"|unless|ensure|make sure)\b", re.I)
+BAR_WORDS = frozenset("""if when whenever once after as soon it its s re ve is are they you we the all ci check checks
+checked test tests tested gate ready green done finish finished pass passes passed passing safe clean complete
+completed good works work verified reviewed just merge merged auto automerge in this then and ok okay please go ahead
+so now""".split())
+CONDITION_SPLIT_RE = re.compile(r"\s*,?\s*\band\b\s*|\s*;\s*", re.I)
+CONDITIONS_MET_RE = re.compile(r"\bconditions? met:\s*(.+)", re.I)
+# What lets a merge word bind: a referent or "all". "merge v", "ok merge" name none (2026-12-08: "merge v" was
+# read as all six listed PRs and two were queued before "wait i didn't tell you to merge them all").
+BARE_OBJECT_RE = re.compile(r"\b(?:all|both|it|this|that|them|these|those|everything|each)\b", re.I)
+
+
+def _bar_only(text: str) -> bool:
+    return set(re.findall(r"[a-z]+", text.lower())) <= BAR_WORDS
+
+
+def order_conditions(quote: str) -> list:
+    """The conditions an order sets beyond the bar, one per clause: [] for "merge #N", "merge if ready <url>" or
+    "when you're done, merge this in"; three for "merge #1785 If it makes the interface consistent, and it, was a
+    legitimate regression, and it was not intentional"."""
+    flat = str(quote or "").translate(APOSTROPHES)
+    m = CONDITION_OPEN_RE.search(flat)
+    if not m:
+        return []
+    text = re.sub(r"https?://\S+|#\d+|\b\d+\b", " ", flat[m.start():])
+    if _bar_only(text):
+        return []
+    return [p.strip(" ,.") for p in CONDITION_SPLIT_RE.split(text) if p.strip(" ,.") and not _bar_only(p)]
+
+
+def conditions_unmet(reason: str, conditions: list) -> str:
+    """"" when the gate PASS reason records each condition met ("conditions met: <entry>; <entry>", one entry per
+    condition, none 'not met'), else why not."""
+    if not conditions:
+        return ""
+    m = CONDITIONS_MET_RE.search(reason or "")
+    entries = [e for e in re.split(r"\s*;\s*", m.group(1)) if e.strip(" .")] if m else []
+    if m and re.search(r"\b(?:not met|unmet)\b", m.group(1), re.I):
+        return "the gate PASS records a condition of your order as not met"
+    if len(entries) < len(conditions):
+        return (f"the gate PASS records {len(entries)} of the {len(conditions)} conditions in your order as met "
+                f"(end the gate reason with `conditions met: <one entry per condition, ; between>` for: "
+                f"{'; '.join(c[:60] for c in conditions)})")
+    return ""
+
+
+def bare_merge_word(text: str) -> bool:
+    """A whole typed message of at most 3 words that orders a merge and names no PR number, link, referent or "all"
+    ("merge v", "ok merge", "yes merge"). It binds to nothing; the agent asks which PR. A longer order that
+    describes the work ("ok when you are done auto merge") is the decision ledger's to bind."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    if (not flat or len(re.findall(r"[A-Za-z]+", flat)) > 3 or PR_NUMBERS_RE.search(flat) or "/pull/" in flat
+            or BARE_OBJECT_RE.search(flat) or flat.endswith("?") or QUESTION_RE.match(flat)):
+        return False
+    return any(_verb_orders(flat, m) for m in EXPLICIT_VERB_RE.finditer(flat))
+
+
+def bare_cause(text: str) -> str:
+    return (f"your message (\"{' '.join(text.split())[:60]}\") names no PR number, link or 'all', so it orders no "
+            "merge: ask the user which PR (one AskUserQuestion listing the PRs in question)")
 
 
 def explicit_order(text: str, number: str) -> str:
@@ -2161,13 +2233,16 @@ def standing_order(number: str, window: list, pr: dict, where) -> dict:
     for i in range(len(window) - 1, -1, -1):
         sentence = explicit_order(window[i][0], number)
         if sentence:
-            found = {"at": i, "quote": sentence, "conditional": bool(CONDITIONAL_RE.search(sentence)), "head": ""}
+            found = {"at": i, "quote": sentence, "head": "",
+                     "conditional": bool(CONDITIONAL_RE.search(sentence) or order_conditions(sentence))}
             break
     try:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
         import decision_ledger
+        # bind=False: a logged order is read with no model call, so it decides before any time runs out (2026-12-08:
+        # #1350's re-queue timed out behind decision-bind calls for unrelated descriptive orders).
         logged = decision_ledger.decision_for(decision_ledger.root_of(where or os.getcwd()), number,
-                                              [t for t, _, _ in window], pr)
+                                              [t for t, _, _ in window], pr, bind_ok=False)
     except OutOfTime:
         raise
     except Exception:
@@ -2178,7 +2253,8 @@ def standing_order(number: str, window: list, pr: dict, where) -> dict:
         if hits and (not found or hits[-1] >= found["at"]):
             found = {"at": hits[-1], "quote": logged.get("quote", ""), "head": str(logged.get("head") or ""),
                      "conditional": str(logged.get("condition") or "now").lower() not in ("now", "")
-                     or bool(CONDITIONAL_RE.search(str(logged.get("quote") or "")))}
+                     or bool(CONDITIONAL_RE.search(str(logged.get("quote") or "")))
+                     or bool(order_conditions(str(logged.get("quote") or "")))}
     if not found:
         return {}
     held = _held_after(number, window, found["at"])
@@ -2213,11 +2289,20 @@ def judged_merge(number: str, window: list, pr: dict = None) -> tuple:
     # refused twice, 2026-12-02). words_allow has already let any later hold win.
     if allowed and any(number in asked and orders(t, number, asked) for t, asked, _ in window):
         return True, ""
-    hit = [names_pr(t, number) or number in asked or bool(MERGE_VERB_RE.search(t) or BARE_HOLD_RE.match(t)
-                                                             or HOLD_MERGE_RE.search(t)) for t, asked, _ in window]
+    if not allowed and "holds merging" in cause:
+        return False, cause  # his newest typed word on #N is a hold or retraction: no judge verdict overrules it
+    # A merge word that names no PR ("merge v") binds to nothing: never passed to the judge, and when it is his
+    # newest merge message the agent asks which PR (2026-12-08: read as all six listed PRs).
+    bare = {i for i, (t, asked, _) in enumerate(window) if bare_merge_word(t) and not orders(t, number, asked)}
+    said = [i for i, (t, _, _) in enumerate(window) if MERGE_VERB_RE.search(t)]
+    if said and said[-1] in bare:
+        return False, bare_cause(window[said[-1]][0])
+    hit = [i not in bare and (names_pr(t, number) or number in asked or bool(
+        MERGE_VERB_RE.search(t) or BARE_HOLD_RE.match(t) or HOLD_MERGE_RE.search(t)))
+           for i, (t, asked, _) in enumerate(window)]
     if not any(hit):
         return allowed, cause
-    keep = [any(hit[max(0, i - 3):i + 1]) for i in range(len(window))]
+    keep = [any(hit[max(0, i - 3):i + 1]) and i not in bare for i in range(len(window))]
     messages = [{"text": t[:1500], "answers_merge_ask": number in asked}
                 for (t, asked, _), k in zip(window, keep) if k][-12:]
     data = {"pr": number, "messages": messages}
@@ -2363,33 +2448,33 @@ def _pure_restamp(slug: str, sha: str) -> bool:
     return True
 
 
-def benign_move(number: str, pr: dict, order: dict) -> tuple:
-    """(verdict, cause) for the PR's head against the head Simon ordered merged: True when nothing came after it, or
-    every later commit is a 2-parent merge or a pure migration restamp and the PR's own diff against its base is the
-    same at both heads (migration stamps and MANIFEST.txt aside); False with the commit or file that changed; None
-    when the commits or diffs cannot be read (the caller then keeps the older checks)."""
+def _after_order(number: str, pr: dict, order: dict) -> dict:
+    """The PR's commits after the head Simon ordered merged: {slug, base, head, shas, at, later}, or {"unread": cause}
+    when the PR or its commits cannot be read. The order point is the ledger's recorded head, else the newest commit
+    committed before he typed the order."""
     got = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)/?$", str(pr.get("url", "")))
     head, base = str(pr.get("headRefOid") or "").lower(), str(pr.get("baseRefName") or "")
     if not got or got.group(2) != str(number) or not FULL_SHA_RE.fullmatch(head) or not base:
-        return None, "the PR could not be read back"
+        return {"unread": "the PR could not be read back"}
     slug = got.group(1)
     commits = []
     for page in (1, 2, 3):
         rows = _gh_json(["api", f"repos/{slug}/pulls/{number}/commits?per_page=100&page={page}"], None, "")
         if not isinstance(rows, list):
-            return None, "the PR's commits could not be read"
+            return {"unread": "the PR's commits could not be read"}
         commits += [c for c in rows if isinstance(c, dict)]
         if len(rows) < 100:
             break
     else:
-        return None, "the PR has more commits than one read covers"
+        return {"unread": "the PR has more commits than one read covers"}
     shas = [str(c.get("sha") or "").lower() for c in commits]
     if not shas or shas[-1] != head:
-        return None, "the PR's commits do not end at its head"
+        return {"unread": "the PR's commits do not end at its head"}
     ordered = str(order.get("head") or "").lower()
     if ordered:
         if ordered not in shas:
-            return False, f"the head the order was given on ({ordered[:12]}) is no longer on the PR"
+            # The ordered head left the PR (a rebase or force push): every commit now on it is read for its author.
+            return {"slug": slug, "base": base, "head": head, "shas": shas, "at": -1, "later": commits}
         at = shas.index(ordered)
     else:
         try:
@@ -2398,21 +2483,28 @@ def benign_move(number: str, pr: dict, order: dict) -> tuple:
             dates = [datetime.datetime.fromisoformat(str(((c.get("commit") or {}).get("committer") or {}).get("date"))
                                                      .replace("Z", "+00:00")) for c in commits]
         except (TypeError, ValueError):
-            return None, "the order's time or the commit times could not be read"
+            return {"unread": "the order's time or the commit times could not be read"}
         before = [i for i, d in enumerate(dates) if d <= given]
         if not before:
-            return None, "no commit on the PR predates the order"
+            return {"unread": "no commit on the PR predates the order"}
         at = before[-1]
-    later = commits[at + 1:]
-    if not later:
-        return True, ""
+    return {"slug": slug, "base": base, "head": head, "shas": shas, "at": at, "later": commits[at + 1:]}
+
+
+def benign_move(hist: dict) -> tuple:
+    """(verdict, cause) for the commits after the order (_after_order): True when every one is a 2-parent merge or a
+    pure migration restamp and the PR's own diff against its base is the same at both heads (migration stamps and
+    MANIFEST.txt aside), so no new gate is needed; False with the commit or file that changed; None when unreadable."""
+    later, slug, base = hist["later"], hist["slug"], hist["base"]
+    if hist["at"] < 0:
+        return False, "the head the order was given on is no longer on the PR"
     plain = [c for c in later if len(c.get("parents") or []) != 2]
     if len(plain) > RESTAMP_COMMITS_MAX:
         return False, f"{len(plain)} non-merge commits came after the order"
     for c in plain:
         if not _pure_restamp(slug, str(c.get("sha") or "")):
             return False, f"commit {str(c.get('sha'))[:12]} came after the order and is neither a merge nor a restamp"
-    then, now = _own_diff(slug, base, shas[at]), _own_diff(slug, base, head)
+    then, now = _own_diff(slug, base, hist["shas"][hist["at"]]), _own_diff(slug, base, hist["head"])
     if then is None or now is None:
         return None, "the PR's diff against its base could not be read whole"
     if then != now:
@@ -2421,12 +2513,55 @@ def benign_move(number: str, pr: dict, order: dict) -> tuple:
     return True, ""
 
 
-def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = "") -> str:
+def _own_login(where) -> str:
+    """The gh account this config's agents commit and merge as (Simon's), lowercased; "" when unreadable."""
+    return str((_gh_json(["api", "user"], where, "") or {}).get("login") or "").lower()
+
+
+def _foreign_commits(later: list, me: str) -> list:
+    """The commits after the order that this config's agents did not make: neither their GitHub author nor their
+    committer is the gh account (Simon's, which every session and remote worker of his commits as). A commit whose
+    email maps to no GitHub account counts as foreign."""
+    return [c for c in later if me not in {str((c.get(k) or {}).get("login") or "").lower()
+                                         for k in ("author", "committer")}]
+
+
+def _who(c: dict) -> str:
+    return str((c.get("author") or {}).get("login") or ((c.get("commit") or {}).get("author") or {}).get("name")
+               or "an unknown author")
+
+
+def _check_passed(c: dict) -> bool:
+    if "state" in c and "status" not in c:
+        return c.get("state") == "SUCCESS"
+    return c.get("status") == "COMPLETED" and c.get("conclusion") in PASSED_CONCLUSIONS
+
+
+def _ci_problems(pr: dict) -> list:
+    """Why CI is not green on the head: the merge state (CLEAN needs every required check) and any check whose
+    newest run has not passed. A token that cannot read checks leaves only the merge state."""
+    problems = [] if pr.get("mergeStateStatus") in ("CLEAN", "HAS_HOOKS") else [
+        f"its merge state is {pr.get('mergeStateStatus')}"]
+    rollup = pr.get("statusCheckRollup")
+    if isinstance(rollup, list):
+        bad = [c for c in latest_checks(rollup) if not _check_passed(c)]
+        if bad:
+            c = bad[0]
+            problems.append(f"check {c.get('name') or c.get('context') or '?'} is "
+                            f"{str(c.get('conclusion') or c.get('state') or c.get('status') or 'pending').lower()}"
+                            + (f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""))
+    return problems
+
+
+def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = "", found: dict = None) -> str:
     """"" when a gate PASS at a tier (at least `floor`) is recorded on branch at head: this session's newest record
-    there, else a gate owner's (_remote_gate) named by the repo's overlay (monitoringOnly gateOwners); else why not."""
+    there, else a gate owner's (_remote_gate) named by the repo's overlay (monitoringOnly gateOwners); else why not.
+    `found` receives the PASS record's reason."""
     ok, gates = _session_gates(payload) if session_id(payload) != "unknown" else (False, [])
     mine = [x for x in gates if x[0] == branch and x[1] == head]
     if mine and mine[-1][2] == "PASS" and mine[-1][3] in TIER_RANK and TIER_RANK[mine[-1][3]] >= TIER_RANK.get(floor, 0):
+        if found is not None:
+            found["reason"] = mine[-1][4]
         return ""
     local = (f"the newest gate record from this session at {head[:12]} is {mine[-1][2]} {mine[-1][3] or '(no tier)'}"
              if mine else f"no gate record from this session is on {branch} at the full head {head[:12]}")
@@ -2437,18 +2572,31 @@ def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = ""
     owners = (spec or {}).get("gateOwners") or []
     if not owners:
         return local
-    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor)
+    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor, found)
     return "" if remote_ok else local + (f"; the gate owner: {remote_cause}" if remote_cause else "")
 
 
+PR_ORDER_FIELDS = "state,isDraft,mergeStateStatus,reviewDecision,labels,headRefOid,headRefName,baseRefName,url"
+
+
 def order_at_head(number: str, order: dict, payload: dict, words: list, slug: str, where) -> tuple:
-    """(verdict, cause) for carrying out Simon's standing order (standing_order) on the PR's current head. A
-    conditional order ("merge if ready", "once it's ready just merge it") is met by the bar: open, not a draft,
-    CLEAN, no changes requested or hold label, the pinned head is the head, and a gate PASS at a tier on it
-    (_gate_pass). An unconditional order stands while the head is the one he ordered, or only main merges and
-    restamps came after it (benign_move). None when the PR cannot be read: the caller keeps the older checks."""
-    pr = _gh_json(["pr", "view", number, "--json", "state,isDraft,mergeStateStatus,reviewDecision,labels,headRefOid,"
-                   "headRefName,baseRefName,url"], where, slug)
+    """(verdict, cause) for carrying out Simon's standing order (standing_order) on the PR's current head.
+
+    The order carries across new heads while every commit after it is this config's own (author or committer is
+    the gh account Simon's sessions and remote workers commit as): a main merge, a conflict fix, a migration
+    restamp, fix commits that meet his condition, a rebuild that drops parts. A commit by anyone else (another
+    author or a bot) voids it, naming the commit; so does a later typed hold or cancel (standing_order).
+
+    With no commit after the order an unconditional order passes as before. Otherwise, and for every conditional
+    order, the bar decides: open, not a draft, no changes requested or hold label, the command pins the head
+    (--match-head-commit), CI green on it (_ci_problems), and a gate PASS at a tier on it, this session's or a
+    gateOwners machine's (_gate_pass). An order with conditions beyond the bar ("If it makes the interface
+    consistent, and ...") also needs the gate reason to record each one met (conditions_unmet). An unconditional
+    order whose later commits are only main merges and restamps leaving the PR's own diff unchanged passes with no
+    new gate, as before (benign_move). None when the PR cannot be read: the caller keeps the older checks."""
+    pr = _gh_json(["pr", "view", number, "--json", PR_ORDER_FIELDS + ",statusCheckRollup"], where, slug)
+    if not isinstance(pr, dict):  # a token that cannot read checks fails the whole read (the Linux agent host)
+        pr = _gh_json(["pr", "view", number, "--json", PR_ORDER_FIELDS], where, slug)
     got = re.search(r"/pull/(\d+)/?$", str((pr or {}).get("url", ""))) if isinstance(pr, dict) else None
     if not got or got.group(1) != number:
         return None, ""
@@ -2458,25 +2606,42 @@ def order_at_head(number: str, order: dict, payload: dict, words: list, slug: st
     labels = [str(x.get("name", "")) for x in pr.get("labels") or [] if isinstance(x, dict)]
     if any(HOLD_LABEL_RE.search(x) for x in labels):
         return False, f"#{number} carries a hold label"
-    if order.get("conditional"):
-        problems = [why for bad, why in (
-            (pr.get("isDraft"), "it is a draft"),
-            (pr.get("mergeStateStatus") not in ("CLEAN", "HAS_HOOKS"), f"its merge state is {pr.get('mergeStateStatus')}"),
-            (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
-            (pinned_head(words) != head, "the command does not pin its head sha")) if bad]
-        hosted = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str(pr.get("url", "")))
-        gate = _gate_pass(payload, hosted.group(1) if hosted else slug, str(pr.get("headRefName") or ""),
-                          head) if not problems else ""
-        problems += [gate] if gate else []
-        if problems:
-            return False, (f"your order (\"{said}\") stands and is met once #{number} is ready: "
-                           f"{'; '.join(problems)}")
+    conditions = order_conditions(order.get("quote") or "")
+    conditional = bool(order.get("conditional") or conditions)
+    hist = _after_order(number, pr, order)
+    if "unread" in hist and not conditional:
+        return None, hist["unread"]
+    later = hist.get("later") or []
+    if later:
+        me = _own_login(where)
+        if not me:
+            return False, (f"your order (\"{said}\") stands, but the gh account could not be read to tell whose the "
+                           f"commits after it are; rerun the same command")
+        foreign = _foreign_commits(later, me)
+        if foreign:
+            c = foreign[-1]
+            return False, (f"your order (\"{said}\") was for an earlier head of #{number}: commit "
+                           f"{str(c.get('sha'))[:12]} by {_who(c)}, not this config's agents, came after it. Say "
+                           f"'merge #{number}' again for the new changes")
+        if not conditional and benign_move(hist)[0] is True:
+            return True, ""
+    elif not conditional:
         return True, ""
-    verdict, why = benign_move(number, pr, order)
-    if verdict is False:
-        return False, (f"your order (\"{said}\") was for an earlier head of #{number}: {why}. Say 'merge #{number}' "
-                       "again for the new changes")
-    return verdict, why if verdict is None else ""
+    problems = [why for bad, why in (
+        (pr.get("isDraft"), "it is a draft"),
+        (pr.get("reviewDecision") == "CHANGES_REQUESTED", "a review requests changes"),
+        (pinned_head(words) != head, f"the command does not pin its head (--match-head-commit {head})")) if bad]
+    problems += _ci_problems(pr)
+    if not problems:
+        hosted = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str(pr.get("url", "")))
+        found = {}
+        gate = _gate_pass(payload, hosted.group(1) if hosted else slug, str(pr.get("headRefName") or ""), head,
+                          found=found)
+        problems += [gate] if gate else [x for x in [conditions_unmet(found.get("reason", ""), conditions)] if x]
+    if problems:
+        return False, (f"your order (\"{said}\") stands and is carried out once #{number} is at its bar on "
+                       f"{head[:12]}: {'; '.join(problems)}")
+    return True, ""
 
 
 def pr_view(number: str, slug: str, where) -> dict:
@@ -2647,6 +2812,31 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     if scan.repo_env:
         return (f"Blocked `gh pr merge {number}`: the command sets GH_REPO or GH_HOST, which can point the merge at "
                 "another repository. Name it with -R github.com/<owner>/<name> instead.")
+    hosted = re.search(r"github\.com/([^/\s]+/[^/\s]+?)(?:/pull/\d+|\.git)?/?$", selector if "/pull/" in selector else repo)
+    slug = hosted.group(1) if hosted else (repo if re.fullmatch(r"[\w.-]+/[\w.-]+", repo or "") else "")
+    # Simon's standing order decides FIRST, from the transcript and the ledger with no model call, before the
+    # monitoring, bot and own-repo paths spend the hook's time budget (2026-12-08: #1350's logged order timed out
+    # and fell through to the monitoring-only path). A timeout here never voids the order.
+    msgs, order, order_said = [], {}, None
+    if not _delegated(payload) and (where is not None or slug):
+        try:
+            msgs, _ = typed_messages(str(payload.get("transcript_path") or ""))
+            slug = slug or _monitoring_module().origin_slug(where)
+            order = standing_order(number, msgs, {}, where)
+            if order.get("hold"):
+                order_said = (False, order["hold"])
+            elif order:
+                order_said = order_at_head(number, order, payload, words, slug, where)
+                if order_said[0] is True:
+                    pin = _pin_problem(number, slug, where, words)
+                    if not pin:
+                        return ""
+                    order_said = (False, pin.split(": ", 1)[-1].rstrip("."))
+        except OutOfTime:
+            return (f"Blocked `gh pr merge {number}`: checking the user's standing order ran out of time. The order "
+                    "stands: rerun the same command once; do not ask him to repeat it.")
+        except Exception as exc:
+            order_said = (None, f"the standing-order check failed ({type(exc).__name__})")
     facts = {}
     try:
         ok, mcause, declared = monitoring_merge(payload, str((payload.get("tool_input") or {}).get("command", "")).strip(),
@@ -2682,40 +2872,32 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         mline += f"\nCause (own-repo merge at its bar): {own_cause}."
     if _delegated(payload):
         return (f"Blocked `gh pr merge {number}`: a delegated worker reads a task brief, not the user's messages, "
-                f"so it never merges. Hand #{number} back to the parent session.{mline}")
-    hosted = re.search(r"github\.com/([^/\s]+/[^/\s]+?)(?:/pull/\d+|\.git)?/?$", selector if "/pull/" in selector else repo)
-    slug = hosted.group(1) if hosted else (repo if re.fullmatch(r"[\w.-]+/[\w.-]+", repo or "") else "")
+                f"so it never merges. Hand #{number} back to the parent session: a remote worker sends it a queue "
+                f"request with the gated head, and that session's guard carries the user's logged order.{mline}")
     if where is None and not slug:
         return (f"Blocked `gh pr merge {number}`: the directory it runs in is unknown (a cd the guard cannot "
                 "follow). Name the repository with -R github.com/<owner>/<name>.")
     try:
         mo = _monitoring_module()
         slug = slug or mo.origin_slug(where)
-        spec, error = mo.spec_for(slug) if slug else (None, "")
-        if spec or error:  # a repository with a bot class: the merge pins the head that was read
-            pr = pr_view(number, slug, where)
-            head = str(pr.get("headRefOid") or "").lower()
-            if error:
-                return f"Blocked `gh pr merge {number}`: {error}, so the merge declines.{mline}"
-            if not FULL_SHA_RE.fullmatch(head) or pinned_head(words) != head:
-                return (f"Blocked `gh pr merge {number}`: merges in this repository pin the PR's head; add "
-                        f"--match-head-commit {head or '<full head sha>'} and rerun.{mline}")
-        msgs, _ = typed_messages(str(payload.get("transcript_path") or ""))
+        pin = _pin_problem(number, slug, where, words)
+        if pin:
+            return pin + mline
         # Every typed message counts, however old: a merge word stands until a later message holds it.
         try:
             info = pr_view(number, slug, where)
         except OutOfTime:
             info = {}
-        order = standing_order(number, msgs, info, where)
-        allowed, cause = (False, order["hold"]) if order.get("hold") else (
-            order_at_head(number, order, payload, words, slug, where) if order else (None, ""))
+        allowed, cause = order_said if order_said else (None, "")
         if allowed is None:  # no order, or the PR could not be read: the older checks decide
             allowed, cause = logged_merge(number, msgs, info, where)
         if not allowed and not cause:
             allowed, cause = followup_merge(number, msgs, info, where, slug)
         if not allowed and not cause:
             allowed, cause = judged_merge(number, msgs, info)
-        if not allowed:
+        if not allowed and msgs and bare_merge_word(msgs[-1][0]) and not orders(msgs[-1][0], number, msgs[-1][1]):
+            cause = bare_cause(msgs[-1][0])  # no stated merge follows a merge word that named no PR
+        elif not allowed:
             stated, why = stated_merge(number, msgs, str(payload.get("transcript_path") or ""), words, slug, where)
             if stated or why:
                 allowed, cause = stated, why or cause
@@ -2725,7 +2907,28 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         allowed, cause = False, f"the merge check failed ({type(exc).__name__})"
     if allowed:
         return ""
+    if order and not order.get("hold") and "Say 'merge #" not in cause:
+        return (f"Blocked `gh pr merge {number}`: {cause}. The order stands: meet the bar and rerun; do not ask the "
+                f"user to repeat it.{mline}")
+    if not order:
+        cause += (f". If the user typed his order in another session or on another machine, hand #{number} to that "
+                  "session as a queue request; its guard carries the logged order")
     return f"Blocked `gh pr merge {number}`: {cause}. Say 'merge #{number}' to merge it.{mline}"
+
+
+def _pin_problem(number: str, slug: str, where, words: list) -> str:
+    """A repository with a bot class (or an unreadable overlay) merges only with the PR's head pinned: the deny
+    text, or ""."""
+    spec, error = _monitoring_module().spec_for(slug) if slug else (None, "")
+    if not (spec or error):
+        return ""
+    if error:
+        return f"Blocked `gh pr merge {number}`: {error}, so the merge declines."
+    head = str(pr_view(number, slug, where).get("headRefOid") or "").lower()
+    if not FULL_SHA_RE.fullmatch(head) or pinned_head(words) != head:
+        return (f"Blocked `gh pr merge {number}`: merges in this repository pin the PR's head; add "
+                f"--match-head-commit {head or '<full head sha>'} and rerun.")
+    return ""
 
 
 # ---------------------------------------------------------------- the hook
@@ -2917,10 +3120,24 @@ def explain(argv: list) -> int:
         bot_ok, bot_cause, bot_declared = False, f"raised {type(exc).__name__}: {exc}", True
     if bot_declared:
         print(f"bot fix at its gate: {'MERGES AT THE GATE' if bot_ok else 'DECLINES: ' + (bot_cause or 'not the bot PR')}")
+    standing = False
+    if a.transcript:
+        msgs = typed_messages(a.transcript)[0]
+        order = standing_order(number, msgs, {}, a.cwd)
+        if order.get("hold"):
+            print(f"standing order: HELD: {order['hold']}")
+        elif order:
+            verdict, why = order_at_head(number, order, payload, command.split(), repo, a.cwd)
+            standing = verdict is True
+            print(f"standing order (\"{' '.join(str(order.get('quote')).split())[:60]}\", head "
+                  f"{str(order.get('head') or '?')[:12]}): "
+                  f"{'MERGES' if standing else 'DECLINES: ' + (why or 'unreadable, older chain decides')}")
+        else:
+            print("standing order: none")
     words, why = judged_merge(number, typed_messages(a.transcript)[0]) if a.transcript else (False, "")
     if a.transcript:
         print(f"user's words: {'ALLOW' if words else 'DECLINE: ' + why}")
-    return 0 if ok or bot_ok or words else 1
+    return 0 if ok or bot_ok or words or standing else 1
 
 
 if __name__ == "__main__":

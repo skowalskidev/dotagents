@@ -141,14 +141,17 @@ def replay(root: Path) -> dict:
             out[e["id"]]["pr"] = str(e.get("pr", ""))
         elif t == "surfaced" and e.get("id") in out:
             out[e["id"]]["surfaced"] += 1
-        elif t in ("queued", "executed", "ejected"):
+        elif t in ("queued", "executed", "ejected", "unqueued"):
             # queued: a merge run reached GitHub (the queue may still eject it); executed: GitHub reports MERGED;
-            # ejected: the queue removed it unmerged, so the order is pending again and surfaced once more.
+            # ejected: the queue removed it unmerged, so the order is pending again and surfaced once more;
+            # unqueued: the run never queued it (refused or failed), so it is pending with no new demand.
             frm, to = {"queued": (("pending",), "queued"), "executed": (("pending", "queued"), "executed"),
-                       "ejected": (("queued",), "pending")}[t]
+                       "ejected": (("queued",), "pending"), "unqueued": (("queued",), "pending")}[t]
             for d in out.values():
                 if d["status"] in frm and d["pr"] == str(e.get("pr", "")) and d["action"] == "merge":
                     d["status"] = to
+                    if t == "queued":
+                        d["queued_at"] = str(e.get("ts") or "")
                     if t == "ejected":
                         d["ejected"], d["surfaced"] = d.get("ejected", 0) + 1, 0
         elif t == "cancel" and e.get("id") in out:
@@ -431,8 +434,14 @@ def explicit_orders(prompt: str) -> list:
         if n and n not in [x[0] for x in out]:
             sentence = g.explicit_order(prompt, n)
             if sentence:
-                out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence))))
+                out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence) or g.order_conditions(sentence))))
     return out
+
+
+def binds_nothing(quote: str) -> bool:
+    """A merge word naming no PR, link, referent or "all" ("merge v"): never logged or bound, the agent asks which
+    (git-commit-guard.py bare_merge_word)."""
+    return _guard().bare_merge_word(str(quote or ""))
 
 
 def retire(root: Path, open_numbers: set) -> None:
@@ -453,8 +462,25 @@ def retire(root: Path, open_numbers: set) -> None:
             append(root, {"t": "cancel", "id": d["id"]})
 
 
-def queue_state(root: Path, number: str) -> str:
-    """MERGED, CLOSED, QUEUED (open with a merge-queue entry), OPEN (open, not queued) or "" when unreadable."""
+def _entered_since(node: dict, since: str):
+    """True when the PR's timeline shows it added to the merge queue or auto-merge enabled at or after `since` (the
+    ledger's local-time queued stamp); False when the timeline was read and shows neither; None when unreadable."""
+    items = (node.get("timelineItems") or {}).get("nodes") if isinstance(node.get("timelineItems"), dict) else None
+    if not isinstance(items, list) or not since:
+        return None
+    try:
+        start = dt.datetime.fromisoformat(since)
+        start = (start if start.tzinfo else start.astimezone()) - dt.timedelta(minutes=2)
+        return any(dt.datetime.fromisoformat(str(i.get("createdAt")).replace("Z", "+00:00")) >= start
+                   for i in items if isinstance(i, dict) and i.get("createdAt"))
+    except (TypeError, ValueError):
+        return None
+
+
+def queue_state(root: Path, number: str, since: str = "") -> str:
+    """MERGED, CLOSED, QUEUED (open with a merge-queue entry or auto-merge armed: a merge run on a BEHIND PR only
+    arms it), NEVER (open, and its timeline shows no queue entry or auto-merge since `since`: the run was refused or
+    failed), OPEN (open, not queued: ejected) or "" when unreadable."""
     try:
         p = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,url"], cwd=root, capture_output=True,
                            text=True, timeout=6)
@@ -465,7 +491,9 @@ def queue_state(root: Path, number: str) -> str:
         if not got:
             return ""
         q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)'
-             '{state mergeQueueEntry{state}}}}')
+             '{state mergeQueueEntry{state} autoMergeRequest{enabledAt} timelineItems(last:20,itemTypes:'
+             '[ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT]){nodes{__typename '
+             '...on AddedToMergeQueueEvent{createdAt} ...on AutoMergeEnabledEvent{createdAt}}}}}}')
         p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}", "-F", f"o={got.group(1)}", "-F",
                             f"r={got.group(2)}", "-F", f"n={got.group(3)}"], cwd=root, capture_output=True, text=True,
                            timeout=6)
@@ -473,7 +501,9 @@ def queue_state(root: Path, number: str) -> str:
         node = node.get("pullRequest") or {}
         if node.get("state") != "OPEN":
             return str(node.get("state") or "")
-        return "QUEUED" if node.get("mergeQueueEntry") else "OPEN"
+        if node.get("mergeQueueEntry") or node.get("autoMergeRequest"):
+            return "QUEUED"
+        return "NEVER" if _entered_since(node, since) is False else "OPEN"
     except Exception:
         return ""
 
@@ -486,20 +516,47 @@ def follow_queue(root: Path, session: str = "") -> list:
     for d in replay(root).values():
         if d["status"] != "queued" or d["action"] != "merge" or (session and d.get("session") and d["session"] != session):
             continue
-        state = queue_state(root, d["pr"])
+        state = queue_state(root, d["pr"], d.get("queued_at", ""))
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
         elif state == "CLOSED":
             append(root, {"t": "cancel", "id": d["id"]})
+        elif state == "NEVER":  # the run never queued it: no "left the merge queue" demand (2026-12-08, #1924)
+            append(root, {"t": "unqueued", "pr": d["pr"]})
         elif state == "OPEN":
             append(root, {"t": "ejected", "pr": d["pr"]})
             ejected.append(d["pr"])
     return ejected
 
 
+RETRACT_RE = re.compile(r"\b(?:i\s+)?(?:didn'?t|did not|never)\s+(?:tell|told|ask|asked|say|said|want|wanted)\s+"
+                        r"(?:you\s+)?(?:to\s+)?(?:auto[- ]?)?merg\w*", re.I)
+
+
+def retract(root: Path, prompt: str) -> list:
+    """Cancel the orders a typed retraction takes back ("wait i didn't tell you to merge them all", 2026-12-08): the
+    pending or queued merge decisions for each PR it names; naming none, every decision logged from the newest
+    inferred (not explicit) merge prompt, since an explicit "merge #N" he typed is not what he says he never said.
+    Returns the cancelled ids."""
+    flat = prompt.replace("’", "'")
+    if not RETRACT_RE.search(flat):
+        return []
+    live = [d for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"]
+    named = {(a or b).lstrip("0") for a, b in _guard().PR_NUMBERS_RE.findall(flat)}
+    if named:
+        hit = [d for d in live if d["pr"] in named]
+    else:
+        inferred = [d for d in live if d.get("kind") != "explicit"]
+        hit = [d for d in inferred if d["quote"] == inferred[-1]["quote"]] if inferred else []
+    for d in hit:
+        append(root, {"t": "cancel", "id": d["id"], "reason": f"retracted: {' '.join(prompt.split())[:120]}"})
+    return [d["id"] for d in hit]
+
+
 def record(root: Path, payload: dict) -> None:
     prompt = typed_only(str(payload.get("prompt") or "")).strip()
     _record_finish_line(root, payload, prompt)
+    retract(root, prompt)
     explicit = explicit_orders(prompt)
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
         heads = {p["number"]: p.get("head", "") for p in open_prs(root)}
@@ -534,6 +591,8 @@ def record(root: Path, payload: dict) -> None:
         target = re.sub(r"\D", "", str(item.get("target") or ""))
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
+        if item["action"] in ("merge", "approve") and binds_nothing(quote):
+            continue  # "merge v": names no PR, so it orders none (2026-12-08)
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": item["action"], "target": target, "target_text": str(item.get("target_text") or "")[:300],
@@ -548,7 +607,8 @@ def bind(root: Path, candidates: list) -> None:
     """Bind each pending descriptive merge decision to the one candidate PR that matches it (never an excluded
     number)."""
     for d in replay(root).values():
-        if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or not d.get("target_text"):
+        if (d["status"] != "pending" or d["action"] != "merge" or d["pr"] or not d.get("target_text")
+                or binds_nothing(d.get("quote", ""))):
             continue
         cands = [{**c, "opened_after": c["number"] not in d.get("open_before", [])}
                  for c in candidates if c["number"] not in d.get("exclude", [])]
@@ -580,18 +640,27 @@ def surface_text(decisions: list) -> str:
          f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions)
 
 
-def decision_for(root: Path, number: str, typed: list, pr: dict | None = None) -> dict | None:
-    """The unsuperseded merge decision bound to #N whose quote is in a message Simon typed, or None. When a
-    descriptive decision is still unbound, the PR being merged is offered to the bind step first."""
-    if pr and (pr.get("title") or pr.get("headRefName")):
-        bind(root, [{"number": number, "title": str(pr.get("title", ""))[:200], "branch": str(pr.get("headRefName", ""))[:120]}])
+def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, bind_ok: bool = True) -> dict | None:
+    """The unsuperseded merge decision bound to #N whose quote is in a message Simon typed, or None. A decision
+    already bound to #N is found with no model call; only when there is none is the PR being merged offered to the
+    bind step (one Haiku call per unbound descriptive decision), and never with bind_ok False (the merge guard's
+    first, fast read)."""
     flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
-    found = None
-    for d in replay(root).values():  # the newest wins; queued counts: a queue run never spends an order
-        if (d["status"] in ("pending", "queued") and d["action"] == "merge" and d["pr"] == str(number)
-                and number not in d.get("exclude", []) and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
-            found = d
-    return found
+
+    def lookup():
+        found = None
+        for d in replay(root).values():  # the newest wins; queued counts: a queue run never spends an order
+            if (d["status"] in ("pending", "queued") and d["action"] == "merge" and d["pr"] == str(number)
+                    and number not in d.get("exclude", []) and not binds_nothing(d["quote"])
+                    and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
+                found = d
+        return found
+
+    found = lookup()
+    if found or not bind_ok or not (pr and (pr.get("title") or pr.get("headRefName"))):
+        return found
+    bind(root, [{"number": number, "title": str(pr.get("title", ""))[:200], "branch": str(pr.get("headRefName", ""))[:120]}])
+    return lookup()
 
 
 # ------------------------------------------------------------------ hook

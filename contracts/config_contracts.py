@@ -2785,14 +2785,21 @@ CONTRACTS: dict[str, dict] = {
             "question, not a noun such as 'merge ready' or 'merge main into', #N named and not excluded, or a "
             "referent when the message names only #N) or the ledger's pending or queued decision for #N, with no "
             "later typed hold (a merge word after a determiner, 'wait for the merge cycle', holds nothing). The "
-            "Haiku judge never overrules it and a queue run never spends it. An unconditional order holds on the "
-            "head it was given on and across later 2-parent merges and pure migration restamps that leave the PR's "
-            "own diff against its base unchanged (benign_move, MANIFEST.txt and 14-digit stamps aside); any other "
-            "new commit denies, asking for a new word. A conditional order ('merge if ready', 'when you're done, "
-            "merge it') passes only on the bar: open, not a draft, CLEAN, no changes requested or hold label, "
-            "pinned head, a gate PASS at a tier on it from this session or a gateOwners ledger. Unreadable commits "
-            "fall back to the older chain (hooks/git-commit-guard.test.py standing-order, each allowed case "
-            "denied by the guard before 2026-12-08).",
+            "Haiku judge never overrules it and a queue run never spends it. It is checked first in merge_denial, "
+            "with no model call (decision_for bind_ok=False), before the monitoring, bot and own-repo paths; a "
+            "timeout there denies saying the order stands. It carries across new heads while every commit after it "
+            "has the gh account as author or committer (_foreign_commits): with no later commit an unconditional "
+            "order passes; otherwise, and for every conditional order, it passes only on the bar: open, not a "
+            "draft, no changes requested or hold label, the command pins the head, CI green (_ci_problems: CLEAN "
+            "and every newest check passed), a gate PASS at a tier on it from this session or a gateOwners ledger, "
+            "and for conditions beyond the bar (order_conditions) a gate reason 'conditions met:' with one entry "
+            "per condition. An unconditional order over only main merges and restamps leaving the PR's own diff "
+            "unchanged still passes with no new gate (benign_move). A commit by another author or a bot, or a "
+            "later typed hold or retraction ('i didn't tell you to merge'), voids it; a hold is never overruled by "
+            "the judge. A merge word of at most 3 words naming no PR, link, referent or 'all' ('merge v') binds to "
+            "nothing and the deny asks which PR (hooks/git-commit-guard.test.py standing-order: conflict-only main "
+            "merge, restamp, seven fix commits, rebuild dropping files, conditions, foreign and bot commits, hold, "
+            "red CI, slow gate-owner read, 'merge v' and the 8 Dec retraction sequence).",
             "Any failed or cancelled check on the head declines that bar, except a cancel superseded_cancels "
             "proves replaced: its run id reads from detailsUrl and a later-created run of the same workflow, "
             "started no earlier, ran the same job name to SUCCESS with every check SUCCESS or SKIPPED. A "
@@ -3538,6 +3545,7 @@ CONTRACTS: dict[str, dict] = {
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only the hook writes a decision, from a typed prompt.",
             "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
+            "A merge word naming no PR ('merge v', binds_nothing) is never logged, bound or returned by decision_for; decision_for finds a bound decision before any decision-bind call; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
         ],
     },

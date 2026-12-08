@@ -462,14 +462,30 @@ ready <url>", "once it's ready, just merge it", "when you're done, merge this in
 DO re-queue an ejected merge at once, unasked: merge the base in (merge, never rebase), restamp migrations if
 they collide, wait for CI on the new head, then run `gh pr merge <N> -R github.com/<owner>/<name>
 --match-head-commit <new head> --squash`. The Stop hook (`bin/decision_ledger.py follow_queue`) blocks once per
-ejection with "left the merge queue without merging" until you do. TEST: no PR he ordered sits open, out of
-the queue and green, for longer than one CI run.
-DO ask for a new word only when the guard names a real change: an unconditional order holds on the head he
-gave it on and across later 2-parent merges and pure migration restamps that leave the PR's own diff against
-its base unchanged (`benign_move`); any other commit after it needs his word again. A conditional order is
-met by the bar (CLEAN, not a draft, pinned head, a gate PASS at a tier on it, this session's or a
-gateOwners machine's). A typed hold, another owner's PR, a teammate's hold, a Deploy TLDR production switch
-and a PR he said never to merge still need his explicit word; no agent-written text creates an order.
+ejection with "left the merge queue without merging" until you do; a run the guard refused or an armed
+auto-merge is no ejection. TEST: no PR he ordered sits open, out of the queue and green, for longer than one
+CI run.
+DO carry his order across every head that carrying it out needs, with no retype: a main merge with a conflict
+fix, a migration restamp, fix commits that meet his condition, a rebuild down to the missing parts. The
+guard's `order_at_head` passes it while every commit after the order is this config's own (author or committer
+is the gh account his Mac sessions and remote workers commit as), CI is green on the new head, a gate PASS at
+a tier is recorded on it (this session's or a gateOwners machine's) and the command pins it with
+`--match-head-commit <gated head>`. A conditional order needs the same bar on any head.
+DO end the gate reason with `conditions met: <entry>; <entry>` when his order sets conditions beyond the bar
+("merge #1785 If it makes the interface consistent, and it was a legitimate regression"): one entry per
+clause, or the guard holds it naming the count. TEST: `hooks/git-commit-guard.test.py --only standing-order`.
+DO ask for a new word only when the guard names a commit by someone else (another author or a bot) after the
+order, or his later typed hold or cancel. A teammate's hold, another owner's PR, a Deploy TLDR production
+switch and a PR he said never to merge still need his explicit word; no agent-written text creates an order.
+DO ask which PR, in one AskUserQuestion listing the PRs in question, when his merge word names no PR number,
+link, referent or "all" ("merge v", "ok merge"): it binds to nothing in the guard and the ledger (the fix for
+"merge v" read as all six listed PRs).
+DO hand a remote worker's merge back to the session where he typed the order: the worker never merges (the
+guard blocks a delegated session); it sends `hc send <session> "queue #N at <gated head>"` after recording its
+gate PASS, and that session runs the pinned merge on his logged order with no retype, reading the worker's
+PASS from the overlay's gateOwners ledger. WHY: one guard decides on one ledger, so no order text or key copy
+crosses machines; a verified relay token (§ Relayed merge orders) stays the path for a worker that must merge
+itself.
 
 ## Monitoring-only changes — merge at the bar, no merge word
 

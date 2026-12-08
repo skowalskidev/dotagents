@@ -101,16 +101,102 @@ if a[:2] == ["pr", "view"]:
     print(json.dumps({"state": os.environ["Q_STATE"], "url": "https://github.com/o/r/pull/" + a[2]}))
 elif a[:2] == ["api", "graphql"]:
     entry = {"state": "QUEUED"} if os.environ.get("Q_QUEUED") == "1" else None
-    print(json.dumps({"data": {"repository": {"pullRequest": {"state": os.environ["Q_STATE"], "mergeQueueEntry": entry}}}}))
+    node = {"state": os.environ["Q_STATE"], "mergeQueueEntry": entry}
+    if os.environ.get("Q_AUTO") == "1":
+        node["autoMergeRequest"] = {"enabledAt": "2026-12-08T11:00:00Z"}
+    if os.environ.get("Q_TIMELINE") is not None:
+        node["timelineItems"] = {"nodes": [{"__typename": "AddedToMergeQueueEvent", "createdAt": t}
+                                           for t in os.environ["Q_TIMELINE"].split()]}
+    print(json.dumps({"data": {"repository": {"pullRequest": node}}}))
 else:
     print(open(os.environ["Q_PRS"]).read())
 '''
 
 
-def queue_gh(env: dict, state: str, queued: bool = False) -> None:
-    """The fake gh for following a queued merge: the PR's state and whether it sits in the merge queue."""
+def queue_gh(env: dict, state: str, queued: bool = False, auto: bool = False, timeline=None) -> None:
+    """The fake gh for following a queued merge: the PR's state, whether it sits in the merge queue, whether auto-merge
+    is armed and (a list of ISO times) when its timeline shows it added to the queue."""
     (TMP / "bin" / "gh").write_text(QUEUE_GH)
-    env.update(Q_STATE=state, Q_QUEUED="1" if queued else "0", Q_PRS=str(PRS))
+    env.update(Q_STATE=state, Q_QUEUED="1" if queued else "0", Q_PRS=str(PRS), Q_AUTO="1" if auto else "0")
+    env.pop("Q_TIMELINE", None)
+    if timeline is not None:
+        env["Q_TIMELINE"] = " ".join(timeline)
+
+
+def order_binding(env: dict, dl) -> None:
+    """2026-12-08: a merge word naming no PR binds to nothing; a logged order is read with no model call; a merge run
+    that never queued and a re-armed auto-merge are no "left the merge queue" ejections."""
+    check(dl.binds_nothing("merge v") and dl.binds_nothing("ok merge"), "'merge v' / 'ok merge' bound to something")
+    check(not dl.binds_nothing("ok when you are done auto merge") and not dl.binds_nothing("merge it")
+          and not dl.binds_nothing("merge all") and not dl.binds_nothing("merge #1923"),
+          "a descriptive, referent, 'all' or numbered order was treated as naming no PR")
+    six = "the PRs in the offered merge command (#1923, #1719, #1647, #1387, #1351, #1809)"
+    prs(("1923", "Fix A", "a"), ("1809", "Fix B", "b"))
+    before = (PROJECT / ".context" / "decisions.jsonl").read_text()
+    stub({"decision-extract": decision("merge", "merge v", text=six, condition="now"),
+          "decision-bind": {"ok": True, "reason": "match", "data": {"pr": "1923"}}})
+    prompt(env, "merge v")
+    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "'merge v' was logged as a merge order")
+    # The line the old extractor logged on 8 Dec (decision a2195b01) is never bound to a PR.
+    dl.append(PROJECT, {"t": "decision", "id": "bare0001", "session": "s1", "action": "merge", "target": "",
+                        "target_text": six, "exclude": [], "condition": "now", "quote": "merge v", "supersedes": [],
+                        "open_before": ["1923", "1809"], "head": ""})
+    dl.bind(PROJECT, [{"number": "1923", "title": "Fix A", "branch": "a"}])
+    check(dl.replay(PROJECT)["bare0001"]["pr"] == "", "the logged 'merge v' was bound to #1923")
+    check(dl.decision_for(PROJECT, "1923", ["merge v"], {"title": "Fix A", "headRefName": "a"}) is None,
+          "the guard read 'merge v' as an order for #1923")
+    # Today's exact sequence: the old engine bound a2195b01 to #1923 (line 309), then Simon typed the retraction.
+    # It cancels that inferred order and leaves an explicit "merge #1809" he typed standing.
+    dl.append(PROJECT, {"t": "bind", "id": "bare0001", "pr": "1923"})
+    dl.append(PROJECT, {"t": "decision", "id": "exp01809", "session": "s1", "action": "merge", "kind": "explicit",
+                        "target": "1809", "target_text": "", "exclude": [], "condition": "now", "quote": "merge #1809",
+                        "supersedes": [], "open_before": ["1809"], "head": ""})
+    stub({"decision-extract": "error"})
+    prompt(env, "wait i didn't tell you to merge them all")
+    state = dl.replay(PROJECT)
+    check(state["bare0001"]["status"] == "cancelled", "the retraction did not cancel the bound 'merge v' order")
+    check(state["exp01809"]["status"] == "pending", "a numberless retraction cancelled an explicit 'merge #1809'")
+    check(dl.retract(PROJECT, "I never told you to merge #1809") == ["exp01809"]
+          and dl.replay(PROJECT)["exp01809"]["status"] == "cancelled", "a retraction naming #1809 did not cancel it")
+    # #1350: a numbered order is found with no decision-bind call, while unbound descriptive orders wait.
+    dl.append(PROJECT, {"t": "decision", "id": "desc0001", "session": "s1", "action": "merge", "target": "",
+                        "target_text": "the docs fix", "exclude": [], "condition": "when_ready",
+                        "quote": "merge the docs fix when green", "supersedes": [], "open_before": [], "head": ""})
+    dl.append(PROJECT, {"t": "decision", "id": "num00001", "session": "s1", "action": "merge", "kind": "explicit",
+                        "target": "1350", "target_text": "", "exclude": [], "condition": "now", "quote": "merge #1350",
+                        "supersedes": [], "open_before": ["1350"], "head": "a" * 40})
+    binds = (PROJECT / ".context" / "decisions.jsonl").read_text().count('"t": "bind"')
+    got = dl.decision_for(PROJECT, "1350", ["merge #1350", "merge the docs fix when green"],
+                          {"title": "Docs fix", "headRefName": "docs"}, bind_ok=False)
+    check(bool(got) and got["id"] == "num00001", "the numbered order for #1350 was not found")
+    dl.decision_for(PROJECT, "1350", ["merge #1350", "merge the docs fix when green"],
+                    {"title": "Docs fix", "headRefName": "docs"})
+    check((PROJECT / ".context" / "decisions.jsonl").read_text().count('"t": "bind"') == binds,
+          "finding a numbered order ran the decision-bind model step first")
+    check(dl.explicit_orders("merge #1785 If it makes the interface consistent, and it, was a legitimate regression, "
+                             "and it was not intentional.") == [("1785", "merge #1785 If it makes the interface "
+                             "consistent, and it, was a legitimate regression, and it was not intentional.", True)],
+          "an order with conditions beyond the bar was logged as unconditional")
+    # #1924: a merge run the guard refused never queued: no "left the merge queue" demand.
+    run_merge = {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                 "tool_input": {"command": "gh pr " + "merge 1350 --squash"}}
+    hook(env, run_merge)
+    queue_gh(env, "OPEN", timeline=[])
+    out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check("left the merge queue" not in out, f"a merge that never queued was surfaced as an ejection: {out[:160]}")
+    check(dl.replay(PROJECT)["num00001"]["status"] == "pending" and not dl.replay(PROJECT)["num00001"].get("ejected"),
+          "a never-queued merge did not return to pending without an ejection")
+    # #1350 re-armed: auto-merge set with no queue entry yet is still queued.
+    hook(env, run_merge)
+    queue_gh(env, "OPEN", auto=True)
+    out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check("left the merge queue" not in out and dl.replay(PROJECT)["num00001"]["status"] == "queued",
+          f"an armed auto-merge was read as an ejection: {out[:160]}")
+    # A real ejection still asks for the re-queue once: added to the queue after the run, then out of it.
+    queue_gh(env, "OPEN", timeline=["2999-01-01T00:00:00Z"])
+    out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check("left the merge queue" in out and "#1350" in out, f"a real ejection was not surfaced: {out[:160]}")
+    (TMP / "bin" / "gh").write_text(f"#!/bin/sh\ncat {PRS}\n")
 
 
 def finish_line(env: dict, dl) -> None:
@@ -372,6 +458,7 @@ def main() -> int:
     gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
 
     finish_line(env, dl)
+    order_binding(env, dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
 

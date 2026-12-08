@@ -52,6 +52,9 @@ a = sys.argv[1:]
 # FAKE_PR: one PR's commit history for the standing-order cases: {"head", "commits": [pulls/N/commits rows],
 # "compare": {sha: files of base...sha}, "commit": {sha: files of that commit}}.
 PR = json.load(open(os.environ["FAKE_PR"])) if os.environ.get("FAKE_PR") else None
+if a[:2] == ["api", "user"]:  # the account this config's agents commit and merge as
+    print(json.dumps({"login": os.environ.get("FAKE_LOGIN", "simon-dev")}))
+    sys.exit(0)
 if PR and a[:1] == ["api"]:
     path = a[1]
     if "/pulls/" in path and "/commits" in path:
@@ -131,14 +134,16 @@ if a[:2] == ["pr", "view"]:
         branch, slug, title = apps[n]
         print(json.dumps({"number": int(n), "headRefName": branch, "headRefOid": (PR or {}).get("head", "b" * 40),
                           "state": "OPEN", "url": f"https://github.com/{slug}/pull/{n}", "title": title,
-                          "baseRefName": "main", "isDraft": False, "mergeStateStatus": "CLEAN", "labels": [],
-                          "reviewDecision": None}))
+                          "baseRefName": "main", "isDraft": False,
+                          "mergeStateStatus": (PR or {}).get("mergeState", "CLEAN"), "labels": [],
+                          "reviewDecision": None, "statusCheckRollup": (PR or {}).get("rollup", GREEN)}))
         sys.exit(0)
 sys.exit(1)
 '''
 
 FAKE_HC = r'''#!/usr/bin/env python3
-import os, sys
+import os, sys, time
+time.sleep(float(os.environ.get("FAKE_HC_SLEEP") or 0))  # a slow gate-owner read (the 2026-12-08 #1350 timeout)
 a = sys.argv[1:]
 if a[:2] != ["file", "read"] or "--on" not in a:
     sys.exit(2)
@@ -950,17 +955,115 @@ JUDGE_SAYS_NO = TMP / "judge-no.json"
 JUDGE_SAYS_NO.write_text(json.dumps({"merge-order": {"ok": False, "reason": "No message orders PR 1186 merged"}}))
 
 
-def _history(commits, compare, commit=None, head=B40):
-    """A FAKE_PR file: commits as (sha, committed, parents)."""
+def _history(commits, compare, commit=None, head=B40, **pr):
+    """A FAKE_PR file: commits as (sha, committed, parents) or (sha, committed, parents, author login); the author
+    and committer default to the gh account (simon-dev), as on every commit his sessions and workers make. `pr` sets
+    the PR view's mergeState and rollup."""
     path = TMP / f"pr-{len(list(TMP.glob('pr-*.json')))}.json"
-    path.write_text(json.dumps({"head": head, "compare": compare, "commit": commit or {}, "commits": [
-        {"sha": sha, "parents": [{"sha": "p"}] * parents, "commit": {"committer": {"date": when}}}
-        for sha, when, parents in commits]}))
+    rows = []
+    for sha, when, parents, *who in commits:
+        login = who[0] if who else "simon-dev"
+        rows.append({"sha": sha, "parents": [{"sha": "p"}] * parents, "author": {"login": login},
+                     "committer": {"login": "web-flow" if login != "simon-dev" else login},
+                     "commit": {"committer": {"date": when}, "author": {"name": login}}})
+    path.write_text(json.dumps({"head": head, "compare": compare, "commit": commit or {}, "commits": rows, **pr}))
     return str(path)
 
 
 FILE = lambda name, *lines: {"filename": name, "status": "modified", "sha": "x",
                              "patch": "@@ -1 +1 @@\n" + "\n".join(lines)}
+
+
+JUDGE_SAYS_YES = TMP / "judge-yes.json"
+JUDGE_SAYS_YES.write_text(json.dumps({"merge-order": {"ok": True, "reason": "merge v orders the listed PRs"}}))
+
+
+def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
+    """An order carries across the heads carrying it out needs (2026-12-08, a work repo: 15 orders typed, 7 merged, nearly
+    each retyped): own commits after it (a conflict-fix main merge, a restamp, fix commits meeting his condition, a
+    rebuild that drops parts) pass on a gate PASS and green CI at the pinned head; a commit by anyone else or a later
+    hold voids it; a slow gate-owner read never times it out; "merge v" binds to nothing."""
+    c1, t0, t1 = "c1" * 20, "2026-03-01T09:00:00Z", "2026-03-01T10:30:00Z"
+    # #1647 / #1921: main merged in with a README conflict resolved, so the PR's own lines in README.md moved.
+    conflict = _history([(c1, t0, 1), (B40, t1, 2)], {c1: [FILE("app.ts", "+a"), FILE("README.md", "+x")],
+                                                      B40: [FILE("app.ts", "+a"), FILE("README.md", "+x", "+y")]})
+    # #1909: seven fix commits after the order, meeting the condition he stated.
+    seven = _history([(c1, t0, 1)] + [((f"{k}a" * 20)[:40], t1, 1) for k in range(6)] + [(B40, t1, 1)],
+                     {c1: [FILE("app.ts", "+a")], B40: [FILE("app.ts", "+a", "+b")]})
+    # #1781: main merged in superseded part of the PR, so the rebuild drops three files.
+    rebuilt = _history([(c1, t0, 1), (B40, t1, 2)],
+                       {c1: [FILE(f, "+a") for f in (".github/workflows/sre-synthetic.yml", "ops/sre-agent/README.md",
+                                                       "ops/sre-agent/synthetic.py", "ops/sre-agent/bot.py")],
+                        B40: [FILE("ops/sre-agent/bot.py", "+a")]})
+    foreign = _history([(c1, t0, 1), (B40, t1, 1, "teammate")], {c1: [FILE("app.ts", "+a")], B40: [FILE("app.ts", "+b")]})
+    bot = _history([(c1, t0, 1), (B40, t1, 1, "app/acme-bot")], {c1: [FILE("app.ts", "+a")], B40: [FILE("app.ts", "+b")]})
+    red = _history([(c1, t0, 1), (B40, t1, 1)], {}, mergeState="BLOCKED", rollup=[
+        {"__typename": "CheckRun", "workflowName": "CI", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE",
+         "completedAt": "2026-03-01T10:40:00Z"}])
+    product = _history([(c1, t0, 1), (C40, t1, 1)], {}, head=C40)  # #402: a product PR in the bot repo
+    on_head = _history([(C40, t0, 1)], {}, head=C40)
+    conds = ("merge #1186 If it makes the interface consistent, and it, was a legitimate regression, and it was not "
+             "intentional.")
+    met = (f"feat-b {B40} PASS standard ship gate; conditions met: interface consistent across the 4 tabs; regression "
+           "from #1700; not intentional per its PR body",)
+    six = STATUS("1923", "1719", "1647", "1387", "1351", "1186")
+    pr402 = f"{M} 402 -R github.com/acme/bot --match-head-commit {C40} --squash"
+    pr401 = f"{M} 401 -R github.com/acme/bot --match-head-commit {C40} --squash"
+    remote = [("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS standard ship gate on the worker")]
+    return [
+        ("#1647 conflict-only main merge with a gate PASS carries the order",
+         dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186")], gates=gate,
+              env={**judge, "FAKE_PR": conflict}), False, ""),
+        ("#1647 conflict-only main merge before its gate: the order stands, no retype asked",
+         dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186")],
+              env={**judge, "FAKE_PR": conflict}), True, "The order stands"),
+        ("#1909 seven own fix commits with a gate PASS carry the order (was: 7 non-merge commits)",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], gates=gate, env={**judge, "FAKE_PR": seven}),
+         False, ""),
+        ("#1781 a rebuild that drops parts carries the order (was: 'Say merge #1781 again')",
+         dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186")], gates=gate,
+              env={**judge, "FAKE_PR": rebuilt}), False, ""),
+        ("#1785 conditions beyond the bar: a gate PASS that records none is not enough",
+         dict(command=cmd, turn=[("open-human", conds)], gates=gate, env={**judge, "FAKE_PR": seven}), True,
+         "0 of the 3 conditions"),
+        ("#1785 conditions beyond the bar: met when the gate reason records each one",
+         dict(command=cmd, turn=[("open-human", conds)], gates=met, env={**judge, "FAKE_PR": seven}), False, ""),
+        ("a teammate's commit after the order voids it, gate or not",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], gates=gate, env={**judge, "FAKE_PR": foreign}), True,
+         "by teammate, not this config's agents"),
+        ("a bot's commit after the order voids it",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], gates=gate, env={**judge, "FAKE_PR": bot}), True,
+         "Say 'merge #1186' again"),
+        ("a hold after own commits voids the order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "hold #1186")], gates=gate,
+              env={**judge, "FAKE_PR": seven}), True, "holds merging"),
+        ("red CI on the new head holds the order",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], gates=gate, env={**judge, "FAKE_PR": red}), True,
+         "check ci is failure"),
+        ("option B: a remote worker's own commits and its gate PASS on the gate owner let this guard carry the order",
+         dict(command=pr402, turn=[("open-human", "merge #402")], remote=remote, env={**judge, "FAKE_PR": product}),
+         False, ""),
+        ("option B: with no gate PASS anywhere on the new head the order waits",
+         dict(command=pr402, turn=[("open-human", "merge #402")], env={**judge, "FAKE_PR": product}), True,
+         "at its bar"),
+        ("#1350 a logged order wins before a slow gate-owner read times the hook out",
+         dict(command=pr401, turn=[("open-human", "merge #401")],
+              env={**judge, "FAKE_PR": on_head, "FAKE_HC_SLEEP": "30", "GIT_COMMIT_GUARD_WATCHDOG_S": "8"}),
+         False, ""),
+        ("'merge v' after a six-PR list binds to nothing, even with a judge that says yes",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", six), ("open-human", "merge v")],
+              env={"CLAUDE_HAIKU_JUDGE": "on", "CLAUDE_HAIKU_JUDGE_STUB": str(JUDGE_SAYS_YES),
+                   "CLAUDE_HAIKU_JUDGE_HOME": str(TMP / "hj"), "FAKE_PR": on_head}), True, "names no PR number"),
+        ("today's sequence: six-PR list, 'merge v', then 'wait i didn't tell you to merge them all' holds",
+         dict(command=cmd, turn=[("open-human", "status?"), ("handback", six), ("open-human", "merge v"),
+                                 ("handback", "Merging #1186 and #1923."),
+                                 ("open-human", "wait i didn't tell you to merge them all")],
+              env={"CLAUDE_HAIKU_JUDGE": "on", "CLAUDE_HAIKU_JUDGE_STUB": str(JUDGE_SAYS_YES),
+                   "CLAUDE_HAIKU_JUDGE_HOME": str(TMP / "hj"), "FAKE_PR": on_head}), True, ""),
+        ("'i didn't tell you to merge #1186' after 'merge #1186' voids the order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "i didn't tell you to merge #1186")],
+              gates=gate, env={**judge, "FAKE_PR": seven}), True, "holds merging"),
+    ]
 
 
 def standing_order_failures(only: str) -> tuple:
@@ -1011,10 +1114,14 @@ def standing_order_failures(only: str) -> tuple:
               env={**judge, "FAKE_PR": untouched}), False, ""),
         ("conditional order before the bar: held, naming what is missing",
          dict(command=cmd, turn=[("open-human", "merge if ready https://github.com/acme/web/pull/1186")],
-              env={**judge, "FAKE_PR": merged_main}), True, "stands and is met once"),
-        ("a new non-merge commit after the order needs a new word",
+              env={**judge, "FAKE_PR": merged_main}), True, "stands and is carried out once"),
+        ("an own fix commit after the order waits for the gate on the new head, the order standing",
          dict(command=cmd, turn=[("open-human", "merge #1186")], env={**judge, "FAKE_PR": new_code}), True,
-         "neither a merge nor a restamp"),
+         "do not ask the user to repeat it"),
+        ("an own fix commit with a gate PASS and green CI on the new head carries the order",
+         dict(command=cmd, turn=[("open-human", "merge #1186")], gates=gate, env={**judge, "FAKE_PR": new_code}),
+         False, ""),
+        *carry_cases(judge, cmd, gate),
         ("a later typed hold beats the standing order",
          dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "hold #1186")],
               env={**judge, "FAKE_PR": merged_main}), True, "holds merging"),
