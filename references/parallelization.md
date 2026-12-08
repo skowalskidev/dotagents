@@ -1183,6 +1183,8 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   checkout or a worktree nested in it. TEST: no brief contains a literal owner id (the
   fix for a ship agent that ran builds and the simulator under the priority holder's id and blocked the
   priority task twice).
+- **DO start a brief that relays Simon's design or visual feedback with `Mode: draft`** and its bounds from
+  `references/workflow-loops.md` § Draft mode; full proof goes in a later `Mode: implementation` brief.
 - **DO scope a worker's outward actions to its own PR, and write that scope into the brief.** It
   pushes, comments and replies only on the PR or branch the brief names. A remark about any other PR,
   issue or ticket (superseded, duplicate, suggest closing) goes back to the parent in the hand-back as

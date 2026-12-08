@@ -1671,6 +1671,15 @@ CONTRACTS: dict[str, dict] = {
             "A config edit with no /sk:agent-config-update invocation (Skill tool or a read of its SKILL.md) is flagged; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
         ],
     },
+    "bin/draft_mode.py": {
+        "mission": "Simon's design or visual feedback on open work gets a quick edit, never a full proof run per message.",
+        "purpose": "Draft mode's trigger: the line hooks/task-intake.sh injects for a feedback prompt and for a worker brief marked Mode: draft.",
+        "criteria": [
+            "prompt prints the DRAFT MODE line when the text names open work (a PR number, PR, preview, screenshot, mockup, or this/the screen, page or design) and a visible change, or says draft mode; it prints nothing for new work, a question or an exit word (done, implement, ship it, implementation mode) (bin/draft_mode.test.py).",
+            "The line bounds a relayed worker brief: it starts with Mode: draft, one edit, the affected test file, at most 3 screenshots, full checks only on the exit word; prompt --worker prints the worker bounds only for a brief with a Mode: draft line.",
+            "hooks/task-intake.sh puts the line first in Simon's routing context and in a delegated worker's notice (bin/draft_mode.test.py IntakeTests).",
+        ],
+    },
     "bin/skill_match.py": {
         "mission": "Every task-bearing prompt runs the skills that fit it, found mechanically rather than remembered.",
         "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py checks the last request at Stop, bin/kpi.py measures the miss rate.",
