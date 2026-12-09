@@ -19,10 +19,12 @@ agent in its own space (`references/parallelization.md` § Agent roles); never r
 
 DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
 review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
-topic. When he asks what to test or review ("should i test something?"), or an item is ready for his testing
-or review, hand the item and his words to the Reviewer, switch Herdr focus to its space with
-`herdr-app do space.select '{"id":"<Reviewer space id>"}'` (the id from `herdr-app ls`), and reply with one
-line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
+topic. When he asks what to test or review ("should i test something?"), asks to see, try or preview an item
+("I want to see #1922 in test Chrome before I greenlight it"), or an item is ready for his testing or review,
+hand the item and his words (PR link, head sha, what to check, how to reach the preview) with
+`python3 ~/.agents/bin/agent_roles.py send reviewer --cwd <repo root> "<message>"`, never a preview you or a
+subagent stand up and never `hc run` (`references/parallelization.md` § Agent roles); it starts the Reviewer
+top-level in its own tab when none is live and exits 3, typing nothing, when it is blocked. It also shows the Reviewer's space; reply with one line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
 answering a test or review question holds no test steps and issues the hand-off and the focus switch; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."
@@ -45,7 +47,10 @@ answering a test or review question holds no test steps and issues the hand-off 
    spaces), with a brief that names the skills its references/skill-stack.md row routes it to
    (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
-   approval step is added: the worker proceeds. Steal queued work, let running work finish, split only
+   approval step is added: the worker proceeds. Start one fresh worker per independent job (one per PR),
+   all at once up to the machine's free slots, named for its PR, never a worker per kind of work, and
+   resume a worker only for its own deliverable under the token cap (`references/parallelization.md`
+   § Herdr spaces and § One isolated worker per deliverable). Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
    it under `Not started` and record the wait with `orchestrator_log.py wait`. When two tasks compete for
@@ -91,7 +96,8 @@ with `--cwd <worktree>` and `--add-dir` for other directories they need (`refere
 § Herdr spaces).
 
 DO end finished workers, learning first: every brief ends "When done, run your end-of-session learning,
-remove your worktree and report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
+remove your worktree, write your report to `~/.local/state/agents/worker-reports/<your name>.md` and
+report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
 verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
 have it learn first; one that already ended unlearned goes through the all-sessions pass on your next
 turn, and a merged or landed event runs the same check for its owner). Keep only workers with

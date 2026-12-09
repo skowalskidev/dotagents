@@ -494,6 +494,8 @@ HOOK_ROUTING: list[dict] = [
       for command, decision in (
           ("env AGENT_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist", "deny"),
           ("echo AGENT_ALLOW_DAEMON=1 && launchctl bootstrap gui/501 x.plist", "deny"),
+          ("python3 ~/.agents/bin/nightly_learning.py install", "allow"),
+          ("python3 ~/.agents/bin/nightly_learning.py install && crontab job.cron", "deny"),
       )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
      "expect": ["work-resource-guard.sh"]},

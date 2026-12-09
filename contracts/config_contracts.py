@@ -1186,6 +1186,7 @@ CONTRACTS: dict[str, dict] = {
             "A multi-stage worker continues past each skill report to its final report, and its brief never lists the built-in /security-review, which the orchestrator owns.",
             "Give each independent deliverable its own isolated worktree worker in parallel; the orchestrator edits no product code, checks head, clean status and owned-file diff on disk, and captures the screen itself.",
             "Send fixes as numbered file:line rounds to the same resumed worker; answer worker questions with the recommended option recorded as a decision, asking Simon only for product or data decisions.",
+            "Start one fresh worker per independent job (one per PR), named for its PR, in parallel up to the machine's free slots, launched by the orchestrator with no standing remote coordinator; decide each follow-up by the resume table (another deliverable, 200k tokens or compacted, or a cold cache at 100k tokens or over: a fresh worker with the handoff file; else resume); every worker writes a seven-part handoff file per deliverable that the orchestrator reads when a message is missing.",
             "Give each finished deliverable a fresh reviewer briefed with the diff range and risk checklist, never builder conclusions; each verified finding returns to the builder as one commit with a regression test.",
             "One planner, flat leaf workers. No middle tier.",
             "Resolve each install, build and test runtime inside its actual child directory and shell before starting the batch.",
@@ -1660,6 +1661,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
+            "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one.",
         ],
     },
     "bin/routing_check.py": {
@@ -1759,6 +1761,38 @@ CONTRACTS: dict[str, dict] = {
             "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
             "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
             "pass, the index file, a non-memory path and a bad payload with the judge off.",
+        ],
+    },
+    "bin/nightly_learning.py": {
+        "mission": "No learning from a past session is lost: every transcript and log is learned from within a "
+                   "night of the Mac being awake, missed nights and weeks included, and the config changes only "
+                   "when something durable turns up.",
+        "purpose": "The nightly config learning (Simon, 2026-12-08): a launchd LaunchAgent at 03:30 local plus "
+                   "RunAtLoad; a per-source bookmark in state/learning-bookmark.json; a capped batch of digests "
+                   "for one headless agent that gates, judges and lands config-only fixes and finds waste; a "
+                   "morning summary for the next SessionStart.",
+        "criteria": [
+            "init sets each local source's mark just before its oldest log and each remote source's to 0, and "
+            "never moves an existing bookmark without --force.",
+            "collect takes items newer than the mark oldest first, stops at the token and item caps (a quarter "
+            "between 07:00 and 22:00), holds a source at its first transcript written in the last 2 h, and passes "
+            "a transcript bin/session_learning.py recorded after its last write, or with no typed message, "
+            "without agent work.",
+            "advance moves a mark only over the contiguous prefix of finished items, and run calls it only when "
+            "the agent's result.json says status ok; a failed run or pull leaves the mark unmoved.",
+            "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
+            "a launchd start within 20 h of a success or before the bookmark's notBefore (set by schedule-catch-up "
+            "--not-before, cleared on success); a manual run ignores both gates.",
+            "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
+            "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
+            "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
+            "in state/nightly-learning/proposals.md.",
+            "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
+            "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
+            "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
+            "the last success is over 3 days old.",
+            "Writes only under state/ and ~/Library/LaunchAgents; standard library only; keep "
+            "bin/nightly_learning.test.py passing under /usr/bin/python3.",
         ],
     },
     "bin/finish_line_ledger.py": {
@@ -2845,6 +2879,12 @@ CONTRACTS: dict[str, dict] = {
             "enable, LaunchAgents/Daemons writes, launchctl load and bootstrap); list and remove pass.",
             "Overridable only by AGENT_ALLOW_DAEMON=1 in the session's starting environment, which "
             "Simon sets; a AGENT_ALLOW_DAEMON=1 prefix or env assignment inside the command is denied.",
+            "Judges each command segment (split on &&, ||, ;, | and newlines) on its own; the one sanctioned "
+            "job, the nightly learning Simon asked for, passes only as `~/.agents/bin/nightly_learning.py "
+            "install` from the live checkout or a launchctl bootstrap, enable or kickstart naming "
+            "com.agents.nightly-learning while the installed plist equals bin/nightly_learning.py's template; "
+            "a chained second install, an edited plist or a shell write of the plist is denied; "
+            "hooks/background-process-guard.test.py covers each.",
             "Fails open on a malformed payload.",
         ],
     },
@@ -3078,7 +3118,8 @@ CONTRACTS: dict[str, dict] = {
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
-                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
+                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
@@ -3428,13 +3469,14 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every headless claude or codex session an agent starts is recorded as a worker, so none is counted as one of Simon's sessions or left behind unlearned.",
         "purpose": "PreToolUse Bash guard: denies a command that reaches the claude/codex binary in print or exec "
                    "mode outside the launcher function, or runs a script that spawns one, unless "
-                   "AGENT_DELEGATED_WORKER is set.",
+                   "AGENT_DELEGATED_WORKER is set; and an hc run that would start a role agent as the caller's child.",
         "criteria": [
             "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
             "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
             "Passes the plain `claude -p` launcher function, the marker in the command or script, the launchers by "
             "path, scripts under this config's bin/, and text that only mentions the words.",
             "Fails open on a malformed payload.",
+            "Denies hc run of a role agent (a --name or role= label naming a role with a space, a template named for it, or a brief naming its skill) and points to agent_roles.py send; passes task workers and the helper itself.",
         ],
     },
     "bin/agents-link.sh": {
@@ -3600,6 +3642,19 @@ CONTRACTS: dict[str, dict] = {
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
+            "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
+        ],
+    },
+    "bin/state_retention.py": {
+        "mission": "State files stay bounded and every turn re-reads only open records, with nothing unique lost.",
+        "purpose": "Compacts a repo's intent ledger, decisions.jsonl and living plan into a gzip archive under "
+                   "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
+                   "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
+        "criteria": [
+            "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",
+            "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
+            "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",
+            "Event-driven only through the reaper sweep; no cron, daemon or LaunchAgent; logs/state-retention.jsonl records sizes and counts, never ledger text.",
         ],
     },
     "bin/session-root.test.sh": {

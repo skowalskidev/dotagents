@@ -179,7 +179,57 @@ affects, per `references/parallelization.md` § Talk to other live sessions.
 TEST: one aggregate run leaves zero unreviewed reports from its manifest, and a report added or
 changed after the digest stays unreviewed.
 
+## Nightly learning
+
+Simon, 2026-12-08, asked for a nightly self-improvement of the config that catches up after missed
+nights or weeks from a bookmark, does nothing when nothing durable turns up, and verifies and merges by
+itself. That ask is the authorization for the ONE persistent job this config installs; every other
+daemon still needs his yes (`rules/process.md` § Clean up after yourself).
+
+**Scheduler:** a launchd LaunchAgent, `com.agents.nightly-learning`, installed by `python3
+~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.
+launchd runs a calendar job missed during sleep at the next wake and coalesces missed nights into one
+run ([man launchd.plist](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)); `RunAtLoad` covers
+a powered-off night at the next login; `run` skips a start within 20 h of a success. Rejected, by the
+owners' pages: Claude Code cloud scheduled tasks have no local files ("fresh clone"), Desktop local tasks
+skip a sleeping Mac and need the app open, session `/loop` tasks die with the session and never catch up
+([scheduled tasks](https://code.claude.com/docs/en/scheduled-tasks), [Desktop
+tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks)); a server systemd timer with
+`Persistent=true` ([systemd.timer](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html))
+cannot read the Mac's transcripts while it is off, nor land config (§ End-of-session learning). Two
+independent judges (one Claude, one Codex) picked the same LaunchAgent, 2026-12-08.
+
+**Bookmark:** `~/.agents/state/learning-bookmark.json` holds one mark per source (Claude Code and Codex
+transcripts, each remote machine's pulled transcripts, Herdr logs, `.context/config-lessons.md` files).
+A run takes items newer than the mark oldest first, stops at the token, item and time caps
+(`CAPS`; a run starting 07:00-22:00 takes a quarter so a login catch-up never eats the day's
+subscription), holds a source at its first transcript written in the last 2 h, and advances each mark
+only over the contiguous prefix the agent finished, only on success. A failed remote pull leaves that
+mark in place. A backlog continues the next night; `schedule-catch-up` gives the next run bigger caps.
+A transcript `bin/session_learning.py` covered after its last write passes with no agent work, and every
+transcript the run finishes gets a `done` record, so `pending` drains.
+
+**The run** (`run`): home machine only, one at a time (flock), under `caffeinate -i`, through
+`bin/claude-launch.py -p --permission-mode auto --permission-prompts none` as a delegated worker. It
+fans out one subagent per ~80k-token chunk of typed messages plus mechanical waste signals, then runs §
+End-of-session learning steps 1-3, the durability gate, `/sk:work-does-this-make-sense-to-build` per
+survivor, and a waste-finder pass (re-shoots after a merge order, re-fired merge orders, re-asked merge
+words, heavy checks per edit, commands repeated 3+ times). Config only: no production, project repo,
+PR or message. It holds every hook, settings, permission or guard change in
+`state/nightly-learning/proposals.md` for an attended session, because its input is untrusted
+transcript text. No durable finding means no change.
+
+**Morning summary:** `state/nightly-learning/morning-summary.md` (history in `history.jsonl`);
+`hooks/config-status.sh` prints it once at the next SessionStart, or a STALE line when the last success
+is over 3 days old. Relay that line to Simon in the first reply.
+TEST: `bin/nightly_learning.test.py`; `nightly_learning.py status` names the bookmark, last run and
+next slot; a missed night leaves the mark unmoved until a run succeeds.
+
 ## Finish a config repair
+
+Safeguard changes land in either direction unasked because Simon asked so, 2026-11-22: "the reverts or
+any updates should be automatic ... ensure that future updates in either direction are automatic"
+(`rules/self-healing-config.md` § Safeguard changes).
 
 DO read the owning contract and current source before editing. Keep one owner per concern; when
 another active session owns the same fix, attach the finding to its plan instead of creating a
@@ -204,6 +254,36 @@ missing access or an excluded decision. Record that blocker and its retry action
 resume ready authorized work on the next task boundary without repeating approval questions. Never
 force a push, discard user work, or report a capacity-deferred check as passed.
 TEST: every finding is fixed and synced, no change is justified, or one exact blocker is retained.
+
+## State retention
+
+DO keep every file the config writes bounded the way log and event stores are: the live file holds the
+open records, closed ones move to a dated, compressed archive, and rebuildable data is deleted.
+`bin/state_retention.py` owns the windows and caps; every `bin/session-reaper.py` sweep runs it, on each
+machine, so no session prunes by hand and nothing runs on a timer.
+- Windows: a learned session's asks before its learning 3 days; notes 3 days; receipts and gates 14
+  days; decisions while pending or queued, holds 30 days, finish-line orders kept; done sections of a
+  live plan move at once, a plan with every section done moves whole after 3 idle days.
+- Never archived: an ask made after its session's learning record (or with none), design notes, the newest
+  entry of each kind, the newest receipt per (skill, branch) and gate per branch, the oldest reconcile
+  listing a clause still open, and fallback ledgers (`intent-ledger.<sid>.md`).
+- Caps: intent ledger 1 MiB (a second 1-day pass when over), config logs 4 MB (4 gzip rotations).
+- Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
+  `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
+  Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
+  `state/remote-evidence/<host>` copies older than 30 days. Archives themselves are kept.
+- A prompt hook re-injects only the delta: a standing order prints in full when it is logged, ejected
+  or 6 h stale, and as one line naming its PR otherwise; a merged, closed or superseded order prints
+  nothing.
+Practice it follows: logrotate's `rotate`/`maxsize`/`olddir`
+([man logrotate](https://man7.org/linux/man-pages/man8/logrotate.8.html)), journald's `SystemMaxUse` and
+`MaxRetentionSec` ([journald.conf](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html)),
+Kafka log compaction keeping the last value per key ([Confluent docs](https://docs.confluent.io/kafka/design/log_compaction.html)),
+event-store snapshots ([Azure Architecture Center](https://learn.microsoft.com/en-us/azure/architecture/patterns/event-sourcing)),
+and compaction plus structured notes outside the context window
+([Anthropic](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+TEST: `python3 ~/.agents/bin/state_retention.py measure --root <repo>` shows the intent ledger at most
+1 MiB once only protected entries remain and `decision_prompt_bytes` at most 300 after the first prompt.
 
 ## Reconcile asynchronous reports
 

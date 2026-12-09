@@ -110,6 +110,8 @@ CRITERIA: list[tuple[str, str]] = [
      "note saying needs Simon: none), an item for Simon holds the learning, and learning-count prints N."),
     ("intent-ledger-retains-and-rechecks-new-asks",
      "Full requests survive capture and every later ask or pivot requires fresh reconciliation, without a stop loop."),
+    ("intent-ledger-submit-stays-under-its-hook-budget",
+     "On a 45,000-line ledger, intent-ledger.sh submit records the ask within 1.5 CPU seconds, runs housekeeping detached, and cuts a hung obligations scan at its bound so the hook ends well inside its settings.json timeout with the ask on disk."),
     ("ship-gate-blocks-unproven-pushed-branches",
      "A push of a non-default branch from another repo blocks Stop once until a gate record names the pushed head; "
      "a newer head re-opens it, a superseded head clears once the branch's latest head (a later record, a gated "
@@ -880,6 +882,59 @@ def check_runtime_asks_met_only_in_production() -> None:
               "An observed clause, or a runtime: open line inside a fence, blocked Stop.")
         note("- C1 · runtime: blocked waiting on Simon's production write approval")
         check(not blocks_runtime(invoke("stop")), "A runtime clause blocked on a Simon-only reason blocked Stop.")
+
+
+
+def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
+    import resource
+    hook = ROOT / "hooks" / "intent-ledger.sh"
+    timeout_s = None
+    for h in json.loads((ROOT / "settings.json").read_text())["hooks"]["UserPromptSubmit"]:
+        for x in h["hooks"]:
+            if "intent-ledger.sh submit" in x["command"]:
+                timeout_s = x.get("timeout")
+    check(timeout_s is not None and timeout_s >= 10,
+          f"settings.json gives intent-ledger.sh submit {timeout_s} s; keep the 10 s backstop")
+    with tempfile.TemporaryDirectory(prefix="ledger-budget-") as tmp:
+        base = Path(tmp).resolve()
+        home, repo = base / "home", base / "repo"
+        (home / ".agents" / "bin").mkdir(parents=True)
+        (repo / ".context").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        (repo / ".git" / "info" / "exclude").write_text(".context/\n")
+        entry = "\n## 2026-01-01T00:00:00Z · ask · session old\n\n```\nan older ask line\n```\n"
+        (repo / ".context" / "intent-ledger.md").write_text("# Intent ledger\n" + entry * 7500)
+        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
+               "CLAUDE_PROJECT_DIR": str(repo)}
+        env.pop("AGENT_DELEGATED_WORKER", None)
+        env.pop("AGENT_SESSION_RESUMED", None)
+
+        def submit(sid, prompt):
+            payload = json.dumps({"cwd": str(repo), "session_id": sid, "prompt": prompt})
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            t0 = time.monotonic()
+            r = subprocess.run(["bash", str(hook), "submit"], input=payload, text=True,
+                               capture_output=True, cwd=repo, env=env, timeout=60)
+            wall = time.monotonic() - t0
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+            return r, wall, cpu
+
+        # CPU time, not wall time: it holds on a loaded host, where wall time swings (KPIS.md).
+        r, _, cpu = submit("budget-a", "first ask on a large ledger")
+        check(r.returncode == 0, "submit failed: " + r.stderr[-300:])
+        check(cpu < 1.5, f"submit used {cpu:.2f} CPU s on a 45k-line ledger, over its 1.5 s budget")
+        check("first ask on a large ledger" in (repo / ".context" / "intent-ledger.md").read_text(),
+              "submit did not record the ask on a large ledger")
+        # A hung obligations scan is cut at its bound, and the ask is already on disk. The hang (120 s) is far
+        # past the limit (60 s), so a loaded host's slower hook (10 s at load 30 per core) still passes and an
+        # unbounded scan still fails.
+        (home / ".agents" / "bin" / "obligations.py").write_text("import time\ntime.sleep(120)\n")
+        r, wall, _ = submit("budget-b", "second ask while the scan hangs")
+        check(r.returncode == 0, "submit failed with a hung scan: " + r.stderr[-300:])
+        check(wall < 60, f"submit took {wall:.1f} s with a hung obligations scan; the scan is not bounded")
+        check("second ask while the scan hangs" in (repo / ".context" / "intent-ledger.md").read_text(),
+              "submit lost the ask while the obligations scan hung")
 
 
 def check_intent_ledger_retains_and_rechecks_new_asks() -> None:

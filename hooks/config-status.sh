@@ -82,6 +82,13 @@ subs="$("$REPO/bin/agent_runtime.py" subscriptions 2>/dev/null)"
 
 SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):
 ${subs}"
+# Nightly config learning (bin/nightly_learning.py): the newest morning summary once, or a stale-run
+# warning. Relay it to Simon as one line in the first reply.
+nightly="$(/usr/bin/python3 "$REPO/bin/nightly_learning.py" session-line 2>/dev/null)"
+[ -n "$nightly" ] && msg="${msg}
+
+${nightly}
+(Give Simon this as one line in your first reply.)"
 [ -n "$linkfix" ] && msg="${msg}
 
 LINKS REPAIRED (bin/agents-link.sh):

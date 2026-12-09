@@ -49,7 +49,9 @@ Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NO
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import hmac
 import json
@@ -99,14 +101,25 @@ def _sig(entry: dict) -> str:
     return hmac.new(_key(), body.encode(), hashlib.sha256).hexdigest()
 
 
+@contextlib.contextmanager
+def store_lock(root: Path):
+    """The one lock on the store: every append and bin/state_retention.py's compaction take it (flock)."""
+    lock = root / STORE.with_name(STORE.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def append(root: Path, entry: dict) -> None:
     entry = {**entry, "ts": entry.get("ts") or now()}
     entry["sig"] = _sig(entry)
     path = root / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with store_lock(root):  # opened under the lock, so an append never lands on a file compaction replaced
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def replay(root: Path) -> dict:
@@ -497,12 +510,13 @@ def follow_queue(root: Path, session: str = "") -> list:
     return ejected
 
 
-def record(root: Path, payload: dict) -> None:
+def record(root: Path, payload: dict, prs: list | None = None) -> None:
     prompt = typed_only(str(payload.get("prompt") or "")).strip()
     _record_finish_line(root, payload, prompt)
     explicit = explicit_orders(prompt)
+    prs = open_prs(root) if prs is None else prs  # one `gh pr list` per hook run, not one per step
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
-        heads = {p["number"]: p.get("head", "") for p in open_prs(root)}
+        heads = {p["number"]: p.get("head", "") for p in prs}
         for n, sentence, conditional in explicit:
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                           "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
@@ -513,7 +527,6 @@ def record(root: Path, payload: dict) -> None:
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order
         return
-    prs = open_prs(root)
     pending = [{k: d.get(k) for k in ("id", "action", "target", "target_text")}
                for d in state.values() if d["status"] == "pending"]
     previous = last_assistant_text(str(payload.get("transcript_path") or ""))
@@ -580,6 +593,66 @@ def surface_text(decisions: list) -> str:
          f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions)
 
 
+# Re-injection delta (Anthropic, "Effective context engineering for AI agents": clear what the agent no longer
+# needs). A standing order is shown in full the prompt it is logged or ejected, and again once REPROMPT_S has
+# passed; every other prompt gets one line naming the standing PRs. 2026-12-08: nine unchanged orders re-sent
+# 2.8 KB on every prompt of a long orchestrator thread.
+REPROMPT_S = 6 * 3600
+PROMPTED = Path(".context") / "decisions-prompted.json"
+
+
+def _prompted(root: Path) -> dict:
+    try:
+        seen = json.loads((root / PROMPTED).read_text())
+        return seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _now_s(now_s: float | None) -> float:
+    return dt.datetime.fromisoformat(now()).timestamp() if now_s is None else now_s
+
+
+def to_show(root: Path, decisions: list, now_s: float | None = None) -> list:
+    """The orders to print in full: new, ejected since last shown, or last shown REPROMPT_S ago."""
+    t, seen = _now_s(now_s), _prompted(root)
+    return [d for d in decisions if d.get("ejected", 0) > seen.get(d["id"] + ":ejected", 0)
+            or t - float(seen.get(d["id"], 0)) >= REPROMPT_S]
+
+
+def prompt_text(root: Path, decisions: list, now_s: float | None = None) -> str:
+    """What the prompt hook prints: full lines for new, ejected or REPROMPT_S-stale orders, one summary line for
+    the rest. Closed orders never appear (ready() lists only pending ones)."""
+    full = to_show(root, decisions, now_s)
+    rest = [d for d in decisions if d not in full]
+    lines = [surface_text(full)] if full else []
+    if rest:
+        prs = ", ".join(dict.fromkeys(f"#{d['pr']}" for d in rest))
+        lines.append(f"Standing merge orders, unchanged since last shown ({prs}): carry each out when its ship gate "
+                     "and CI pass; `decision_ledger.py list` shows the quotes.")
+    return "\n".join(x for x in lines if x)
+
+
+def mark_prompted(root: Path, decisions: list, now_s: float | None = None) -> None:
+    """Record the full lines as shown, AFTER the hook printed them. Entries of every order still pending in the
+    store stay (any session's), so sessions sharing one store never re-send each other's orders."""
+    t, seen = _now_s(now_s), _prompted(root)
+    full = to_show(root, decisions, t)
+    live = {d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued")}
+    keep = {k: v for k, v in seen.items() if k.split(":")[0] in live}
+    for d in full:
+        keep[d["id"]] = t
+        if d.get("ejected"):
+            keep[d["id"] + ":ejected"] = d["ejected"]
+    try:
+        (root / PROMPTED).parent.mkdir(parents=True, exist_ok=True)
+        tmp = (root / PROMPTED).with_name(PROMPTED.name + ".tmp")
+        tmp.write_text(json.dumps(keep))
+        os.replace(tmp, root / PROMPTED)
+    except OSError:
+        pass
+
+
 def decision_for(root: Path, number: str, typed: list, pr: dict | None = None) -> dict | None:
     """The unsuperseded merge decision bound to #N whose quote is in a message Simon typed, or None. When a
     descriptive decision is still unbound, the PR being merged is offered to the bind step first."""
@@ -607,14 +680,18 @@ def main(argv: list) -> int:
             root = root_of(payload.get("cwd"))
             event = payload.get("hook_event_name")
             if event == "UserPromptSubmit":
-                record(root, payload)
-                retire(root, {p["number"] for p in open_prs(root)})
-                bind(root, open_prs(root)) if any(
+                prs = open_prs(root)
+                record(root, payload, prs)
+                retire(root, {p["number"] for p in prs})
+                bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                out = surface_text(ready(root, str(payload.get("session_id") or "")))
+                mine = ready(root, str(payload.get("session_id") or ""))
+                out = prompt_text(root, mine)
                 if out:
                     print(out)
+                    sys.stdout.flush()
+                mark_prompted(root, mine)
             elif event == "Stop":
                 bind(root, open_prs(root))
                 follow_queue(root, str(payload.get("session_id") or ""))

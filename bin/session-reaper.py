@@ -37,7 +37,8 @@ A sweep removes ONLY:
   2. a branch-only `worktree-agent-*` ref (Agent-tool isolation) whose tip is an ancestor of origin/<default>,
      and any branch-only local ref whose tip is PR-proven done and backs no open PR;
   3. an empty ~/.claude/session-env/<sid> dir older than a day whose session is covered;
-  4. per-session config state via `session_learning.py prune-state` (age AND covered);
+  4. per-session config state via `session_learning.py prune-state` (age AND covered), and the repo's
+     ledgers, plans, generated .context caches and machine scratch via bin/state_retention.py compact;
   5. Docker leftovers per `docker_sweep` (the one owner of that policy): idle rebuildable data only,
      never the working set the next local stack start needs;
   6. a simulator the session created (absent from its SessionStart snapshot, present at SessionEnd),
@@ -649,6 +650,12 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
     report["session_env"] = sweep_session_env(now, dry)
     report["state_classified"] = learning.classify_state(now)
     report["state"] = {} if dry else learning.prune_state(now)
+    if os.environ.get("AGENT_STATE_RETENTION") != "off":  # bin/state_retention.py owns the windows and caps
+        try:
+            import state_retention
+            report["retention"] = state_retention.compact(Path(root), cwd_snapshot(), dry, machine_wide=True)
+        except Exception as e:  # noqa: BLE001 - retention never stops the sweep
+            report["retention"] = {"error": type(e).__name__}
     report["docker"] = docker_sweep(root, dry, now) if os.environ.get("AGENT_SESSION_REAPER_DOCKER") != "off" else {}
     report["unlearned_sessions"] = len(learning.pending())
     return report

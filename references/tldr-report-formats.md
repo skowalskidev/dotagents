@@ -538,6 +538,10 @@ answered above any status; a check ask's final reply ends with a `**Yay`/`**Nay`
 native-app repo each merge or deploy ask holds its app build line (§ App build line). Every `Action needed` item, follow-up and status bullet traces to this
 session's own ledger or work, unless Simon asked about the other session (the fix for a session TLDR
 that listed two other sessions' PR conflicts as Simon's actions).
+A message to Simon names each item by the thing itself (the feature, setting, file or check), never by
+an internal plan label he has not seen in this chat (a phase or step code, an item or criterion
+number); a label he typed or was shown is fine (`rules/communication.md` § Five rules for anything you write, "name the real thing"; the fix
+for a hand-back whose only noun was a phase code, which Simon could not follow).
 
 ## Close-session TEST (moved from `rules/communication.md`)
 
