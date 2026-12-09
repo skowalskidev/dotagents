@@ -607,7 +607,7 @@ TEST: a PR that adds a step shows, on the AFTER side, a frame of the screen that
 DO put retained static pairs under `## Screenshots`. When no separate static assertion needs a pair,
 write `Comparison video: see Verification runs above`. Light keeps its gate-required pair.
 DO post one viewport per state by default: the one the change targets, usually mobile 390px. Add the
-other viewport only when its layout visibly differs, with one line saying what differs. DON'T post a
+other viewport only when its layout visibly differs, as its own group whose one line says what differs. DON'T post a
 desktop and mobile pair that show the same thing, and prefer a video over a screenshot for anything
 that changes over time (the fix for a PR body of 25 near-duplicate desktop/mobile images).
 **DO size every image posted to a PR by frame type, in the `<img width>` written after upload:** a single
@@ -623,17 +623,37 @@ for a pair), and `grep -c '!\[' body.md` over image lines is 0.
 GitHub shows the whole tag as text (the fix for 2 of 17 PR images whose alts quoted UI copy).
 TEST: `bin/pr-landing-gate.py` passes its Images row: `body_html` renders at least one `<img>` per image
 the body posts.
-DO post one block per point in the PR description, with a comment only when description embedding
-is unsupported or blocked, all under that top-level `## Screenshots` section: `### <point>`, one context line
-(what changed and why it matters, shaped per `references/tldr-report-formats.md` § Before/after unit)
-that names what the left (or top) and right (or bottom) frames show, then per posted platform a `**Desktop**` / `**Mobile**` / `**iOS**`
-label over its composed image as an `<img>` with an explicit width (`<img src="<url>" width="600"
-alt="<point> <platform> before and after">`),
-then the scenario's written verdict and any gap. Put the ONE comparison player only under
+DO lay out `## Screenshots` in the PR description (a comment only when description embedding is
+unsupported or blocked) exactly so:
+1. One opening line for the whole section: viewport and device, `BEFORE is <base> <sha>`, `AFTER is
+   head <sha>`. No per-image repeat of any of it.
+2. One `### <variant or state>, <what it shows>` heading per state, wrapped in `<!-- point:<id> -->`
+   markers; under it at most ONE short line, only for what the images cannot show (`Pixel-identical
+   to main`, a deviation Simon accepted), never a restatement of the heading.
+3. Then that state's images in one row, same width (300 per phone frame, `size-images`), no labels or
+   prose between them: a composed before/after pair (`shots` above) for one changed screen, or, when
+   a variant spans several screens, one frame per screen in the SAME screen order in every group so
+   the rows line up as columns. Group by variant, never by screen.
+4. Each alt reads `<screen> <variant>, <device>`.
+5. Verdicts live in the Verification runs table, never under an image.
+Generic example:
+
+```md
+All at 393x852 (iPhone 16), phone. BEFORE is main `1a2b3c4`, AFTER is head `5d6e7f8`.
+### Plan cards, unchanged and shared
+Pixel-identical to main in all three.
+<img src="<url>" width="300" alt="Monthly plan cards, phone"> <img src="<url>" width="300" alt="Yearly plan cards, phone"> <img src="<url>" width="300" alt="Lifetime plan cards, phone">
+### Variant B, compact header
+<img src="<url>" width="300" alt="Monthly compact header, phone"> <img src="<url>" width="300" alt="Yearly compact header, phone"> <img src="<url>" width="300" alt="Lifetime compact header, phone">
+```
+TEST: one opening line names both shas; every `###` under `## Screenshots` holds at most one text
+line, then only `<img>` tags of one width, alts ending in the device; groups list screens in one order
+(Simon, 2026-12-09, on a variant PR laid out this way: "this one has nice pr layout").
+Put the ONE comparison player only under
 `## Verification runs`, directly above `## Screenshots`, never inside a collapsed `<details>` (rule:
-`/sk:ship-pr` § The rest of the body). A new surface posts its AFTER frame under
-`Before: n/a: new, no before`; a platform without evidence shows `not run: <reason>` or
-`blocked: <reason>`. Feature-detect `gh pr edit --attach` and use
+`/sk:ship-pr` § The rest of the body). A new surface posts its AFTER frame alone, its alt naming
+`new, no before`; a device without evidence shows `not run: <reason>` or `blocked: <reason>` in
+place of its image. Feature-detect `gh pr edit --attach` and use
 `gh pr edit <n> --body-file body.md --attach <png> --attach <mp4>` when supported; apply the
 screenshot skill's destination and attachment fallback before using a comment. Verify through `/sk:ship-screenshot-changes`'s VERIFY checks: each image URL returns 200 `image/png` with
 nonzero size and each video is served as `video/mp4`, then the browser playback checks still decide.

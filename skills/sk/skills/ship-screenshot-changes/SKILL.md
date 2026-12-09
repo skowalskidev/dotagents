@@ -120,7 +120,7 @@ The default and the `new, no before` case are in `~/.agents/references/screensho
 
 **Post one viewport per state; check the other.** Capture each surface at the viewport the change
 targets (usually mobile 390×844) and check the other viewport; post the second only when its layout
-visibly differs, with one line saying what differs, per the reference's § PR evidence template. Name
+visibly differs, as its own group saying what differs, per the reference's § PR evidence template. Name
 files `<surface>-desktop|mobile.png` (`ba-<n>-<surface>-BEFORE-desktop|mobile.png`, journey steps
 `step-<n>-<label>-desktop|mobile.png`). Set the mobile viewport EXPLICITLY with a Playwright/CDP device
 viewport (or the framework's mobile project), NEVER `resize_page`: window width is unreliable
@@ -201,10 +201,10 @@ link that comment prominently from the description when editing it is available.
 TEST: a supported description contains the actual images and inline videos; a comment fallback carries
 a verified limitation, never an assumption from a missing CLI upload flag.
 
-**Post one block per point, laid out by the reference's § PR evidence template.** A point is the surface,
-scenario or journey step being shown (e.g. "Settings: empty list"). Its context line and captions follow
-`references/tldr-report-formats.md` § Before/after unit. Each block holds the composed
-before/after image per required platform; embed the comparison video once under Verification runs, directly above Screenshots. Journey mode: one block per
+**Post one block per state, laid out by the reference's § PR evidence template** (opening sha line,
+heading per state or variant, one row of same-width images). A state is the surface, variant,
+scenario or journey step being shown (e.g. "Settings, empty list"). Its captions follow
+`references/tldr-report-formats.md` § Before/after unit; embed the comparison video once under Verification runs, directly above Screenshots. Journey mode: one block per
 step, in step order.
 
 DO publish the ONE composed comparison as an inline player with playback controls, alone in its own

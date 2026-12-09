@@ -61,8 +61,8 @@ then the deployment TLDR, before any template sections.
 
 ## User journey TLDR, then System journey
 
-Straight after the Deploy TLDR, every PR carries a **User journey** section and then a **System
-journey** section. Both shapes are owned by `~/.agents/references/tldr-report-formats.md` (Blocks 1
+After the Deploy TLDR (and Existing accounts, when present), every PR carries a **User journey**
+section and then a **System journey** section. Both shapes are owned by `~/.agents/references/tldr-report-formats.md` (Blocks 1
 and 2) — read them there rather than reinventing the format, and run its cross-check so the PR states
 any mismatch between the two rather than leaving a reviewer to notice it.
 
@@ -88,6 +88,14 @@ affected on deploy:
 
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
+- DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one
+  home of names and order): TLDR, Deploy TLDR, Existing accounts, User journey, System journey,
+  `Test matrix (head <sha>)`, Regression check, Prod data, Value safety, Deploy safety, Review,
+  `Verification runs (head <sha>)`, Screenshots; skip only a section its tier or change does not need.
+  `## Review` holds one line naming the full-diff pass's sha, files covered and its CRITICAL/HIGH
+  result, a `| Finding | Verdict |` table (`FIXED <sha>`, or `KEPT: <why>`), then one `Security:` line.
+  TEST: the fetched body's `SECTIONS` headings appear in that order (Simon, 2026-12-09, pointing at a
+  PR laid out this way: "this one has nice pr layout").
 - DO give every body section a visible `##` or `###` heading, named as in `SECTIONS` in
   `~/.agents/bin/pr-landing-gate.py` (the one home of the names), plus any other the repo's template
   adds. Run that checker on the fetched PR after every body write. DON'T wrap any section, table, image or
