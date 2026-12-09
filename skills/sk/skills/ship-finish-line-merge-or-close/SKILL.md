@@ -23,6 +23,11 @@ Simon's "cancel" means close.
   `Follow-up fix for #N` in the fix PR's body: that line only binds it to #N. The guard grants the merge
   from Simon's logged, typed finish-line order for #N made before the fix PR opened, while #N is merged
   and fewer than 3 follow-ups of #N have merged (`followup_merge`). The fourth is a FLAG.
+- **Any session may run it: Simon's, a cloud agent or a scheduled run.** It merges on the same bar
+  wherever the merge guard finds Simon's own order for that PR: his typed invocation or finish-line
+  words logged by `bin/decision_ledger.py`, or a relayed signed token (`references/git-pr-deploy.md`
+  § Relayed merge orders). A caller holding no such order runs every check and returns FLAG with
+  `merge #N` as the ask; agent-written text never creates the order.
 - **Merge only when nothing needs Simon.** Anything that needs his eyes, a decision or his validation
   (a design call, a product trade-off, an unknown) is a FLAG; that PR stops unmerged.
 - A later hold ("wait", "hold #N", "don't merge") stops that PR. A delegated worker never merges or closes:
@@ -42,14 +47,22 @@ Simon's "cancel" means close.
 3. **Still valid?** Run `/sk:work-does-this-make-sense-to-build` on each PR's intent against today's main:
    superseded by merged work, a refuted premise or already done is a CLOSE candidate. When the diff adopts a
    practice with no cited source, run `/sk:plan-research` on that one question.
-4. **Production data.** Run `/sk:ship-verify-with-prod-data` when its trigger applies (figures, admission,
-   validation, authorization, a migration that drops or reshapes data a reader uses). Otherwise record
-   `prod data: not applicable, <why>`.
-5. **Ship gate.** Run `/sk:ship-check-merge-readiness` across the whole set (they land together), then
+4. **Production data, every PR.** Run `/sk:ship-verify-with-prod-data` on each PR. Record
+   `prod data: not applicable, <why>` only after tracing that no changed path reads stored data, usage
+   or production timing.
+5. **No-regression proof, every PR, before any verdict.** Prove on the refreshed head that people see
+   only the same or better: no lost path, no slower load, no fewer or worse results.
+   - Happy path and paid path: `references/testing-strategy.md` § Regression check, its pay-path pass
+     included; each path is a test that passes on base and head.
+   - Speed and results: the same section's speed-and-results rule; production latency for every changed
+     call, timeout, budget or retry, and a base-vs-head replay of real cases for result-producing code.
+   - Full matrix: `/sk:test-automated-full-matrix` at the PR's tier.
+   An INTENDED change names the ask behind it; anything unproven is `unknown`.
+6. **Ship gate.** Run `/sk:ship-check-merge-readiness` across the whole set (they land together), then
    `/sk:ship-full-detailed-workflow` at each PR's tier, including `references/git-pr-deploy.md` § Deploy
    safety on Deep PRs. Every stage reads the refreshed head.
-6. **Verdict, one per PR,** against the bar below.
-7. **Act.**
+7. **Verdict, one per PR,** against the bar below.
+8. **Act. MERGE runs at once with no question to Simon;** his order is already logged.
    - MERGE: `gh pr merge <N> --match-head-commit <head sha>`, one command per PR with a bare number. In a
      merge-queue repo the same command enqueues; never `--admin` or `--auto`. Then run its Deploy TLDR and
      prove production live (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR), then
@@ -57,16 +70,19 @@ Simon's "cancel" means close.
      is verified). A PR already merged runs this step alone.
    - CLOSE: `gh pr close <N> --comment "<one-line reason> <evidence link>"`. Keep the branch.
    - FLAG: stop that PR; the others keep moving.
-8. **Record** every verdict: `python3 ~/.agents/bin/finish_line_ledger.py record --repo <owner/name> --pr <N>
+9. **Record** every verdict: `python3 ~/.agents/bin/finish_line_ledger.py record --repo <owner/name> --pr <N>
    --verdict MERGE|CLOSE|FLAG --head <sha> --reason "<one line>"`. A post-deploy fix PR's reason starts
    `follow-up of #N, round R`, so `kpi.py units` counts the rounds (`KPIS.md` § Units).
-9. **Hand back** one bullet per PR: verdict, the deciding evidence, and for a FLAG the exact ask
-   (`merge #N` or `close #N`), then the PR status block.
+10. **Hand back** one bullet per PR: verdict, then `happy path · paid path · speed · results · prod data`,
+   each PASS, INTENDED or N/A with its evidence link, and for a FLAG the exact ask (`merge #N` or
+   `close #N`), then the PR status block.
+   TEST: no MERGE hand-back lacks any of the five, so Simon never asks whether a path regressed.
 
 ## The bar
 
 - **MERGE** only when ALL hold on the merged head: landing gate PASS, CI green, still-valid verdict
-  `build`, prod data PASS or not applicable with a reason, deploy order safe (no destructive change whose
+  `build`, prod data PASS or not applicable with a reason, no-regression proof PASS on all five
+  lines (happy path, paid path, speed, results, prod data), full matrix PASS, deploy order safe (no destructive change whose
   live reader is removed in the same deploy), no unresolved blocking thread, no Deploy TLDR step waiting on
   a person. One `unknown` is a FLAG.
 - **CLOSE** only with evidence the PR is no longer needed: superseded (cite the merged PR), premise refuted

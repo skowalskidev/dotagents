@@ -1726,8 +1726,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A PR Simon is almost sure of reaches a correct end state without him driving it: merged when "
                    "every check holds, closed when evidence shows it is no longer needed, flagged with one exact "
                    "uncertainty otherwise, and the bar tightens or relaxes from each verdict's later outcome.",
-        "purpose": "Orders refresh onto main, still-valid, production data and the ship gate for named PRs, gives "
-                   "each one verdict, acts on it and records it in bin/finish_line_ledger.py.",
+        "purpose": "Orders refresh onto main, still-valid, production data, a no-regression proof and the ship gate "
+                   "for named PRs, gives each one verdict, acts on it and records it in bin/finish_line_ledger.py.",
         "criteria": [
             "Acts only on PRs Simon named; a typed invocation with PR numbers is his merge and close word for them, "
             "read by hooks/git-commit-guard.py MERGE_WORD_SKILLS; with no numbers it asks for them.",
@@ -1739,6 +1739,11 @@ CONTRACTS: dict[str, dict] = {
             "Runs in one Herdr space per references/parallelization.md § Herdr spaces, on the machine with free capacity.",
             "MERGE only with landing gate PASS, CI green on the head, still valid, prod data PASS or not applicable "
             "with a reason, deploy order safe and no unknown; merges with gh pr merge <N> --match-head-commit, never --admin or --auto.",
+            "Runs /sk:ship-verify-with-prod-data and a no-regression proof on every PR before its verdict: happy and paid paths by "
+            "tests passing on base and head, speed and results per references/testing-strategy.md § Regression check, and "
+            "/sk:test-automated-full-matrix; the hand-back gives each PR five lines (happy path, paid path, speed, results, prod data).",
+            "Merges at the bar with no question to Simon in any session, cloud and scheduled runs included, only where the merge "
+            "guard finds his logged or relayed order for that PR; a caller without one returns FLAG with merge #N as the ask.",
             "CLOSE only with cited evidence (superseded, refuted premise, duplicate), through gh pr close with a "
             "one-line reason, keeping the branch; a fixable defect is fixed or flagged, never closed.",
             "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "

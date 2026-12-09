@@ -1107,6 +1107,21 @@ fix for a flag-gated change whose pay-path pass found an unbounded session read 
 the paid state moved on, under green suites; and for a PR where Simon asked three times whether happy,
 upgrade and resume paths were safe).
 
+**DO prove speed and results held on every user and pay path the diff reaches, at every tier.**
+Speed: list each step the diff adds or lengthens before the person sees an answer (a new awaited call,
+a longer timeout, a retry, a wait, a synchronous write). Each one either runs off the critical path
+(telemetry fire-and-forget, never awaited) or is measured: read the production distribution of the
+call it changes (p50, p95, p99 and the share that would cross a new limit) through
+`/sk:ship-verify-with-prod-data`, and state what the person sees when the limit trips. Results: a diff
+touching code that produces results (search, ranking, answers, supply, fares) replays real recent
+production cases on base and head through § Production compatibility gates and compares result count,
+best value and time to first result per case. NUMBER: at least 20 recent cases, or all when fewer;
+fewer results, a worse best value or a slower p50 or p95 than base is a regression unless stated
+INTENDED with its ask. Record one `Speed and results:` line under `## Regression check`.
+TEST: every added awaited step names its off-path proof or production latency read, and every
+result-producing diff names its replay count and base-vs-head figures (the fix for a 2026-12-09 finish
+line where Simon had to ask, per PR, whether happy and paid paths, load times and results held).
+
 **DO check browser support for every web platform API a diff newly reaches on a user path, at every
 tier, before ready.** Newly reached means a new call (a global, static method, DOM or CSS feature) OR a
 new argument or option that switches existing code onto a branch calling one; read the body of each
