@@ -3632,6 +3632,19 @@ CONTRACTS: dict[str, dict] = {
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
+            "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
+        ],
+    },
+    "bin/state_retention.py": {
+        "mission": "State files stay bounded and every turn re-reads only open records, with nothing unique lost.",
+        "purpose": "Compacts a repo's intent ledger, decisions.jsonl and living plan into a gzip archive under "
+                   "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
+                   "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
+        "criteria": [
+            "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",
+            "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
+            "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",
+            "Event-driven only through the reaper sweep; no cron, daemon or LaunchAgent; logs/state-retention.jsonl records sizes and counts, never ledger text.",
         ],
     },
     "bin/session-root.test.sh": {
