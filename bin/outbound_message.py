@@ -13,7 +13,10 @@ see (a codex-app Slack run, `gh pr comment`, `gh api .../replies`) runs the CLI 
 prints `ok` and exits 0 when the draft fits; prints each problem and the Fix shape and exits 1.
 
 WHAT IT MEASURES, after dropping a leading greeting line ("Hi there,"), a trailing sign-off ("Thanks,"
-alone or followed by a name line), quoted reply lines ("> ...") and code fences:
+alone or followed by a name line), quoted reply lines ("> ...") and every fenced code block, fences
+and contents: a fenced block is a paste-ready prompt for the reader's AI agent, so the caps measure
+the human-read part only (references/tldr-report-formats.md § Message for someone else). No cap
+applies to the block itself. An unclosed fence is not a block: its lines count. The human part holds
 - at most MAX_LINES non-blank lines and MAX_WORDS words in all;
 - at most MAX_LINE_WORDS words on any one line, its bullet marker excluded; a URL-only line is exempt;
 - a message of BULLETS_FROM_LINES lines or more carries its facts on bullets or numbered steps.
@@ -34,6 +37,7 @@ RULE = "references/tldr-report-formats.md § Message for someone else"
 SIGNOFF = re.compile(r"^(thanks|thank you|cheers|best|regards|kind regards|best regards|ta|thx)\b[\s\w]{0,12}[,.!]?$", re.I)
 GREETING = re.compile(r"^(hi|hey|hello|dear|morning|good (morning|afternoon|evening))\b", re.I)
 BULLET = re.compile(r"^([-*•‣◦]|\d{1,2}[.)])\s+")
+FENCE = re.compile(r"^(`{3,}|~{3,})")  # CommonMark fence: 3+ backticks or tildes
 URL_ONLY = re.compile(r"^(<?https?://\S+>?|<https?://[^>]+>|\[[^\]]*\]\(\S+\))$")
 
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "
@@ -45,9 +49,28 @@ FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \")
        "Cut it; do not split it into several messages.")
 
 
+def human_lines(text: str) -> list[str]:
+    """Stripped lines outside closed fenced code blocks (``` or ~~~); fence lines are dropped."""
+    kept, held, fence = [], [], ""
+    for raw in text.splitlines():
+        ln = raw.strip()
+        mark = FENCE.match(ln)
+        if fence:
+            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) \
+                    and not ln[len(mark.group(1)):].strip():
+                fence, held = "", []
+            else:
+                held.append(ln)
+            continue
+        if mark:
+            fence = mark.group(1)
+            continue
+        kept.append(ln)
+    return kept + held  # an unclosed fence hides nothing
+
+
 def counted_lines(text: str) -> list[str]:
-    lines = [ln.strip() for ln in text.splitlines()]
-    lines = [ln for ln in lines if ln and not ln.startswith(">") and not ln.startswith("```")]
+    lines = [ln for ln in human_lines(text) if ln and not ln.startswith(">")]
     if lines and GREETING.match(lines[0]) and len(lines[0].split()) <= 5:
         lines = lines[1:]
     if len(lines) > 2 and SIGNOFF.match(lines[-2]) and len(lines[-1].split()) <= 4:

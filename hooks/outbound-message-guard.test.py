@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pins hooks/outbound-message-guard.py and its one measure, bin/outbound_message.py, in both
-directions: over-cap, dense-line and unbulleted sends denied; short or bulleted sends, non-send tools,
-the one-shot override and the `check` CLI allowed or reported as documented."""
+directions: over-cap, dense-line and unbulleted sends denied; short or bulleted sends, a fenced agent
+prompt (not counted), non-send tools, the one-shot override and the `check` CLI allowed or reported as
+documented."""
 
 import json
 import subprocess
@@ -38,6 +39,24 @@ URL_LINE = ("PR #812 is ready for your review.\n"
             "https://github.com/example/repo/pull/812/files?diff=split&w=1#diff-" + "a" * 60 + "\n"
             "- Needs your yes before Monday")
 
+# A credential ask with a paste-ready agent prompt in one fenced block: the 3-line human part fits;
+# the 9 prompt lines and their words are not counted (Simon, 2026-12-09).
+AGENT_PROMPT_DM = (
+    "Can you create a read-only API key for the reporting service? Prompt for your agent below.\n"
+    "- Send me the key name when done; the key itself goes in the vault\n"
+    "```\n"
+    "Goal: create a read-only API key named reporting-readonly in the Example dashboard, then store it in "
+    "the team vault entry called Reporting API so the nightly reporting job can read it without anyone pasting it.\n"
+    "1. Open Settings > API keys and choose Create key.\n"
+    "2. Name: reporting-readonly. Scope: read only. Expiry: none.\n"
+    "3. Save the key into the team vault entry Reporting API.\n"
+    "4. Reply with the key name only.\n"
+    "Stop and ask me before: paying for anything, entering a password or 2FA code, deleting any key.\n"
+    "```")
+# The same human part over the cap still fails with a block present, and an unclosed fence hides nothing.
+AGENT_PROMPT_LONG_HUMAN = LONG + "\n```\nGoal: one step.\n```"
+UNCLOSED_FENCE = "PR #812 is ready.\n```\n" + LONG
+
 
 def decide(tool: str, tool_input: dict, cwd: str = "/tmp") -> str:
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
@@ -66,6 +85,13 @@ def main() -> int:
     expect("three plain lines with no bullets denied",
            decide(slack, {"message": "PR #812 is ready.\nIt adds one column.\nNeeds a yes by Monday."}),
            "deny")
+    expect("fenced agent prompt is not counted",
+           decide(slack, {"channel_id": "C1", "message": AGENT_PROMPT_DM}), "allow")
+    expect("human part over the cap still denied beside a fenced block",
+           decide(slack, {"message": AGENT_PROMPT_LONG_HUMAN}), "deny")
+    expect("unclosed fence hides nothing", decide(slack, {"message": UNCLOSED_FENCE}), "deny")
+    expect("tilde fence is a block too",
+           decide(slack, {"message": AGENT_PROMPT_DM.replace("```", "~~~")}), "allow")
     expect("one 30-word line denied", decide(slack, {"message": " ".join(["word"] * 30)}), "deny")
     expect("html list email keeps its bullets",
            decide("mcp__claude_ai_Gmail__send_message",
@@ -123,7 +149,8 @@ def main() -> int:
 
         draft = Path(td) / "draft.txt"
         for label, text, want in (("over cap", LONG, "1:over"), ("dense DM", DENSE_DM, "1:over"),
-                                  ("within cap", SHORT, "0:ok"), ("bulleted DM", BULLETED_DM, "0:ok")):
+                                  ("within cap", SHORT, "0:ok"), ("bulleted DM", BULLETED_DM, "0:ok"),
+                                  ("agent prompt DM", AGENT_PROMPT_DM, "0:ok")):
             draft.write_text(text)
             got = subprocess.run([sys.executable, str(CHECK), "check", str(draft)],
                                  text=True, capture_output=True, timeout=20)
