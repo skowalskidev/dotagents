@@ -684,8 +684,48 @@ def test_load_timeout_criteria_are_retried_alone():
               f"a real failure must not be retried: {calls_of(calls3)}")
 
 
+def test_a_landing_takes_the_suite_lock_before_queued_validations():
+    """The convoy of 2026-12-10: a lander holding the landing lock waited 2 h for the suite lock while queued
+    validations kept winning it. While a landing holds SUITE_FIRST, a freed suite lock goes to the landing:
+    a validation that is already queued starts its suite only after the landing is done."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("queued", "q.txt")
+        digest = repo.digest(wt)
+        common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        code = ("import fcntl, os, sys, time\n"
+                "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); time.sleep(float(sys.argv[2]))\n")
+        suite = subprocess.Popen([sys.executable, "-c", code, str(common / mod.SUITE_LOCK), "2"],
+                                 stdout=subprocess.PIPE, text=True)  # the suite already running
+        landing = subprocess.Popen([sys.executable, "-c", code, str(common / mod.SUITE_FIRST), "5"],
+                                   stdout=subprocess.PIPE, text=True)  # a landing waiting for the suite lock
+        for p in (suite, landing):
+            if p.stdout.readline().strip() != "held":
+                raise RuntimeError("fixture never took its lock")
+        landing_done = time.time() + 5
+        log = Path(tmp) / "suite.log"
+        result = repo.run(wt, "--reviewed", digest, STUB_SUITE_LOG=str(log))
+        suite.wait()
+        landing.wait()
+        starts = [float(ln.split()[-1]) for ln in log.read_text().splitlines() if ln.startswith("start")]
+        check(result.returncode == 0, f"landing first: the queued lander failed: {result.stderr}")
+        check(starts and starts[0] >= landing_done - 0.5,
+              f"landing first: the queued validation took the suite lock while a landing waited for it "
+              f"(started {starts[0] - landing_done if starts else 'never':} s before the landing finished)")
+        check("(a landing goes first)" in result.stderr, f"landing first: no line names the landing ahead: {result.stderr!r}")
+
+
+def test_the_landing_lock_holder_rechecks_with_suite_priority():
+    """main() takes SUITE_FIRST together with the landing lock, so the re-check of a moved main is the one
+    suite caller that never defers."""
+    source = SCRIPT.read_text()
+    check("landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first(root)" in source,
+          "landing first: main() no longer takes SUITE_FIRST with the landing lock")
+
+
 def main():
-    tests = [test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
