@@ -583,6 +583,21 @@ HOOK_ROUTING: list[dict] = [
                 "scheduled_tasks.py"]},
 ]
 
+# The foreground-wait guard: in an orchestrator session a foreground long wait (gh run watch, hc wait,
+# a build) is denied and the background form passes; outside one (no session mark, as here) it passes
+# (hooks/foreground-wait-guard.test.py drives the orchestrator side). UserPromptSubmit and PostToolUse
+# Skill mark the session when it takes the orchestrator role.
+HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
+                     "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py"],
+                     "tool_input": {"command": "gh run watch 1 --exit-status"},
+                     "decides": {"foreground-wait-guard.py": "allow"}})
+for case in HOOK_ROUTING:
+    if ((case['event'], case['tool']) in {('PreToolUse', 'Bash'), ('PostToolUse', 'Skill')}
+            or case['event'] == 'UserPromptSubmit'):
+        case['expect'].append('foreground-wait-guard.py')
+
 # Connector-first is orthogonal to the existing Bash and navigation checks above.
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and (case['tool'] in {'Bash', 'Agent', 'Task'} or

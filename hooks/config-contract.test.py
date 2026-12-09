@@ -131,6 +131,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A Bash command that prints a credential value is denied, awkward variants included, while a consumed value, a help verb and text that names a command all pass."),
     ("capacity-timeout-guard-covers-background-queues-both-ways",
      "A capacity-gated run_in_background task whose timeout ends before its summed queue and run budget is denied, a 2-hour budget is sent detached, and foreground calls, adequate timeouts and named-only text pass."),
+    ("orchestrator-never-waits-in-the-foreground",
+     "In an orchestrator session a foreground long wait (gh run watch, gh pr checks --watch, hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected."),
     ("formatter-scope-guard-denies-whole-tree-runs-both-ways",
      "A formatter or auto-fixer run aimed at a directory, `.`, a glob, a tree lister or no path is denied, wrappers and chains included, while explicit files, the git-diff substitution and check-only modes pass."),
     ("process-kill-guard-denies-pattern-kills-both-ways",
@@ -1827,7 +1829,7 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
                                   "tool_input": case.get("tool_input", {})})
             env = {k: v for k, v in os.environ.items()
                    if k not in ("AGENT_TEST_VIEWPORT_MAX_H", "AGENT_ALLOW_PATTERN_KILL",
-                                "AGENT_ALLOW_DAEMON", "AGENT_ALLOW_MAIN_COMMIT")}
+                                "AGENT_ALLOW_DAEMON", "AGENT_ALLOW_MAIN_COMMIT", "AGENT_ROLE")}
             result = subprocess.run([str(ROOT / "hooks" / hook_name)], input=payload, text=True,
                                     capture_output=True, timeout=20, env=env)
             try:
@@ -2615,6 +2617,22 @@ def check_capacity_timeout_guard_covers_background_queues_both_ways() -> None:
     result = run(["python3", str(ROOT / "hooks/capacity-timeout-guard.test.py")])
     check(result.returncode == 0,
           f"Capacity-timeout guard regressions failed:\n{result.stdout}\n{result.stderr}")
+
+
+def check_orchestrator_never_waits_in_the_foreground() -> None:
+    hooks = settings().get("hooks", {})
+
+    def wired(event, matcher):
+        return any(h.get("command", "").endswith("hooks/foreground-wait-guard.py")
+                   for g in hooks.get(event, []) if g.get("matcher") == matcher for h in g.get("hooks", []))
+    check(wired("PreToolUse", "Bash"), "settings.json must wire hooks/foreground-wait-guard.py on PreToolUse Bash.")
+    check(wired("PostToolUse", "Skill"), "settings.json must wire hooks/foreground-wait-guard.py on PostToolUse Skill.")
+    check(wired("UserPromptSubmit", None), "settings.json must wire hooks/foreground-wait-guard.py on UserPromptSubmit.")
+    check("Never go silent on a long wait" in read("rules/process.md")
+          and "run_in_background" in read("rules/process.md"),
+          "rules/process.md § Never go silent on a long wait must name run_in_background for the orchestrator.")
+    result = run(["python3", str(ROOT / "hooks/foreground-wait-guard.test.py")])
+    check(result.returncode == 0, f"Foreground-wait guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_formatter_scope_guard_denies_whole_tree_runs_both_ways() -> None:

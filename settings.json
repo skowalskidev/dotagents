@@ -63,6 +63,11 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/headless-agent-guard.py"
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -185,6 +190,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -224,6 +238,11 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/intent-ledger.sh skill",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
             "timeout": 5
           }
         ]

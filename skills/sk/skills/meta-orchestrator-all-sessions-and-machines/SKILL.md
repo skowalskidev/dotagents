@@ -72,9 +72,12 @@ answering a test or review question holds no test steps and issues the hand-off 
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
    queued, the functional one lands first.
-4. **Wait on events, never by re-reading:** `hc wait --children any|all` or `hc wait <t>` (status) for
-   a worker, `gh run watch` or `gh pr checks --watch` for CI, `gh pr merge --auto` for a merge; no sleep loop
-   and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py` refuses the loops).
+4. **Wait on events, never by re-reading, and never in the foreground:** `hc wait --children any|all` or
+   `hc wait <t>` (status) for a worker, `gh run watch` or `gh pr checks --watch` for CI, each with
+   `run_in_background: true`, then end the turn so Simon's next message is answered at once; `gh pr merge
+   --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py`
+   refuses the loops, `hooks/foreground-wait-guard.py` a foreground wait). Simon, 2026-12-10: "the whole
+   puprose of the orchestrator agent is to delegate to agnetss not be blocked".
 5. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>`
    in the background and `hc read` it for a `DATA REQUEST:` or `REPORT TO ORCHESTRATOR:` line when it ends (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data

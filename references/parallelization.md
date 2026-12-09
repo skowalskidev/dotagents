@@ -524,6 +524,13 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
   to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
   repair still runs through `/sk:agent-config-update`.
+- **DO keep the orchestrator's turn free: every wait (CI watch, `hc wait`, build, test, long query,
+  sleep) runs with `run_in_background: true` or in a worker, and the turn ends.** The harness re-invokes
+  the session when the background call exits; a foreground wait holds the turn and Simon's messages
+  queue behind it. Foreground calls stay under 30 s (`timeout` at most 30000). `hooks/foreground-wait-guard.py`
+  denies a foreground long wait in a session marked orchestrator (its slash command or Skill load, or
+  `AGENT_ROLE=orchestrator`). TEST: no orchestrator foreground Bash call runs over 30 s (the fix for a
+  `gh run watch` with a 600000 ms timeout that queued two of Simon's messages for 10 minutes).
 - **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
   machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
   its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`

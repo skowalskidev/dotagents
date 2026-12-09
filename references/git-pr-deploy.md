@@ -71,6 +71,9 @@ cannot:
 DO apply `rules/self-healing-config.md` for the explicit standing authorization covering Simon's own
 config repairs. The project-repository restrictions below do not cancel that scoped authorization.
 
+DO use the batch's final verification evidence before the completion commit (`rules/process.md`
+§ Commit when a task is finished); an intermediate checkpoint commit does not trigger extra checks.
+
 - **I own PR and remote operations — never do or raise them unprompted (the trigger is in
   `rules/process.md`), with one default exception: pushing finished commits to the branch you are on
   when it backs an open PR or is shared for review (below).** After the local commit, do NOT open, close,

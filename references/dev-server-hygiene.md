@@ -872,6 +872,10 @@ own reply that it stopped the work.
 
 ### Waiting on a background job
 
+**DO research a faster method at 3x a step's expected time, and reuse what a sibling platform
+proved.** An orchestrator session never waits in the foreground at all (`rules/process.md` § Never go
+silent on a long wait; `hooks/foreground-wait-guard.py`).
+
 **DO wait on a handle the job owns:** `wait $pid` in the same shell that launched it, a `kill -0 $pid`
 poll on the PID recorded at launch, a done-file the job writes as its last step
 (`cmd; echo $? > "$dir/done"`), or the harness's own completion notification for a `run_in_background`

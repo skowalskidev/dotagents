@@ -3071,6 +3071,17 @@ CONTRACTS: dict[str, dict] = {
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
+    "hooks/foreground-wait-guard.py": {
+        "mission": "The orchestrator never holds the turn on a wait, so Simon's next message is answered at once instead of sitting queued.",
+        "purpose": "PreToolUse Bash: in an orchestrator session, denies a foreground long wait unless run_in_background is true; UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role.",
+        "criteria": [
+            "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
+            "Denies gh run watch, gh pr checks --watch, hc wait, pr-ci-wait.py without --once, a capacity-queued run, config-land-check.py, a full config suite, a test suite, a build, a --watch flag, a sleep over 10 s, a loop that sleeps and a timeout over 60000 ms, matched only at a command start so a command named in data passes.",
+            "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",
+            "A delegated worker (AGENT_DELEGATED_WORKER=1), an Agent-tool subagent (agent_id or agent_type) and an unmarked session pass; fails open on a malformed payload.",
+            "hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
     "hooks/formatter-scope-guard.py": {
         "mission": "A formatter or auto-fixer run never reflows files outside the change it belongs to.",
         "purpose": "PreToolUse: denies a write-mode formatter or auto-fixer run aimed at a directory, `.`, a glob, a tree lister's output or no path.",
