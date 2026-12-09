@@ -12,7 +12,9 @@ cannot see (a codex-app run, `gh pr comment`, `gh api .../replies`) runs as
 WHAT IT BLOCKS: a PreToolUse call to a Slack or Gmail MCP tool that sends, replies, posts,
 schedules, forwards or saves a draft, whose message text fails bin/outbound_message.py problems():
 over 5 lines or 100 words, a line over 25 words (a URL-only line exempt), or 3+ lines with no
-bullets. Reads, searches, canvases, labels and deletes pass.
+bullets. Every line inside a closed fenced code block (a paste-ready prompt for the reader's AI
+agent) is skipped, so the caps count the human-read part only. Reads, searches, canvases, labels
+and deletes pass.
 
 OVERRIDE, one send at a time: when Simon's own message asked for the length, write his words into
 `.context/long-message-ok` under the call's working directory. The guard allows the next failing
