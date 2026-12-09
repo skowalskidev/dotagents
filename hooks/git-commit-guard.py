@@ -2024,6 +2024,22 @@ MERGE_VERB_RE = re.compile(r"\b(?:merg\w*|ship\w*|deploy\w*|land\w*|releas\w*|pu
                            r"|roll(?:ing)? (?:it |them )?out)\b", re.I)
 # A short message (4 words at most) opening with one of these holds every merge ("wait", "pause for now").
 BARE_HOLD_RE = re.compile(r"^\W*(?:stop|hold|wait|pause|cancel|halt|freeze|not now|not yet)\b", re.I)
+# What may follow that hold word in a bare hold: nothing, or words that keep it an imperative about the work
+# ("hold on", "wait a sec", "stop it", "pause for now", "hold #12"). Anything else describes something:
+# "cancel clicked" (2026-12-09: Simon tapping Cancel on a browser's open-in-app prompt during a phone walk) is a
+# report of a UI tap, never a hold on merges.
+BARE_HOLD_TAIL_RE = re.compile(
+    r"(?:\s+(?:off|on|up|now|please|pls|plz|it|that|this|them|all|everything|there|those|these|merging|merges?|"
+    r"for now|for a (?:sec|second|moment|minute|bit)|a (?:sec|second|moment|minute|bit)|the (?:merges?|prs?|queue)|"
+    r"(?:pr\s*)?#?\d+)\b)*\W*", re.I)
+
+
+def bare_hold(text: str) -> bool:
+    """A whole message of at most 4 words that is a bare hold: a hold word (BARE_HOLD_RE) followed only by
+    BARE_HOLD_TAIL_RE words. "wait", "hold on", "stop it", "pause for now" hold; "cancel clicked" does not."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    m = BARE_HOLD_RE.match(flat)
+    return bool(m and len(flat.split()) <= 4 and BARE_HOLD_TAIL_RE.fullmatch(flat[m.end():]))
 # A hold aimed at merging: a hold word up to 3 words before a merge verb ("don't merge", "hold off on merging",
 # "wait before merging"), "hold off", or a dequeue. A verb inside a slash command ("/sk:ship-…") is not one.
 HOLD_MERGE_RE = re.compile(r"\b(?:don't|dont|do not|didn't|didnt|did not|never|stop|hold|wait|pause|cancel|halt|freeze|not yet|not now)"
@@ -2116,7 +2132,7 @@ def holds(text: str, number: str) -> bool:
     n = number.lstrip("0") or "0"
     told = " ".join(s for s in SENTENCE_SPLIT_RE.split(text)
                     if s.strip() and not s.rstrip().endswith("?") and not QUESTION_RE.match(s))
-    if (BARE_HOLD_RE.match(told) and len(told.split()) <= 4) or re.search(
+    if bare_hold(told) or re.search(
             rf"\b(?:hold|pause|freeze|stop)\s+(?:off\s+)?(?:on\s+)?(?:pr\s*)?#?0*{n}(?!\d)", told, re.I):
         return True
     return bool(_hold_on_merging(told) and (names_pr(told, number) or not PR_REF_RE.search(told)))
@@ -2152,8 +2168,8 @@ def _hold_scope_covers(text: str, asked: set, number: str) -> bool:
     """A hold covers #N when it names #N, or names no PR and is a short bare hold ("wait") or was given with no
     merge list in view; a hold given against a merge list that lacks #N was scoped to those PRs."""
     if PR_REF_RE.search(text):
-        return names_pr(text, number) or bool(BARE_HOLD_RE.match(text) and len(text.split()) <= 4)
-    return not asked or number in asked or bool(BARE_HOLD_RE.match(text) and len(text.split()) <= 4)
+        return names_pr(text, number) or bare_hold(text)
+    return not asked or number in asked or bare_hold(text)
 
 
 def words_allow(number: str, window: list) -> tuple:
@@ -2366,7 +2382,7 @@ def judged_merge(number: str, window: list, pr: dict = None) -> tuple:
     if said and said[-1] in bare:
         return False, bare_cause(window[said[-1]][0])
     hit = [i not in bare and (names_pr(t, number) or number in asked or bool(
-        MERGE_VERB_RE.search(t) or BARE_HOLD_RE.match(t) or HOLD_MERGE_RE.search(t)))
+        MERGE_VERB_RE.search(t) or bare_hold(t) or HOLD_MERGE_RE.search(t)))
            for i, (t, asked, _) in enumerate(window)]
     if not any(hit):
         return allowed, cause

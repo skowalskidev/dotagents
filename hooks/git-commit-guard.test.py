@@ -651,6 +651,9 @@ CASES = [
     ("REMOTE bot fix at the gate owner's PASS on the exact head merges with no merge word", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "look at the dashboard")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
+    ("REMOTE bot fix at its gate merges after 'cancel clicked' and 'i didn't try clicking the x' (UI taps, no hold)", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "cancel clicked"), ("open", "i didn't try clicking the x")],
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
     ("REMOTE a PASS on an older head declines", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {D40} PASS standard ship gate")]), True, "gate-box"),
@@ -1222,6 +1225,17 @@ def standing_order_failures(only: str) -> tuple:
         *carry_cases(judge, cmd, gate),
         ("a later typed hold beats the standing order",
          dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "hold #1186")],
+              env={**judge, "FAKE_PR": merged_main}), True, "holds merging"),
+        # A UI tap he reports during a phone walk is no hold (2026-12-09: "cancel clicked", Cancel tapped on a browser's
+        # open-in-app prompt, held every merge and kept asking for "merge #N").
+        ("'cancel clicked' (a UI tap he reported) is no hold on the standing order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "cancel clicked")],
+              env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("'i didn't try clicking the x' is no hold on the standing order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "i didn't try clicking the x")],
+              env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("a bare 'wait' after the order still holds it",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "wait")],
               env={**judge, "FAKE_PR": merged_main}), True, "holds merging"),
         ("an order for other PRs is no order for #1186",
          dict(command=cmd, turn=[("open-human", "merge #1877 and #1735")], env={**judge, "FAKE_PR": untouched}),

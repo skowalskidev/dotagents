@@ -2899,7 +2899,9 @@ CONTRACTS: dict[str, dict] = {
             "newest that orders #N (a present-tense merge verb, not negated, not a question or a noun) names #N, "
             "or uses a referent (both, it, them) in an imperative aimed at it (the verb within 3 words of the referent or starting its clause, the sentence not defining or generalising merging) while it names #N or answers a hand-back that asked a merge "
             "word for #N under its PR status block's Needs your ok group, else on its Action needed line or an end-block numbered step holding a merge "
-            "verb, and no later typed message holds merges (a standalone hold of at most 4 words, 'hold #N', a "
+            "verb, and no later typed message holds merges (a standalone hold of at most 4 words whose hold word is "
+            "followed only by BARE_HOLD_TAIL_RE words, so 'cancel clicked' reporting a UI tap and 'i didn't try clicking "
+            "the x' hold nothing, 'hold #N', a "
             "hold word within 3 words before a merge verb, 'hold off' or a dequeue; a hold word about other "
             "work never holds). Anything else denies with one line ending "
             "\"Say 'merge #N' to merge it\".",
