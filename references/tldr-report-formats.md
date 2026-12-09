@@ -341,8 +341,9 @@ DO put context the TLDR cannot hold in one collapsed Details, and add none when 
 **DON'T split one decision into mirror units** (keep vs change, ship vs defer, suggest vs build as
 is): one unit, and its Accept/Decline control decides it. Two genuinely different changes are two
 units, each with its own BEFORE and AFTER.
-DO give a PR evidence pair a context line above its image (what changed, why it matters), a BEFORE
-caption saying what happens on the base and an AFTER caption saying the result, never the same text.
+DO give a PR evidence pair a BEFORE caption saying what happens on the base and an AFTER caption
+saying the result, never the same text; its heading and at most one line above it follow
+`references/screenshot-review.md` § PR evidence template.
 
 NUMBER: 1 change per unit; title 2-6 words; TLDR at most 25 words; Accept and Decline one line each.
 TEST: reading one unit alone, a reviewer names what changes and what Accept does; every unit carries

@@ -103,6 +103,7 @@ HERE = Path(__file__).resolve().parent
 SECTIONS = {
     "TLDR": "TLDR",
     "Deploy TLDR": "Deploy TLDR",
+    "Existing accounts": "Existing accounts",
     "User journey": "User journey",
     "System journey": "System journey",
     "Test matrix": "Test matrix",
@@ -110,11 +111,14 @@ SECTIONS = {
     "Prod data": "Prod data",
     "Value safety": "Value safety",
     "Deploy safety": "Deploy safety",
+    "Review": "Review",
     "Verification runs": "Verification runs",
     "Screenshots": "Screenshots",
     "Part verdicts": "Part verdicts",
     "Design match": "Design match",
 }
+# Named for body order and the rewrite; /sk:ship-pr owns when each appears, so the gate checks neither.
+LAYOUT_ONLY = ("Existing accounts", "Review")
 MATRIX_COUNTS = ("COVERED", "GAP", "NEEDS-DRIVING", "SKIPPED")
 # references/workflow-loops.md § Build from a supplied design source: the seven causes an exception may name.
 DESIGN_CAUSES = ("data", "gate", "asset", "ours", "depicts product", "phone fit", "agreed")
@@ -124,6 +128,7 @@ NEEDS = {
     "TLDR": "first heading; a | Change | Before | After | Why | table, biggest impact first; a **Do:** line",
     "Deploy TLDR": ("the next heading after the TLDR; numbered deploy steps; in a repo with a native app, "
                     "a 'No app build needed: <why>' or 'Needs an app build: <which parts wait>' line"),
+    "Existing accounts": "when behaviour changes for existing accounts: activation model, interacting settings, who sees it and when",
     "User journey": "what the user goes through",
     "System journey": "what the system does, in steps",
     "Test matrix": ("a tier named (hotfix, light, standard or deep) with its trigger; counts for "
@@ -147,6 +152,8 @@ NEEDS = {
                       "'Installed builds: not reached, <why>', and 'Waits for the new build: <list or none>'; "
                       "a Light PR needs the heading only for those installed-build lines, and then the "
                       "not-reached line alone"),
+    "Review": ("the full-diff pass's sha and file count with its CRITICAL/HIGH result, a | Finding | Verdict | "
+               "table (FIXED <sha> or KEPT <why>), and one Security: line"),
     "Screenshots": "an image, or a no-visible-surface reason with a 'Checked outputs:' clause",
     "Part verdicts": ("a table whose header names Verdict, Mainstream practice, Regression evidence and "
                       "a judge column per provider; a primary-source link in every row"),
@@ -1339,7 +1346,7 @@ def main():
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:
         return 1
-    print(f"pr-landing-gate: PASS {args.repo}#{args.pr}: all {len(SECTIONS) + 3} landing-gate rows present")
+    print(f"pr-landing-gate: PASS {args.repo}#{args.pr}: all {len(SECTIONS) - len(LAYOUT_ONLY) + 3} landing-gate rows present")
     return 0
 
 
