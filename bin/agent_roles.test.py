@@ -26,7 +26,8 @@ check(ar.route(roles, "reviewer", "load balancing on the server") == "up orchest
 check(ar.route(roles, "orchestrator", "start the review belt on these PRs") == "down reviewer",
       "a review-belt ask typed in the Orchestrator must go down to the Reviewer")
 check(ar.route(roles, "orchestrator", "update the config") == "handle", "the Orchestrator handles config")
-for ask in ("should i test something?", "what should I test now", "is anything ready for review", "put me through to the reviewer"):
+for ask in ("should i test something?", "what should I test now", "is anything ready for review", "put me through to the reviewer",
+            "I want to see #1922 in test Chrome before I greenlight it", "show me #1931 before I merge it"):
     check(ar.route(roles, "orchestrator", ask) == "down reviewer",
           f"a test or review question typed in the Orchestrator must go down to the Reviewer: {ask!r}")
 for ask in ("bring up the test when ready for me to walk", "I want to walk #1938 myself",
@@ -49,5 +50,16 @@ for name, r in roles.items():
               f"parallelization.md Agent roles table does not match agent_roles.json for {name}")
         skill = (ROOT / "skills" / "sk" / "skills" / r["skill"] / "SKILL.md").read_text()
         check("contracts/agent_roles.json" in skill, f"{r['skill']} does not read contracts/agent_roles.json")
+# find: the live role agent, never its space's leftover shell, a remote row or a child in another space.
+fleet = [
+    {"address": "t34", "agent": "zsh", "state": "live", "where": "Reviewer / 1"},
+    {"address": "t5n", "agent": "claude-code", "state": "live", "parent": "t1", "where": "Orchestrator / 1"},
+    {"address": "box/t9", "agent": "claude-code", "state": "live", "where": "Reviewer / 1"},
+    {"address": "t60", "agent": "claude-code", "state": "live", "where": "Reviewer / 2", "labels": {"role": "reviewer"}},
+]
+check((ar.find(roles, "reviewer", fleet) or {}).get("address") == "t60", "find picks the labelled live Reviewer agent")
+check(ar.find(roles, "reviewer", fleet[:3]) is None, "a shell, a child elsewhere and a remote row are no Reviewer")
+check((ar.find(roles, "reviewer", [{"address": "t61", "agent": "codex", "state": "live", "where": "Reviewer / 1"}])
+       or {}).get("address") == "t61", "a parentless agent in the Reviewer space is the Reviewer")
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

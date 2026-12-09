@@ -1049,6 +1049,46 @@ def standing_order_failures(only: str) -> tuple:
     return failures, ran
 
 
+def typed_first_failures(only: str) -> tuple:
+    """The user's logged typed order is read before the monitoring, bot and own-repo checks, so their reads
+    can never spend its time budget (2026-12-08: a re-queue under a standing typed order was refused twice as
+    'the merge check ran out of time'). Negative: with no order, a timed-out monitoring check still falls
+    through to the later paths and the refusal names their cause."""
+    if only and only not in "typed-first":
+        return [], 0
+    failures = []
+    mod = _guard_module()
+    calls = []
+
+    def spent(*_a, **_k):  # a check that used the whole budget
+        calls.append("monitoring")
+        raise mod.OutOfTime()
+
+    mod.monitoring_merge = spent
+    mod.bot_fix_merge = lambda *_a, **_k: (calls.append("bot"), (False, "", False))[1]
+    mod.own_repo_merge = lambda *_a, **_k: (calls.append("own"), (False, ""))[1]
+    mod.typed_messages = lambda *_a, **_k: ([], None)
+    payload = {"tool_input": {"command": f"{M} 1350 --squash"}, "transcript_path": "/x/t.jsonl", "cwd": str(TMP)}
+    margs = [mod.Word("1350"), mod.Word("--squash")]
+    scan = mod.Scan(payload["tool_input"]["command"], str(TMP))
+
+    mod.typed_order_merge = lambda *_a, **_k: (calls.append("typed"), (True, "", "", {}, [], "acme/web"))[1]
+    reason = mod.merge_denial(payload, margs, str(TMP), scan)
+    if reason or calls != ["typed"]:
+        failures.append(f"typed-first: a standing order did not win first: reason={reason[:200]!r} calls={calls}")
+
+    calls.clear()
+    mod.typed_order_merge = lambda *_a, **_k: (calls.append("typed"), (False, "", "", {}, [], "acme/web"))[1]
+    mod.followup_merge = lambda *_a, **_k: (False, "")
+    mod.judged_merge = lambda *_a, **_k: (False, "no message orders it")
+    mod.stated_merge = lambda *_a, **_k: (False, "")
+    reason = mod.merge_denial(payload, margs, str(TMP), scan)
+    if calls[:2] != ["typed", "monitoring"] or "no message orders it" not in reason:
+        failures.append(f"typed-first: with no order the later paths did not decide: reason={reason[:200]!r} "
+                        f"calls={calls}")
+    return failures, 2
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -1058,7 +1098,8 @@ def main() -> int:
     more, n = skill_order_failures(only)
     failures += more
     ran += n
-    for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures):
+    for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
+                  typed_first_failures):
         more, n = group(only)
         failures += more
         ran += n

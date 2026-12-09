@@ -81,7 +81,12 @@ the first), and `bin/worker_launch.py` starts each worker on the first provider 
 that agent, closing a failed one and recording the fallback in `agent-worker-provider.jsonl` in the config
 repo's Git directory. No key: workers inherit the chat. Evidence (2026-12-03): Simon said "use openai sub
 where possible because claude quota is lower"; delegated reviews were refused ("no cross-provider worker or
-reviewer") and ran on Claude. TEST: `bin/agent_setup.test.py` and `bin/worker_launch.test.py`.
+reviewer") and ran on Claude. Current order (Simon, 2026-12-08: "use cloud as much as possible instead of
+codex"): `["anthropic", "openai"]`, Claude first and Codex only as fallback, on every machine's overlay;
+the cross-provider judges (`references/research.md` § Independent judges) keep one per provider.
+TEST: `bin/agent_setup.test.py` and `bin/worker_launch.test.py` (an anthropic-first order starts
+`claude-launch.py` and never Codex when Claude starts); `agent_setup.py`'s `worker_provider_order()` prints
+`anthropic` first on each machine.
 
 Put `-p` or `--print` first for the local print extension; use `--profile` for native profile
 selection. Other invocations, including `exec`, `mcp` and Conductor's `app-server`, pass through.
