@@ -61,6 +61,11 @@ config suite; this is the reading of it.
 ## Where my own skills live
 
 Verified against the official Claude Code docs:
+- Typing the prefix in the slash menu filters the (otherwise overcrowded) list down to that group:
+  `/sk` lists ALL of my skills (both groups share the prefix); `/sk-work` narrows to just my work-skills
+  plugin (e.g. `sk-work`).
+- The bare prefix is a **menu filter only, not a runnable command**: pressing enter on `/sk` alone gives
+  "Unknown command". Always complete to the full `/sk:<skill>` / `/sk-work:<skill>` name.
 - New personal skills go in `~/.agents/skills/sk/skills/<name>/SKILL.md`. Never put my skills loose in
   `~/.claude/skills/` or `~/.claude/commands/`.
 - **Work-only skills go in `~/.agents/work/sk-work/skills/<name>/`** (`skills/sk-work` symlinks

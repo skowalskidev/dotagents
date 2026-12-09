@@ -26,11 +26,8 @@ security risk, not a recommendation.
   anyway — but the burden is on justifying the deviation from the popular default.
 - **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
   `references/research.md` § Source order.
-- **DO research the name before the first new artifact exists** (folder, module, skill, workflow,
-  channel, app, key, ticket title): tally the term each major vendor's own page uses for the category,
-  name from the majority, and record term, tally and links in the plan. Method:
-  `references/code-best-practices.md` § Use the industry's name. TEST: the plan holds the tally with
-  links before the first name appears in a diff.
+- **DO research the name before the first new artifact exists,** naming from the majority vendor
+  term with the tally in the plan: `references/code-best-practices.md` § Use the industry's name.
 
 ## Harden fully — never trade protection against a working app
 
@@ -48,6 +45,13 @@ is needed.
   without breaking a real flow, say so plainly — what's still open, why, and what closing it would cost.
   Don't quietly leave it, and don't quietly break the app.
 
+## Build for realistic use, not theoretical cases
+
+**DO add a product throttle, guard, minimum interval, limit or edge-case path only for a case real usage
+hits** (usage data, a reported bug, platform docs) or to prevent money or data loss, a security hole or a
+real cost; security and payments keep their sections. TEST: each new guard names the usage or cost it
+protects. How: `references/code-best-practices.md` § Build for realistic use.
+
 ## Payment paths let people pay and recover
 
 **DO refuse a payment only for a double charge, a wrong price, a wrong payer or selling what they
@@ -59,13 +63,10 @@ How: `references/code-best-practices.md` § Payment paths.
 
 ## Personal / meta tooling is not a project artifact — keep it out of the shared repo
 
-My personal dev-tooling config (connectors, personal MCP servers, debug helpers, editor/tool settings)
-is META around a project: teammates don't need it and the project must not depend on it (SRP).
-- **It lives OUTSIDE the repo** — in `~/.agents` (connector manifests, hooks, skills) or `~/.config`
-  (keys, tokens, tool config), never in the project tree. Cleanest form: nothing to leak.
-- **If a personal file genuinely must sit in the tree**, ignore it in `.git/info/exclude` or
-  `~/.gitignore_global`, never the committed `.gitignore`; **commit only the shared behavior**:
-  `references/connectors-setup.md` § Personal files stay OUT of team repos.
+**DO keep my personal dev tooling (connectors, personal MCP servers, debug helpers, editor/tool
+settings) OUTSIDE every project tree,** in `~/.agents` or `~/.config`; a file a tool forces into the tree
+goes in a local ignore layer, never the committed `.gitignore`, and only shared behavior is committed:
+`references/connectors-setup.md` § Personal files stay OUT of team repos.
 
 ## Single source of truth — derive, don't duplicate (DRY / SRP)
 
@@ -107,11 +108,10 @@ extraction that leaves each call site re-wiring its own state has not done the j
 - Worked examples and detail: `references/code-best-practices.md` § Single source of truth.
 
 ## Legacy support policy
-- **Never add legacy support** unless explicitly asked for
-- When changing how something works, **always implement only the new way**
-- After implementing the new approach, **ask Simon if legacy support should be kept**
-- Default answer: **no** — remove/replace the old approach unless Simon requests backward compatibility
-- Only exception: if removing legacy support breaks active users or deployed code, discuss trade-offs first
+- **Never add legacy support** unless explicitly asked; when changing how something works, **implement
+  only the new way**, then **ask Simon if legacy support should be kept**. Default **no**: remove the old
+  approach unless he requests backward compatibility. Only exception: removing it breaks active users or
+  deployed code; discuss trade-offs first.
 - **When changing a data format/schema, ALWAYS ship a migration script that brings the
   old data up to the new format** — and run it (or hand it off with clear deploy-order
   instructions). Never leave the codebase reading the old shape: no deprecated fields, no
