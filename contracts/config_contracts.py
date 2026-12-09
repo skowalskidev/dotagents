@@ -1632,6 +1632,8 @@ CONTRACTS: dict[str, dict] = {
             "references/tldr-report-formats.md § Orchestrator overview.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
             "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
+            "Every turn boundary runs machine_allocator.py fill and acts on each resume: or place: line; every pause heavy "
+            "and every exit 75 is parked with machine_allocator.py park in the same turn.",
             "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
@@ -3447,6 +3449,11 @@ CONTRACTS: dict[str, dict] = {
             "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
             "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high ranks every machine under its busy line by headroom, the orchestrator included; --measure places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
             "place --priority low (or a label classify_priority reads as low: SRE, bot upkeep, re-checks of green PRs, backlog, config learning) takes a worker, a full one before the orchestrator, and never the orchestrator while high work is held there or held on a machine past its busy line; a task whose need only the orchestrator meets stays there whatever its priority; high work is not stopped by the orchestrator core cap where low work is held and lists that low work under yield; priority_moves and balance_decision with a priority move held high work off a machine past its busy line and low work off the orchestrator (bin/machine_allocator.test.py PriorityPlacement).",
+            "fill names at most one parked (paused or queued) task per machine, highest priority then oldest, only when the "
+            "machine stays under every busy, thrash, overload and budget line after charging that task plus "
+            "fill_reserve_slots more (and the orchestrator under its core cap) on two reads at least fill_window_min_s "
+            "apart with no gap over fill_window_max_s; a pick restarts the window, low work never resumes beside held high "
+            "work, and fill reads load once with no wait (bin/machine_allocator.test.py FillFreeCapacity).",
             "register refuses a herdr name missing from `hc machine ls`, and status and place correct a registry herdr name to the one Herdr machine with the same ssh host, printing a herdr: line for a name with no match (bin/machine_allocator.test.py HerdrNames).",
         ],
     },

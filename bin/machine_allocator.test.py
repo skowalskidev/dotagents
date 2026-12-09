@@ -635,6 +635,82 @@ class PriorityPlacement(unittest.TestCase):
             self.assertEqual(run('release', '--label', 'P0 ticket').returncode, 1)
 
 
+class FillFreeCapacity(unittest.TestCase):
+    """2026-12-09: the 4-core box sat at 67% idle, 0.36 per core for hours while five paused heavy workers waited on a
+    manual "resume heavy" the orchestrator forgot (Simon: "ensure the remote server is not wasting time if it's got
+    free capacity ... don't overoptimise")."""
+    FREE_BOX = dict(IDLE_LINUX, load_per_core=0.36, cpu_idle_percent=67, psi_memory_some10=0.0, swap_io_mib_s=0.0)
+    HALF_BOX = dict(FREE_BOX, load_per_core=0.6, cpu_idle_percent=40)  # one slot free, none to spare
+    MAC_FULL = dict(IDLE_MAC, load_per_core=1.2, cpu_idle_percent=10)
+
+    @staticmethod
+    def row(label, level, state='paused', machine='box', at=0):
+        return {'label': label, 'priority': level, 'state': state, 'machine': machine, 'worker': 'w-' + label, 'at': at}
+
+    def decide(self, box, parked, window, now_ts, held=()):
+        return alloc.fill_decision([MAC, LINUX], {'mac': dict(self.MAC_FULL), 'box': dict(box)}, parked, list(held),
+                                   window, now_ts)
+
+    def test_a_free_box_resumes_one_paused_task_highest_priority_first_after_two_reads(self):
+        parked = [self.row('t64', 'low', at=1), self.row('t62', 'normal', at=2), self.row('t67', 'normal', at=3)]
+        picks, notes, window = self.decide(self.FREE_BOX, parked, {}, 1000)
+        self.assertEqual(picks, [])  # first free read opens the window only
+        self.assertIn('window opening', notes['box'])
+        picks, notes, window = self.decide(self.FREE_BOX, parked, window, 1000 + 130)
+        self.assertEqual([(p['label'], p['to']) for p in picks], [('t62', 'box')])  # normal before low, oldest first
+        self.assertNotIn('box', window)  # the pick restarts the window: one start per sustained-free window
+
+    def test_a_dip_or_a_long_gap_never_starts_work(self):
+        parked = [self.row('t62', 'normal')]
+        _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
+        _, notes, window = self.decide(dict(self.FREE_BOX, cpu_idle_percent=5), parked, window, 1060)
+        self.assertIn('no headroom', notes['box'])
+        picks, _, window = self.decide(self.FREE_BOX, parked, window, 1200)
+        self.assertEqual(picks, [])  # freed again: a new window
+        picks, _, _ = self.decide(self.FREE_BOX, parked, {'box': {'free_since': 0, 'last': 10}}, 5000)
+        self.assertEqual(picks, [])  # reads 4990 s apart prove nothing sustained
+
+    def test_the_reserve_slot_keeps_a_running_priority_worker_unslowed(self):
+        parked = [self.row('t62', 'normal')]
+        _, _, window = self.decide(self.HALF_BOX, parked, {}, 1000)
+        picks, notes, _ = self.decide(self.HALF_BOX, parked, window, 1200)
+        self.assertEqual(picks, [])
+        self.assertIn('no headroom with 1 reserve slot', notes['box'])
+
+    def test_low_work_never_resumes_beside_held_high_work_but_normal_does(self):
+        held = [{'name': 'box', 'task': dict(task(), priority='high'), 'label': '#1931'}]
+        parked = [self.row('sre', 'low')]
+        _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000, held)
+        picks, notes, _ = self.decide(self.FREE_BOX, parked, window, 1200, held)
+        self.assertEqual(picks, [])
+        self.assertIn('nothing parked for it', notes['box'])
+        picks, _, _ = self.decide(self.FREE_BOX, parked + [self.row('t62', 'normal')], window, 1200, held)
+        self.assertEqual([p['label'] for p in picks], ['t62'])
+
+    def test_cli_park_then_fill_twice_prints_the_resume_line_and_charges_the_box(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'mac': {'load': dict(self.MAC_FULL, cores=8, ram_gib=24)},
+                                           'box': {'load': dict(self.FREE_BOX, cores=4, ram_gib=16)}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
+            run = lambda *a: subprocess.run([sys.executable, str(SOURCE)] + list(a), capture_output=True,  # noqa: E731
+                                            text=True, env=env)
+            self.assertNotEqual(run('park', '--label', 't62', '--state', 'paused').returncode, 0)  # needs --machine
+            self.assertEqual(run('park', '--label', 't62', '--state', 'paused', '--machine', 'box',
+                                 '--worker', 'box/t62').returncode, 0)
+            first = run('fill')
+            self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+            window = Path(tmp) / 'fill-window.json'
+            window.write_text(json.dumps({'box': {'free_since': time.time() - 300, 'last': time.time() - 150}}))
+            second = run('fill')
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+            self.assertIn('resume: t62 on box (normal): hc send box/t62 "resume heavy"', second.stdout)
+            self.assertEqual(json.loads((Path(tmp) / 'parked.json').read_text()), [])
+            self.assertEqual(json.loads((Path(tmp) / 'reservations.json').read_text())[0]['label'], 't62')
+
+
 class HerdrNames(unittest.TestCase):
     LISTING = [{'name': 'box-vps', 'host': 'box-ssh'}]
 
