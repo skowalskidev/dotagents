@@ -222,6 +222,12 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   field; retried at most hourly until the machine pulls) or one over a day old. `place` reads only the audit,
   never a hand-coded platform list. TEST: the server's audit lists its headless browser and a `--kind web-e2e`
   task goes there.
+  DO keep each machine's `herdr` name equal to the name in `hc machine ls`: `register` refuses a name Herdr
+  lacks, `status` and `place` correct it from the one Herdr machine with the same ssh host (and print a
+  `herdr:` line when none matches), and `worker_launch.py --on` resolves any registry name, Herdr name or ssh
+  alias to Herdr's name for `hc run --on` and to the ssh alias for ssh. TEST (`bin/machine_allocator.test.py`
+  `HerdrNames`, `bin/worker_launch.test.py`): a box registered as its ssh alias launches under Herdr's name
+  (the fix for every `worker_launch --on` failing `machine_unknown`, 2026-12-09).
 - **DO run `machine_allocator.py place --boundary work|personal --kind general|ios|android --size
   small|big [--count N] --json`** and start the task where it says. This one call is the entry point
   every orchestrator and skill uses: its JSON names each placement (machine, Herdr machine, login,
@@ -234,6 +240,27 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (swap paging at or
   over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB). Exit 75 means every eligible
   machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+- **DO pass Simon's placement word ("on remote", "on this machine", "on the server") as `place --prefer
+  <machine>`, never as a fixed `--on` that skips `place`.** It names his first choice, not a cap: the named
+  machine takes the task while it is under its busy line (`busy_reason`), and once it is at or over that
+  line while another eligible machine is under its own, `place` spills there (`spilled_from`); relay its
+  `spilled:` line to Simon as one line. Run `place` for EVERY task of a
+  batch; "resume the queued work on remote" is N `place --prefer <remote>` calls, never N launches there.
+  TEST (`PreferPriorityMeasure`): a box at load 38 on 4 cores beside a Mac at load 4 on 8 sends the next
+  task to the Mac; no dispatch row names a machine `place` did not return (the fix for about 10 workers on
+  a 4-core box at load 38 while the 8-core Mac idled with 3 free heavy slots, 2026-12-09).
+- **DO schedule priority first across machines:** place each priority task with `place --priority high`
+  (Simon named it priority, P0, "tonight", or it blocks a merge he asked for): it takes the least-loaded
+  eligible machine, the orchestrator included, ahead of the worker-first tiers. When a priority arrives
+  on a saturated machine, re-place lower-priority work rather than only pausing it: `should-move --state
+  queued` for every not-started item there, and `should-move` for running heavy work with a clean
+  checkpoint; place the rest of the queue in priority order after it. NUMBER: zero tasks wait on a queue
+  or load gate while `place --dry-run` returns a placement for them. Run a timing, latency or performance
+  measurement only through `place --measure` (a machine under its busy line, never a saturated one) and
+  record the load per core it ran at beside each number; a number taken past the busy line is noise, not
+  evidence. TEST (`PreferPriorityMeasure`): a priority task goes to the idle Mac while ordinary work fills
+  the server; a timing run never places on a machine past its line (the fix for a P0 timing taken on the
+  overloaded box while the Mac idled, and 9 tasks held behind a load gate, 2026-12-09).
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable
@@ -241,7 +268,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   machine keeps only Mac-bound steps (Simulator, Xcode, a macOS GUI or Mac-browser login) and work Simon
   drives interactively. Split a mixed task by stage (`--stage code` remote, `--stage native` on the Mac,
   below). NUMBER: the remote runs at its `slots` (`machine_allocator.py status`) whenever remote-eligible
-  work is queued, and never past `place`'s busy, thrash and overload guards.
+  work is queued, and never past `place`'s busy, thrash and overload guards; past them the next task goes
+  wherever `place` says, the Mac included, never into a queue beside an idle machine.
   TEST: `balance-audit` prints no `MISPLACED:` or `MOVE QUEUED:` line while the remote has a free slot.
 - **DO queue remote-eligible work ON the remote machine when it has more than free slots:** one file per
   item in `~/.local/state/agents/remote-queue/queued/<YYYYMMDD-HHMM>-<slug>.md` holding the autonomous brief

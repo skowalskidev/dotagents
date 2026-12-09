@@ -18,6 +18,10 @@ spec = importlib.util.spec_from_file_location('machine_allocator', SOURCE)
 alloc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(alloc)
 
+_HERDR = Path(tempfile.mkdtemp()) / 'herdr.json'
+_HERDR.write_text('null')  # Herdr unreadable in tests: never shell out to the real `hc machine ls`
+os.environ['AGENT_ALLOCATOR_HERDR_FIXTURE'] = str(_HERDR)
+
 MAC_CAPS = {'macos': True, 'ios-simulator': True, 'android-emulator': True}
 LINUX_CAPS = {'macos': False, 'ios-simulator': False, 'android-emulator': False, 'apt': True}
 
@@ -480,6 +484,73 @@ class Learning(unittest.TestCase):
 
     def test_normalizes_by_load(self):
         self.assertEqual(alloc.normalized(self.sample('whole', 100, load=2.0)), 50)
+
+
+class PreferPriorityMeasure(unittest.TestCase):
+    """2026-12-09: "put on remote" was read as a cap; ~10 workers loaded a 4-core box to 38 while the 8-core Mac sat
+    at load 4, priority asks waited behind a load gate, and a P0 timing ran on the overloaded box."""
+    BOX = dict(IDLE_LINUX, load_per_core=9.5, cpu_idle_percent=0, psi_memory_some10=0.0)  # load 38 on 4 cores
+    MAC_IDLE = dict(IDLE_MAC, load_per_core=0.5, cpu_idle_percent=70, swap_io_mib_s=0.0)  # load 4 on 8 cores
+
+    def test_a_named_machine_is_a_preference_that_spills_when_saturated(self):
+        result = alloc.place([MAC, LINUX], {'mac': self.MAC_IDLE, 'box': self.BOX}, dict(task(), prefer='box'))
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertEqual(result['spilled_from'], 'box')
+        self.assertTrue(result['spill_reason'])
+
+    def test_a_named_machine_wins_while_under_its_busy_line_then_spills(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=60, psi_memory_some10=0.0)
+        named_mac = alloc.place([MAC, LINUX], {'mac': self.MAC_IDLE, 'box': dict(box)}, dict(task(), prefer='mac'))
+        self.assertEqual(named_mac['placements'][0]['name'], 'mac')  # "on this machine" beats remote-first
+        self.assertIsNone(named_mac['spilled_from'])
+        result = alloc.place([MAC, LINUX], {'mac': self.MAC_IDLE, 'box': box}, dict(task(), prefer='box'), count=4)
+        names = [p['name'] for p in result['placements']]
+        self.assertEqual(names[0], 'box')
+        self.assertIn('mac', names)  # the box hits its busy line; the rest spill instead of queueing
+        self.assertEqual(result['spilled_from'], 'box')
+
+    def test_high_priority_takes_the_least_loaded_machine_orchestrator_included(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=50, psi_memory_some10=0.0)
+        mac = dict(self.MAC_IDLE, cpu_idle_percent=85)
+        loads = lambda: {'mac': dict(mac), 'box': dict(box)}  # noqa: E731
+        self.assertEqual(alloc.place([MAC, LINUX], loads(), task())['placements'][0]['name'], 'box')  # ordinary
+        high = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'))
+        self.assertEqual(high['placements'][0]['name'], 'mac')
+        self.assertFalse(high['spill'])
+
+    def test_a_timing_run_never_places_on_a_saturated_machine(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=8, psi_memory_some10=0.0)  # a worker still filling, past its line
+        result = alloc.place([MAC, LINUX], {'mac': self.MAC_IDLE, 'box': box}, dict(task(), measure=True))
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertIsNotNone(result['placements'][0]['load_per_core'])  # the load it ran at is recorded
+        both = alloc.place([MAC, LINUX], {'mac': dict(self.MAC_IDLE, cpu_idle_percent=5), 'box': box},
+                           dict(task(), measure=True))
+        self.assertEqual(both['placements'], [])
+        self.assertIn('timing run waits', both['busy']['box'])
+
+
+class HerdrNames(unittest.TestCase):
+    LISTING = [{'name': 'box-vps', 'host': 'box-ssh'}]
+
+    def test_a_registry_name_missing_from_herdr_resolves_through_the_ssh_host(self):
+        box = dict(LINUX, herdr='box-ssh', ssh='box-ssh')
+        name, problem = alloc.herdr_name(box, self.LISTING)
+        self.assertEqual(name, 'box-vps')
+        self.assertIn('not in Herdr', problem)
+        self.assertEqual(alloc.herdr_name(dict(box, herdr='box-vps'), self.LISTING), ('box-vps', None))
+        self.assertEqual(alloc.herdr_name(MAC, self.LISTING), (None, None))
+        self.assertEqual(alloc.herdr_name(box, None), ('box-ssh', None))  # Herdr unreadable: no claim either way
+
+    def test_status_corrects_the_registry_and_an_unknown_name_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = Path(tmp) / 'machines.json'
+            data = {'machines': [dict(LINUX, herdr='box-ssh', ssh='box-ssh'), dict(LINUX, name='ghost', herdr='ghost',
+                                                                                   ssh='ghost')]}
+            with mock.patch.dict(os.environ, {'AGENT_MACHINE_REGISTRY': str(reg)}):
+                lines = alloc.sync_herdr_names(data, self.LISTING)
+                self.assertEqual(json.loads(reg.read_text())['machines'][0]['herdr'], 'box-vps')
+            self.assertTrue(any('registry corrected' in l for l in lines))
+            self.assertTrue(any(l.startswith('ghost:') and 'hc machine ls' in l for l in lines))
 
 
 class Cli(unittest.TestCase):

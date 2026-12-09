@@ -101,6 +101,19 @@ def registry_machine(on):
     return next((m for m in machines if on in (m.get('name'), m.get('herdr'), m.get('ssh'))), None)
 
 
+def targets(on, run):
+    """(ssh, herdr) addresses for --on: the registry entry matching it by name, Herdr name or ssh alias gives the ssh
+    alias, and Herdr's own machine list gives the name `hc run --on` accepts (machine_allocator.herdr_name), so a
+    registry name that differs from Herdr's never fails the launch with machine_unknown."""
+    if not on:
+        return None, None
+    machine = registry_machine(on)
+    if machine is None:
+        return on, on
+    name, _ = machine_allocator.herdr_name(machine, machine_allocator.herdr_machines(run))
+    return machine.get('ssh') or on, name or on
+
+
 def login_problem(provider, boundary, on, ident, run):
     """'' when the provider's login on that machine bills the task's boundary, else why not."""
     where = on or 'this machine'
@@ -178,22 +191,23 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
-    boundary = repo_boundary(args.cwd, args.on, ident, run)
+    ssh_on, herdr_on = targets(args.on, run)
+    boundary = repo_boundary(args.cwd, ssh_on, ident, run)
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     tried = []
     for provider in order():
-        problem = login_problem(provider, boundary, args.on, ident, run)
+        problem = login_problem(provider, boundary, ssh_on, ident, run)
         if problem:
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
             continue
         cmd = ['hc', 'run', '--bg', '--name', args.name, '--cwd', args.cwd]
         if args.on:
-            cmd += ['--on', args.on]
+            cmd += ['--on', herdr_on]
         if args.parent:
             cmd += ['--parent', args.parent]
-        cmd += ['--outlive-parent', launcher_path(provider, args.on, run), args.brief]
+        cmd += ['--outlive-parent', launcher_path(provider, ssh_on, run), args.brief]
         r = run(cmd, capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]

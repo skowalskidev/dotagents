@@ -14,7 +14,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
-        [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
+        [--prefer MACHINE] [--priority high|normal] [--measure] [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
                               machine(s) take the task, with the reason for every refused or busy
                               machine; exit 3 = refused, 75 = all busy
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
@@ -247,6 +247,58 @@ def _remote(machine, flag):
         return json.loads(out.stdout)
     except ValueError:
         return None
+
+
+def herdr_machines(run=subprocess.run):
+    """Herdr's own machine list (`hc machine ls --json`): [{name, host, ...}], or None when Herdr cannot answer.
+    AGENT_ALLOCATOR_HERDR_FIXTURE (a JSON file of that list) replaces it in tests."""
+    fixture = os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE')
+    if fixture:
+        return json.loads(Path(fixture).read_text())
+    try:
+        out = run(['hc', 'machine', 'ls', '--json'], capture_output=True, text=True, timeout=15)
+        return json.loads(out.stdout or '').get('machines') if out.returncode == 0 else None
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+
+
+def herdr_name(machine, listing):
+    """(name, problem): the name Herdr knows this machine by, and why the registry's `herdr` is wrong (or None).
+    Herdr's name wins; a registry name missing from Herdr resolves through the ssh host when exactly one Herdr
+    machine has it (the fix for a box registered as its ssh alias while Herdr named it otherwise, so every
+    `worker_launch --on` failed machine_unknown). The local machine and an unreadable listing resolve to itself."""
+    want = machine.get('herdr')
+    if machine.get('local') or listing is None:
+        return want, None
+    names = [m.get('name') for m in listing]
+    if want in names:
+        return want, None
+    keys = {k for k in (want, machine.get('ssh'), machine.get('name')) if k}
+    hits = [m.get('name') for m in listing if m.get('host') in keys]
+    if len(hits) == 1:
+        return hits[0], 'herdr name %s is not in Herdr\'s machine list; Herdr calls host %s %s' % (
+            want, machine.get('ssh') or want, hits[0])
+    return want, 'herdr name %s is not in Herdr\'s machine list (%s); run hc machine ls and register --herdr <name>' % (
+        want, ', '.join(n for n in names if n) or 'empty')
+
+
+def sync_herdr_names(data, listing=None):
+    """Correct each registry `herdr` name to the one Herdr knows (one unique host match); return the problem lines.
+    Runs at status, place and register, so a renamed or mis-registered Herdr machine never fails a dispatch."""
+    listing = herdr_machines() if listing is None else listing
+    lines, changed = [], False
+    for machine in data.get('machines', []):
+        name, problem = herdr_name(machine, listing)
+        if not problem:
+            continue
+        if name != machine.get('herdr'):
+            machine['herdr'], changed = name, True
+            lines.append('%s: %s; registry corrected' % (machine['name'], problem))
+        else:
+            lines.append('%s: %s' % (machine['name'], problem))
+    if changed:
+        write_registry(data)
+    return lines
 
 
 def probe_audit(machine):
@@ -632,7 +684,7 @@ def place(machines, loads, task, count=1):
         eligible.append((machine, dict(load)))
         broker[machine['name']] = brokered
     result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False, 'saturated': False,
-              'spill': False}
+              'spill': False, 'spilled_from': None}
     if not eligible:
         return result
     max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
@@ -644,8 +696,16 @@ def place(machines, loads, task, count=1):
     # Workers come first while any has room.
     # Inside a tier the most headroom wins (spreads across workers), ties to the stronger machine. A thrashing machine
     # never takes new work. Mac-only work (iOS native) has only the orchestrator eligible, so it always lands there.
+    # Three task fields bend this (references/parallelization.md § Place tasks across machines):
+    # prefer: Simon's placement word ("on remote", "on this machine") names the first choice, never a cap: it wins
+    #   while under its busy line and spills to a machine under its own line once it is not (spilled_from).
+    # priority 'high': first claim on the least-loaded machine, orchestrator included; the worker-first tiers apply
+    #   to ordinary work only. ORCHESTRATOR_MAX_LOAD_PER_CORE, thrash and budget still hold.
+    # measure: a timing or performance run places only on a machine under its busy line (never saturated), so the
+    #   number it records is not the load's; its placement carries the load it ran at.
     names = [m for m, _ in eligible]
     any_worker = any(not is_orchestrator(m, names) for m in names)
+    prefer, high, measure = task.get('prefer'), task.get('priority') == 'high', bool(task.get('measure'))
     for _ in range(count):
         ranked = []
         for machine, load in eligible:
@@ -658,7 +718,10 @@ def place(machines, loads, task, count=1):
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
                                          'can run waits for one' % load['load_per_core'])
                 continue
-            full = busy_reason(machine, load) if lead else worker_full_reason(machine, load)
+            full = busy_reason(machine, load) if (lead or high or measure) else worker_full_reason(machine, load)
+            if full and measure:
+                busy[machine['name']] = full + '; a timing run waits for a machine under its busy line'
+                continue
             strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
             strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
             if full:
@@ -670,17 +733,25 @@ def place(machines, loads, task, count=1):
                 tier = 4  # past every line: the one with the most headroom left, worker or orchestrator
             else:
                 busy.pop(machine['name'], None)
-                tier = (2 if strong else 3) if lead else (0 if strong else 1)
+                tier = (0 if strong else 1) if high else (2 if strong else 3) if lead else (0 if strong else 1)
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
             ranked.append((tier, headroom(load, hw, limit), strength, machine, load))
         if not ranked:
             break
-        tier, score, strength, machine, load = min(ranked, key=lambda e: (e[0], -e[1], -e[2], e[3]['name']))
+        order = lambda e: (e[0], -e[1], -e[2], e[3]['name'])  # noqa: E731
+        under = [e for e in ranked if busy_reason(e[3], e[4]) is None]
+        pick = ([e for e in under if e[3]['name'] == prefer] or under or ranked) if prefer else ranked
+        tier, score, strength, machine, load = min(pick, key=order)
+        if prefer and machine['name'] != prefer:
+            mine = [e for e in ranked if e[3]['name'] == prefer]
+            result['spilled_from'] = prefer
+            result['spill_reason'] = (busy_reason(mine[0][3], mine[0][4]) if mine else
+                                      busy.get(prefer) or refused.get(prefer) or 'not registered')
         if tier in (1, 3):
             result['fallback'] = True
         if tier >= 4:
             result['saturated'] = True
-        if is_orchestrator(machine, names) and any_worker and tier in (2, 3):
+        if is_orchestrator(machine, names) and any_worker and tier in (2, 3) and not high:
             result['spill'] = True
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
@@ -755,6 +826,12 @@ def cmd_register(args):
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role}
     if args.cpu_budget:
         machine['cpu_budget'] = args.cpu_budget
+    name, problem = herdr_name(machine, herdr_machines())
+    if problem and name == machine['herdr']:
+        raise SystemExit('register: ' + problem)
+    if problem:
+        print('register: %s; using %s' % (problem, name))
+        machine['herdr'] = name
     audit(machine)
     data['machines'].append(machine)
     write_registry(data)
@@ -845,6 +922,8 @@ def cmd_set_role(args):
 
 def cmd_status(args):
     data = read_registry()
+    for line in sync_herdr_names(data):
+        print('herdr: ' + line, file=sys.stderr)
     loads, changed = live_loads(data)
     rows = []
     for machine in data['machines']:
@@ -875,8 +954,13 @@ def cmd_place(args):
     import fcntl
     import time
     deadline = time.monotonic() + 60 * (getattr(args, 'wait_min', 0) or 0)
+    first = True
     while True:
         data = read_registry()
+        if first:
+            for line in sync_herdr_names(data):
+                print('herdr: ' + line, file=sys.stderr)
+            first = False
         path = reservations_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(str(path) + '.lock', 'w') as lock:
@@ -885,7 +969,9 @@ def cmd_place(args):
             now_ts = time.time()
             apply_reservations(data, loads, now_ts)
             task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
-                    'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None))}
+                    'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
+                    'prefer': getattr(args, 'prefer', None), 'priority': getattr(args, 'priority', 'normal'),
+                    'measure': getattr(args, 'measure', False)}
             result = place(data['machines'], loads, task, args.count)
             if not args.dry_run:
                 reserve(result['placements'], now_ts, task, getattr(args, 'label', None))
@@ -903,6 +989,10 @@ def cmd_place(args):
             if p.get('broker'):
                 print('  ask the orchestrator for: %s (one DATA REQUEST block, bin/data_broker.py; read-only)'
                       % ', '.join(p['broker']))
+        if result.get('spilled_from'):
+            print('spilled: %s (the named machine) cannot take it now (%s), so this runs on %s' % (
+                result['spilled_from'], result.get('spill_reason'),
+                result['placements'][0]['name']))
         if result.get('spill'):
             print('spill: every worker is full or thrashing, so this runs on the orchestrator')
         if result.get('saturated'):
@@ -1103,6 +1193,12 @@ def main(argv=None):
                    'login:<cli> or browser-session; connector:<cap>.read, login:<cli>:read and browser-session:read '
                    'are brokered to the orchestrator when a worker lacks them')
     p.add_argument('--label', help='what the task is, shown by balance-audit')
+    p.add_argument('--prefer', help="the machine Simon named (\"on remote\", \"on this machine\"): first choice while "
+                   'under its busy line, never a cap; spills to a machine under its own line once it is not')
+    p.add_argument('--priority', default='normal', choices=('high', 'normal'),
+                   help='high: first claim on the least-loaded eligible machine, orchestrator included')
+    p.add_argument('--measure', action='store_true',
+                   help='a timing or performance run: only a machine under its busy line; never a saturated one')
     p.add_argument('--wait-min', type=float, default=0,
                    help='when every eligible machine is busy, re-read live load every %ds for up to this many '
                         'minutes and place as soon as one has headroom (exit 75 if none did)' % PLACE_RETRY_S)

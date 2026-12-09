@@ -124,6 +124,26 @@ check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_fro
       and 'claude-launch.py' in state['runs'][0][-2],
       f'claude-first order: claude was not started first, or codex ran: {result} {state["runs"]}')
 
+# 2026-12-09: the registry named the box by its ssh alias while Herdr named it otherwise, so `hc run --on` failed
+# machine_unknown. --on resolves through the registry: ssh gets the alias, hc gets Herdr's own name.
+registry.write_text(json.dumps({'machines': [{'name': 'box', 'herdr': 'box-ssh', 'ssh': 'box-ssh', 'subscriptions': [
+    {'agent': 'claude', 'boundary': 'personal'}]}]}))
+state, base = fake_hc(codex_starts=True)
+
+
+def with_herdr(cmd, **kw):
+    if cmd[:3] == ['hc', 'machine', 'ls']:
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({'machines': [{'name': 'box-vps', 'host': 'box-ssh'}]}), '')
+    return base(cmd, **kw)
+
+
+rc, result = worker_launch.launch(args('box'), run=with_herdr, sleep=lambda s: None)
+launched = state['runs'][0] if state['runs'] else []
+check(rc == 0 and launched[launched.index('--on') + 1] == 'box-vps',
+      f'herdr name: hc run --on must use Herdr\'s name: {launched} {result}')
+check(any(c[0] == 'ssh' and 'box-ssh' in c for c in state['probes']), f'herdr name: ssh must use the alias: {state["probes"]}')
+registry.unlink()
+
 ident.write_text('{}')
 os.environ['CLAUDECODE'] = '1'
 check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inherit claude: {worker_launch.order()}')

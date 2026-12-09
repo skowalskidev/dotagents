@@ -271,6 +271,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Reject a vendor dashboard/browser brief before launch when bin/connector_fallback.py reports missing resolver output or recorded API failures.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
+            "Resolve --on through the machine registry: hc run --on gets the name Herdr lists for that machine and ssh gets its ssh alias (bin/worker_launch.test.py).",
             "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
             "With no workerProviderOrder, start workers on the chat's own provider.",
             "Before each provider starts, read the repo's boundary from its git origin on the machine that runs it and skip a provider "
@@ -3440,6 +3441,8 @@ CONTRACTS: dict[str, dict] = {
             "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",
             "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
+            "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high ranks every machine under its busy line by headroom, the orchestrator included; --measure places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
+            "register refuses a herdr name missing from `hc machine ls`, and status and place correct a registry herdr name to the one Herdr machine with the same ssh host, printing a herdr: line for a name with no match (bin/machine_allocator.test.py HerdrNames).",
         ],
     },
     "bin/port-registry.sh": {
