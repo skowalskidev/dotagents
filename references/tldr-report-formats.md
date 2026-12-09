@@ -100,6 +100,8 @@ and before any status bullet:
 The same holds for the reply that delivers background work the prompt started, and for questions he
 sent mid-run (text between tool calls is collapsed, so only the final message counts). Status, PR
 heads and the end block follow the answers.
+Repeat there every answer given earlier in the turn, a subagent result or an artifact (moved from
+`rules/communication.md` § Answer first).
 
 ```
 Action needed: type `merge #812` for [PR #812](https://github.com/org/repo/pull/812)
@@ -178,7 +180,8 @@ DO write it as:
 **DON'T** open with a greeting run-up or context the reader already has, add the `Action needed`
 line (that shape is for Simon), recap, or close with "let me know if you have questions". Offer
 detail in one clause ("details on request") only when it exists.
-NUMBER: at most 5 non-blank lines and 100 words, a one-line greeting and a short sign-off excluded;
+NUMBER: at most 5 non-blank lines and 100 words, a one-line greeting, a short sign-off and a fenced
+agent prompt excluded;
 at most 20 words a line. The guard denies a line over 25 words (a URL-only line exempt) and 3+ lines
 with no bullet.
 TEST: count each line's words and the facts per line before sending (the fix for a 99-word teammate
@@ -189,6 +192,29 @@ Hey, [PR #812](https://github.com/org/repo/pull/812) (search cache) is ready for
 - Adds one nullable column; nothing else touches prod
 - Needs your yes before Monday's deploy
 ```
+
+**DO add a paste-ready agent prompt when the ask needs multi-step work an AI agent could do for the
+recipient** (Cowork, Claude, ChatGPT): ONE fenced code block in the same message, below the human
+part. The prompt holds the goal, numbered steps, the exact names and values, and stop cases that name
+actions (never pay, never enter a password or 2FA code, never delete anything). **DON'T move it to a
+ticket or doc instead;** the recipient copies it straight into their agent.
+NUMBER: the 5-line, 100-word and per-line caps count the human part only; `bin/outbound_message.py`
+skips every line inside a fenced block. One block per message.
+TEST: a DM asking for agent-doable setup carries the prompt inline in one fence and passes the check
+with no `.context/long-message-ok` (the fix for a credential ask whose agent prompt was moved to a
+ticket, then needed a one-send override inline).
+
+````
+Can you create a read-only API key for the reporting service? Prompt for your agent below.
+- Send me the key name when done; the key itself goes in the vault
+```
+Goal: create a read-only API key named reporting-readonly in the Example dashboard.
+1. Open Settings > API keys and choose Create key.
+2. Name: reporting-readonly. Scope: read only. Expiry: none.
+3. Save the key into the team vault entry "Reporting API".
+Stop and ask me before: paying for anything, entering a password or 2FA code, deleting any key.
+```
+````
 
 DO check each factual claim and each ask in a draft against the vendor page or the live account
 before showing it, keep only what the task needs, and name the exact item (PR, URL, role, setting).
@@ -236,7 +262,7 @@ shortened version was refused as unapproved, and Simon posted it himself.
 TEST: a 9-line draft is cut to at most 5 lines before it is shown; an approved draft goes out unchanged.
 WHY: a teammate reads the notification preview and the first lines; a long message from Simon reads
 as a long instruction from him.
-TEST: every message to someone else has at most 5 lines and 100 words, with an ask or verdict on line 1, or traces to a
+TEST: every message to someone else has at most 5 lines and 100 words outside a fenced block, with an ask or verdict on line 1, or traces to a
 `.context/long-message-ok` quoting Simon's request for length.
 
 ## Feature and PR answer

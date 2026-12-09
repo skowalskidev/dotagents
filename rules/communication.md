@@ -12,14 +12,13 @@ link, URL or command, and a native-app repo's app build line.** Use AskUserQuest
 **DO open the final reply to a Simon prompt, or to the background work it started, with one bullet
 per question and point he wrote, mid-run ones too, in his order, before status:** yes/no + why,
 "you're right" or "correction: …"; **a check ask ("ensure it works", "see if X") ends with one bold
-`Yay: …`/`Nay: …` line.** Repeat there every answer given earlier in the turn, a subagent result or
-an artifact; answer a question-only message before any tool call. `references/tldr-report-formats.md` § Answer the prompt.
+`Yay: …`/`Nay: …` line.** Answer a question-only message before any tool call. `references/tldr-report-formats.md` § Answer the prompt.
 **DO answer a background-event turn with no new outcome, decision or ask with nothing or one line naming
 the new fact; worker progress is none (orchestrator skill).**
 **DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
-verdict on their report, then one fact per bullet; at most 5 lines, no preamble, no investigation
-narrative.** Tables: `references/tldr-report-formats.md` § Data table.
+verdict on their report, then one fact per bullet; at most 5 lines, no preamble.** **DO put agent-doable multi-step work in ONE
+fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
 NUMBER: per message, however many parts it answers: at most 5 bullets and 5 steps, each one line of
 at most 20 words.
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
