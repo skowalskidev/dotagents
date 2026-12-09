@@ -94,6 +94,25 @@ with tempfile.TemporaryDirectory() as d:
     swapped = rows[:3] + [{"t": "belt", "at": "2026-12-03T10:01:00Z", "item": "c", "event": "served", "priority": 3}]
     check(olog.belt_metrics(swapped)["priorityInversions"] == 1, "a lower item served ahead of a ready higher one was not counted")
 
+# Load-balancing SLIs (KPIS.md § Units), replaying 2026-12-09: the box idle while five tasks sat parked for hours,
+# the Mac overloaded with no idle CPU, and a live fix acknowledged after 68 minutes.
+cap = lambda at, m, free, over, parked: {"t": "cap", "at": at, "machine": m, "free": free, "over": over, "parked": parked}  # noqa: E731
+rows = [cap("2026-12-09T09:00:00Z", "box", True, False, 5), cap("2026-12-09T12:00:00Z", "box", True, False, 5),
+        cap("2026-12-09T12:10:00Z", "box", False, False, 4),
+        cap("2026-12-09T09:00:00Z", "mac", False, True, 5), cap("2026-12-09T09:30:00Z", "mac", False, True, 5),
+        cap("2026-12-09T09:40:00Z", "mac", False, False, 5),
+        {"t": "live", "at": "2026-12-09T14:00:00Z", "label": "fix", "to": "box/t62", "queued_s": 4080, "outcome": "acked"},
+        {"t": "live", "at": "2026-12-09T15:00:00Z", "label": "fix2", "to": "orchestrator", "queued_s": 0, "outcome": "self"}]
+lb = olog.lb_metrics(rows)
+check(lb["idleWhileParkedMin"] == 180.0, f"idle while parked {lb}")
+check(lb["overloadMin"] == 30.0, f"overload minutes {lb}")
+check(lb["liveQueuedSMax"] == 4080 and lb["liveOverAck"] == 1 and lb["liveItems"] == 2, f"live queued {lb}")
+check(not lb["slo"]["liveQueuedSMax"]["met"] and not lb["slo"]["idleWhileParkedMin"]["met"]
+      and not lb["slo"]["overloadMin"]["met"], f"every miss fails its SLO {lb['slo']}")
+window = olog.lb_metrics(rows, "2026-12-09T14:30:00Z", "2026-12-09T23:00:00Z")
+check(window["liveQueuedSMax"] == 0 and window["idleWhileParkedMin"] == 0.0 and all(v["met"] for v in window["slo"].values()),
+      f"a session window counts only its own rows {window}")
+
 for f in failures:
     print("FAIL", f)
 print(f"orchestrator_log: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")
