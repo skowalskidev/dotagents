@@ -1016,6 +1016,7 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
     pr402 = f"{M} 402 -R github.com/acme/bot --match-head-commit {C40} --squash"
     pr401 = f"{M} 401 -R github.com/acme/bot --match-head-commit {C40} --squash"
     remote = [("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS standard ship gate on the worker")]
+    waived = (f"bot-fix {C40} N/A light waived by Simon: merge when ready #402 [order o1]",)
     return [
         ("#1647 conflict-only main merge with a gate PASS carries the order",
          dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186")], gates=gate,
@@ -1052,6 +1053,26 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
         ("option B: with no gate PASS anywhere on the new head the order waits",
          dict(command=pr402, turn=[("open-human", "merge #402")], env={**judge, "FAKE_PR": product}), True,
          "at its bar"),
+        # merge-order-waiver: his merge order recorded as the waiver of evidence-only rows (intent-ledger.sh gate N/A
+        # ... [order <id>]) is the gate on this path; the newest record on the head across machines wins (2026-12-09:
+        # a remote worker's older BLOCKED refused a merge Simon had ordered after walking the PR).
+        ("merge-order-waiver: a waiver here newer than the gate owner's BLOCKED carries the order",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")], gates=waived,
+              remote=[("2026-03-01T10:50:00Z", f"bot-fix {C40} BLOCKED light Not run: video")],
+              env={**judge, "FAKE_PR": product}), False, ""),
+        ("merge-order-waiver: a gate owner's BLOCKED after the waiver holds the merge",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")], gates=waived,
+              remote=[("2026-03-01T11:05:00Z", f"bot-fix {C40} BLOCKED light review finding open")],
+              env={**judge, "FAKE_PR": product}), True, "after Simon's waiver"),
+        ("merge-order-waiver: a waiver on the gate owner, newest there, carries the order",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")],
+              remote=[("2026-03-01T10:50:00Z", f"bot-fix {C40} BLOCKED light Not run: video"),
+                      ("2026-03-01T10:55:00Z", f"bot-fix {C40} N/A light waived by Simon: merge when ready #402")],
+              env={**judge, "FAKE_PR": product}), False, ""),
+        ("merge-order-waiver: a plain N/A that is not his waiver is no gate",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")],
+              gates=(f"bot-fix {C40} N/A light harness does not apply",), env={**judge, "FAKE_PR": product}),
+         True, "at its bar"),
         ("#1350 a logged order wins before a slow gate-owner read times the hook out",
          dict(command=pr401, turn=[("open-human", "merge #401")],
               env={**judge, "FAKE_PR": on_head, "FAKE_HC_SLEEP": "30", "GIT_COMMIT_GUARD_WATCHDOG_S": "8"}),

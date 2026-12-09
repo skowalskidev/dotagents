@@ -119,7 +119,8 @@ CRITERIA: list[tuple[str, str]] = [
      "a PASS needs its tier's stage receipts on the gated sha, forged ones never count, and an older head's light or "
      "standard receipts carry only within their own branch across a Light-sized delta of the PR's own commits "
      "(deep never carries), each commit diffed once however many heads reach it; "
-     "a waiver records only quoting Simon's recorded words and covers later non-Deep-path heads; "
+     "a waiver records only quoting Simon's recorded words, or his logged merge order ([order <id>]) once every "
+     "non-evidence stage has its receipt, and covers later non-Deep-path heads; "
      "the refusal and the Stop block name each missing stage."),
     ("runtime-asks-met-only-in-production",
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
@@ -2488,6 +2489,36 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         out = stop()
         check(out and "feature/carry-pay" in json.loads(out)["reason"],
               "A waived PR's later push onto a Deep path did not re-open the gate.")
+
+        # A logged merge order is the waiver of evidence-only stages (references/testing-strategy.md § A merge order
+        # waives evidence-only rows): "[order <id>]" checks the quote against the signed decision, never a forged or
+        # hold id, and refuses while a safety stage of the tier has no receipt on the head; the screenshot stage is
+        # the one it waives.
+        said = "merge when ready the onboarding PR, I walked it on my phone"
+        mk = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import decision_ledger as d; "
+              "d.append(Path(sys.argv[2]), {'t': 'decision', 'id': sys.argv[3], 'action': sys.argv[4], "
+              "'target': sys.argv[6], 'quote': sys.argv[5]})")
+        for did, action, pr in (("ord-merge-1", "merge", "7"), ("ord-hold-1", "hold", "8")):
+            subprocess.run(["python3", "-c", mk, str(ROOT / "bin"), str(repo), did, action, said, pr], check=True,
+                           env=env, capture_output=True)
+        waive = "waived by Simon: merge when ready the onboarding PR [order %s]"
+        r = gate("feature/carry-pay", "HEAD", "N/A", "light", waive % "ord-none")
+        check(r.returncode == 2 and "waiver refused" in r.stderr, "A waiver naming an unknown merge order was recorded.")
+        r = gate("feature/carry-pay", "HEAD", "N/A", "light", waive % "ord-hold-1")
+        check(r.returncode == 2 and "waiver refused" in r.stderr, "A waiver naming a hold was recorded as a merge order.")
+        r = gate("feature/carry-pay", "HEAD", "N/A", "light",
+                 "waived by Simon: skip every check on this one [order ord-merge-1]")
+        check(r.returncode == 2 and "waiver refused" in r.stderr, "A waiver quoting words outside the merge order was recorded.")
+        r = gate("feature/carry-pay", "HEAD", "N/A", waive % "ord-merge-1")
+        check(r.returncode == 2 and "names the PR's tier" in r.stderr, "An untiered merge-order waiver was recorded.")
+        r = gate("feature/carry-pay", "HEAD", "N/A", "light", waive % "ord-merge-1")
+        unreceipted = r.stderr.partition("receipt on")[2]
+        check(r.returncode == 2 and "sk:ship-pr" in unreceipted and "sk:ship-screenshot-changes" not in unreceipted,
+              "A merge-order waiver skipped a safety stage, or demanded the evidence stage: " + r.stderr)
+        receipt("sk:ship-resolve-pr-comments")
+        receipt("sk:ship-pr")
+        r = gate("feature/carry-pay", "HEAD", "N/A", "light", waive % "ord-merge-1")
+        check(r.returncode == 0, "A merge-order waiver with every safety receipt was refused: " + r.stderr)
 
         # Only the branch's latest pushed head is judged: a head superseded by a newer push from another
         # checkout never blocks once that newer head is gated, even after its checkout is removed, while

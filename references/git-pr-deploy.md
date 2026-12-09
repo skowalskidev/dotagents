@@ -399,6 +399,12 @@ default-branch push needs `AGENT_ALLOW_MAIN_COMMIT=1` in the session's starting 
 prefix is denied) AND his typed "push" this turn. API merge, enqueue and auto-merge calls are denied.
 **DO run one `gh pr merge <bare number>` per PR; DON'T loop over a variable or substitute the number:**
 the guard reads the PR from the command, so `gh pr merge $n` denies whatever the user said.
+**DO run each merge as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full
+head sha>` (plus the repo's method flag, e.g. `--squash`), alone in its own Bash call.** Read the head
+sha, CI and the gate in EARLIER calls. DON'T chain the merge with `&&`, `;`, `|`, a `cd`, an `echo` or a
+second merge: the pinned-head paths accept only the plain shape and deny the whole chain. TEST: every
+`gh pr merge` Bash call holds that one command and nothing else (the fix for a merge Simon had ordered,
+refused because it was chained with `&&` and `;`).
 **DO stop at a ready, green PR and ask "merge #<n>?".** DON'T read "finish it", "priority", "1 yes" to
 a numbered question you wrote, or "ok" as a merge (the fix for #1121 merged on "1 yes" to a
 model-written "Merge #1121?" and #1127 enqueued on "this is priority, finish it").
@@ -494,7 +500,10 @@ fix, a migration restamp, fix commits that meet his condition, a rebuild down to
 guard's `order_at_head` passes it while every commit after the order is this config's own (author or committer
 is the gh account his Mac sessions and remote workers commit as), CI is green on the new head, a gate PASS at
 a tier is recorded on it (this session's or a gateOwners machine's) and the command pins it with
-`--match-head-commit <gated head>`. A conditional order needs the same bar on any head.
+`--match-head-commit <gated head>`. A conditional order needs the same bar on any head. His merge-order
+waiver of evidence-only rows counts as that gate record on this path, and the newest record on the head
+across machines wins by timestamp (`references/testing-strategy.md` § A merge order waives evidence-only
+rows); never ask him to type a separate waiver.
 DO end the gate reason with `conditions met: <entry>; <entry>` when his order sets conditions beyond the bar
 ("merge #1785 If it makes the interface consistent, and it was a legitimate regression"): one entry per
 clause, or the guard holds it naming the count. TEST: `hooks/git-commit-guard.test.py --only standing-order`.

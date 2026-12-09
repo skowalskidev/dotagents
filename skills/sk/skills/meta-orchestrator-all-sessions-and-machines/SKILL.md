@@ -107,6 +107,10 @@ DO relay Simon's merge or hold to the worker that owns the PR as a signed token,
 Its merge guard accepts the verified token and still honours a hold typed there. Relay a later hold the same
 way. Run `decision_ledger.py relay-key-sync` once per new machine. Evidence (2026-12-03): Simon repeated a
 merge order 4 times because a server worker's guard refused the relayed quote.
+DO record Simon's merge order as the waiver of evidence-only rows when he walked the PR himself or it has no
+visible surface, unasked, and merge with one plain `gh pr merge <N> ... --match-head-commit <sha>` in its own
+Bash call (`references/testing-strategy.md` § A merge order waives evidence-only rows). DON'T ask him to type a
+waiver (2026-12-09: "if i told you to merge then you should have waived").
 
 DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
 tell Simon in one line the prompt text and `hc attach <machine/tN>`; never answer it yourself. Launch workers

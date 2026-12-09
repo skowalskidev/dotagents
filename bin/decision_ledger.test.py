@@ -255,6 +255,37 @@ def finish_line(env: dict, dl) -> None:
     check(allow()[0] is False, "a later typed hold did not stop a follow-up merge")
 
 
+def order_quote(env: dict, dl) -> None:
+    """quote <id> (order_quote): the words of a live merge order, the waiver text intent-ledger.sh gate accepts as
+    "[order <id>]"; a forged, held or unknown id prints nothing, and a verified relay token stands in for a decision
+    logged on another machine (references/testing-strategy.md § A merge order waives evidence-only rows)."""
+    said = "merge when ready the walked PR 9101"
+    dl.append(PROJECT, {"t": "decision", "id": "oq-merge", "action": "merge", "target": "9101", "quote": said})
+    check(dl.order_quote(PROJECT, "oq-merge") == said, "a live merge order's quote was not returned")
+    r = subprocess.run([sys.executable, str(ENGINE), "quote", "oq-merge", "--root", str(PROJECT)], env=env,
+                       capture_output=True, text=True)
+    check(r.returncode == 0 and r.stdout.strip() == said, f"quote <id> did not print the order: {r.stdout}{r.stderr}")
+    r = subprocess.run([sys.executable, str(ENGINE), "quote", "oq-none", "--root", str(PROJECT)], env=env,
+                       capture_output=True, text=True)
+    check(r.returncode == 1 and not r.stdout, "quote of an unknown id printed or passed")
+    with open(PROJECT / ".context" / "decisions.jsonl", "a") as f:
+        f.write(json.dumps({"t": "decision", "id": "oq-forged", "action": "merge", "target": "9101",
+                            "quote": said, "sig": "0" * 64}) + "\n")
+    check(dl.order_quote(PROJECT, "oq-forged") == "", "a forged order's quote was returned")
+    dl.append(PROJECT, {"t": "decision", "id": "oq-hold", "action": "hold", "target": "9101", "quote": "hold 9101"})
+    check(dl.order_quote(PROJECT, "oq-merge") == "" and dl.order_quote(PROJECT, "oq-hold") == "",
+          "a held order, or the hold itself, returned a quote")
+    import datetime as _dt
+    stamp = _dt.datetime.now(_dt.timezone.utc)
+    token = {"t": "relay", "id": "oq-relayed", "action": "merge", "pr": "9102", "repo": "o/r",
+             "quote": "merge 9102 when ready", "ts": stamp.isoformat(timespec="seconds"),
+             "expires": (stamp + _dt.timedelta(hours=1)).isoformat(timespec="seconds")}
+    token["sig"] = dl._relay_sig(token)
+    dl.receive(dict(token))
+    check(dl.order_quote(PROJECT, "oq-relayed") == "merge 9102 when ready",
+          "a verified relayed merge order's quote was not returned")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -459,6 +490,7 @@ def main() -> int:
 
     finish_line(env, dl)
     order_binding(env, dl)
+    order_quote(env, dl)
 
     # 11. a reply Simon pasted back is not his order (2026-12-08: five merge orders logged from the coordinator's own
     # sentence, pasted with a new question under it); his own short order typed after it still logs.

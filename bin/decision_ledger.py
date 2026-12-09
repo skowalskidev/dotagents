@@ -43,7 +43,8 @@ hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order;
 (2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
 
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
-Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id>  [--root DIR].
+Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> | quote <id>  [--root DIR]. `quote` prints a live merge
+order's words (order_quote), the waiver text intent-ledger.sh gate accepts as "[order <id>]".
 Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
 """
 
@@ -767,6 +768,32 @@ def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, b
     return lookup()
 
 
+def order_quote(root: Path, decision_id: str) -> str:
+    """Simon's words of merge order `decision_id`: a signed merge decision in this ledger that no hold, cancel or
+    retraction superseded (pending, queued or executed), else the newest verified, unexpired relay token with
+    that id that is a merge; "" otherwise. The gate's waiver reads it (intent-ledger.sh gate ... N/A
+    "waived by Simon: <quote> [order <id>]"), so his merge order is the waiver of evidence-only stages."""
+    d = replay(root).get(decision_id)
+    if d and d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not binds_nothing(
+            d.get("quote", "")):
+        return str(d.get("quote", ""))
+    try:
+        lines = (_home() / "decision-relays.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    found, stamp = "", dt.datetime.now(dt.timezone.utc)
+    for line in lines:
+        try:
+            t = json.loads(line)
+            if (t.get("id") == decision_id and t.get("action") == "merge"
+                    and hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
+                    and dt.datetime.fromisoformat(t["expires"]) >= stamp):
+                found = str(t.get("quote", ""))
+        except Exception:
+            continue
+    return found
+
+
 # ------------------------------------------------------------------ hook
 def main(argv: list) -> int:
     if not argv:
@@ -811,6 +838,13 @@ def main(argv: list) -> int:
     if argv[0] == "list":
         for d in replay(root).values():
             print(f"{d['id']}\t{d['status']}\t{d['action']}\t#{d['pr'] or '-'}\t{d.get('target_text', '')[:50]}\t{d['quote'][:60]}")
+        return 0
+    if argv[0] == "quote" and len(argv) > 1:
+        said = order_quote(root, argv[1])
+        if not said:
+            print(f"no live merge order {argv[1]} in {root / STORE} or the verified relays", file=sys.stderr)
+            return 1
+        print(said)
         return 0
     if argv[0] == "cancel" and len(argv) > 1:
         append(root, {"t": "cancel", "id": argv[1]})

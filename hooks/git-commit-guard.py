@@ -1862,6 +1862,7 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
 
 TIER_RANK = {"hotfix": 0, "light": 1, "standard": 2, "deep": 3}
 GATE_HEADING_RE = re.compile(r"\A## (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) .* · gate\Z")
+WAIVER_MARK = "waived by Simon:"
 HC_READ_CAP = 8 * 1024 * 1024  # hc file read gives at most 8 MB: a ledger that fills it may hide newer records
 
 
@@ -1913,12 +1914,48 @@ def _head_committed_at(slug: str, head: str) -> str:
     return when
 
 
-def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None) -> tuple:
+def _waiver(rec) -> bool:
+    """A gate record holding Simon's waiver: an N/A whose reason quotes his words ("waived by Simon: <quote>"),
+    which intent-ledger.sh gate records only after finding the quote in an ask he typed or in a logged merge
+    order ([order <id>], bin/decision_ledger.py quote)."""
+    return rec[2] == "N/A" and WAIVER_MARK in (rec[4] or "")
+
+
+def _vetoes(rec) -> bool:
+    """A record that holds a head against an older PASS or waiver: any non-PASS but Simon's own waiver."""
+    return rec[2] != "PASS" and not _waiver(rec)
+
+
+def _owner_records(hc: str, owner: dict) -> tuple:
+    """(records, cause): every gate record in a gateOwners machine's ledger (_gate_records), read with
+    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole."""
+    machine, path = owner["machine"], owner["ledgerPath"]
+    try:
+        p = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
+                 timeout=min(10, time_left()))
+    except OutOfTime:
+        raise
+    except Exception:
+        p = None
+    if p is None or p.returncode != 0 or not p.stdout:
+        return None, f"the gate ledger on {machine} could not be read"
+    if len(p.stdout.encode()) >= HC_READ_CAP:
+        return None, f"the gate ledger on {machine} fills hc's 8 MB read, so newer records may be cut off"
+    records = _gate_records(p.stdout)
+    if records is None:
+        return None, f"the gate ledger on {machine} ends inside a fence, so its records could not be read"
+    return records, ""
+
+
+def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None,
+                 waiver_ok: bool = False) -> tuple:
     """(ok, cause): a gate PASS for branch at head recorded by a botPrs.gateOwners machine, read by this guard with
     `hc file read --on <machine> <ledgerPath>` from the overlay (never from the command, the transcript or a
     relayed message). The newest record there on that exact head is a PASS at a tier, at or above the highest
     tier any record names for the branch, stamped after the head's commit time, with no later non-PASS on that
-    head there or in this session's ledger. Any read failure declines, as before this path existed."""
+    head there or in this session's ledger. Any read failure declines, as before this path existed. With waiver_ok
+    (Simon's order path only, _gate_pass), a newest record there that is his waiver (_waiver) counts too. A waiver
+    on either side is never a veto: the newest record wins (_vetoes)."""
     owners = bot.get("gateOwners") or []
     if not owners:
         return False, ""
@@ -1927,23 +1964,10 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
         return False, "the hc command is not installed, so no gate owner's ledger could be read"
     causes, committed = [], None
     for owner in owners:
-        machine, path = owner["machine"], owner["ledgerPath"]
-        try:
-            p = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
-                     timeout=min(10, time_left()))
-        except OutOfTime:
-            raise
-        except Exception:
-            p = None
-        if p is None or p.returncode != 0 or not p.stdout:
-            causes.append(f"the gate ledger on {machine} could not be read")
-            continue
-        if len(p.stdout.encode()) >= HC_READ_CAP:
-            causes.append(f"the gate ledger on {machine} fills hc's 8 MB read, so newer records may be cut off")
-            continue
-        records = _gate_records(p.stdout)
-        if records is None:
-            causes.append(f"the gate ledger on {machine} ends inside a fence, so its records could not be read")
+        machine = owner["machine"]
+        records, cause = _owner_records(hc, owner)
+        if cause:
+            causes.append(cause)
             continue
         on_branch = [r for r in records if r[0] == branch]
         on_head = [r for r in on_branch if r[1] == head]
@@ -1952,11 +1976,19 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
             continue
         last = on_head[-1]
         status, tier, stamp = last[2], last[3] or "", last[5]
+        if waiver_ok and _waiver(last):
+            veto = [x for x in local if x[0] == branch and x[1] == head and _vetoes(x) and x[5] > stamp]
+            if veto:
+                causes.append(f"this session recorded {veto[-1][2]} on {head[:12]} after the waiver on {machine}")
+                continue
+            if found is not None:
+                found["reason"] = last[4]
+            return True, ""
         if status != "PASS" or tier not in TIER_RANK:
             causes.append(f"the newest gate record on {machine} at {head[:12]} is {status} {tier or '(no tier)'}, "
                           "not a PASS at a tier")
             continue
-        later = [r for r in on_head if r[2] != "PASS" and r[5] > stamp]
+        later = [r for r in on_head if _vetoes(r) and r[5] > stamp]
         if later:
             causes.append(f"{machine} recorded {later[-1][2]} on {head[:12]} after its PASS")
             continue
@@ -1974,7 +2006,7 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
         if stamp < committed:
             causes.append(f"the PASS on {machine} ({stamp}) was recorded before the head was committed ({committed})")
             continue
-        veto = [x for x in local if x[0] == branch and x[1] == head and x[2] != "PASS" and x[5] > stamp]
+        veto = [x for x in local if x[0] == branch and x[1] == head and _vetoes(x) and x[5] > stamp]
         if veto:
             causes.append(f"this session recorded {veto[-1][2]} on {head[:12]} after the PASS on {machine}")
             continue
@@ -2592,6 +2624,8 @@ def _ci_problems(pr: dict) -> list:
 def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = "", found: dict = None) -> str:
     """"" when a gate PASS at a tier (at least `floor`) is recorded on branch at head: this session's newest record
     there, else a gate owner's (_remote_gate) named by the repo's overlay (monitoringOnly gateOwners); else why not.
+    Simon's waiver (_waiver: an N/A quoting his words, e.g. his merge order) counts as a pass on this path, here or
+    on a gate owner, while it is the newest record on the head across machines (by timestamp).
     `found` receives the PASS record's reason."""
     ok, gates = _session_gates(payload) if session_id(payload) != "unknown" else (False, [])
     mine = [x for x in gates if x[0] == branch and x[1] == head]
@@ -2599,16 +2633,32 @@ def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = ""
         if found is not None:
             found["reason"] = mine[-1][4]
         return ""
-    local = (f"the newest gate record from this session at {head[:12]} is {mine[-1][2]} {mine[-1][3] or '(no tier)'}"
-             if mine else f"no gate record from this session is on {branch} at the full head {head[:12]}")
     try:
         spec, _ = _monitoring_module().spec_for(slug)
     except Exception:
         spec = None
     owners = (spec or {}).get("gateOwners") or []
+    if mine and _waiver(mine[-1]):
+        # Simon's waiver (his merge order's words, intent-ledger.sh gate N/A ... [order <id>]) on this head: the
+        # newest record across machines wins, so only a gate owner's record on this head stamped AFTER it holds the
+        # merge; an older BLOCKED there never overrides it (2026-12-09: a remote worker's older BLOCKED refused a
+        # merge Simon had ordered and waived). An unreadable owner ledger leaves the waiver standing.
+        hc, stamp = _hc() if owners else "", mine[-1][5]
+        for owner in owners if hc else []:
+            records, _ = _owner_records(hc, owner)
+            newer = [r for r in records or [] if r[0] == branch and r[1] == head and r[5] > stamp]
+            if newer and _vetoes(newer[-1]):
+                return (f"{owner['machine']} recorded {newer[-1][2]} on {head[:12]} at {newer[-1][5]}, after "
+                        f"Simon's waiver here at {stamp}")
+        if found is not None:
+            found["reason"] = mine[-1][4]
+        return ""
+    local = (f"the newest gate record from this session at {head[:12]} is {mine[-1][2]} {mine[-1][3] or '(no tier)'}"
+             if mine else f"no gate record from this session is on {branch} at the full head {head[:12]}")
     if not owners:
         return local
-    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor, found)
+    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor, found,
+                                           waiver_ok=True)
     return "" if remote_ok else local + (f"; the gate owner: {remote_cause}" if remote_cause else "")
 
 

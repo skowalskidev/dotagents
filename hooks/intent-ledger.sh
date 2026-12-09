@@ -78,7 +78,9 @@
 #                                 "All stages ran" at any tier needs the receipts; a standard or
 #                                 deep PASS reason holds "All stages ran" and no "Not run:" list
 #                                 (exit 2 otherwise); an N/A reason "waived by Simon: <quote>" records
-#                                 only when the quote is in an ask of this ledger, and it also covers
+#                                 only when the quote is in an ask of this ledger, or, written
+#                                 "waived by Simon: <quote> [order <id>]", in that logged merge order
+#                                 (bin/decision_ledger.py quote <id>), and it also covers
 #                                 the branch's later heads whose delta touches no Deep path;
 #                                 PASS for a branch with an open PR records only when
 #                                 bin/pr-landing-gate.py passes on the fetched PR and
@@ -625,6 +627,9 @@ STAGES_DEEP="$STAGES_STANDARD sk:test-automated-full-matrix sk:ship-verify-with-
 # bin/pr-landing-gate.py checks its PR body rows (root cause, judge, happy and paid paths, the safety
 # rows the diff touches) and refuses the label on a bigger diff, so only these receipts are required.
 STAGES_HOTFIX="sk:ship-resolve-pr-comments sk:ship-pr"
+# Evidence-only stages: the human-review evidence a logged merge order of Simon's waives (`gate ... N/A <tier>
+# "waived by Simon: <quote> [order <id>]"`); every other stage still needs its receipt for that waiver.
+EVIDENCE_STAGES="sk:ship-screenshot-changes"
 
 # LIGHT_WAIVED: the light or hotfix stages `gate` and `stages` found the open PR standing in for
 # (tier_waivers); empty everywhere else, so the Stop message lists each whole list.
@@ -1420,10 +1425,40 @@ in \"skipped: <stages>\", not \"Not run:\"." >&2; exit 2 ;;
     if [ "$status" != N/A ]; then
       echo "gate: a waiver is recorded as N/A: gate <branch> <sha> N/A [tier] \"waived by Simon: <his words>\"" >&2; exit 2
     fi
-    quote="$(printf '%s' "${reason#*waived by Simon:}" | norm_text | sed -e 's/^[ "]*//' -e 's/[ "]*$//')"
-    if [ "${#quote}" -lt 8 ] || ! ask_text | grep -qF -- "$quote"; then
+    # A logged merge order is a waiver too ("merge when ready <PR>"): `"waived by Simon: <quote> [order <id>]"`
+    # checks the quote against that decision in the project's decision ledger (bin/decision_ledger.py quote <id>:
+    # signed from his typed prompt in any session, or a verified relay token), so the orchestrator records it from
+    # his merge words without asking him for a separate waiver (2026-12-09).
+    after="${reason#*waived by Simon:}"; order_id=""
+    case "$after" in *"[order "*"]"*)
+      order_id="$(printf '%s' "${after##*\[order }" | sed -e 's/].*//' -e 's/[^A-Za-z0-9_-]//g')"
+      after="${after%\[order *}" ;;
+    esac
+    quote="$(printf '%s' "$after" | norm_text | sed -e 's/^[ "]*//' -e 's/[ "]*$//')"
+    if [ -n "$order_id" ]; then
+      said="$(python3 "$CFG_ROOT/bin/decision_ledger.py" quote "$order_id" --root "$PWD" 2>/dev/null | norm_text)"
+      if [ "${#quote}" -lt 8 ] || [ -z "$said" ] || ! printf '%s' "$said" | grep -qF -- "$quote"; then
+        echo "gate: waiver refused: \"$quote\" is not 8+ characters of merge order $order_id as \
+bin/decision_ledger.py logged it from Simon's typed words (decision_ledger.py list shows the ids)." >&2; exit 2
+      fi
+      # A merge order waives evidence only (the comparison video, chapters, screenshot refresh): every other stage
+      # of the tier has its receipt on this head, and the landing gate (which itself waives only the evidence rows)
+      # and CI pass. Tests, CI, review findings, prod data and deploy safety are never waived this way.
+      case "$tier" in hotfix|light|standard|deep) ;; *)
+        echo "gate: a merge-order waiver names the PR's tier: gate <branch> <sha> N/A <tier> \"waived by Simon: <quote> [order <id>]\"" >&2; exit 2 ;;
+      esac
+      safety_miss=""
+      for s in $(missing_stages "$tier" "$sha" "$branch" | tr ',' ' '); do
+        case " $EVIDENCE_STAGES " in *" $s "*) ;; *) safety_miss="${safety_miss:+$safety_miss, }$s" ;; esac
+      done
+      if [ -n "$safety_miss" ]; then
+        echo "gate: a merge order waives evidence stages only ($EVIDENCE_STAGES); these $tier stages have no \
+receipt on ${sha:0:7}: $safety_miss. Run them, then record the waiver again." >&2; exit 2
+      fi
+      landing_check "$branch" "$sha" || exit 1
+    elif [ "${#quote}" -lt 8 ] || ! ask_text | grep -qF -- "$quote"; then
       echo "gate: waiver refused: \"$quote\" is not 8+ characters of an ask Simon typed in this session's ledger. \
-Quote his own words verbatim, or run the tier's stages." >&2; exit 2
+Quote his own words verbatim, add [order <id>] for a logged merge order, or run the tier's stages." >&2; exit 2
     fi ;;
   esac
   # Stage receipts on this exact head back the stage statement, so neither a PASS nor "All stages ran"
