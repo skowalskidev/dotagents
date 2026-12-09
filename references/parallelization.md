@@ -557,6 +557,25 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
 - **DO keep every workstream in the one plan** (`rules/living-plan.md`): one row per task with its space
   (`<machine>/t<N>`), PR, state and next step. Re-read the spaces before every status answer; never
   answer from memory.
+- **DO let the high-priority items drive the orchestrator's attention, every turn.** Priority is the
+  class from § Place tasks across machines; the plan's `high` rows are the priority ledger.
+  - **Ready first.** At every turn boundary, before answering anything else, read each high-priority
+    worker's state (`hc read`, its report file, `gh pr view`), never waiting for Simon to ask. The
+    moment one reports ready (gate PASS, CI green, "type merge #N"), relay it in your very next message
+    as its `Priority:` line and the `Action needed` line (`references/tldr-report-formats.md` § Priority line).
+  - **Side tasks yield.** Low-priority interactive work Simon starts with you (credential or vendor
+    console walkthroughs, bot upkeep, cosmetic config) runs one short step per reply, each reply opening
+    with the priority lines. Start no new low-priority step while a priority item needs your action:
+    relay a ready PR, unblock or nudge a stalled worker, or dispatch its next stage first.
+  - **Time-box every priority worker.** Its brief names a deadline (the teammate's or Simon's stated
+    time, else 90 min from dispatch), at most 2 review rounds, then "converge: fix what is open, push,
+    report ready or the one blocker". Record the deadline as the plan row's `when:`. At half the box with
+    no new commit or report, `hc send` it a nudge naming the remaining time; at the deadline, take its
+    report as it stands and surface the blocker to Simon on the `Priority:` line.
+  TEST: no reply goes to Simon while a priority worker's ready report sits unrelayed; every priority
+  brief names a deadline and a review-round cap; no priority worker runs a third review round (the fix
+  for a merge-ready priority PR missed while the orchestrator walked Simon through low-priority
+  credential setup, and a second priority worker that ran open-ended review rounds).
 - **DO answer "what is waiting on me" and "what are all my sessions doing" with the orchestrator
   overview** (`references/tldr-report-formats.md` § Orchestrator overview).
 - **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each

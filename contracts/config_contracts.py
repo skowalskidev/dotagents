@@ -750,6 +750,7 @@ CONTRACTS: dict[str, dict] = {
             "When Simon names a thing with a loose term, the first reply of the work states the industry-standard term once with one primary source, before any artifact is named; the method lives in references/code-best-practices.md.",
             "Each merge or deploy ask in a native-app repo carries its app build line; the rule, shape and TEST live in references/tldr-report-formats.md § App build line.",
             "A feature or PR question is answered in the five parts of references/tldr-report-formats.md § Feature and PR answer, unasked.",
+            "§ Answer first points to references/tldr-report-formats.md § Priority line: an open high-priority item's `Priority:` line goes above the Action needed line in every reply.",
         ],
     },
     "rules/config-repo.md": {
@@ -1171,6 +1172,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fanning work out across agents without collisions or lost edits.",
         "criteria": [
             "Each live-session send resolves the current address and confirms task and workspace identity; remembered terminal numbers and relayed suggestions never substitute for the recipient check.",
+            "§ Orchestrate from the top: the orchestrator reads every high-priority worker at each turn boundary and relays a ready one in its very next message; low-priority interactive side tasks run one step per reply and start no new step while a priority item needs its action; every priority worker's brief names a deadline and at most 2 review rounds, with a nudge at half the box.",
             "Every code worker's first brief carries the project's local CI gate commands verbatim and names the auto-memory files on its area.",
             "Inspect delegated diffs on disk without routine test execution; no per-feature, per-commit or per-worker-batch checks override the shared policy.",
             "Own setup persistence and model consistency: the top tier orchestrates on either provider, Fable designs, the mid tier resolved live at dispatch implements, all by tier with no pinned version; scope historical Claude benchmarks honestly.",
@@ -1374,6 +1376,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
+            "§ Priority line: while a high-priority item is open, every reply to Simon opens with one `Priority:` line per item (at most 3), above the Action needed line, holding its blocker or its exact merge words, built from a fresh read of its worker and PR.",
             "Owns shape only. rules/copy-quality.md keeps the writing standard and the Five Ws "
             "check; rules/communication.md keeps where questions go and the human-facing message "
             "rule, with its example and WHYs held here.",
@@ -1628,6 +1631,7 @@ CONTRACTS: dict[str, dict] = {
             "Reads herdr-app ls and the busy spaces before every status answer and answers with "
             "references/tldr-report-formats.md § Orchestrator overview.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
+            "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
             "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "

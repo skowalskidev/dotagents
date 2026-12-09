@@ -56,13 +56,42 @@ WHY, one per rule:
 - The five writing rules live in `rules/communication.md`; `copilot-testing` and `parallelization.md`
   point there and do not restate them.
 
+## Priority line
+
+The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and
+TEST. The priority classes are `references/parallelization.md` § Place tasks across machines.
+
+**DO open every reply to Simon with one `Priority:` line per open high-priority item while any is
+open, above the `Action needed` line and before anything else, even when he is busy with a side task
+and the reply answers that side task.** The line holds the item and its state only: the blocker and
+who clears it, or the exact merge words. Keep the plan's high-priority rows as the priority ledger and
+build each line from a fresh read of their workers and PRs, never from memory.
+
+```
+Priority: [#812 Back reopens checkout](https://github.com/org/repo/pull/812) ready: type `merge #812`
+Priority: P0 [ABC-42](https://linear.app/org/issue/ABC-42) fix: review round 2 of 2, push due 21:30
+Action needed: type `merge #812`, then paste the bot token from step 3
+- Step 3 of the bot setup: copy the token under Settings > API
+```
+
+- NUMBER: one line per high-priority item, at most 3 lines; more than 3 open goes to one line naming
+  the count and the most urgent.
+- A ready priority item also fills the `Action needed` line ahead of any side-task step.
+- Drop the line the moment the item merges, closes or Simon lowers its priority.
+
+TEST: while a high-priority row is open in the plan, line 1 of every reply to Simon starts with
+`Priority:`; a priority worker's ready report reaches line 1 in the very next message (the fix for a
+priority PR that sat merge-ready, its worker asking for `merge #N`, while replies led with a
+low-priority credential walkthrough until Simon said the priorities were not being prioritised).
+
 ## Answer the prompt
 
 The rule and TEST live in `rules/communication.md` § Answer first. This section holds the shape, the
 pre-send check and the WHY.
 
 DO answer, in the final message of every turn that answers a Simon prompt, each question and point
-that prompt made, in his order, one bullet each, right after line 1 and before any status bullet:
+that prompt made, in his order, one bullet each, right after line 1 (and any § Priority line above it)
+and before any status bullet:
 - a question: `Yes: <why>` or `No: <why>`, or the direct answer;
 - a claim he asked you to check ("correct me if I'm wrong", "is it", "should we"): `You're right: <why>`
   or `Correction: <what is true>`;
@@ -604,7 +633,7 @@ found" after the `~/.claude` to `~/.agents` move).
 ## Orchestrator overview
 
 **DO answer "what is waiting on me", "what are all my sessions doing" or any status ask to the
-orchestrator with these groups, in this order, omitting an empty one:**
+orchestrator with these groups, in this order, omitting an empty one, below the § Priority line:**
 - `Waiting on your word`: ready and green; the exact words in a code span (`merge #N`), or the decision.
 - `You walk later`: a preview or device check only Simon can do; the link and what to check.
 - `Being finished`: a worker is on it; its space (`<machine>/t<N>` or the space name) and the stage.

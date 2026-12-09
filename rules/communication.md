@@ -5,6 +5,7 @@
 Every message sent for Simon. Detail: `references/tldr-report-formats.md`.
 **DO make line 1 `Action needed: <the exact thing>` whenever ANYTHING waits on Simon, even on a status-only message;
 repeat it in every reply to Simon. `No action needed` only when nothing at all waits on him.
+Above it goes the `Priority:` line while a priority is open (that file's § Priority line).
 Then one bullet per distinct issue or outcome, then ONE end block
 (`Questions` or `Your call`) with each ask as a numbered step naming the exact thing and its
 link, URL or command, and a native-app repo's app build line.** Use AskUserQuestion for a fork.
@@ -43,7 +44,7 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 ## Five rules for anything you write
 
 **DO link each item named in § Links once per message (full-URL markdown), and end PR hand-backs
-with the PR status block. Never gate Stop for links; advice defaults off (`BARE_REFERENCE_ADVISORY=1`).**
+with the PR status block.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
 **DO state the expected result:** each command alone in a code block, "Expect Y" below.

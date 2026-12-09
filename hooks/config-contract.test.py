@@ -143,6 +143,11 @@ CRITERIA: list[tuple[str, str]] = [
      "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
     ("bare-reference-guard-links-every-id",
      "Final-message link advice is silent by default, opt-in only, accepts message-wide links and code/quote exemptions, and never blocks Stop or requests a rewrite."),
+    ("orchestrator-priority-items-lead-every-reply",
+     "While a high-priority item is open, every reply to Simon opens with its Priority: line above the Action needed line; the "
+     "orchestrator reads priority workers at every turn boundary, relays a ready one in its very next message, lets "
+     "low-priority side tasks yield one step per reply, and time-boxes every priority worker with a deadline and a "
+     "review-round cap."),
     ("test-browser-tabs-stay-labelled-and-swept",
      "Every test-browser tab keeps its task, persona and owner label through the page's own title changes and reloads, an unlabelled navigate_page is denied, and sweep closes only blank, unlabelled, ended, idle or own earlier-task tabs while live walks' tabs stay open."),
     ("agent-setups-preserve-provider-choice",
@@ -2655,6 +2660,27 @@ def check_bare_reference_guard_links_every_id() -> None:
     check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
     check(result.returncode == 0, f"Bare-reference guard regressions failed:\n{result.stdout}\n{result.stderr}")
+
+
+def check_orchestrator_priority_items_lead_every_reply() -> None:
+    def flat(rel: str) -> str:
+        return " ".join((ROOT / rel).read_text().split())
+    rule = flat("rules/communication.md")
+    check("`Priority:` line" in rule and "§ Priority line" in rule,
+          "rules/communication.md § Answer first lost its pointer to the Priority line.")
+    fmt = flat("references/tldr-report-formats.md")
+    check("## Priority line" in fmt, "references/tldr-report-formats.md lost § Priority line.")
+    for required in ("above the `Action needed` line", "Priority: [#", "line 1 of every reply to Simon starts with `Priority:`",
+                     "very next message"):
+        check(required in fmt, "§ Priority line no longer states: " + required)
+    par = flat("references/parallelization.md")
+    for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",
+                     "no reply goes to Simon while a priority worker's ready report sits unrelayed"):
+        check(required in par, "parallelization.md § Orchestrate from the top no longer states: " + required)
+    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    for required in ("Read every high-priority worker first, at every turn boundary", "deadline and review-round cap",
+                     "§ Priority line first while a high-priority item is open"):
+        check(required in skill, "The orchestrator skill no longer states: " + required)
 
 
 def check_agent_setups_preserve_provider_choice() -> None:

@@ -34,6 +34,9 @@ answering a test or review question holds no test steps and issues the hand-off 
 
 1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
    then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
+   Read every high-priority worker first, at every turn boundary, side-task turns included: a ready report
+   goes out in this turn's reply (`references/parallelization.md` § Orchestrate from the top, the priority
+   items bullet).
 2. **Read every link in the message first** (`references/planning-and-tracking.md` § Read every link
    at intake), then **reconcile the plan.** Each new ask becomes a plan row; each space maps to a row or to
    `Other sessions working`. Each delegated or deferred clause carries `owner:` and, when it waits on an
@@ -51,7 +54,8 @@ answering a test or review question holds no test steps and issues the hand-off 
    <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
    spaces), with a brief that names the skills its references/skill-stack.md row routes it to
    (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
-   line starting `My reading:`, then the done test, the skills to run and where to report. No pause or
+   line starting `My reading:`, then the done test, the skills to run and where to report; a high-priority
+   brief adds its deadline and review-round cap (`references/parallelization.md` § Orchestrate from the top). No pause or
    approval step is added: the worker proceeds. Start one fresh worker per independent job (one per PR),
    all at once up to the machine's free slots, named for its PR, never a worker per kind of work, and
    resume a worker only for its own deliverable under the token cap (`references/parallelization.md`
@@ -79,8 +83,12 @@ answering a test or review question holds no test steps and issues the hand-off 
 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
    TEST: a worker progress message with no ready item and no ask produces no message to Simon.
-7. **Answer** with `references/tldr-report-formats.md` § Orchestrator overview, then § PR status block
-   when PRs moved.
+   A ready high-priority item outranks everything: it leads your very next message.
+7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
+   is open, even on a side-task step, then § Orchestrator overview, then § PR status block when PRs moved.
+   A low-priority walkthrough Simon runs with you goes one short step per reply and waits while a
+   priority item needs your action. Simon, 2026-12-09: "i think you're not prioritising the priorities
+   since we're still waiting to get those merged".
 
 ## When Simon steps away
 
