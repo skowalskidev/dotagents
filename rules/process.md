@@ -77,7 +77,7 @@ confirmation. TEST: authorized work proceeds without a mandatory approval interv
 DO apply `rules/living-plan.md` to every request, including a single task and later additions.
 Keep the task list and tickets as views of that one record. Mark work done only with verification
 evidence; name all outstanding work at hand-back. TEST: a tangent cannot remove an earlier obligation.
-DO act on scheduled-task hook lines first: `references/planning-and-tracking.md` § Timed resumes.
+DO act on OVERDUE and scheduled-task hook lines first: `references/planning-and-tracking.md` § Open obligations.
 
 ### Never go silent on a long wait
 DO post one line (what waits, on what, ETA) once a wait passes 5 min; never queue behind a lease or
