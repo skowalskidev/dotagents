@@ -148,6 +148,11 @@ CRITERIA: list[tuple[str, str]] = [
      "orchestrator reads priority workers at every turn boundary, relays a ready one in its very next message, lets "
      "low-priority side tasks yield one step per reply, and time-boxes every priority worker with a deadline and a "
      "review-round cap."),
+    ("allocator-fills-free-capacity-with-hysteresis",
+     "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
+     "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
+     "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
+     "work, with no daemon or polling loop."),
     ("test-browser-tabs-stay-labelled-and-swept",
      "Every test-browser tab keeps its task, persona and owner label through the page's own title changes and reloads, an unlabelled navigate_page is denied, and sweep closes only blank, unlabelled, ended, idle or own earlier-task tabs while live walks' tabs stay open."),
     ("agent-setups-preserve-provider-choice",
@@ -2685,6 +2690,26 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
     skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
     for required in ("Read every high-priority worker first, at every turn boundary", "deadline and review-round cap",
                      "§ Priority line first while a high-priority item is open"):
+        check(required in skill, "The orchestrator skill no longer states: " + required)
+
+
+def check_allocator_fills_free_capacity_with_hysteresis() -> None:
+    def flat(rel: str) -> str:
+        return " ".join((ROOT / rel).read_text().split())
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "machine_allocator.test.py"), "FillFreeCapacity"])
+    check(result.returncode == 0, "bin/machine_allocator.test.py FillFreeCapacity failed:\n" + result.stdout[-3000:]
+          + result.stderr[-2000:])
+    engine = (ROOT / "bin" / "machine_allocator.py").read_text()
+    for key in ("'fill_reserve_slots': 1", "'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
+        check(key in engine, "bin/machine_allocator.py THRESHOLDS lost " + key)
+    check("time.sleep" not in engine.split("def cmd_fill")[1].split("\ndef ")[0],
+          "cmd_fill waits or polls; it must read live load once and return (no daemon, no loop)")
+    par = flat("references/parallelization.md")
+    for required in ("machine_allocator.py park", "machine_allocator.py fill", "at every orchestrator turn boundary",
+                     "`fill_reserve_slots` (1)", "no daemon, the turn boundary is the clock"):
+        check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
+    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
 
 

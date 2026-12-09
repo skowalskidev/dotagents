@@ -64,7 +64,12 @@ answering a test or review question holds no test steps and issues the hand-off 
    § Herdr spaces and § One isolated worker per deliverable). Steal queued work, let running work finish, split only
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
-   it under `Not started` and record the wait with `orchestrator_log.py wait`. When two tasks compete for
+   it under `Not started`, record the wait with `orchestrator_log.py wait` and `machine_allocator.py park
+   --state queued`. Every `hc send <worker> "pause heavy"` gets its `park --state paused --machine <m>
+   --worker <addr> --priority <p> --label <task>` in the same turn.
+3b. **Fill free capacity.** Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
+   after step 1, and act on each line it prints: `resume:` is the exact `hc send ... "resume heavy"`, `place:`
+   the exact `place` call (`references/parallelization.md` § Place tasks across machines, the fill bullet). When two tasks compete for
    one machine or the config landing slot, the functional one (workflow, correctness, capacity,
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
