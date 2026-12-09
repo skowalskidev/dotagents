@@ -579,9 +579,12 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   live preview (the walk stack: same machine, hot reload), or make it yourself in the walk stack's
   local worktree. DON'T send it to a remote or busy worker inside a long-running step** (a build, a
   suite, a wait loop): a queued message waits behind that step and `hc interrupt` returns
-  `still_working`.
+  `still_working`. It is a live item: send it with `machine_allocator.py route --label <fix> --holder
+  <walk-stack agent>` (§ Place tasks across machines, the one-priority-model bullet), which makes this
+  choice from each agent's current step.
   - **No acknowledgement within 2 minutes: re-route and make the fix yourself**, then hand the commit
-    to the PR worker or push it to the PR branch.
+    to the PR worker or push it to the PR branch. `ack --label <fix>` records the answer; `live-check`
+    and every `fill` print the `reroute:` line when none came.
   - **On every hand-off of such a fix, start a background PR head watch** (a `run_in_background`
     loop over `gh pr view <n> --json headRefOid` every 30 s, or Monitor; never a foreground poll). The
     moment the head moves, pull it into the walk stack's worktree, confirm hot reload served it, and
