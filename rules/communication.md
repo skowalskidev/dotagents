@@ -24,7 +24,7 @@ at most 20 words.
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
-**DO scope a status, follow-up, TLDR or close-session answer to THIS session's own work;** name
+**DO answer a status check with `obligations.py status` (tldr § Status table); scope it, a follow-up, TLDR or close-session answer to THIS session's work;** name
 another session's PR, branch or task only when Simon asks about it.
 TEST: `references/tldr-report-formats.md` § Answer-first TEST.
 
@@ -37,7 +37,7 @@ close its Herdr space.**
 **DO offer a follow-up ONLY to change a decision or fix an evidenced problem** (at most 2).
 **DO list each unresolved item before the line**, fields per the Close-session TEST below.
 **DON'T say the line while the session holds anything Simon needs** (CI, an unmerged PR, an unpushed
-commit, a promised smoke: § Close the session); end with `Action needed`, run no learning. After merge and deploy, stop only once production is proven live.
+commit, a promised smoke: § Close the session); end with `Action needed`, run no learning.
 TEST: `references/tldr-report-formats.md` § Close-session TEST.
 
 ## Five rules for anything you write

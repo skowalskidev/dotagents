@@ -251,5 +251,40 @@ check([r["status"] for r in ar] == ["overdue", "overdue"], f"every open ask name
 os.environ["OBLIGATIONS_LIVE"] = ""
 check(ob.owner_alive("server/t4b", ob.live_terminals()) is None, "hc unavailable: no owner is judged dead")
 
+# Status table (Simon, 2026-12-10: "a progress bar table of all pending tasks ... the default progress check and
+# ordered by priority"): mixed priorities sort live > high > normal > low, then oldest; the bar comes from stages.
+def sec(i, title, passed, total, **kw):
+    return {"id": i, "title": title, "status": kw.pop("status", "doing"), "next": kw.pop("next", "build"),
+            "criteria": [{"id": f"{i}-{n}", "passed": n < passed} for n in range(total)], **kw}
+
+
+PLAN = {"sections": [
+    sec("cleanup", "Branch cleanup", 1, 4),                                      # low by its words
+    sec("ui", "Settings screen", 2, 4, priority="normal", links=[{"label": "PR", "path": "https://github.com/o/r/pull/101"}]),
+    sec("walk", "Checkout walk", 3, 4, priority="live", owner="simon"),
+    sec("shipped", "Shipped item", 2, 2, status="done"),
+    sec("p0", "P0 login outage", 0, 8, owner="mac/t3"),                         # high by its words
+]}
+OBL = [{"id": "#101", "source": "ledger", "pr": "101", "item": "Settings screen PR", "next": "type merge #101",
+        "status": "simon", "owner": "simon", "age_min": 40},
+       {"id": "h1", "source": "handoff", "pr": "", "item": "worker report: docs ready", "next": "review it",
+        "status": "overdue", "owner": "t1", "age_min": 90},
+       {"id": "h2", "source": "handoff", "pr": "", "item": "worker report: copy ready", "next": "review it",
+        "status": "waiting", "owner": "t1", "age_min": 5}]
+rows = ob.status_rows(PLAN, OBL, None, "https://github.com/o/r")
+check([r["priority"] for r in rows] == ["live", "high", "normal", "normal", "normal", "low"], f"priority order: {rows}")
+check([r["id"] for r in rows] == ["walk", "p0", "h1", "ui", "h2", "cleanup"], f"oldest first within a priority, done dropped, #PR merged: {[r['id'] for r in rows]}")
+ui = next(r for r in rows if r["id"] == "ui")
+check(ui["simon"] and ui["state"] == "type merge #101", f"the #PR obligation folds into its plan row: {ui}")
+check(ob.bar(2, 4) == "▓▓▓▓░░░░ 50%" and ob.bar(0, 8) == "░░░░░░░░ 0%" and ob.bar(3, 4) == "▓▓▓▓▓▓░░ 75%"
+      and ob.bar(0, 0) == "-", "bar: 8 cells from stages done/total, '-' with no stages")
+table = ob.render_status(rows, 4)
+lines = table.splitlines()
+check(lines[0] == "| Priority | Task | Progress | State / next step | Owner | Needs Simon? |", f"header: {lines[0]}")
+check("| live | Checkout walk | ▓▓▓▓▓▓░░ 75% |" in lines[2] and lines[2].endswith("| yes |"), f"live row first: {lines[2]}")
+check("[Settings screen](https://github.com/o/r/pull/101)" in table, "a task links its PR")
+check(lines[-1].startswith("+2 more"), f"rows past --max collapse to +N more: {lines[-1]}")
+check(ob.render_status([]) == "No pending tasks.", "empty state")
+
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

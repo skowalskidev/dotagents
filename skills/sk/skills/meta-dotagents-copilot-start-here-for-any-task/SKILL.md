@@ -72,7 +72,9 @@ applied through to a verified finish — resuming the main thread after any tang
 Simon must always see how far along he is, at every level. The format, the plan-derived Task list
 and the nested sub-progress convention are `references/progress-bar.md`'s — read it there, don't restate
 it. Here the steps ARE the plan's stages, and a sub-skill (`/sk:work-full-detailed-workflow`,
-`/sk:work-superspeed`) shows its own nested bar under the main one.
+`/sk:work-superspeed`) shows its own nested bar under the main one. A status or progress check gets the
+`python3 ~/.agents/bin/obligations.py status --root .` table instead (`references/tldr-report-formats.md`
+§ Status table).
 
 ## Step 4 — RUN it, applying each skill at its stage
 

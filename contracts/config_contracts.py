@@ -1712,6 +1712,7 @@ CONTRACTS: dict[str, dict] = {
             "hook, on every UserPromptSubmit and at Stop: a READY, PASS, done-preserved or DATA REQUEST message becomes a hand-off item; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; Stop blocks once per overdue set and once per reply that promises a timed check with no task scheduled that turn.",
             "asks gives each typed ask one row (a bundled prompt one per list item, a queued mid-turn message its own; relays, notifications, pastes and acks excluded), closed only by a done, dropped or superseded reconcile verdict; a blocked verdict pauses its 4 h SLA; stats reports askClosedRatio and asksOpenPastSla; index rolls up every registered ledger and each --remote machine's index.",
             "an open item or ask whose worker owner has no live agent in hc ls --json (terminal gone, or only a shell left) is OVERDUE at once with a re-dispatch next action; an ask naming no owner is OVERDUE after OVERDUE_MIN; hc unavailable judges no owner dead.",
+            "status prints one markdown table row per pending task (plan sections not done plus every open obligation, one row per #PR) sorted live > high > normal > low then oldest first, with Priority, linked Task, an 8-cell bar from stages done out of total, State or next step, Owner and Needs Simon? columns and rows past --max as +N more; the fixture of mixed priorities in bin/obligations.test.py checks the order and the bar.",
         ],
     },
     "bin/orchestrator_log.py": {

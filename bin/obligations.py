@@ -32,6 +32,11 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 (bin/decision_ledger.py), promised timed runs (bin/scheduled_tasks.py) and worker
                                 hand-offs; each with owner, next action and minutes since its last progress.
                                 Groups: OVERDUE (this session's, stale past OVERDUE_MIN), waiting, workers, needs Simon.
+  obligations.py status [--root DIR] [--max N] [--json]
+                                THE default answer to "status?" (Simon, 2026-12-10): a markdown table, one row per
+                                pending task (plan sections not done + every open obligation, one row per #PR), sorted
+                                live > high > normal > low then oldest; Priority | Task | Progress bar | State / next
+                                step | Owner | Needs Simon?; rows past --max (12) become "+N more".
   obligations.py add "<item>" --next "<action>" [--owner t1] [--root DIR]
                                 register an event-based follow-up ("smoke after deploy") the moment it is promised
   obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
@@ -754,6 +759,125 @@ def render(rows, old):
     return "\n".join(out) or "no open obligations"
 
 
+# ------------------------------------------------------------------ status: the default answer to a progress check
+# Practice: Linear groups a list by priority, Urgent first and no-priority last (https://linear.app/docs/project-priority);
+# GitHub Projects and Jira show a parent's progress as children done out of total
+# (https://docs.github.com/en/enterprise-cloud@latest/issues/planning-and-tracking-with-projects/understanding-fields/about-parent-issue-and-sub-issue-progress-fields,
+# https://confluence.atlassian.com/jiraportfolioserver028/tracking-progress-and-status-940115187.html).
+PRIORITIES = ("live", "high", "normal", "low")  # live = Simon is working it with you right now
+STATUS_MAX = 12
+BAR_CELLS = 8
+
+
+def bar(done, total):
+    """`▓▓▓▓░░░░ 50%` from stages done out of total; '-' when the item has no stages."""
+    if not total:
+        return "-"
+    filled = round(BAR_CELLS * done / total)
+    return "▓" * filled + "░" * (BAR_CELLS - filled) + f" {round(100 * done / total)}%"
+
+
+def _sibling(name, filename):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _priority(explicit, label):
+    if explicit in PRIORITIES:
+        return explicit
+    try:
+        return _sibling("_machine_allocator", "machine_allocator.py").classify_priority(label)[0]
+    except Exception:
+        return "normal"
+
+
+def _repo_url(root):
+    import subprocess
+    try:
+        url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True,
+                             text=True, timeout=3).stdout
+    except Exception:
+        return ""
+    m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
+    return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def plan_rows(plan_state, terminals=None):
+    """One row per plan section not done: priority from the section (else its title's words), bar from criteria."""
+    out = []
+    for s in plan_state.get("sections", []):
+        if s.get("status") == "done" or s.get("id") == "after-run-analysis":
+            continue
+        crit = s.get("criteria") or []
+        link = next((x["path"] for x in s.get("links") or [] if str(x.get("path", "")).startswith("http")),
+                    s.get("previewUrl") or "")
+        owner, state = s.get("owner", ""), s.get("next") or s.get("status", "")
+        if owner and owner_kind(owner) == "worker" and owner_alive(owner, terminals) is False:
+            state = f"owner gone, re-dispatch: {state}"
+        m = re.search(r"/pull/(\d+)", link)
+        out.append({"id": s["id"], "source": "plan", "priority": _priority(s.get("priority"), s.get("title", "")),
+                    "item": s.get("title", s["id"]), "link": link, "pr": m.group(1) if m else "",
+                    "done": sum(1 for c in crit if c.get("passed")), "total": len(crit), "state": state,
+                    "owner": owner or "-", "simon": s.get("status") == "review" or owner_kind(owner) == "simon",
+                    "age_min": 0})
+    return out
+
+
+def status_rows(plan_state, obligations, terminals=None, repo=""):
+    """Plan sections plus open obligations, deduplicated by #PR, sorted by priority then oldest first."""
+    rows = plan_rows(plan_state or {}, terminals)
+    prs = {r["pr"]: r for r in rows if r["pr"]}
+    for o in obligations:
+        twin = prs.get(o.get("pr") or "")
+        if twin:  # the plan row already carries this PR; keep its bar, take the fresher next step and Simon flag
+            twin["state"] = o.get("next") or twin["state"]
+            twin["simon"] = twin["simon"] or o["status"] == "simon"
+            twin["age_min"] = max(twin["age_min"], o.get("age_min", 0))
+            continue
+        pr = o.get("pr") or ""
+        rows.append({"id": o["id"], "source": o["source"], "item": o["item"], "pr": pr,
+                     "priority": _priority(o.get("priority"), o["item"] + (" blocks merge" if o["source"] == "decision" else "")),
+                     "link": f"{repo}/pull/{pr}" if pr and repo else "", "done": 0, "total": 0,
+                     "state": (o["status"].upper() + ": " if o["status"] in ("overdue", "blocked") else "") + (o.get("next") or ""),
+                     "owner": o.get("owner") or "-", "simon": o["status"] == "simon", "age_min": o.get("age_min", 0)})
+    rank = {p: i for i, p in enumerate(PRIORITIES)}
+    return sorted(rows, key=lambda r: (rank.get(r["priority"], 2), -r["age_min"]))
+
+
+def _cell(text, limit=70):
+    text = " ".join(str(text).split()).replace("|", "/")
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def render_status(rows, limit=STATUS_MAX):
+    if not rows:
+        return "No pending tasks."
+    out = ["| Priority | Task | Progress | State / next step | Owner | Needs Simon? |", "|---|---|---|---|---|---|"]
+    for r in rows[:limit]:
+        task = f"[{_cell(r['item'], 50)}]({r['link']})" if r["link"] else _cell(r["item"], 50)
+        out.append(f"| {r['priority']} | {task} | {bar(r['done'], r['total'])} | {_cell(r['state'])} | "
+                   f"{_cell(r['owner'], 24)} | {'yes' if r['simon'] else 'no'} |")
+    if len(rows) > limit:
+        out.append(f"\n+{len(rows) - limit} more (`obligations.py status --max {len(rows)}`)")
+    return "\n".join(out)
+
+
+def status(root, plan=None, session="", limit=STATUS_MAX):
+    wd = _sibling("_workflow_dashboard", "workflow-dashboard.py")
+    state = {}
+    try:
+        state = wd.read_plan(plan or wd.discover_plan(root))[2]
+    except (ValueError, OSError, KeyError, TypeError):
+        pass
+    obl, _ = collect(root, _ledger_text(root), session)
+    owners = [s.get("owner", "") for s in state.get("sections", [])]
+    terms = live_terminals() if any(owner_kind(o) == "worker" for o in owners) else None
+    return status_rows(state, obl, terms, _repo_url(root))
+
+
 
 # ------------------------------------------------------------------ ledger of ledgers: one row per typed ask (2026-12-08)
 # Practice: a single intake where every request becomes a ticket with an SLA timer that starts on create, pauses while
@@ -974,6 +1098,12 @@ def main(argv):
     ix = sub.add_parser("index", help="the ledger of ledgers: every registered ledger, plus --remote machines")
     ix.add_argument("--remote", default="", help="comma-separated hc machine names")
     ix.add_argument("--json", action="store_true")
+    ss = sub.add_parser("status", help="the default progress check: one markdown row per pending task by priority")
+    ss.add_argument("--root")
+    ss.add_argument("--plan", help="default: the workspace's active dashboard plan")
+    ss.add_argument("--session", default="")
+    ss.add_argument("--max", type=int, default=STATUS_MAX)
+    ss.add_argument("--json", action="store_true")
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
@@ -1004,6 +1134,10 @@ def main(argv):
                 print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
+    if a.cmd == "status":
+        rows = status(_root(a.root), a.plan, a.session, a.max)
+        print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
+        return 0
     if a.cmd == "index":
         rows = index([m for m in a.remote.split(",") if m])
         print(json.dumps(rows, default=str) if a.json else render(rows, 0))

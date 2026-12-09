@@ -22,3 +22,7 @@ at the finish told him nothing while it mattered.
 
 TEST: at any moment Simon can read one line and know the overall position (N/M) and, when a sub-process
 is running, its position too.
+
+**DO answer a status check across all pending tasks with the table, not a bar per task in prose:**
+`obligations.py status` draws the same 8-cell bar per row, sorted by priority
+(`references/tldr-report-formats.md` § Status table).

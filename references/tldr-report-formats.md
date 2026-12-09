@@ -656,10 +656,53 @@ the hand-back of a move holds the new absolute path and every app that still sto
 fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
 found" after the `~/.claude` to `~/.agents` move).
 
+## Status table
+
+The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
+
+**DO answer every status or progress check ("status?", "how are the priorities", "are they
+progressing", "where are we") with the table `obligations.py status` prints, pasted as it comes,
+below the § Priority line and the `Action needed` line:**
+
+```bash
+python3 ~/.agents/bin/obligations.py status --root .
+```
+
+Expect one markdown row per pending task: plan sections not done plus every open obligation (ledger
+clauses, merge orders, scheduled runs, worker hand-offs), one row per #PR, sorted live > high > normal
+> low, then oldest first; columns Priority | Task (linked) | Progress | State / next step | Owner |
+Needs Simon?. The bar is 8 cells from stages done out of total (`▓▓▓▓░░░░ 50%`), `-` for an item with
+no stages; past 12 rows the rest collapse to `+N more`.
+
+```
+| Priority | Task | Progress | State / next step | Owner | Needs Simon? |
+|---|---|---|---|---|---|
+| live | Checkout walk | ▓▓▓▓▓▓░░ 75% | step 4 of the walk | simon | yes |
+| high | P0 login outage | ░░░░░░░░ 0% | reproduce on the local stack | mac/t3 | no |
+| normal | [Settings screen](https://github.com/org/repo/pull/101) | ▓▓▓▓░░░░ 50% | type merge #101 | - | yes |
+```
+
+- Priority and owner come from the plan section (`workflow-dashboard.py add-section --priority
+  live|high|normal|low --owner <space>`); with none, the title's words decide, as `machine_allocator.py
+  place` does. `live` is a task Simon is doing with you right now.
+- Refresh the plan's section states first when a worker or PR moved; never hand-type a row.
+- One or two bullets under the table only for what it cannot show; no prose recap.
+
+Format: Linear groups a list by priority, Urgent first and no priority last
+([project priority](https://linear.app/docs/project-priority)); GitHub Projects shows a parent as
+sub-issues done out of total
+([progress fields](https://docs.github.com/en/enterprise-cloud@latest/issues/planning-and-tracking-with-projects/understanding-fields/about-parent-issue-and-sub-issue-progress-fields));
+Jira's plan progress is resolved children out of all children
+([tracking progress](https://confluence.atlassian.com/jiraportfolioserver028/tracking-progress-and-status-940115187.html)).
+
+TEST: a reply to a status check holds the `status` table with every pending plan row and open
+obligation exactly once, highest priority first (the fix for status answers written from memory,
+unordered, with no sense of how far along each task was).
+
 ## Orchestrator overview
 
-**DO answer "what is waiting on me", "what are all my sessions doing" or any status ask to the
-orchestrator with these groups, in this order, omitting an empty one, below the § Priority line:**
+**DO answer "what is waiting on me" or "what are all my sessions doing" to the orchestrator with these
+groups, in this order, omitting an empty one, below the § Priority line and the § Status table:**
 - `Waiting on your word`: ready and green; the exact words in a code span (`merge #N`), or the decision.
 - `You walk later`: a preview or device check only Simon can do; the link and what to check.
 - `Being finished`: a worker is on it; its space (`<machine>/t<N>` or the space name) and the stage.

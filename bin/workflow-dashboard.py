@@ -19,6 +19,7 @@ from urllib.request import Request, url2pathname, urlopen
 BLOCK = re.compile(r'^```dashboard-state\n(.*?)\n```\s*$', re.M | re.S)
 TEMPLATE = Path(__file__).with_name('workflow-dashboard.html')
 STATES = {'todo', 'doing', 'blocked', 'review', 'done'}
+PRIORITIES = ('live', 'high', 'normal', 'low')
 APP_DIR = Path.home() / '.agents' / 'apps' / 'gauntlet'
 APP_PORT = 4747
 APP_RECEIPT = Path.home() / '.agents' / 'state' / 'gauntlet-server.json'
@@ -110,6 +111,10 @@ def validate_section(s, section):
         require(valid_preview_url(section['previewUrl']),
                 'previewUrl must be an absolute HTTP(S) URL without credentials or whitespace')
     require_one_of(section.get('status'), STATES, 'Unknown section status')
+    if section.get('priority') is not None:  # read by `obligations.py status`, the default progress check
+        require_one_of(section['priority'], PRIORITIES, 'Unknown section priority')
+    if section.get('owner') is not None:
+        require(isinstance(section['owner'], str), 'owner must be text (a Herdr address, space or session)')
     require(type(section.get('artifactRevision')) is int and section['artifactRevision'] > 0, 'Invalid artifact revision')
     checks = section.get('criteria')
     require(isinstance(checks, list) and checks, 'Each section needs criteria')
@@ -515,7 +520,7 @@ def update(path, replacement, expected):
         return new, rendered
 
 
-def new_section(section_id, title, summary, next_step, criteria=None, status='todo'):
+def new_section(section_id, title, summary, next_step, criteria=None, status='todo', priority=None, owner=None):
     """One fully-shaped section, so a caller never discovers the required fields one error at a time."""
     require(isinstance(section_id, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]*', section_id),
             'Section id must be lowercase letters, digits and hyphens')
@@ -530,6 +535,8 @@ def new_section(section_id, title, summary, next_step, criteria=None, status='to
         'criteria': [{'id': f'{section_id}-{index}', 'text': text.strip(), 'passed': False, 'evidence': ''}
                      for index, text in enumerate(texts, 1)],
         'judge': {'verdict': 'pending'},
+        **({'priority': priority} if priority else {}),
+        **({'owner': owner} if owner else {}),
     }
 
 
@@ -994,6 +1001,8 @@ def main():
     parser.add_argument('--next', help='add-section: the next action')
     parser.add_argument('--criterion', action='append', default=[], help='add-section: acceptance criterion text; repeatable')
     parser.add_argument('--status', default='todo', help='add-section: initial status (default todo)')
+    parser.add_argument('--priority', choices=PRIORITIES, help='add-section: live, high, normal or low')
+    parser.add_argument('--owner', help='add-section: the worker address or space carrying it')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--port', type=int, default=APP_PORT)
     parser.add_argument('--input', type=Path)
@@ -1069,7 +1078,8 @@ def main():
             require(all(isinstance(value, str) and value.strip() for value in (args.id, args.title, args.summary, args.next)),
                     'add-section needs --id, --title, --summary and --next; --criterion TEXT is repeatable and --status defaults to todo')
             result, rendered = add_section(args.plan, new_section(args.id, args.title.strip(), args.summary.strip(),
-                                                                  args.next.strip(), args.criterion, args.status))
+                                                                  args.next.strip(), args.criterion, args.status,
+                                                                  args.priority, args.owner))
             atomic_write(output, rendered)
             print('ADDED_SECTION=' + args.id)
             print('Updated revision', result['revision'])

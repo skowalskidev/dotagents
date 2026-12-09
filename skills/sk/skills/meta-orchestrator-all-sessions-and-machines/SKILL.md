@@ -91,6 +91,8 @@ answering a test or review question holds no test steps and issues the hand-off 
    A ready high-priority item outranks everything: it leads your very next message.
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § Orchestrator overview, then § PR status block when PRs moved.
+   A status or progress check ("status?", "are they progressing") gets `python3 ~/.agents/bin/obligations.py
+   status --root .` pasted as it prints (§ Status table), after refreshing each moved plan row.
    A low-priority walkthrough Simon runs with you goes one short step per reply and waits while a
    priority item needs your action. Simon, 2026-12-09: "i think you're not prioritising the priorities
    since we're still waiting to get those merged".
