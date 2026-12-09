@@ -146,7 +146,7 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/intent-ledger.sh submit",
-            "timeout": 5
+            "timeout": 10
           }
         ]
       },

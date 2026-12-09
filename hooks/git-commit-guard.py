@@ -2647,6 +2647,17 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     if scan.repo_env:
         return (f"Blocked `gh pr merge {number}`: the command sets GH_REPO or GH_HOST, which can point the merge at "
                 "another repository. Name it with -R github.com/<owner>/<name> instead.")
+    delegated = _delegated(payload)
+    hosted = re.search(r"github\.com/([^/\s]+/[^/\s]+?)(?:/pull/\d+|\.git)?/?$", selector if "/pull/" in selector else repo)
+    slug = hosted.group(1) if hosted else (repo if re.fullmatch(r"[\w.-]+/[\w.-]+", repo or "") else "")
+    # The user's logged typed order is read FIRST, on the full time budget, with no judge call: the common
+    # case and the cheapest read. Read after the monitoring, bot and own-repo checks, it got only the time
+    # they left, and a standing order was refused as "ran out of time" (the fix for a re-queue under a typed
+    # order refused twice). The follow-up, judged and stated paths stay last.
+    typed = (typed_order_merge(number, words, payload, slug, where) if not delegated and (where is not None or slug)
+             else (False, "", "", {}, [], slug))
+    if typed[0]:
+        return ""
     facts = {}
     try:
         ok, mcause, declared = monitoring_merge(payload, str((payload.get("tool_input") or {}).get("command", "")).strip(),
@@ -2680,14 +2691,39 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         return ""
     if own_cause:
         mline += f"\nCause (own-repo merge at its bar): {own_cause}."
-    if _delegated(payload):
+    if delegated:
         return (f"Blocked `gh pr merge {number}`: a delegated worker reads a task brief, not the user's messages, "
                 f"so it never merges. Hand #{number} back to the parent session.{mline}")
-    hosted = re.search(r"github\.com/([^/\s]+/[^/\s]+?)(?:/pull/\d+|\.git)?/?$", selector if "/pull/" in selector else repo)
-    slug = hosted.group(1) if hosted else (repo if re.fullmatch(r"[\w.-]+/[\w.-]+", repo or "") else "")
     if where is None and not slug:
         return (f"Blocked `gh pr merge {number}`: the directory it runs in is unknown (a cd the guard cannot "
                 "follow). Name the repository with -R github.com/<owner>/<name>.")
+    allowed, cause, final, info, msgs, slug = typed
+    if final:
+        return f"{final}{mline}"
+    try:
+        if not allowed and not cause:
+            allowed, cause = followup_merge(number, msgs, info, where, slug)
+        if not allowed and not cause:
+            allowed, cause = judged_merge(number, msgs, info)
+        if not allowed:
+            stated, why = stated_merge(number, msgs, str(payload.get("transcript_path") or ""), words, slug, where)
+            if stated or why:
+                allowed, cause = stated, why or cause
+    except OutOfTime:
+        allowed, cause = False, cause or "the merge check ran out of time"
+    except Exception as exc:
+        allowed, cause = False, f"the merge check failed ({type(exc).__name__})"
+    if allowed:
+        return ""
+    return f"Blocked `gh pr merge {number}`: {cause}. Say 'merge #{number}' to merge it.{mline}"
+
+
+def typed_order_merge(number: str, words: list, payload: dict, slug: str, where) -> tuple:
+    """(allowed, cause, final, pr info, typed messages, slug) from the user's logged typed order alone: the head
+    pin a bot-class repository needs, the standing order at the PR's head, then the logged merge. No judge
+    call. `final` is a whole refusal (a pin or bot-class error); an empty `cause` means no order spoke, so the
+    follow-up, judged and stated paths decide."""
+    info, msgs = {}, []
     try:
         mo = _monitoring_module()
         slug = slug or mo.origin_slug(where)
@@ -2696,10 +2732,10 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
             pr = pr_view(number, slug, where)
             head = str(pr.get("headRefOid") or "").lower()
             if error:
-                return f"Blocked `gh pr merge {number}`: {error}, so the merge declines.{mline}"
+                return False, "", f"Blocked `gh pr merge {number}`: {error}, so the merge declines.", info, msgs, slug
             if not FULL_SHA_RE.fullmatch(head) or pinned_head(words) != head:
-                return (f"Blocked `gh pr merge {number}`: merges in this repository pin the PR's head; add "
-                        f"--match-head-commit {head or '<full head sha>'} and rerun.{mline}")
+                return (False, "", f"Blocked `gh pr merge {number}`: merges in this repository pin the PR's head; "
+                        f"add --match-head-commit {head or '<full head sha>'} and rerun.", info, msgs, slug)
         msgs, _ = typed_messages(str(payload.get("transcript_path") or ""))
         # Every typed message counts, however old: a merge word stands until a later message holds it.
         try:
@@ -2711,21 +2747,11 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
             order_at_head(number, order, payload, words, slug, where) if order else (None, ""))
         if allowed is None:  # no order, or the PR could not be read: the older checks decide
             allowed, cause = logged_merge(number, msgs, info, where)
-        if not allowed and not cause:
-            allowed, cause = followup_merge(number, msgs, info, where, slug)
-        if not allowed and not cause:
-            allowed, cause = judged_merge(number, msgs, info)
-        if not allowed:
-            stated, why = stated_merge(number, msgs, str(payload.get("transcript_path") or ""), words, slug, where)
-            if stated or why:
-                allowed, cause = stated, why or cause
+        return bool(allowed), cause or "", "", info, msgs, slug
     except OutOfTime:
-        allowed, cause = False, "the merge check ran out of time"
+        return False, "the merge check ran out of time", "", info, msgs, slug
     except Exception as exc:
-        allowed, cause = False, f"the merge check failed ({type(exc).__name__})"
-    if allowed:
-        return ""
-    return f"Blocked `gh pr merge {number}`: {cause}. Say 'merge #{number}' to merge it.{mline}"
+        return False, f"the merge check failed ({type(exc).__name__})", "", info, msgs, slug
 
 
 # ---------------------------------------------------------------- the hook

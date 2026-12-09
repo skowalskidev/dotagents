@@ -2,7 +2,8 @@
 
 DO run config learning once, at the session's end: unasked when nothing needs Simon, else on his go (`references/session-performance.md`
 § End-of-session learning, `/sk:agent-config-self-optimize-analysis-after-run`), never per task batch;
-fix at once only an evidenced config defect blocking the current task. No cron or watcher.
+fix at once only an evidenced config defect blocking the current task. No cron or watcher but
+`references/session-performance.md` § Nightly learning.
 
 ## Standing authorization
 
@@ -25,8 +26,7 @@ question is presented for a validated in-scope change.
 
 DO land an evidence-backed safeguard change (guard hook, deny rule, approval gate, security rule)
 in EITHER direction, tighten, loosen or revert, via `/sk:agent-config-update` and
-`/sk:agent-config-sync`, unasked. Simon, 2026-11-22: "the reverts or any updates should be automatic
-... ensure that future updates in either direction are automatic". Each change:
+`/sk:agent-config-sync`, unasked (2026-11-22; `references/session-performance.md` § Finish a config repair). Each change:
 1. names its evidence and exact behaviour before and after in its commit body;
 2. is listed under `Safeguard changes:` in the session's hand-back;
 3. leaves no runtime approval only Simon gives grantable by an agent (inline prefix, own marker).

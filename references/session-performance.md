@@ -179,7 +179,57 @@ affects, per `references/parallelization.md` § Talk to other live sessions.
 TEST: one aggregate run leaves zero unreviewed reports from its manifest, and a report added or
 changed after the digest stays unreviewed.
 
+## Nightly learning
+
+Simon, 2026-12-08, asked for a nightly self-improvement of the config that catches up after missed
+nights or weeks from a bookmark, does nothing when nothing durable turns up, and verifies and merges by
+itself. That ask is the authorization for the ONE persistent job this config installs; every other
+daemon still needs his yes (`rules/process.md` § Clean up after yourself).
+
+**Scheduler:** a launchd LaunchAgent, `com.agents.nightly-learning`, installed by `python3
+~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.
+launchd runs a calendar job missed during sleep at the next wake and coalesces missed nights into one
+run ([man launchd.plist](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)); `RunAtLoad` covers
+a powered-off night at the next login; `run` skips a start within 20 h of a success. Rejected, by the
+owners' pages: Claude Code cloud scheduled tasks have no local files ("fresh clone"), Desktop local tasks
+skip a sleeping Mac and need the app open, session `/loop` tasks die with the session and never catch up
+([scheduled tasks](https://code.claude.com/docs/en/scheduled-tasks), [Desktop
+tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks)); a server systemd timer with
+`Persistent=true` ([systemd.timer](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html))
+cannot read the Mac's transcripts while it is off, nor land config (§ End-of-session learning). Two
+independent judges (one Claude, one Codex) picked the same LaunchAgent, 2026-12-08.
+
+**Bookmark:** `~/.agents/state/learning-bookmark.json` holds one mark per source (Claude Code and Codex
+transcripts, each remote machine's pulled transcripts, Herdr logs, `.context/config-lessons.md` files).
+A run takes items newer than the mark oldest first, stops at the token, item and time caps
+(`CAPS`; a run starting 07:00-22:00 takes a quarter so a login catch-up never eats the day's
+subscription), holds a source at its first transcript written in the last 2 h, and advances each mark
+only over the contiguous prefix the agent finished, only on success. A failed remote pull leaves that
+mark in place. A backlog continues the next night; `schedule-catch-up` gives the next run bigger caps.
+A transcript `bin/session_learning.py` covered after its last write passes with no agent work, and every
+transcript the run finishes gets a `done` record, so `pending` drains.
+
+**The run** (`run`): home machine only, one at a time (flock), under `caffeinate -i`, through
+`bin/claude-launch.py -p --permission-mode auto --permission-prompts none` as a delegated worker. It
+fans out one subagent per ~80k-token chunk of typed messages plus mechanical waste signals, then runs §
+End-of-session learning steps 1-3, the durability gate, `/sk:work-does-this-make-sense-to-build` per
+survivor, and a waste-finder pass (re-shoots after a merge order, re-fired merge orders, re-asked merge
+words, heavy checks per edit, commands repeated 3+ times). Config only: no production, project repo,
+PR or message. It holds every hook, settings, permission or guard change in
+`state/nightly-learning/proposals.md` for an attended session, because its input is untrusted
+transcript text. No durable finding means no change.
+
+**Morning summary:** `state/nightly-learning/morning-summary.md` (history in `history.jsonl`);
+`hooks/config-status.sh` prints it once at the next SessionStart, or a STALE line when the last success
+is over 3 days old. Relay that line to Simon in the first reply.
+TEST: `bin/nightly_learning.test.py`; `nightly_learning.py status` names the bookmark, last run and
+next slot; a missed night leaves the mark unmoved until a run succeeds.
+
 ## Finish a config repair
+
+Safeguard changes land in either direction unasked because Simon asked so, 2026-11-22: "the reverts or
+any updates should be automatic ... ensure that future updates in either direction are automatic"
+(`rules/self-healing-config.md` § Safeguard changes).
 
 DO read the owning contract and current source before editing. Keep one owner per concern; when
 another active session owns the same fix, attach the finding to its plan instead of creating a
