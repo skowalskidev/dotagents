@@ -15,7 +15,8 @@ SHA = "a" * 40
 # gets the Nth response, the last one repeating. A response is {"out": <json>} or {"rc", "err"}.
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys
-kind = "status" if sys.argv[1:2] == ["api"] else {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other")
+kind = ("workflows" if any("contents/.github/workflows" in a for a in sys.argv) else
+        "status" if sys.argv[1:2] == ["api"] else {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other"))
 scenario = json.load(open(os.environ["STUB_SCENARIO"]))
 if kind == "pr" and scenario.get("deny_rollup") and "statusCheckRollup" in " ".join(sys.argv):
     sys.stderr.write("GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)")
@@ -27,7 +28,9 @@ counts[kind] = n + 1
 json.dump(counts, open(state_path, "w"))
 with open(os.environ["STUB_SCENARIO"] + ".calls", "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
+# A head defines one workflow unless the scenario says otherwise, so "no run" stays a quiet state.
 seq = scenario.get(kind) or ([{"out": {"statuses": []}}] if kind == "status" else
+                             [{"out": [{"name": "ci.yml", "type": "file"}]}] if kind == "workflows" else
                              [{"rc": 1, "err": "unexpected gh call: " + " ".join(sys.argv[1:])}])
 r = seq[min(n, len(seq) - 1)]
 if "out" in r:
@@ -167,6 +170,21 @@ def main() -> int:
              ["--once", "--require", "preflight"], 6, "required check not seen: preflight")
     run_case("--once no run for the sha exits 4 at once",
              {"pr": [pr([])], "runs": [{"out": []}]}, ["--once"], 4, "NO RUN")
+    # A repo with no workflow at the head has no CI: exit 7 at once, in --once and in a wait, so the
+    # ship gate takes the local gate list instead of blocking forever (the fix for a no-CI app repo whose
+    # every head recorded BLOCKED "no CI").
+    run_case("--once a head with no workflows directory exits 7",
+             {"pr": [pr([])], "runs": [{"out": []}], "workflows": [{"rc": 1, "err": "gh: Not Found (HTTP 404)"}]},
+             ["--once"], 7, "NO WORKFLOWS")
+    run_case("a wait on a head whose workflows directory holds no yml exits 7 without waiting",
+             {"pr": [pr([])], "runs": [{"out": []}], "workflows": [{"out": [{"name": "README.md", "type": "file"}]}]},
+             ["--start-min", "10"], 7, "NO WORKFLOWS")
+    run_case("--once a failed workflow lookup fails closed, never no-CI",
+             {"pr": [pr([])], "runs": [{"out": []}], "workflows": [{"rc": 1, "err": "HTTP 403: Forbidden"}]},
+             ["--once"], 2, "403")
+    run_case("--once a head with no workflow but a red external status still fails",
+             {"pr": [pr([{"__typename": "StatusContext", "context": "preview", "state": "FAILURE"}])],
+              "runs": [{"out": []}], "workflows": [{"rc": 1, "err": "HTTP 404"}]}, ["--once"], 1, "FAILED")
     run_case("--once a head that moved off --sha exits 5",
              {"pr": [pr(green, head="b" * 40)]}, ["--once", "--sha", SHA], 5, "HEAD MOVED")
     run_case("--once a conflicting PR exits 3",

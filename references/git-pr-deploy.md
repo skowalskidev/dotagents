@@ -210,6 +210,8 @@ a merge-queue enqueue, a `gh pr merge` and a deploy.
 **DON'T fix CI or mark a PR ready mid-development to see what CI says.** CI fixes belong to merge prep.
 TEST: a PR's first CI run starts at merge prep, on a head carrying a full local gate-list pass (or,
 for a base-merge-only head, the scoped pass of `references/testing-strategy.md` § Defects first).
+A repo with no CI workflow has no CI to start: its recorded local gate list on the final head stands in
+(`references/testing-strategy.md` § Defects first, `note gatelist`).
 
 **DO run merge prep for independent PRs, stacked ones included, in parallel: one worktree and one
 capacity owner per PR** (`--owner <session-id>-pr<n>`, `references/dev-server-hygiene.md`
