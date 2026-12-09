@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Keep every machine fed: when a worker finishes, the next queued item that fits its machine goes out at once.
+
+The queue is machine_allocator.py's parked.json (one store, no second queue): `park --state queued --label L
+--priority P --where mac|any --brief "<brief>" [--owner <hc address>]` adds an item. This engine moves rows through
+the states the allocator's `fill` leaves alone:
+
+  queued | paused  -> running        `next` hands it to the freed machine (a fresh worker, or its owner)
+  running          -> waiting-human  a worker reported it READY for Simon or BLOCKED on a step only he can do
+  running          -> (removed)      a worker reported it done
+
+  work_queue.py next --machine M [--worker ADDR] [--json] [--dry-run]
+        the highest-priority, then oldest, queued or paused row that fits M (bin/machine_allocator.py queue_fits:
+        Mac-only rows only on a macOS machine, pins, boundary). No capacity window: the finishing worker freed the
+        slot the item takes. Prints one line to act on: `send:` (its owner's follow-up), `resume:` (a paused worker)
+        or `launch:` (a fresh worker through worker_launch.py). Exit 1 when nothing fits.
+  work_queue.py report --worker ADDR --status done|ready|blocked [--label L] [--on "<human-only step>"] [--machine M]
+        record a worker's report and run `next` for its machine. ready and blocked need --on (the named step only
+        Simon can do); anything else is not a block: requeue it with `park --state queued`.
+  work_queue.py started --label L --worker ADDR      bind the worker a `launch:` line started
+  work_queue.py check [--json] [--apply]
+        findings at a turn boundary: a worker idle IDLE_MIN+ minutes while an item fits its machine (with the
+        `next` line that fixes it; --apply hands the item out), a running row with no worker after IDLE_MIN, a
+        waiting row with no named step. Exit 1 on any finding.
+  work_queue.py hook
+        UserPromptSubmit: every worker report in an <hc>/<task-notification> block (bin/obligations.py handoffs)
+        runs `report` + `next` and injects the QUEUE NEXT line, so nothing waits for the orchestrator to remember.
+        Stop: in a session that uses the queue, runs `check --apply` and blocks once per finding set with the
+        handed-out action lines.
+
+Practice: a work queue whose idle consumers pull the next job when they finish (Celery prefetch / worker pull,
+https://docs.celeryq.dev/en/stable/userguide/optimizing.html#prefetch-limits; Kubernetes Job work queue,
+https://kubernetes.io/docs/tasks/job/fine-parallel-processing-work-queue/). Event-driven plus a turn-boundary
+check: no daemon, no polling loop. The fix for workers that sat at 'done' for hours with items left (2026-12-10).
+
+Standard library only; Python 3.9+.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_allocator as alloc  # noqa: E402
+
+IDLE_MIN = 10
+DONE_RE = re.compile(r"done, preserved:|\bdone\b|\bfinished\b|\bcomplete[d]?\b", re.I)
+READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship|simon|you)", re.I)
+BLOCKED_RE = re.compile(r"\bBLOCKED\b|\bblocked\b|needs? (?:a |your |simon'?s )?(?:decision|merge word|login|word)",
+                        re.I)
+
+
+def now_ts():
+    fixed = os.environ.get('WORK_QUEUE_NOW')
+    return float(fixed) if fixed else time.time()
+
+
+def workers_path():
+    return alloc.registry_path().with_name('queue-workers.json')
+
+
+def read_workers():
+    try:
+        return json.loads(workers_path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write(rows=None, workers=None):
+    for path, value in ((alloc.parked_path(), rows), (workers_path(), workers)):
+        if value is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            alloc._write_rows(path, value)
+
+
+def machines_by_name():
+    return {m['name']: m for m in alloc.read_registry().get('machines', [])}
+
+
+def machine_of(worker, machines):
+    """The machine a worker address runs on: `<machine>/tN` remote, a bare `tN` or name on the local machine."""
+    if worker and '/' in worker:
+        return worker.split('/', 1)[0]
+    return next((n for n, m in machines.items() if m.get('local')), 'local')
+
+
+def pick(rows, machine, worker=None):
+    """The row `next` hands out: the worker's own follow-up first (owner == worker), then highest priority, oldest."""
+    open_rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not alloc.queue_fits(r, machine)]
+    if not open_rows:
+        return None
+    return sorted(open_rows, key=lambda r: (not (worker and r.get('owner') == worker),
+                                            alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))[0]
+
+
+def slug(label):
+    return re.sub(r'[^a-z0-9]+', '-', (label or 'task').lower()).strip('-')[:40] or 'task'
+
+
+def action_line(row, machine, worker=None):
+    brief = (row.get('brief') or row['label']).replace('"', '\\"')
+    if row.get('state') == 'paused' and row.get('worker'):
+        return 'resume: %s on %s (%s): hc send %s "resume heavy"' % (row['label'], machine['name'], row['priority'],
+                                                                      row['worker'])
+    if worker and row.get('owner') == worker:
+        return 'send: %s (%s) to its owner: hc send %s "%s"' % (row['label'], row['priority'], worker, brief)
+    on = '' if machine.get('local') else ' --on %s' % machine['name']
+    boundary = ' --boundary %s' % row['boundary'] if row.get('boundary') else ''
+    return ('launch: %s (%s) on %s: python3 ~/.agents/bin/worker_launch.py --name %s%s%s "%s"; then work_queue.py '
+            'started --label "%s" --worker <its address>' % (row['label'], row['priority'], machine['name'],
+                                                            slug(row['label']), on, boundary, brief, row['label']))
+
+
+def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None):
+    """(row or None, line, rows, workers): mark the picked row running on the machine; a worker with nothing to take
+    is recorded idle so `check` can find it."""
+    ts = now_ts() if ts is None else ts
+    machines = machines_by_name() if machines is None else machines
+    machine = machines.get(machine_name) or {'name': machine_name, 'audit': {}}
+    row = pick(rows, machine, worker)
+    if row is None:
+        if worker:
+            workers[worker] = {'machine': machine_name, 'idle_since': workers.get(worker, {}).get('idle_since', ts)}
+        return None, 'idle: %s has nothing queued that fits it' % machine_name, rows, workers
+    line = action_line(row, machine, worker)
+    bound = row.get('worker') if row.get('state') == 'paused' else (worker if row.get('owner') == worker else None)
+    row.update(state='running', to=machine_name, started_at=ts, worker=bound)
+    if worker:
+        workers.pop(worker, None)  # its slot is taken again: by its own follow-up, or by the fresh worker launched
+    return row, line, rows, workers
+
+
+def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None):
+    """Record a done/ready/blocked report, then hand the freed machine its next item. Returns (lines, rows, workers)."""
+    ts = now_ts() if ts is None else ts
+    machines = machines_by_name() if machines is None else machines
+    hit = [r for r in rows if (label and r.get('label') == label) or (not label and worker and r.get('worker') == worker
+                                                                      and r.get('state') == 'running')]
+    lines = []
+    for r in hit:
+        machine = machine or r.get('to') or r.get('machine')
+        if status == 'done':
+            rows = [x for x in rows if x is not r]
+        else:
+            r.update(state='waiting-human', on=on, waiting_since=ts)
+            lines.append('waiting: %s on Simon: %s' % (r['label'], on))
+    machine = machine or machine_of(worker, machines)
+    row, line, rows, workers = take_next(rows, workers, machine, worker, ts, machines)
+    lines.append(line)
+    if row is None and status == 'done' and worker:
+        lines.append('end: %s is done with nothing queued for %s; end it after its learning check' % (worker, machine))
+    return lines, rows, workers
+
+
+def findings(rows, workers, ts=None, machines=None, apply=False):
+    """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
+    its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
+    on the spot: the item is handed out (take_next) and its action line is part of the finding."""
+    ts = now_ts() if ts is None else ts
+    machines = machines_by_name() if machines is None else machines
+    out = []
+    for addr, w in sorted(workers.items()):
+        idle_min = (ts - w.get('idle_since', ts)) / 60
+        machine = machines.get(w.get('machine')) or {'name': w.get('machine'), 'audit': {}}
+        row = pick(rows, machine, addr)
+        if idle_min >= IDLE_MIN and row is not None:
+            head = 'IDLE: %s on %s for %d min while "%s" (%s) fits it' % (addr, machine['name'], idle_min,
+                                                                           row['label'], row.get('priority', 'normal'))
+            if apply:
+                _, line, rows, workers = take_next(rows, workers, machine['name'], addr, ts, machines)
+                out.append(head + '; handed out, act on it now: ' + line)
+            else:
+                out.append(head + '; fix: work_queue.py next --machine %s --worker %s' % (machine['name'], addr))
+    for r in rows:
+        if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
+            out.append('NOT LAUNCHED: %s was handed to %s %d min ago and no worker took it; launch it, then '
+                       'work_queue.py started --label "%s" --worker <address>' % (
+                           r['label'], r.get('to'), (ts - r['started_at']) / 60, r['label']))
+        if r.get('state') == 'waiting-human' and not (r.get('on') or '').strip():
+            out.append('UNNAMED WAIT: %s waits with no named human-only step; name it (work_queue.py report '
+                       '--label "%s" --status blocked --on "<step>") or requeue it' % (r['label'], r['label']))
+    return out, rows, workers
+
+
+def summary(rows):
+    count = {}
+    for r in rows:
+        count[r.get('state', 'queued')] = count.get(r.get('state', 'queued'), 0) + 1
+    if not rows:
+        return 'queue: empty (every item done or waiting on a named step)'
+    return 'queue: ' + ', '.join('%d %s' % (n, s) for s, n in sorted(count.items()))
+
+
+def parse_report(sender, text):
+    """(status, on) for a worker report, or None: READY and BLOCKED wait on Simon (named by the report's first
+    line), a plain done frees the worker."""
+    first = ' '.join((text or '').strip().splitlines()[0].split())[:200] if text and text.strip() else ''
+    if READY_RE.search(text or ''):
+        return 'ready', "Simon's look: " + first
+    if BLOCKED_RE.search(text or ''):
+        return 'blocked', first
+    if DONE_RE.search(text or ''):
+        return 'done', None
+    return None
+
+
+def label_in(text, rows, worker):
+    for r in rows:
+        if r.get('label') and r['label'].lower() in (text or '').lower():
+            return r['label']
+    return None
+
+
+def uses_queue(payload):
+    """True in a session that dispatches from the queue (its transcript calls work_queue.py or got a QUEUE NEXT line):
+    the fleet-wide findings block only the orchestrator, never an unrelated session on the same machine."""
+    path = str(payload.get('transcript_path') or '')
+    try:
+        with open(path, 'rb') as f:
+            f.seek(max(0, os.path.getsize(path) - 4 * 1024 * 1024))
+            tail = f.read().decode('utf-8', 'replace')
+    except OSError:
+        return False
+    return 'work_queue.py' in tail or 'QUEUE NEXT' in tail
+
+
+def hook(payload):
+    ev = payload.get('hook_event_name')
+    if ev == 'UserPromptSubmit':
+        import obligations
+        rows, workers = alloc.read_parked(), read_workers()
+        out = []
+        for sender, text in obligations.handoffs(str(payload.get('prompt') or '')):
+            parsed = parse_report(sender, text)
+            if not parsed:
+                continue
+            status, on = parsed
+            lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on)
+            out += ['QUEUE NEXT (%s %s): %s' % (sender, status, ln) for ln in lines]
+        if out:
+            write(rows, workers)
+            out.append('Act on each QUEUE NEXT line in this turn (references/parallelization.md § Keep every machine '
+                       'fed from one queue); relay each READY or BLOCKED report to Simon in this reply.')
+        return '\n'.join(out)
+    if ev == 'Stop' and not payload.get('stop_hook_active') and uses_queue(payload):
+        rows, workers = alloc.read_parked(), read_workers()
+        found, rows, workers = findings(rows, workers, apply=True)
+        if found:
+            write(rows, workers)
+            import obligations
+            if obligations._gate_once('work-queue', str(payload.get('session_id') or ''), '\n'.join(found)):
+                return json.dumps({'decision': 'block', 'reason': '\n'.join(found) + '\nApply each fix now; the queue '
+                                   'stays empty only when every item is done or waits on a named human-only step. '
+                                   'Fires once per finding set.'})
+    return ''
+
+
+def cmd_next(args):
+    rows, workers = alloc.read_parked(), read_workers()
+    row, line, rows, workers = take_next(rows, workers, args.machine, args.worker)
+    if not args.dry_run:
+        write(rows, workers)
+    print(json.dumps({'row': row, 'line': line}, indent=2) if args.json else line)
+    return 0 if row else 1
+
+
+def cmd_report(args):
+    if args.status in ('ready', 'blocked') and not (args.on or '').strip():
+        raise SystemExit('report --status %s needs --on "<the step only Simon can do>"; a block an agent can clear '
+                         'is not a wait: requeue it with machine_allocator.py park --state queued' % args.status)
+    rows, workers = alloc.read_parked(), read_workers()
+    lines, rows, workers = apply_report(rows, workers, args.worker, args.status, args.label, args.on, args.machine)
+    write(rows, workers)
+    print('\n'.join(lines))
+    return 0
+
+
+def cmd_started(args):
+    rows, workers = alloc.read_parked(), read_workers()
+    hit = [r for r in rows if r.get('label') == args.label]
+    for r in hit:
+        r.update(worker=args.worker, state='running')
+    workers.pop(args.worker, None)
+    write(rows, workers)
+    print('started %s on %s' % (args.label, args.worker) if hit else 'no queue row labelled %s' % args.label)
+    return 0 if hit else 1
+
+
+def cmd_check(args):
+    rows, workers = alloc.read_parked(), read_workers()
+    found, rows, workers = findings(rows, workers, apply=args.apply)
+    if args.apply:
+        write(rows, workers)
+    if args.json:
+        print(json.dumps({'findings': found, 'summary': summary(rows)}, indent=2))
+    else:
+        print('\n'.join(found + [summary(rows)]))
+    return 1 if found else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('next', help='hand the freed machine its next fitting item; exit 1 when none fits')
+    p.add_argument('--machine', required=True)
+    p.add_argument('--worker', help='the hc address of the worker that just finished')
+    p.add_argument('--json', action='store_true')
+    p.add_argument('--dry-run', action='store_true')
+    p.set_defaults(fn=cmd_next)
+    p = sub.add_parser('report', help="record a worker's done, ready or blocked report, then run next")
+    p.add_argument('--worker', required=True)
+    p.add_argument('--status', required=True, choices=('done', 'ready', 'blocked'))
+    p.add_argument('--label')
+    p.add_argument('--on', help='the named step only Simon can do (required for ready and blocked)')
+    p.add_argument('--machine')
+    p.set_defaults(fn=cmd_report)
+    p = sub.add_parser('started', help='bind the worker a launch: line started')
+    p.add_argument('--label', required=True)
+    p.add_argument('--worker', required=True)
+    p.set_defaults(fn=cmd_started)
+    p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')
+    p.add_argument('--json', action='store_true')
+    p.add_argument('--apply', action='store_true', help='hand each idle slot its fitting item now (the Stop hook does)')
+    p.set_defaults(fn=cmd_check)
+    sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
+    args = ap.parse_args(argv)
+    if args.cmd == 'hook':
+        try:
+            payload = json.load(sys.stdin)
+        except ValueError:
+            return 0
+        out = hook(payload)
+        if out:
+            print(out)
+        return 0
+    return args.fn(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

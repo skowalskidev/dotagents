@@ -21,6 +21,8 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   park --label L --state paused|queued [--priority P] [--machine M] [--worker ADDR]
                               record a paused or queued heavy task for `fill`
   unpark --label L            drop it (finished, cancelled, resumed by hand)
+                              park also takes --brief, --owner and --where mac|any: the same rows are the one work
+                              queue bin/work_queue.py pops when a worker finishes (next, report, check)
   fill [--json] [--dry-run]   at every orchestrator turn boundary: at most one parked task per machine to resume or
                               place, highest priority first, only on a machine free with fill_reserve_slots to spare
                               on two reads fill_window_min_s apart (hysteresis); exit 1 when none
@@ -912,6 +914,23 @@ def priority_moves(machines, loads, held):
 
 
 LEVEL_ORDER = {'high': 0, 'normal': 1, 'low': 2}
+# parked.json is the ONE work queue (references/parallelization.md § Keep every machine fed from one queue): fill
+# resumes or places only paused and queued rows; bin/work_queue.py moves a row to running when it hands it out and to
+# waiting-human when a worker reports it ready for Simon or blocked on a step only he can do.
+FILLABLE = ('paused', 'queued')
+WHERE = ('any', 'mac')  # mac: iOS/Xcode, phone walks, the Mac's prod or Stripe-test logins; any: code, tests, review
+
+
+def queue_fits(row, machine):
+    """None when this machine may take the queue row, else why not: a pin to another machine, a Mac-only row on a
+    machine whose audit is not macOS, or a boundary the machine does not run. fill and work_queue.py both use it."""
+    if row.get('machine') not in (None, machine.get('name')):
+        return 'pinned to %s' % row['machine']
+    if row.get('where') == 'mac' and (machine.get('audit') or {}).get('os') != 'macos':
+        return 'Mac-only (iOS/Xcode, phone walk or a Mac-held login)'
+    if row.get('boundary') and machine.get('boundary') and row['boundary'] not in allowed_boundaries(machine):
+        return '%s machine does not run %s tasks' % (machine['boundary'], row['boundary'])
+    return None
 
 
 def parked_path():
@@ -978,9 +997,10 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
     queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     high_on = {r['name'] for r in held if (r.get('task') or {}).get('priority') == 'high'}
     taken = set()
+    by_name = {m['name']: m for m in machines}
     for name in ready:
         for row in queue:
-            if id(row) in taken or row.get('machine') not in (None, name):
+            if id(row) in taken or row.get('state', 'queued') not in FILLABLE or queue_fits(row, by_name[name]):
                 continue
             if row.get('priority') == 'low' and name in high_on:
                 continue
@@ -1377,7 +1397,8 @@ def cmd_park(args):
         raise SystemExit('park --state paused needs --machine: the machine the paused worker runs on')
     rows = [r for r in read_parked() if r.get('label') != args.label]
     rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
-                 'worker': args.worker, 'boundary': args.boundary, 'kind': args.kind, 'at': time.time()})
+                 'worker': args.worker, 'boundary': args.boundary, 'kind': args.kind, 'at': time.time(),
+                 'brief': args.brief, 'owner': args.owner, 'where': args.where})
     path = parked_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_rows(path, rows)
@@ -1558,6 +1579,10 @@ def main(argv=None):
     p.add_argument('--worker', help='the paused worker\'s hc address, for the resume line')
     p.add_argument('--boundary', choices=('work', 'personal'))
     p.add_argument('--kind', choices=sorted(KINDS))
+    p.add_argument('--brief', help='the self-contained brief a worker starts from (bin/work_queue.py next prints it)')
+    p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
+    p.add_argument('--where', default='any', choices=WHERE,
+                   help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
     p.set_defaults(fn=cmd_park)
     p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')
     p.add_argument('--label', required=True)

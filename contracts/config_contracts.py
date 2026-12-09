@@ -1634,6 +1634,7 @@ CONTRACTS: dict[str, dict] = {
             "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
             "Every turn boundary runs machine_allocator.py fill and acts on each resume: or place: line; every pause heavy "
             "and every exit 75 is parked with machine_allocator.py park in the same turn.",
+            "Every pending task sits in the one work queue (park --state queued --where mac|any --brief); each QUEUE NEXT line the work_queue.py hook injects on a worker's done, ready or blocked report is acted on in that turn, each READY or BLOCKED report is relayed to Simon in that reply, and work_queue.py check --apply runs at every turn boundary.",
             "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
@@ -1712,6 +1713,18 @@ CONTRACTS: dict[str, dict] = {
             "hook, on every UserPromptSubmit and at Stop: a READY, PASS, done-preserved or DATA REQUEST message becomes a hand-off item; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; Stop blocks once per overdue set and once per reply that promises a timed check with no task scheduled that turn.",
             "asks gives each typed ask one row (a bundled prompt one per list item, a queued mid-turn message its own; relays, notifications, pastes and acks excluded), closed only by a done, dropped or superseded reconcile verdict; a blocked verdict pauses its 4 h SLA; stats reports askClosedRatio and asksOpenPastSla; index rolls up every registered ledger and each --remote machine's index.",
             "an open item or ask whose worker owner has no live agent in hc ls --json (terminal gone, or only a shell left) is OVERDUE at once with a re-dispatch next action; an ask naming no owner is OVERDUE after OVERDUE_MIN; hc unavailable judges no owner dead.",
+            "A READY or BLOCKED worker report (RELAY_RE; a plain done or a data request is not) is marked relay; Stop blocks once per result set when this turn's reply names none of an unrelayed report's PR, link or sender (bin/obligations.test.py, the 2026-12-10 replay).",
+        ],
+    },
+    "bin/work_queue.py": {
+        "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
+        "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
+        "criteria": [
+            "next picks the worker's own follow-up first (owner), then highest priority, then oldest, among queued or paused rows that machine_allocator.queue_fits allows: a Mac-only row (where mac) never goes to a non-macOS machine; no capacity window applies; it prints one send:, resume: or launch: line and exits 1 when nothing fits (bin/work_queue.test.py FinishPullsNext).",
+            "A worker finishing with two items queued gets the higher-priority one at once and the other stays queued; a server with only Mac-only items left records its slot idle (bin/work_queue.test.py FinishPullsNext).",
+            "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
+            "check lists a slot idle IDLE_MIN (10) minutes or more beside a fitting item, a running row with no worker after 10 minutes and a waiting row with no named step, exit 1 on any; --apply hands each idle slot its item in the same call (bin/work_queue.test.py IdleFinding).",
+            "hook: UserPromptSubmit turns each <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; Stop runs check --apply and blocks once per finding set, only in a session whose transcript uses the queue; no daemon, no polling loop.",
         ],
     },
     "bin/orchestrator_log.py": {
@@ -3454,6 +3467,7 @@ CONTRACTS: dict[str, dict] = {
             "fill_reserve_slots more (and the orchestrator under its core cap) on two reads at least fill_window_min_s "
             "apart with no gap over fill_window_max_s; a pick restarts the window, low work never resumes beside held high "
             "work, and fill reads load once with no wait (bin/machine_allocator.test.py FillFreeCapacity).",
+            "park takes --brief, --owner and --where mac|any, so the parked store is the one work queue; fill resumes or places only paused and queued rows and skips a row queue_fits refuses (a pin, a Mac-only row on a non-macOS machine, a boundary the machine does not run); running and waiting-human rows belong to bin/work_queue.py (bin/machine_allocator.test.py FillFreeCapacity).",
             "register refuses a herdr name missing from `hc machine ls`, and status and place correct a registry herdr name to the one Herdr machine with the same ssh host, printing a herdr: line for a name with no match (bin/machine_allocator.test.py HerdrNames).",
         ],
     },

@@ -37,8 +37,10 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
-                                Stop: blocks once per overdue set, and once when the reply promises a timed check
-                                with no task scheduled this turn (CronCreate, recorded by scheduled_tasks.py).
+                                Stop: blocks once per overdue set, once when the reply promises a timed check
+                                with no task scheduled this turn (CronCreate, recorded by scheduled_tasks.py), and
+                                once when a READY or BLOCKED worker report that arrived this turn goes unrelayed
+                                (the reply names none of its PR, link or sender).
 
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
 session re-reads (https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents); Temporal
@@ -245,6 +247,11 @@ BLOCK_RE = re.compile(r"<(hc|agent-message|cross-session-message|task-notificati
 READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship)|queue-ready|\bPASS\b|"
                       r"done, preserved:|REPORT TO ORCHESTRATOR:|DATA REQUEST:|needs? (?:a |your |simon'?s )?(?:decision|merge word)")
 FROM_RE = re.compile(r'\bfrom="([^"]+)"', re.I)
+# A worker report Simon must hear in the very next reply: ready for his look, or blocked on him (a plain done or a
+# data request is absorbed silently, per the orchestrator skill's step 6).
+RELAY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship|simon|you)|\bBLOCKED\b|"
+                      r"needs? (?:a |your |simon'?s )?(?:decision|merge word|login)|walk link|verdict", re.I)
+URL_RE = re.compile(r"https?://\S+")
 PROMISE_VERB = re.compile(r"\b(re-?check|re-?read|re-?run|check (?:back|again|on it)|look again|smoke|verify|follow up|"
                           r"revisit|resume|ping|watch|read)\b", re.I)
 PROMISE_FUTURE = re.compile(r"\b(I'?ll|I will|we'?ll|will|going to|next (?:check|read)|then)\b", re.I)
@@ -593,7 +600,9 @@ def record_handoffs(root, prompt, session=""):
     made = []
     for sender, text in handoffs(prompt):
         pr = PR_RE.search(text)
-        row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6],
+        url = URL_RE.search(text)
+        row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6], "relay": bool(RELAY_RE.search(text)),
+                               "url": url.group(0).rstrip(").,>") if url else "",
                                "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "",
                                "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders),
                                "session": session})
@@ -676,6 +685,25 @@ def unregistered_promises(root, text, turn_start):
     return found
 
 
+def unrelayed(root, sid, said, turn_start):
+    """Handoff rows of this session that are READY or BLOCKED reports, arrived this turn or after the last reply,
+    whose PR, link or sender the reply never names: Simon hears each one in the very next reply (the fix for a walk
+    link relayed 40 min late and a timing verdict relayed 2 h late, 2026-12-10)."""
+    since = (turn_start or _now() - 3600) - 5
+    text = said or ""
+    out = []
+    for r in store_rows(root):
+        if r.get("source") != "handoff" or not r.get("relay") or r.get("ts", 0) < since:
+            continue
+        if sid and r.get("session") not in ("", sid):
+            continue
+        tokens = [t for t in (r.get("url"), r.get("from")) if t]
+        named = any(t in text for t in tokens) or (r.get("pr") and re.search(r"#?%s\b" % r["pr"], text))
+        if not named:
+            out.append(r)
+    return out
+
+
 def _gate_once(name, sid, payload_text):
     import hashlib
     mark = LOG.parent / "obligation-gates" / f"{sid or 'nosession'}.{name}"
@@ -732,6 +760,13 @@ def hook(payload):
                 "\nRegister it now: CronCreate the time (bin/scheduled_tasks.py records it durably), or for an event "
                 "(\"after deploy\") `obligations.py add \"<item>\" --next \"<action>\" --source promise`. "
                 "Fires once per promise set.")})
+        quiet = unrelayed(root, sid, said, start)
+        if quiet and _gate_once("relay", sid, "\n".join(r["id"] for r in quiet)):
+            return json.dumps({"decision": "block", "reason": (
+                "Worker results you have not relayed to Simon in this reply:\n" + "\n".join(
+                    "- %s" % r["item"] for r in quiet) + "\nRelay each now, in this reply: what is ready or blocked, "
+                "its PR or link, and what Simon does next (references/parallelization.md § Keep every machine fed "
+                "from one queue). Fires once per result set.")})
         rows, _ = collect(root, _ledger_text(root), sid)
         text = overdue_text(rows)
         if text and _gate_once("overdue", sid, "\n".join(sorted(r["id"] for r in rows if r["status"] == "overdue"))):
