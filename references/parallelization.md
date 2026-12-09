@@ -523,11 +523,25 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
 - **DO keep the orchestrator at the top: it never edits product code.** It reads (`herdr-app ls`,
   `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
   to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
-  repair still runs through `/sk:agent-config-update`.
-- **DO route a `Mode: draft` fix to whichever machine holds Simon's live preview stack when that is
-  faster than the PR worker's box, and nudge its worker at 10 minutes** with no push or blocker
-  report. The 10-minute time box and its no-full-build bounds live in `references/workflow-loops.md`
-  § Draft mode.
+  repair still runs through `/sk:agent-config-update`. The one exception is a draft visual fix during
+  a live walk (next bullet).
+- **DO route a `Mode: draft` visual fix Simon raises during a live walk to the agent holding Simon's
+  live preview (the walk stack: same machine, hot reload), or make it yourself in the walk stack's
+  local worktree. DON'T send it to a remote or busy worker inside a long-running step** (a build, a
+  suite, a wait loop): a queued message waits behind that step and `hc interrupt` returns
+  `still_working`.
+  - **No acknowledgement within 2 minutes: re-route and make the fix yourself**, then hand the commit
+    to the PR worker or push it to the PR branch.
+  - **On every hand-off of such a fix, start a background PR head watch** (a `run_in_background`
+    loop over `gh pr view <n> --json headRefOid` every 30 s, or Monitor; never a foreground poll). The
+    moment the head moves, pull it into the walk stack's worktree, confirm hot reload served it, and
+    send Simon the re-check link.
+  - **Nudge a worker at 10 minutes** with no push or blocker report. The 10-minute time box and its
+    no-full-build bounds live in `references/workflow-loops.md` § Draft mode.
+  TEST: under 10 minutes from Simon's report to the re-check link; zero draft fixes sent to a worker
+  inside a long-running step; every hand-off has a running head watch (the fix for a one-line spacing
+  fix that sat queued behind a worker's 9-minute build wait, took 68 minutes, and never reached the
+  walk stack after the push).
 - **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
   machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
   its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`
@@ -1452,7 +1466,7 @@ not experimental. What IS well-supported is the other half: spec quality and dis
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 
 DO give each independent deliverable (one PR each) its own worker in its own isolated worktree,
-dispatched in parallel on the mid tier. The orchestrator edits no product code. After every hand-back
+dispatched in parallel on the mid tier. The orchestrator edits no product code (one exception: § Orchestrate from the top, live-walk draft fix). After every hand-back
 it checks on disk: the branch head equals the reported sha, `git status` is clean, and
 `git diff <base>...<head>` touches only the owned files. Then it builds and captures the real screen
 itself with the committed harness. It removes each worker's worktree and merged ref once that PR lands or is dropped

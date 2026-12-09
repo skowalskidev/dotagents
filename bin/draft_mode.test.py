@@ -24,6 +24,8 @@ class TriggerTests(unittest.TestCase):
                        "stay in draft mode"):
             self.assertEqual(dm.line(prompt), dm.LINE, prompt)
         self.assertIn("Mode: draft", dm.LINE)
+        for phrase in ("agent holding the walk stack", "no ack in 2 minutes", "background PR head watch"):
+            self.assertIn(phrase, dm.LINE)
 
     def test_new_work_questions_and_exit_words_do_not(self):
         for prompt in ("build a settings page with a show/hide toggle",

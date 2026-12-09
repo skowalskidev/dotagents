@@ -56,8 +56,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report; a high-priority
    brief adds its deadline and review-round cap (`references/parallelization.md` § Orchestrate from the top); a
-   `Mode: draft` brief carries the 10-minute time box, goes to the machine holding Simon's live preview when
-   faster and gets a nudge at 10 minutes (same section; bounds in `references/workflow-loops.md` § Draft mode). No pause or
+   `Mode: draft` brief carries the 10-minute time box; during a live walk it goes to the agent holding Simon's
+   live preview or you make it yourself, never to a worker inside a long-running step; no ack in 2 minutes
+   means you make it; every hand-off starts a background PR head watch that pulls the new head into the walk
+   stack; nudge at 10 minutes; under 10 minutes from report to re-check link (same section; bounds in
+   `references/workflow-loops.md` § Draft mode). No pause or
    approval step is added: the worker proceeds. Start one fresh worker per independent job (one per PR),
    all at once up to the machine's free slots, named for its PR, never a worker per kind of work, and
    resume a worker only for its own deliverable under the token cap (`references/parallelization.md`

@@ -37,7 +37,11 @@ RULE = ("make the visible edit and let his preview show it; run only the affecte
 LINE = ("DRAFT MODE (design or visual feedback on open work; references/workflow-loops.md § Draft mode; this "
         "replaces the quick path's gate list): " + RULE + ". Relaying it to a PR worker: start the brief "
         "with `Mode: draft` and bound it the same way: one edit, the affected test file, at most 3 "
-        "screenshots at the viewport he used, a 10-minute time box, full checks only on his exit word.")
+        "screenshots at the viewport he used, a 10-minute time box, full checks only on his exit word. "
+        "During a live walk, give it to the agent holding the walk stack or make it yourself, never to a "
+        "worker inside a long-running step; no ack in 2 minutes: make it yourself; start a background "
+        "PR head watch and pull the new head into the walk stack (references/parallelization.md "
+        "§ Orchestrate from the top).")
 WORKER_LINE = ("DRAFT MODE (your brief says Mode: draft; references/workflow-loops.md § Draft mode): make the "
                "one edit, run only the affected test file, commit and push within a 10-minute time box, "
                "return at most 3 screenshots at the viewport named; no full build, static export, measurement "

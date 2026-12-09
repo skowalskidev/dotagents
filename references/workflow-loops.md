@@ -138,8 +138,11 @@ DON'T brief a pixel diff, a second viewport or full proof before it. **The worke
 visual fix at 10 minutes:** edit, run the affected test file only, commit and push within 10 minutes
 of the brief. No full build, static export, measurement pass or screenshot sweep on the worker; the
 hot-reloading preview stack Simon is looking at shows the change. At 10 minutes unfinished, push
-what it has and report the one blocker. The brief carries the box (`10-minute time box`); routing
-and the nudge are the orchestrator's (`references/parallelization.md` § Orchestrate from the top).
+what it has and report the one blocker. The brief carries the box (`10-minute time box`). **During a
+live walk the fix goes to the agent holding the walk stack or the orchestrator itself, never a remote
+worker inside a long-running step; target under 10 minutes from Simon's report to the re-check link.**
+Routing, the 2-minute acknowledgement re-route, the PR head watch and the nudge are the orchestrator's
+(`references/parallelization.md` § Orchestrate from the top).
 TEST: no draft-brief worker runs a full build or passes 10 minutes without a push or a blocker report
 (the fix for a one-line overlap fix that ran a 29-minute static site build on a loaded remote box).
 Record each switch as a

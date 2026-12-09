@@ -214,8 +214,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("draft-worker-fix-is-time-boxed",
      "A Mode: draft worker fix keeps its 10-minute time box and its no-full-build bounds in "
      "references/workflow-loops.md § Draft mode and in bin/draft_mode.py's worker line, and the "
-     "orchestrator's live-preview routing and 10-minute nudge stay in references/parallelization.md and "
-     "its skill (the fix for a one-line visual fix that ran a 29-minute static build on a worker)."),
+     "orchestrator's live-walk routing (walk-stack agent or itself, never a worker inside a long-running step, "
+     "2-minute acknowledgement re-route, background PR head watch, 10-minute report-to-re-check target) and "
+     "10-minute nudge stay in references/parallelization.md and its skill (the fix for a one-line visual fix "
+     "that ran a 29-minute static build on a worker, and a spacing fix that took 68 minutes)."),
     ("question-form-asks-stay-open",
      "An agent's answer to Simon's question-form ask stays open-for-Simon until his own words decide it; "
      "reconcile and ship-report never count it covered."),
@@ -3621,6 +3623,12 @@ def check_draft_worker_fix_is_time_boxed() -> None:
         text = " ".join((ROOT / rel).read_text().split())
         check("Simon's live preview" in text and "10 minutes" in text,
               rel + " lost the draft-fix live-preview routing or 10-minute nudge")
+        for required in ("2 minutes", "head watch", "long-running step"):
+            check(required in text, rel + " lost the live-walk draft-fix rule: " + required)
+    check("under 10 minutes from Simon's report to the re-check link" in loops,
+          "workflow-loops.md § Draft mode lost the 10-minute report-to-re-check target")
+    for required in ("agent holding the walk stack", "no ack in 2 minutes", "PR head watch"):
+        check(required in worker, "bin/draft_mode.py orchestrator line lost: " + required)
 
 
 def check_question_form_asks_stay_open() -> None:
