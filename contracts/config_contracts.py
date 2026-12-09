@@ -170,6 +170,7 @@ CONTRACTS: dict[str, dict] = {
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
             "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
+            "The lander holding agent-config-land.lock holds agent-config-suite-first.lock for its re-check; every other suite caller gives a freed suite lock back while that is held, so a landing waits for at most the suite already running (bin/config-land-check.test.py test_a_landing_takes_the_suite_lock_before_queued_validations).",
             "Two branches that edit one file at different lines both survive the second landing, and a same-line clash exits non-zero and pushes nothing (bin/config-land-check.test.py), so a landing never overwrites another lander's change.",
             "bin/config-land-check.test.py drives serialization, the named holder, the timeout, a killed holder, a conflicting main, a kept review after a main edit elsewhere in a touched file, the same-tree pass reuse, the other-tree and stale passes, and both load-timeout retries against a temp repo with stub checks; hooks/git-commit-guard.test.py drives its refusals.",
         ],
@@ -3102,6 +3103,7 @@ CONTRACTS: dict[str, dict] = {
             "A branch is unlanded until origin/main contains it; activity is the newer of its last commit and its owner's heartbeat.",
             "stop_gate lists only the calling session's own unlanded branches with no blocker or supersede record; block needs the blocker and its next action (at least 4 words) and supersede needs evidence.",
             "adoptable lists unlanded, non-superseded branches idle longer than ADOPT_AFTER_HOURS (4 h: past the longest leased suite run plus queue, and the config fetch cadence); a fresh heartbeat keeps a claim and adopt transfers ownership.",
+            "landable lists unlanded, non-blocked, non-superseded branches whose last commit is over LAND_AFTER_MIN (10) minutes old, in a clean worktree, with no lander running for it and no process working in it, oldest first; another session's branch only once its owner's heartbeat is that old too.",
             "bin/config_branches.test.py pins each of these.",
         ],
     },
@@ -3144,10 +3146,10 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/config-branch-gate.py": {
         "mission": "The session that drafted a config change lands it or records why it cannot, so no rule sits unlanded for days.",
-        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks the archive line while the session owns an unlanded branch with no recorded blocker, never a task turn.",
+        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks a task turn while the session owns a landable (finished, no live lander) branch, and the archive line while it owns any unlanded branch with no recorded blocker.",
         "criteria": [
             "Wired in settings.json on Stop and on PostToolUse Bash.",
-            "Blocks only the owning session and only a turn ending with the archive line (a task turn never waits on config landing), names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
+            "Blocks a task turn of the owning session only for a landable branch (bin/config_branches.py landable), so each verified repair lands at the next turn boundary; blocks the archive line for any owned unlanded branch, names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
             "bin/config_branches.test.py drives each direction.",
         ],
     },
@@ -3158,6 +3160,7 @@ CONTRACTS: dict[str, dict] = {
             "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
+            "Lists every landable branch (bin/config_branches.py landable) under LANDABLE with its land command, to land at that turn boundary, oldest first, one at a time.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
