@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Pins bin/repo_freshness.py: a clean main checkout on its default branch is fast-forwarded at session
+start and before work, every other state is skipped with one line naming why, uncommitted work is never
+touched, and the hook never blocks on the network.
+
+The first case replays 8 Dec 2026: the Herdr repo's main checkout sat behind origin/main with a clean
+tree and nothing pulled it ("herdr repo is behind update the config to keep repos updated ie main pulled")."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parent / "repo_freshness.py"
+FAILURES: list[str] = []
+
+
+def check(ok: bool, msg: str) -> None:
+    if not ok:
+        FAILURES.append(msg)
+        print("FAIL:", msg)
+
+
+def env_for(home: Path, **extra: str) -> dict:
+    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    e.update(HOME=str(home), XDG_STATE_HOME=str(home / ".state"), AGENT_HOME=str(home / ".agents"),
+             GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+             GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", REPO_FRESHNESS_INTERVAL="0")
+    e.pop("AGENT_REPO_FRESHNESS", None)
+    e.update(extra)
+    return e
+
+
+def sh(env: dict, *args: str, cwd: Path | None = None) -> str:
+    r = subprocess.run(list(args), cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"{args}: {r.stderr}")
+    return r.stdout.strip()
+
+
+def setup(home: Path, name: str, branch: str = "main") -> tuple[Path, Path, dict]:
+    env = env_for(home)
+    origin = home / "remotes" / f"{name}.git"
+    sh(env, "git", "init", "-q", "--bare", "-b", branch, str(origin))
+    work = home / "dev" / name
+    sh(env, "git", "clone", "-q", str(origin), str(work))
+    sh(env, "git", "-C", str(work), "checkout", "-q", "-b", branch)
+    (work / "a.txt").write_text("one\n")
+    sh(env, "git", "-C", str(work), "add", "a.txt")
+    sh(env, "git", "-C", str(work), "commit", "-q", "-m", "init")
+    sh(env, "git", "-C", str(work), "push", "-q", "-u", "origin", branch)
+    sh(env, "git", "-C", str(work), "remote", "set-head", "origin", branch)
+    return origin, work, env
+
+
+def push_commits(home: Path, origin: Path, n: int, env: dict, branch: str = "main") -> None:
+    other = home / "pushers" / origin.stem
+    if not other.exists():
+        sh(env, "git", "clone", "-q", "-b", branch, str(origin), str(other))
+    for i in range(n):
+        (other / f"p{i}-{time.time_ns()}.txt").write_text("x\n")
+        sh(env, "git", "-C", str(other), "add", "-A")
+        sh(env, "git", "-C", str(other), "commit", "-q", "-m", f"remote {i}")
+    sh(env, "git", "-C", str(other), "push", "-q", "origin", branch)
+
+
+def behind(work: Path, env: dict, branch: str = "main") -> int:
+    return int(sh(env, "git", "-C", str(work), "rev-list", "--count", f"{branch}..origin/{branch}"))
+
+
+def hook(cwd: Path, env: dict, event: str = "SessionStart") -> tuple[str, float]:
+    t0 = time.monotonic()
+    r = subprocess.run([sys.executable, str(ENGINE), "hook"], input=json.dumps({"cwd": str(cwd), "hook_event_name": event}),
+                       capture_output=True, text=True, env=env, timeout=30)
+    took = time.monotonic() - t0
+    check(r.returncode == 0, f"hook exits 0 (got {r.returncode}: {r.stderr[-300:]})")
+    return r.stdout, took
+
+
+def wait_for(pred, seconds: float = 20) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.2)
+    return pred()
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        (home / ".agents").mkdir()
+
+        # 1. The Herdr incident: clean main, behind origin. SessionStart fetches in the background and
+        #    fast-forwards; the next hook (or the background child) leaves it at 0 behind.
+        origin, work, env = setup(home, "herdr")
+        push_commits(home, origin, 3, env)
+        sh(env, "git", "-C", str(work), "fetch", "-q")
+        check(behind(work, env) == 3, "precondition: main is 3 behind")
+        out, took = hook(work, env)
+        check("fast-forwarded 3 commit(s)" in out, f"clean main is fast-forwarded with one line (got {out!r})")
+        check(behind(work, env) == 0, "clean main ends 0 behind")
+        check(took < 2.0, f"hook returns within 2 s (took {took:.2f})")
+
+        # 1b. Not fetched yet: the hook's background refresh fetches and fast-forwards on its own.
+        push_commits(home, origin, 2, env)
+        out, _ = hook(work, env)
+        check(wait_for(lambda: sh(env, "git", "-C", str(work), "rev-parse", "HEAD")
+                       == sh(env, "git", "-C", str(origin), "rev-parse", "main")),
+              "background refresh fetches and fast-forwards main without a prompt")
+
+        # 2. Uncommitted work: skipped with a reason; the edit and the stash list are untouched.
+        push_commits(home, origin, 1, env)
+        sh(env, "git", "-C", str(work), "fetch", "-q")
+        (work / "a.txt").write_text("my wip\n")
+        out, _ = hook(work, env, )
+        check("1 behind origin/main; skipped: uncommitted changes" in out, f"dirty main: one skip line (got {out!r})")
+        check((work / "a.txt").read_text() == "my wip\n", "uncommitted edit preserved")
+        check(sh(env, "git", "-C", str(work), "stash", "list") == "", "nothing stashed")
+        out, _ = hook(work, env, "UserPromptSubmit")
+        check(out == "", f"UserPromptSubmit stays silent on a skip (got {out!r})")
+        sh(env, "git", "-C", str(work), "checkout", "-q", "--", "a.txt")
+
+        # 3. Feature branch checked out: skipped, branch untouched.
+        sh(env, "git", "-C", str(work), "checkout", "-q", "-b", "feature")
+        head = sh(env, "git", "-C", str(work), "rev-parse", "HEAD")
+        out, _ = hook(work, env)
+        check("skipped: checkout is on feature, not main" in out, f"feature branch: skip line (got {out!r})")
+        check(sh(env, "git", "-C", str(work), "rev-parse", "HEAD") == head, "feature branch HEAD unchanged")
+        sh(env, "git", "-C", str(work), "checkout", "-q", "main")
+
+        # 4. Local commits not on origin (diverged): skipped, the local commit survives.
+        (work / "local.txt").write_text("l\n")
+        sh(env, "git", "-C", str(work), "add", "local.txt")
+        sh(env, "git", "-C", str(work), "commit", "-q", "-m", "local")
+        local = sh(env, "git", "-C", str(work), "rev-parse", "HEAD")
+        out, _ = hook(work, env)
+        check("skipped: 1 local commit(s) not on origin/main" in out, f"diverged: skip line (got {out!r})")
+        check(sh(env, "git", "-C", str(work), "rev-parse", "HEAD") == local, "local commit kept")
+
+        # 5. A session inside a Herdr worktree fast-forwards that repo's main checkout; a non-main
+        #    default branch (origin/HEAD -> dev) is honoured; discovery finds both and skips ~/.agents.
+        o2, w2, _ = setup(home, "app", branch="dev")
+        wt = home / ".herdr" / "worktrees" / "app" / "space"
+        sh(env, "git", "-C", str(w2), "worktree", "add", "-q", "-b", "space", str(wt))
+        push_commits(home, o2, 4, env, branch="dev")
+        sh(env, "git", "-C", str(w2), "fetch", "-q")
+        out, _ = hook(wt, env)
+        check("dev fast-forwarded 4 commit(s)" in out, f"worktree session updates its main checkout (got {out!r})")
+        listed = subprocess.run([sys.executable, str(ENGINE), "status"], env=env, capture_output=True, text=True).stdout
+        check("~/dev/app" in listed and "~/dev/herdr" in listed, f"discovery lists both repos (got {listed!r})")
+        check(".agents" not in listed, "discovery leaves ~/.agents to config-land-check")
+
+        # 6. Unreachable remote: the hook still returns inside the 2 s budget (fetch is backgrounded).
+        sh(env, "git", "-C", str(w2), "remote", "set-url", "origin", "ssh://git@10.255.255.1/x.git")
+        _, took = hook(w2, env)
+        check(took < 2.0, f"hook does not wait on the network (took {took:.2f})")
+
+        # 7. Kill switch.
+        r = subprocess.run([sys.executable, str(ENGINE), "hook"], input=json.dumps({"cwd": str(work)}),
+                           env={**env, "AGENT_REPO_FRESHNESS": "off"}, capture_output=True, text=True)
+        check(r.stdout == "" and r.returncode == 0, "AGENT_REPO_FRESHNESS=off is silent")
+
+    print("FAIL" if FAILURES else "ok: repo_freshness")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

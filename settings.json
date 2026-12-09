@@ -176,6 +176,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/repo_freshness.py hook",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -323,6 +332,15 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/session-identity.sh",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/repo_freshness.py hook",
+            "timeout": 5
           }
         ]
       },

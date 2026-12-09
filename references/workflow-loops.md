@@ -130,7 +130,12 @@ DO work in draft mode by default, in every repo and session, whenever Simon give
 about work in progress: a preview or build he is walking, screenshots, a branch, a PR, a plan. Stay
 in it until he says "done", "implement", "ship it" or names implementation mode. A task with no
 feedback loop (a one-shot "build X") starts in implementation mode; his first feedback on its result
-enters draft mode. Record each switch as a `## Decisions & rationale` line. The feedback round is ONE
+enters draft mode. `hooks/task-intake.sh` injects a `DRAFT MODE` line for design or visual feedback on
+open work (`bin/draft_mode.py`); act on it, and enter draft mode on feedback it misses too. **DO relay
+draft feedback to the worker that owns the PR with a brief that starts `Mode: draft`:** one edit, the
+affected test file, at most 3 screenshots at the viewport he used, full checks only on his exit word;
+DON'T brief a pixel diff, a second viewport or full proof before it. Record each switch as a
+`## Decisions & rationale` line. The feedback round is ONE
 authorized batch under `references/testing-strategy.md` § Defects first; this section owns how it runs.
 WHY: a check run per message repeats every suite, build and walk once per message.
 **DON'T run the full workflow per feedback message:** no test suite, typecheck, lint, i18n or other

@@ -21,6 +21,10 @@ except (ValueError,TypeError,AttributeError): pass' 2>/dev/null | tr -cd '[:alnu
 try: print(str(json.load(sys.stdin).get("prompt") or ""))
 except (ValueError,TypeError,AttributeError): pass' 2>/dev/null)"
   _wskills="$(printf '%s' "$_wprompt" | /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/skill_match.py" prompt --worker 2>/dev/null)"
+  # A brief carrying `Mode: draft` gets the draft bounds (bin/draft_mode.py), so the worker does not run full proof.
+  _wdraft="$(printf '%s' "$_wprompt" | /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/draft_mode.py" prompt --worker 2>/dev/null)"
+  [ -n "$_wdraft" ] && _wskills="$_wdraft${_wskills:+
+$_wskills}"
   printf '%s' "DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan, dashboard and intent ledger. Do not create, edit, update or reconcile any of them; return your result in your final message.${_wskills:+
 $_wskills}" | /usr/bin/python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":sys.stdin.read()}}))'
   exit 0
@@ -82,6 +86,10 @@ Apply rules/living-plan.md: initialize the task in this record or reconcile new 
 # bin/routing_check.py holds the Stop until each ran or was declined in one line.
 SKILL_LINE="$(printf '%s' "$STRIPPED" | /usr/bin/python3 "$CFG_ROOT/bin/skill_match.py" prompt 2>/dev/null)"
 [ -n "$SKILL_LINE" ] && CONTEXT="$SKILL_LINE
+$CONTEXT"
+# Design or visual feedback on open work starts draft mode by default (bin/draft_mode.py owns the trigger).
+DRAFT_LINE="$(printf '%s' "$STRIPPED" | /usr/bin/python3 "$CFG_ROOT/bin/draft_mode.py" prompt 2>/dev/null)"
+[ -n "$DRAFT_LINE" ] && CONTEXT="$DRAFT_LINE
 $CONTEXT"
 # Open monitoring-only PRs (bin/monitoring_only.py owns the class): one gh call per session, only in a
 # repo whose overlay declares the paths, silent when there are none or gh fails. Event-driven pickup,

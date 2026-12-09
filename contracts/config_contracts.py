@@ -90,7 +90,9 @@ CONTRACTS: dict[str, dict] = {
             "Prove priority checkout ownership at admission, then bind that proof to one supervisor and its exact cwd device/inode. Heartbeats verify that identity and the live grant without repeating ownership subprocesses; allow same-scope renewal and reject changed, expired or unknown scope.",
             "Verify an unreaped child PID, parent, start and private PGID before every teardown signal. Keep the leader unreaped until descendants stop; accept EPERM only for a proven zombie-only group. Retain evidence on unknown/live signal refusal and never repeat a failed teardown.",
             "Keep one token-bound contention allowance machine-wide until its verified lease releases; replacement priority cannot admit another.",
-            "Bind priority to repeated --workspace entries and nested linked worktrees; canonicalize workers to one owner and exclude unlisted siblings. Read existing single-workspace grants without rewriting or renewing them; retain validation and grant binding. Name coverage mismatches and their repair command.",
+            "Bind priority to repeated --workspace entries and nested linked worktrees for the priority owner and exclude unlisted siblings. An explicit --owner always names its own lease: another owner shares the priority only as a proven worker of the priority session (agent worktree or agent id in that session's transcript, or a <session-id>-<slice> label) and never by running in the prioritized checkout or a worktree nested in it (bin/local-capacity.test.py test_explicit_owner_beats_the_priority_checkout_in_two_nested_worktrees). Read existing single-workspace grants without rewriting or renewing them; retain validation and grant binding. Name coverage mismatches and their repair command.",
+            "prioritize --pr N (repeatable) binds the grant to Simon's named PRs: on each expiry it re-reads them through gh and renews for 30 min while any is open, clears when all are merged or closed, keeps the grant when the probe fails, and ends only for a dead owner (no open PR updated and no owner transcript for 6 h); a grant with no --pr expires on its --minutes (bin/local-capacity.test.py test_a_pr_bound_priority_stays_until_its_prs_merge).",
+            "background-wait holds background work while any priority grant is live or the ordinary host gate defers, re-checks every 180 s, prints one status line and exits 75 after --max-min (bin/local-capacity.test.py test_background_work_waits_while_a_priority_is_held_then_runs).",
             "A failed CPU or load probe defers with exit 75 like every other deferral; exit 1 means a fault to inspect, never defer.",
             "acquire, run and claim-sim print one capacity warning, never a refusal, when --owner names a live priority grant's or simulator claim's owner and the cwd checkout is neither that registered workspace nor nested in it; any probe failure prints nothing.",
             "Sample CPU/load once per admission attempt and reuse the snapshot. Read CPU from the second one-second iostat sample with a five-second timeout; require its header and two valid rows. Classify failures without printing raw output.",
@@ -164,6 +166,7 @@ CONTRACTS: dict[str, dict] = {
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Validates without the landing lock (merge queue) and holds the flock on agent-config-land.lock in the shared Git directory only for the re-check against main as it is now and the push; parallel landers validate at once and push one at a time.",
             "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through a git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides; a pre-land run reruns its failed criteria once by name and proceeds only when each reports PASS, and locally when no host can be used (AGENT_LAND_SUITE_HOST=local).",
+            "Every suite run on this machine first calls local-capacity.py background-wait, so it starts no suite while Simon's priority grant is live or the host gate defers, prints one status line, and exits 75 (DEFERRED) after AGENT_LAND_YIELD_MAX_MIN (default 240); a remote host's run never waits (bin/config-land-check.test.py test_a_land_check_defers_its_suite_while_a_priority_is_held).",
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
             "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
@@ -1673,6 +1676,16 @@ CONTRACTS: dict[str, dict] = {
             "A config edit with no /sk:agent-config-update invocation (Skill tool or a read of its SKILL.md) is flagged; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
         ],
     },
+    "bin/draft_mode.py": {
+        "mission": "Simon's design or visual feedback on open work gets a quick edit, never a full proof run per message.",
+        "purpose": "Draft mode's trigger: the line hooks/task-intake.sh injects for a feedback prompt and for a worker brief marked Mode: draft.",
+        "criteria": [
+            "prompt prints the DRAFT MODE line when the text names open work (a PR number, PR, preview, screenshot, mockup, or this/the screen, page or design) and a visible change, or says draft mode; it prints nothing for new work, a question or an exit word (done, implement, ship it, implementation mode) (bin/draft_mode.test.py).",
+            "The line bounds a relayed worker brief: it starts with Mode: draft, one edit, the affected test file, at most 3 screenshots, full checks only on the exit word; prompt --worker prints the worker bounds only for a brief with a Mode: draft line.",
+            "hooks/task-intake.sh puts the line first in Simon's routing context and in a delegated worker's notice (bin/draft_mode.test.py IntakeTests).",
+            "A restore ask (original, as it was, as before, keep the design, restore) adds the BASELINE clause to either line: compare to the earliest approved image of the screen, never the previous head or a main that holds the change, captions naming the baseline file (bin/draft_mode.test.py BaselineTests).",
+        ],
+    },
     "bin/skill_match.py": {
         "mission": "Every task-bearing prompt runs the skills that fit it, found mechanically rather than remembered.",
         "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py checks the last request at Stop, bin/kpi.py measures the miss rate.",
@@ -1763,6 +1776,38 @@ CONTRACTS: dict[str, dict] = {
             "his words make a fact PERMANENT; no agent-set marker or env var passes the gate.",
             "Fails open on a malformed payload or any error; hooks/memory-durability-guard.test.py covers deny, "
             "pass, the index file, a non-memory path and a bad payload with the judge off.",
+        ],
+    },
+    "bin/nightly_learning.py": {
+        "mission": "No learning from a past session is lost: every transcript and log is learned from within a "
+                   "night of the Mac being awake, missed nights and weeks included, and the config changes only "
+                   "when something durable turns up.",
+        "purpose": "The nightly config learning (Simon, 2026-12-08): a launchd LaunchAgent at 03:30 local plus "
+                   "RunAtLoad; a per-source bookmark in state/learning-bookmark.json; a capped batch of digests "
+                   "for one headless agent that gates, judges and lands config-only fixes and finds waste; a "
+                   "morning summary for the next SessionStart.",
+        "criteria": [
+            "init sets each local source's mark just before its oldest log and each remote source's to 0, and "
+            "never moves an existing bookmark without --force.",
+            "collect takes items newer than the mark oldest first, stops at the token and item caps (a quarter "
+            "between 07:00 and 22:00), holds a source at its first transcript written in the last 2 h, and passes "
+            "a transcript bin/session_learning.py recorded after its last write, or with no typed message, "
+            "without agent work.",
+            "advance moves a mark only over the contiguous prefix of finished items, and run calls it only when "
+            "the agent's result.json says status ok; a failed run or pull leaves the mark unmoved.",
+            "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
+            "a launchd start within 20 h of a success or before the bookmark's notBefore (set by schedule-catch-up "
+            "--not-before, cleared on success); a manual run ignores both gates.",
+            "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
+            "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
+            "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
+            "in state/nightly-learning/proposals.md.",
+            "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
+            "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
+            "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
+            "the last success is over 3 days old.",
+            "Writes only under state/ and ~/Library/LaunchAgents; standard library only; keep "
+            "bin/nightly_learning.test.py passing under /usr/bin/python3.",
         ],
     },
     "bin/finish_line_ledger.py": {
@@ -2863,6 +2908,12 @@ CONTRACTS: dict[str, dict] = {
             "enable, LaunchAgents/Daemons writes, launchctl load and bootstrap); list and remove pass.",
             "Overridable only by AGENT_ALLOW_DAEMON=1 in the session's starting environment, which "
             "Simon sets; a AGENT_ALLOW_DAEMON=1 prefix or env assignment inside the command is denied.",
+            "Judges each command segment (split on &&, ||, ;, | and newlines) on its own; the one sanctioned "
+            "job, the nightly learning Simon asked for, passes only as `~/.agents/bin/nightly_learning.py "
+            "install` from the live checkout or a launchctl bootstrap, enable or kickstart naming "
+            "com.agents.nightly-learning while the installed plist equals bin/nightly_learning.py's template; "
+            "a chained second install, an edited plist or a shell write of the plist is denied; "
+            "hooks/background-process-guard.test.py covers each.",
             "Fails open on a malformed payload.",
         ],
     },
@@ -3096,7 +3147,8 @@ CONTRACTS: dict[str, dict] = {
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
-                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in."],
+                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
+                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
@@ -3578,6 +3630,16 @@ CONTRACTS: dict[str, dict] = {
             "Skips AGENT_DELEGATED_WORKER=1 and fails open: malformed input prints nothing and exits 0. bin/scheduled_tasks.test.py replays the 27 Nov 2026 missed 7am resume and covers restart-before-time, firing, delete, recurring catch-up, expiry and fail-open.",
         ],
     },
+    "bin/repo_freshness.py": {
+        "mission": "Every main checkout agents work in sits on its current remote default branch, so no session or worktree starts from a stale main.",
+        "purpose": "SessionStart and UserPromptSubmit: fast-forward the session repo's main checkout locally, then fetch and fast-forward every due repo (derived from ~/dev and ~/.herdr/worktrees) in one detached background child.",
+        "criteria": [
+            "Fast-forwards only with git merge --ff-only, only on the origin/HEAD default branch, with no tracked changes, no operation in progress and no local commits missing from origin; never stashes, resets or rebases.",
+            "Every skipped behind checkout gets one SessionStart line naming N behind and the reason; UserPromptSubmit prints only a move.",
+            "The hook does no network I/O and returns within 2 s; fetch runs detached with a 60 s timeout, at most every REPO_FRESHNESS_INTERVAL (300 s) per repo.",
+            "Leaves ~/.agents to bin/settings_split.py; AGENT_REPO_FRESHNESS=off disables it; any error exits 0. bin/repo_freshness.test.py replays the 8 Dec 2026 behind Herdr main and covers dirty, feature-branch, diverged, Herdr-worktree, non-main default, unreachable-remote and kill-switch cases.",
+        ],
+    },
     "bin/merged_branches.py": {
         "mission": "Simon's merged and closed PR branches disappear from origin and his machine, and no unmerged work is lost.",
         "purpose": "Session-end sweep of the GitHub user's own merged or closed PR branches in a project repo, "
@@ -3610,6 +3672,19 @@ CONTRACTS: dict[str, dict] = {
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
+            "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
+        ],
+    },
+    "bin/state_retention.py": {
+        "mission": "State files stay bounded and every turn re-reads only open records, with nothing unique lost.",
+        "purpose": "Compacts a repo's intent ledger, decisions.jsonl and living plan into a gzip archive under "
+                   "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
+                   "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
+        "criteria": [
+            "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",
+            "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
+            "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",
+            "Event-driven only through the reaper sweep; no cron, daemon or LaunchAgent; logs/state-retention.jsonl records sizes and counts, never ledger text.",
         ],
     },
     "bin/session-root.test.sh": {

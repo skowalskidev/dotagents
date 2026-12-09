@@ -311,9 +311,38 @@ def run_suite(root, *extra, timeout):
                                            shown + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
 
 
+class Deferred(Exception):
+    pass
+
+
+YIELD_MAX_MIN = 240  # longer than the longest priority grant (local-capacity.py PRIORITY_MAX_MIN, 180)
+
+
+def yield_to_priority():
+    """A config suite is background work: before it starts on this machine it waits, through
+    `local-capacity.py background-wait`, while Simon's priority is held or the host is loaded, re-checking every
+    few minutes and printing one status line (Simon, 2026-12-08: "priority is front of line so also fix config",
+    after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
+    waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
+    the wait, then Deferred (exit 75)."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local-capacity.py")
+    capacity_root = os.environ.get("AGENT_LAND_CAPACITY_ROOT")
+    cmd = ["/usr/bin/python3", script, *(["--root", capacity_root] if capacity_root else []), "background-wait",
+           "--what", "config suite", "--max-min", os.environ.get("AGENT_LAND_YIELD_MAX_MIN", str(YIELD_MAX_MIN))]
+    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            text=True)
+    for line in result.stderr.splitlines():
+        note(line)
+    if result.returncode:
+        raise Deferred(result.stderr.strip().splitlines()[-1] if result.stderr.strip()
+                       else f"local-capacity.py background-wait exited {result.returncode}")
+
+
 def local_suite(root, *extra, timeout):
     """Run the suite in its own process group, so a timeout kills its child suites too and returns at
-    once instead of waiting on a grandchild that still holds the output pipes."""
+    once instead of waiting on a grandchild that still holds the output pipes. It first yields to Simon's
+    priority and a loaded host (yield_to_priority)."""
+    yield_to_priority()
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -707,5 +736,14 @@ def main():
     return 0
 
 
+def run():
+    """main, with a suite deferred behind Simon's priority ending at exit 75 like a lock timeout."""
+    try:
+        return main()
+    except Deferred as e:
+        print(f"config-land-check: DEFERRED: {e}", file=sys.stderr)
+        return EXIT_LOCK_TIMEOUT
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

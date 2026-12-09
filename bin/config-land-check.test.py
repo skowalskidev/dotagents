@@ -91,6 +91,11 @@ class Repo:
         if not home_id.exists():
             import socket
             home_id.write_text(json.dumps({"configHomeHost": socket.gethostname().split(".")[0]}))
+        capacity = self.tmp.resolve() / "capacity"  # an idle, priority-free fixture host unless a test says otherwise
+        if not capacity.exists():
+            capacity.mkdir(mode=0o700)
+            (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
+        env.update(AGENT_LAND_CAPACITY_ROOT=str(capacity), LOCAL_CAPACITY_PRESSURE_JSON=str(capacity / "pressure.json"))
         env.update(HOME=str(self.home), AGENT_IDENTITY_FILE=str(home_id), AGENT_LAND_SKIP_REMOTES="1",
                    AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off", AGENT_LAND_SUITE_HOST="local",
                    AGENT_LAND_PRELAND="full")
@@ -497,6 +502,33 @@ def calls_of(path):
     return path.read_text().splitlines() if path.exists() else []
 
 
+def test_a_land_check_defers_its_suite_while_a_priority_is_held():
+    """Simon's priority is front of the line: with a live grant the land check starts no suite on this machine,
+    posts one status line naming the priority, and exits 75 after its wait; once the grant clears it lands."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("prio", "q.txt")
+        digest = repo.digest(wt)
+        capacity = Path(repo.env()["AGENT_LAND_CAPACITY_ROOT"])
+        lc = [sys.executable, str(HERE / "local-capacity.py"), "--root", str(capacity)]
+        env = repo.env()
+        subprocess.run([*lc, "prioritize", "--owner", "914113e1", "--minutes", "30", "--workspace", "/"],
+                       env=env, check=True, capture_output=True, text=True)
+        calls = Path(tmp) / "calls"
+        before = repo.origin_main()
+        held = repo.run(wt, "--reviewed", digest, STUB_SUITE_CALLS=str(calls), AGENT_LAND_YIELD_MAX_MIN="0")
+        check(held.returncode == mod.EXIT_LOCK_TIMEOUT and not calls.exists(),
+              f"priority: a suite started or the exit was not 75: {held.returncode} {held.stderr!r}")
+        check(held.stderr.count("waits as background work: Simon's priority 914113e1") == 1
+              and "DEFERRED" in held.stderr, f"priority: no single status line naming the priority: {held.stderr!r}")
+        check(repo.origin_main() == before, "priority: a deferred landing still pushed")
+        subprocess.run([*lc, "prioritize", "--owner", "914113e1", "--clear"], env=env, check=True,
+                       capture_output=True, text=True)
+        landed = repo.run(wt, "--reviewed", digest, STUB_SUITE_CALLS=str(calls), AGENT_LAND_YIELD_MAX_MIN="0")
+        check(landed.returncode == 0 and calls.exists() and repo.origin_main() != before,
+              f"priority: the landing did not run once the grant cleared: {landed.stderr!r}")
+
+
 def test_a_landing_without_a_kpi_line_is_refused():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -653,7 +685,7 @@ def test_load_timeout_criteria_are_retried_alone():
 
 
 def main():
-    tests = [test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,

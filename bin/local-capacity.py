@@ -3,8 +3,8 @@
 
 At most HEAVY_SLOTS owners hold a heavy lease at once, one lease per owner, and at most
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
-by `prioritize` reserves one slot while absent; other owners use spare slots. Session workers share
-that owner. One supervised priority command may progress through CPU contention within the
+by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
+its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
 heavy-slot cap. CPU idle and swap PAGING decide admission. Free memory and swap in use are never read:
 macOS keeps little memory free and swap files persist, and a memory-warning gate refused builds with
 ample headroom; active paging is thrash.
@@ -283,9 +283,82 @@ def read_priority(root):
     except (UnicodeError, ValueError, TypeError) as exc:
         raise GateError("priority record is corrupt; run prioritize --clear --owner <own>") from exc
     if record["expires"] <= time.time():
-        write_priority(root, None)
-        return None
+        record = renew_for_prs(root, dict(record, workspaces=read_priority_scope(root, record)))
+        if record is None:
+            write_priority(root, None)
+            return None
+        return record
     return dict(record, workspaces=read_priority_scope(root, record))
+
+
+PRS_SLOT = "priority-prs.json"
+PR_RECHECK_MIN = 30  # a PR-bound grant re-reads its PRs this often; a merge clears it within this window
+PR_STALE_HOURS = 6  # dead-owner backstop: no open PR updated and no owner transcript written for this long
+
+
+def read_priority_prs(root):
+    """{"owner", "prs", "cwd"} binding the grant to Simon's named PRs, or None. Call under `locked`."""
+    fd = secure_open(root / PRS_SLOT)
+    try:
+        raw = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    try:
+        record = json.loads(raw) if raw else None
+        if record is not None and (not isinstance(record, dict) or set(record) != {"owner", "prs", "cwd"}
+                                   or not isinstance(record["prs"], list) or not record["prs"]
+                                   or any(type(n) is not int or n <= 0 for n in record["prs"])):
+            raise ValueError("invalid priority PRs")
+        return record
+    except (UnicodeError, ValueError, TypeError):
+        return None
+
+
+def pr_states(prs, cwd):
+    """{number: (state, updated epoch)} from gh, run in the grant's checkout; raises GateError on any failure."""
+    fixture = host_fixture("prs", None)
+    if fixture is not None:
+        return {n: (fixture[str(n)]["state"], fixture[str(n)]["updated"]) for n in prs}
+    import datetime
+    states = {}
+    for number in prs:
+        try:
+            result = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,updatedAt"], cwd=cwd,
+                                    capture_output=True, text=True, timeout=10, check=False)
+            data = json.loads(result.stdout) if result.returncode == 0 else None
+            updated = datetime.datetime.fromisoformat(data["updatedAt"].replace("Z", "+00:00")).timestamp()
+            states[number] = (data["state"], updated)
+        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError) as exc:
+            raise GateError("PR state probe failed for #%d" % number) from exc
+    return states
+
+
+def renew_for_prs(root, record, now=None):
+    """A grant Simon tied to PRs (prioritize --pr) outlives its timer: renewed for PR_RECHECK_MIN while any named PR
+    is open, cleared once every one is merged or closed. A failed probe keeps it. The only other end is a dead
+    owner: no open PR updated and no owner transcript written for PR_STALE_HOURS. None when it ends. Under `locked`."""
+    now = time.time() if now is None else now
+    bound = read_priority_prs(root)
+    if bound is None or bound["owner"] != record["owner"]:
+        return None
+    stale = PR_STALE_HOURS * 3600
+    age = owner_transcript_age(record["owner"], now)
+    owner_quiet = age is None or age > stale
+    try:
+        states = pr_states(bound["prs"], bound["cwd"])
+    except GateError:
+        states = None
+    if states is not None:
+        open_updates = [updated for state, updated in states.values() if state == "OPEN"]
+        if not open_updates:
+            return None  # every named PR merged or closed: the priority's work is done
+        if owner_quiet and now - max(open_updates) > stale:
+            return None
+    elif owner_quiet:
+        return None
+    renewed = dict(record, expires=now + PR_RECHECK_MIN * 60)
+    write_priority(root, renewed, keep_prs=True)
+    return renewed
 
 
 def priority_grant(record):
@@ -323,10 +396,13 @@ def read_priority_scope(root, record):
     return workspaces
 
 
-def write_priority(root, record):
+def write_priority(root, record, keep_prs=False):
     scope = ({"grant": priority_grant(record), "workspaces": record["workspaces"]}
              if record and record["workspaces"] is not None else None)
     write_state(root, scope, "priority-session.json")
+    if not keep_prs:
+        write_state(root, {"owner": record["owner"], "prs": record["prs"], "cwd": record["cwd"]}
+                    if record and record.get("prs") else None, PRS_SLOT)
     write_state(root, {key: record[key] for key in ("owner", "expires")} if record else None, "priority.json")
 
 
@@ -393,7 +469,7 @@ def live_priority_or_corrupt(root):
         return None, True
 
 
-def prioritize(root, owner, minutes, clear, workspace=None, replace=False):
+def prioritize(root, owner, minutes, clear, workspace=None, replace=False, prs=None):
     """One machine-wide record: a live grant is never silently replaced or cleared by another owner."""
     if owner is None or not OWNER.fullmatch(owner):
         raise GateError("prioritize needs --owner with a safe label (--clear --owner <own> clears only your own grant)")
@@ -412,7 +488,13 @@ def prioritize(root, owner, minutes, clear, workspace=None, replace=False):
                                        ([workspace] if isinstance(workspace, str) else workspace)))
         if any(char in ws for ws in workspace for char in "\n\r\t"):
             raise GateError("invalid priority workspace")
-    record = {"owner": owner, "expires": time.time() + minutes * 60, "workspaces": workspace}
+    prs = sorted(set(prs or []))
+    if any(type(n) is not int or n <= 0 for n in prs):
+        raise GateError("--pr must be a positive PR number")
+    if prs:
+        minutes = min(minutes, PR_RECHECK_MIN)
+    record = {"owner": owner, "expires": time.time() + minutes * 60, "workspaces": workspace,
+              "prs": prs, "cwd": (workspace or [str(Path.cwd())])[0]}
     with locked(root):
         held, _ = live_priority_or_corrupt(root)
         if held is not None and held["owner"] != owner and not replace:
@@ -429,7 +511,9 @@ def prioritize(root, owner, minutes, clear, workspace=None, replace=False):
                 write_state(root, None, REPLACED_SLOT)  # Simon gave the displaced owner its priority back
     replaced = (" (replaced %s); %s reads the replacement on its next run, acquire or status" % (held["owner"], held["owner"])
                 if held is not None and held["owner"] != owner else "")
-    return "priority set: " + priority_text(record) + replaced
+    held_for = ("; held while any of PR %s is open, cleared when all are merged or closed" %
+                ", ".join("#%d" % n for n in prs) if prs else "")
+    return "priority set: " + priority_text(record) + held_for + replaced
 
 
 def claude_projects_dir():
@@ -437,28 +521,40 @@ def claude_projects_dir():
     return Path(configured) if configured is not None else Path.home() / ".claude/projects"
 
 
-def agent_transcript_owned(checkout, workspaces):
+def session_prefix(owner):
+    """The session id prefix an owner label starts with (its first 8 hex digits), or '' for a plain label."""
+    return owner[:8] if SESSION_OWNER.fullmatch(owner[:8]) else ""
+
+
+def agent_transcript_owned(checkout, workspaces, session=""):
     """An Agent-tool worker worktree (<repo>/.claude/worktrees/agent-<id>, or a path inside it) belongs to
     a prioritized session whose transcript records that agent:
-    ~/.claude/projects/<slug(workspace)>/<session>/subagents/agent-<id>.jsonl. A missing or unreadable
-    transcript directory is not ownership, and a sibling checkout never matches."""
+    ~/.claude/projects/<slug(workspace)>/<session>/subagents/agent-<id>.jsonl. With `session` (a session id
+    prefix) only that session's transcripts count, so a second session in the same checkout never matches.
+    A missing or unreadable transcript directory is not ownership, and a sibling checkout never matches."""
     parts = Path(checkout).parts
     agents = [match.group(1) for index in range(len(parts) - 2)
               if parts[index] == ".claude" and parts[index + 1] == "worktrees"
               for match in [AGENT_WORKTREE.fullmatch(parts[index + 2])] if match]
+    return agents_recorded(agents, workspaces, session)
+
+
+def agents_recorded(agents, workspaces, session=""):
+    """True when a transcript of a session in one of the workspaces (only `session`'s, when given) records one
+    of the agent ids."""
     if not agents:
         return False
     projects = claude_projects_dir()
     for workspace in workspaces:
         try:
             sessions = [entry for entry in (projects / re.sub(r"[^A-Za-z0-9]", "-", workspace)).iterdir()
-                        if entry.is_dir()]
+                        if entry.is_dir() and entry.name.startswith(session)]
         except OSError:
             continue
-        for session in sessions:
+        for entry in sessions:
             for agent in agents:
                 try:
-                    if (session / "subagents" / ("agent-%s.jsonl" % agent)).is_file():
+                    if (entry / "subagents" / ("agent-%s.jsonl" % agent)).is_file():
                         return True
                 except OSError:
                     continue
@@ -467,8 +563,13 @@ def agent_transcript_owned(checkout, workspaces):
 
 def priority_scope(record, owner):
     """True when this caller holds the priority, False when it does not, None when its checkout ownership
-    is unknown (a failed probe). A session checkout owns its nested linked worktrees and its own agent
-    worktrees, never sibling repositories; unknown never grants priority and never aborts admission."""
+    is unknown (a failed probe). An explicit --owner wins over the working directory and always names its own
+    lease: another owner is in the priority only as a proven worker of the priority owner's session (an agent
+    worktree or agent id its transcript records, or a `<session-id>-<slice>` label with that session's id) in a
+    prioritized checkout, never by merely running inside it or in a worktree nested in it (the fix for another
+    session's lease, started under the prioritized main checkout, landing under the priority owner and
+    blocking its timing run). The priority owner's own checkout owns its nested linked worktrees, never
+    sibling repositories; unknown never grants priority and never aborts admission."""
     if not record:
         return False
     if record["workspaces"] is None:
@@ -477,6 +578,13 @@ def priority_scope(record, owner):
         checkout = checkout_path(Path.cwd())
     except (GateError, OSError):
         return None
+    if owner != record["owner"]:
+        session = session_prefix(record["owner"])
+        if agent_transcript_owned(checkout, record["workspaces"], session):
+            return True
+        return checkout in record["workspaces"] and bool(session) and (
+            owner.startswith(session + "-") or (AGENT_WORKTREE.fullmatch("agent-" + owner) is not None
+                                                and agents_recorded([owner], record["workspaces"], session)))
     if checkout in record["workspaces"] or agent_transcript_owned(checkout, record["workspaces"]):
         return True
     try:
@@ -534,7 +642,7 @@ def migrate(root, priority_workspace=None):
             record = read_priority(root)
             if record is not None:
                 record["workspaces"] = [checkout_path(priority_workspace)]
-                write_priority(root, record)
+                write_priority(root, record, keep_prs=True)
         lease = read_state(root, allow_old=True)
         if lease is None:
             return "no lease to migrate"
@@ -729,6 +837,44 @@ def admission_guard(what):
     _, reason = host_reading()
     if reason:
         raise Busy("%s deferred: %s; run serially or retry at the next task boundary" % (what, reason))
+
+
+BACKGROUND_RECHECK_SECONDS = 180
+
+
+def background_defer_reason(root, sample=None):
+    """Why background work (a config landing suite) must wait now, or None. Simon's priority is front of the line
+    for every Mac resource, so a live priority grant defers it before the host is even sampled; then the
+    ordinary host gate (CPU idle, load, swap paging) with no priority allowance. An unreadable state defers too."""
+    try:
+        with locked(root):
+            priority = read_priority(root)
+    except GateError as exc:
+        return "capacity state unreadable (%s)" % exc
+    if priority:
+        return "Simon's priority %s is front of the line" % priority_text(priority)
+    try:
+        return host_reading(sample=sample)[1]
+    except GateError as exc:
+        return str(exc)
+
+
+def background_wait(root, what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, sample=None):
+    """Hold background work until background_defer_reason clears: one status line on the first deferral, a
+    re-check every `recheck` seconds, Busy once max_seconds pass. Returns True when it waited."""
+    deadline = time.monotonic() + max_seconds
+    reason = background_defer_reason(root, sample)
+    if not reason:
+        return False
+    print("%s waits as background work: %s; rechecks every %d min, up to %d min" % (
+        what, reason, max(1, round(recheck / 60)), round(max_seconds / 60)), file=sys.stderr, flush=True)
+    while reason:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Busy("%s deferred: %s; gave up after %d min" % (what, reason, round(max_seconds / 60)))
+        sleep(min(recheck, left))
+        reason = background_defer_reason(root, sample)
+    return True
 
 
 def legacy_slot_dir():
@@ -1907,10 +2053,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         priority = read_priority(root)
         scope = priority_scope(priority, owner)
         is_priority = scope is True
-        requested_owner = owner
-
-        if is_priority:
-            owner = priority["owner"]
+        requested_owner = owner  # an explicit --owner always names its own lease, priority worker or not
         states = [read_state(root, slot=name) for name in SLOTS]
         held = [lease for lease in states if lease]
         allowance_held = allowance_token(root) if reason else None
@@ -2640,6 +2783,10 @@ def main(argv=None):
     sub.add_parser("status")
     sub.add_parser("jobs", help="parallel jobs a build or test runner may use now, from smoothed CPU idle (1-4)")
     sub.add_parser("cpu", help="one read-only line: GO or DEFER from CPU idle and load (when idle confirms it); memory is never read; exit 75 on DEFER")
+    background_parser = sub.add_parser("background-wait", help="background work (config landing suites) waits while "
+                                       "Simon's priority is held or the host is loaded; exit 75 after --max-min")
+    background_parser.add_argument("--what", default="background work")
+    background_parser.add_argument("--max-min", type=float, default=240)
     sub.add_parser("watchdog", help="read-only runaway report: hot processes, unleased simulators, extra test browsers, idle stacks")
     stack_parser = sub.add_parser("stack-acquire", help="lease a local Docker dev stack before starting it")
     stack_parser.add_argument("--owner", required=True)
@@ -2697,6 +2844,8 @@ def main(argv=None):
     priority_parser.add_argument("--owner")
     priority_parser.add_argument("--minutes", type=float, default=PRIORITY_DEFAULT_MIN)
     priority_parser.add_argument("--clear", action="store_true", help="clear the --owner's own live grant; refuses another owner's")
+    priority_parser.add_argument("--pr", type=int, action="append",
+                                 help="a PR Simon named; the grant stays live while any named PR is open")
     priority_parser.add_argument("--replace", action="store_true", help="replace another owner's live grant (Simon's word only)")
     priority_parser.add_argument("--workspace", action="append", help="session checkout; defaults to current directory, repeat for every worker checkout and its nested linked worktrees")
     args = parser.parse_args(argv)
@@ -2761,6 +2910,10 @@ def main(argv=None):
             line, reason = host_reading()
             print(line + ("" if reason is None else "; " + reason))
             return BUSY if reason else 0
+        elif args.action == "background-wait":
+            if not math.isfinite(args.max_min) or args.max_min < 0:
+                raise GateError("--max-min must be a finite number at or above 0")
+            background_wait(root, args.what, args.max_min * 60)
         elif args.action == "jobs":
             print(host_platform.build_jobs(sample_host()[0]))
         elif args.action == "watchdog":
@@ -2813,7 +2966,8 @@ def main(argv=None):
             print(migrate(root, args.priority_workspace))
         elif args.action == "prioritize":
             print(prioritize(root, args.owner, args.minutes, args.clear,
-                             None if args.clear else args.workspace or str(Path.cwd()), replace=args.replace))
+                             None if args.clear else args.workspace or str(Path.cwd()), replace=args.replace,
+                             prs=args.pr))
         else:
             release_sim(root, args.udid, args.owner)
             print("simulator claim released")

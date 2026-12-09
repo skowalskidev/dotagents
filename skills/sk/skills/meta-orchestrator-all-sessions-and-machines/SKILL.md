@@ -24,7 +24,8 @@ topic. When he asks what to test or review ("should i test something?"), asks to
 hand the item and his words (PR link, head sha, what to check, how to reach the preview) with
 `python3 ~/.agents/bin/agent_roles.py send reviewer --cwd <repo root> "<message>"`, never a preview you or a
 subagent stand up and never `hc run` (`references/parallelization.md` § Agent roles); it starts the Reviewer
-top-level in its own tab when none is live and exits 3, typing nothing, when it is blocked. It also shows the Reviewer's space; reply with one line, "Over to the Reviewer: <item>". Never list test steps yourself. Simon, 2026-12-03: "put me through to
+top-level in its own tab when none is live and exits 3, typing nothing, when it is blocked. It also shows the Reviewer's space; reply with one line, "Over to the Reviewer: <item>". Never list test steps yourself. A walk, preview or test-copilot ask on an open PR goes the same way: the
+Reviewer owns setup, the window, pacing and teardown; spawn nothing for it unless the Reviewer asks. Simon, 2026-12-03: "put me through to
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
 answering a test or review question holds no test steps and issues the hand-off and the focus switch; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."

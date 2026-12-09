@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""draft_mode.py: start draft mode by default when Simon gives design or visual feedback on open work.
+
+references/workflow-loops.md § Draft mode owns the rule; this owns its trigger. hooks/task-intake.sh pipes
+each of Simon's prompts through `prompt` and each delegated worker's brief through `prompt --worker`, and
+injects the line printed. Nothing printed means no draft trigger. (2026-12-08: Simon's "move the X to an
+overlay" on an open PR was briefed to the PR worker with a pixel diff, two screen sizes and full proof,
+because the routing context named only the quick path's gate list and no brief carried the mode.)
+
+A prompt is draft feedback when it names open work (a PR, preview, screenshot, mockup, or this/the
+screen, page or design) AND a visible change (move, overlay, padding, colour, size, position, copy...), or says "draft
+mode"; an exit word ("done", "implement", "ship it", "implementation mode") wins and prints nothing.
+A worker brief is draft when it carries a `Mode: draft` line. A restore ask ("original", "as it was", "keep
+the design") adds the BASELINE clause: the before image is the earliest approved one, never a prior head.
+"""
+
+import re
+import sys
+
+WORK = re.compile(
+    r"(#\d+|\bpr\b|pull request|\bpreview|screenshot|mock-?up|on my phone|\blooks?\b|"
+    r"\b(?:this|the|that) (?:screen|page|design|sheet|modal|card|header|banner)\b)", re.I)
+VISUAL = re.compile(
+    r"\b(move|moved|overlay|padding|spacing|margin|gap|align|aligned|cent(?:er|re)d?|bigger|smaller|larger|"
+    r"wider|narrower|taller|shorter|colou?r|font|bold|icon|button|the x|close x|position|sticky|fixed|hide|"
+    r"show|layout|copy|wording|label|rounded|radius|shadow|border|top|bottom|left|right|overlap|clipped|"
+    r"cut off|too (?:big|small|long|close)|order)\b", re.I)
+RESTORE = re.compile(r"\b(original(?:ly)?|as it was|as before|keep the design|restore|put it back|revert the design)\b",
+                     re.I)
+EXPLICIT = re.compile(r"\bdraft mode\b", re.I)
+EXIT = re.compile(r"(^\s*(done|implement\b|ship it)|implementation mode|\bi'?m done\b|\bthat'?s all\b)", re.I | re.M)
+WORKER = re.compile(r"^\s*mode:\s*draft\b", re.I | re.M)
+
+RULE = ("make the visible edit and let his preview show it; run only the affected test file; queue every "
+        "other change as a `## Draft queue` row; no gate list, suite, typecheck, scripted walk, pass table, "
+        "review, judge or push per message; every check runs once, on his exit word (done, implement, ship it)")
+LINE = ("DRAFT MODE (design or visual feedback on open work; references/workflow-loops.md § Draft mode; this "
+        "replaces the quick path's gate list): " + RULE + ". Relaying it to a PR worker: start the brief "
+        "with `Mode: draft` and bound it the same way: one edit, the affected test file, at most 3 "
+        "screenshots at the viewport he used, full checks only on his exit word.")
+WORKER_LINE = ("DRAFT MODE (your brief says Mode: draft; references/workflow-loops.md § Draft mode): make the "
+               "one edit, run only the affected test file, return at most 3 screenshots at the viewport named; "
+               "no gate list, full suite, pixel diff, second viewport, review or ship stage until a brief says "
+               "Mode: implementation.")
+
+
+BASELINE = ("BASELINE (Simon asked for the original; references/screenshot-review.md § Baseline for a restore "
+            "ask): compare against the earliest approved image of that screen (the PR's first evidence "
+            "screenshots, the approved mockup, or the pre-change production capture), never the previous head "
+            "and never main once main holds the change; each caption names the baseline file.")
+
+
+def is_draft(text):
+    if EXIT.search(text):
+        return False
+    return bool(EXPLICIT.search(text) or (WORK.search(text) and (VISUAL.search(text) or RESTORE.search(text))))
+
+
+def line(text, worker=False):
+    if worker:
+        found = WORKER_LINE if WORKER.search(text) else ""
+    else:
+        found = LINE if is_draft(text) else ""
+    if found and RESTORE.search(text):
+        found += " " + BASELINE
+    return found
+
+
+def main(argv):
+    if not argv or argv[0] != "prompt":
+        print("usage: draft_mode.py prompt [--worker] < text", file=sys.stderr)
+        return 2
+    out = line(sys.stdin.read(), worker="--worker" in argv[1:])
+    if out:
+        print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
