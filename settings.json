@@ -167,6 +167,15 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/obligations.py hook",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -248,6 +257,11 @@
             "type": "command",
             "command": "$HOME/.agents/bin/decision_ledger.py hook",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/obligations.py hook",
+            "timeout": 10
           }
         ]
       }
