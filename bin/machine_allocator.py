@@ -18,6 +18,12 @@ Commands (all read-only on the machines; only the registry and the timing log ar
                               machine(s) take the task, with the reason for every refused or busy
                               machine; exit 3 = refused, 75 = all busy
   release --label L           end the priority hold of a finished high or low task
+  park --label L --state paused|queued [--priority P] [--machine M] [--worker ADDR]
+                              record a paused or queued heavy task for `fill`
+  unpark --label L            drop it (finished, cancelled, resumed by hand)
+  fill [--json] [--dry-run]   at every orchestrator turn boundary: at most one parked task per machine to resume or
+                              place, highest priority first, only on a machine free with fill_reserve_slots to spare
+                              on two reads fill_window_min_s apart (hysteresis); exit 1 when none
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
@@ -623,10 +629,17 @@ def stretch(machine, load):
 # The orchestrator has no CPU-percent cap (Simon 2026-12-02: "There shouldn't be a cap ... still allow it to be to
 # 100"): once workers are full it takes work under its busy line, and past it while not thrashing, but never work a
 # worker could run once its load reaches its core count (ORCHESTRATOR_MAX_LOAD_PER_CORE).
+# fill_*: `fill` resumes a parked (paused or queued) task only when its machine stays free with headroom to spare
+# (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got free capacity at any moment ... within
+# reason to keep things moving but don't overoptimise"; evidence: the 4-core box at 67% idle, 0.36 per core for hours
+# while five paused workers waited on a manual "resume heavy"). fill_reserve_slots: slots kept free beyond the one
+# the resumed task takes, so a running priority worker is never slowed. fill_window_min_s / fill_window_max_s:
+# hysteresis, free on two reads at least min apart with no read gap over max, so a passing dip never starts work.
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
               'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
-              'worker_full_idle_percent': 5}
+              'worker_full_idle_percent': 5, 'fill_reserve_slots': 1, 'fill_window_min_s': 120,
+              'fill_window_max_s': 1800}
 
 
 def thresholds():
@@ -896,6 +909,88 @@ def priority_moves(machines, loads, held):
             continue  # nowhere under its line: moving buys nothing
         moves.append({'priority': level, 'label': r.get('label'), 'from': r['name'], 'to': target['name']})
     return moves
+
+
+LEVEL_ORDER = {'high': 0, 'normal': 1, 'low': 2}
+
+
+def parked_path():
+    return registry_path().with_name('parked.json')
+
+
+def read_parked():
+    try:
+        return json.loads(parked_path().read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def fill_window_path():
+    return registry_path().with_name('fill-window.json')
+
+
+def fill_reason(machine, load, machines):
+    """Why a machine cannot take one more parked task now, or None: it must stay under every busy line (budget,
+    steal, idle, thrash, overload) after charging the resumed task AND fill_reserve_slots more, so priority work
+    already running there keeps its room; the orchestrator also stays under its core cap."""
+    if not load or not machine.get('audit'):
+        return 'unreachable'
+    hw = machine['audit'].get('hardware') or {}
+    if not hw.get('cores'):
+        return 'no hardware audit'
+    after = dict(load)
+    for _ in range(1 + int(thresholds()['fill_reserve_slots'])):
+        charge(after, hw)
+    why = busy_reason(machine, after) or overload_reason(machine, after)
+    if why:
+        return 'no headroom with %d reserve slot(s): %s' % (thresholds()['fill_reserve_slots'], why)
+    if is_orchestrator(machine, machines) and after['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE:
+        return 'orchestrator would reach %.2f per core (cap %.1f)' % (after['load_per_core'],
+                                                                     ORCHESTRATOR_MAX_LOAD_PER_CORE)
+    return None
+
+
+def fill_decision(machines, loads, parked, held, window, now_ts):
+    """(picks, notes, window): at most ONE parked task per machine whose free window held, highest priority first,
+    then oldest. A machine is in its window when fill_reason is None on this read and on a read at least
+    fill_window_min_s earlier, with no gap over fill_window_max_s between reads; a pick restarts its window, so the
+    next start waits for a fresh sustained-free reading that includes the task just resumed (no thrash). Low work
+    never resumes on a machine holding high work (it yields, as in place). A queued task with no machine goes to
+    the first machine in its window, through `place`, which keeps every hard filter."""
+    t = thresholds()
+    window, notes, picks, ready = dict(window), {}, [], []
+    for m in machines:
+        name = m['name']
+        why = fill_reason(m, loads.get(name), machines)
+        prev = window.get(name)
+        if why:
+            window.pop(name, None)
+            notes[name] = why
+            continue
+        if not prev or now_ts - prev['last'] > t['fill_window_max_s']:
+            prev = {'free_since': now_ts}
+        window[name] = {'free_since': prev['free_since'], 'last': now_ts}
+        waited = now_ts - prev['free_since']
+        if waited < t['fill_window_min_s']:
+            notes[name] = 'free, window opening: re-check after %ds' % (t['fill_window_min_s'] - waited)
+            continue
+        ready.append(name)
+    queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
+    high_on = {r['name'] for r in held if (r.get('task') or {}).get('priority') == 'high'}
+    taken = set()
+    for name in ready:
+        for row in queue:
+            if id(row) in taken or row.get('machine') not in (None, name):
+                continue
+            if row.get('priority') == 'low' and name in high_on:
+                continue
+            taken.add(id(row))
+            picks.append(dict(row, to=name))
+            window.pop(name, None)  # restart the window: the next start needs a fresh sustained-free reading
+            break
+        else:
+            notes[name] = 'free, nothing parked for it'
+    return picks, notes, window
 
 
 # ---------- self-learning: whole vs split ----------
@@ -1275,6 +1370,72 @@ def cmd_release(args):
     return 0 if len(kept) != len(rows) else 1
 
 
+def cmd_park(args):
+    """Record a paused or queued heavy task so `fill` resumes it when capacity frees, never prose memory."""
+    import time
+    if args.state == 'paused' and not args.machine:
+        raise SystemExit('park --state paused needs --machine: the machine the paused worker runs on')
+    rows = [r for r in read_parked() if r.get('label') != args.label]
+    rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
+                 'worker': args.worker, 'boundary': args.boundary, 'kind': args.kind, 'at': time.time()})
+    path = parked_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_rows(path, rows)
+    print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
+    return 0
+
+
+def cmd_unpark(args):
+    rows = read_parked()
+    kept = [r for r in rows if r.get('label') != args.label]
+    _write_rows(parked_path(), kept)
+    print('unparked %d row(s) labelled %s' % (len(rows) - len(kept), args.label))
+    return 0 if len(kept) != len(rows) else 1
+
+
+def cmd_fill(args):
+    """Which parked task to resume or place now. Run at every orchestrator turn boundary and status check; it
+    reads live load once and decides, it never waits or polls (no daemon)."""
+    import fcntl
+    import time
+    data = read_registry()
+    path = reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loads, _ = live_loads(data)
+        now_ts = time.time()
+        apply_reservations(data, loads, now_ts)
+        try:
+            window = json.loads(fill_window_path().read_text())
+        except (OSError, ValueError):
+            window = {}
+        parked = read_parked()
+        picks, notes, window = fill_decision(data['machines'], loads, parked, _held(now_ts), window, now_ts)
+        if not args.dry_run:
+            _write_rows(fill_window_path(), window)
+            done = {p['label'] for p in picks}
+            _write_rows(parked_path(), [r for r in parked if r.get('label') not in done])
+            for p in picks:
+                if p['state'] == 'paused':  # a queued pick is charged by its own `place`
+                    reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
+    if args.json:
+        print(json.dumps({'picks': picks, 'notes': notes}, indent=2))
+    else:
+        for p in picks:
+            if p['state'] == 'paused':
+                print('resume: %s on %s (%s): hc send %s "resume heavy"' % (
+                    p['label'], p['to'], p['priority'], p.get('worker') or '<its worker address>'))
+            else:
+                print('place: %s (%s): machine_allocator.py place --prefer %s --priority %s --label "%s"%s%s --json'
+                      % (p['label'], p['priority'], p['to'], p['priority'], p['label'],
+                         ' --boundary %s' % p['boundary'] if p.get('boundary') else '',
+                         ' --kind %s' % p['kind'] if p.get('kind') else ''))
+        for name, why in sorted(notes.items()):
+            print('hold %s: %s' % (name, why))
+    return 0 if picks else 1
+
+
 def cmd_record(args):
     sample = {'at': now(), 'mode': args.mode, 'kind': args.kind, 'seconds': args.seconds,
               'load_per_core': args.load_per_core, 'os': args.os, 'steal_percent': args.steal}
@@ -1389,6 +1550,23 @@ def main(argv=None):
     p = sub.add_parser('release', help='end the priority hold of a finished task placed with --label; exit 1 if none')
     p.add_argument('--label', required=True)
     p.set_defaults(fn=cmd_release)
+    p = sub.add_parser('park', help='record a paused or queued heavy task for `fill` to resume when capacity frees')
+    p.add_argument('--label', required=True)
+    p.add_argument('--state', required=True, choices=('paused', 'queued'))
+    p.add_argument('--priority', default='normal', choices=PRIORITIES)
+    p.add_argument('--machine', help='where a paused task runs (required for paused); omit for a queued task')
+    p.add_argument('--worker', help='the paused worker\'s hc address, for the resume line')
+    p.add_argument('--boundary', choices=('work', 'personal'))
+    p.add_argument('--kind', choices=sorted(KINDS))
+    p.set_defaults(fn=cmd_park)
+    p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')
+    p.add_argument('--label', required=True)
+    p.set_defaults(fn=cmd_unpark)
+    p = sub.add_parser('fill', help='name at most one parked task per machine to resume or place now: the machine '
+                       'free with a reserve slot on two reads a window apart; exit 0 with picks, 1 with none')
+    p.add_argument('--json', action='store_true')
+    p.add_argument('--dry-run', action='store_true', help='decide without recording the window or the picks')
+    p.set_defaults(fn=cmd_fill)
     p = sub.add_parser('balance-audit', help='per machine: role, capabilities, logins, live state; flags Linux-capable '
                        'work on the orchestrator while a worker has room (exit 1 when any is flagged)')
     p.add_argument('--json', action='store_true')

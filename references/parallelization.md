@@ -240,6 +240,26 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (swap paging at or
   over `busy_swap_mib_s`, Linux PSI memory, available RAM under 4 GiB). Exit 75 means every eligible
   machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+- **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
+  `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
+  prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
+  free capacity at any moment ... within reason ... don't overoptimise"). `park --label <task> --state
+  paused --machine <m> --worker <hc address> --priority high|normal|low` goes with every "pause heavy"
+  sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
+  `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
+  parked task per machine, highest priority then oldest: `resume: ... hc send <worker> "resume heavy"` or
+  `place: ... place --prefer <m> ...`. A machine qualifies only when, after charging the resumed task plus
+  `fill_reserve_slots` (1) more, it is still under every busy, thrash, overload and budget line (and the
+  orchestrator under its core cap), on two reads at least `fill_window_min_s` (120 s) apart with no gap over
+  `fill_window_max_s` (1800 s). A pick restarts that machine's window, so the next start waits for a
+  reading that includes the task just resumed; low work never resumes beside held high work. It never
+  waits or polls: no daemon, the turn boundary is the clock. Tune the three thresholds only through
+  `orchestrator_log.py set-threshold` with evidence.
+  NUMBER: zero parked tasks stay parked across two `fill` reads that both found their machine free with
+  the reserve slot; zero starts on a machine without it. TEST (`FillFreeCapacity`): the 4-core box at 67%
+  idle, 0.36 per core resumes the oldest normal paused task on the second read 2 min apart, not the first;
+  a box at 40% idle resumes nothing (the fix for five paused heavy workers that waited hours on a
+  forgotten manual "resume heavy" while the box idled, 2026-12-09).
 - **DO pass Simon's placement word ("on remote", "on this machine", "on the server") as `place --prefer
   <machine>`, never as a fixed `--on` that skips `place`.** It names his first choice, not a cap: the named
   machine takes the task while it is under its busy line (`busy_reason`), and once it is at or over that
