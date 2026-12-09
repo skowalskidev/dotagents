@@ -14,9 +14,10 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
-        [--prefer MACHINE] [--priority high|normal] [--measure] [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
+        [--prefer MACHINE] [--priority high|normal|low] [--measure] [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
                               machine(s) take the task, with the reason for every refused or busy
                               machine; exit 3 = refused, 75 = all busy
+  release --label L           end the priority hold of a finished high or low task
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
@@ -122,18 +123,51 @@ def registry_path():
 
 
 RESERVE_MINUTES = 10  # a just-started session shows in the 1-minute load average within this
+# How long a high or low placement stays visible to later placements (the load charge still ends at RESERVE_MINUTES):
+# long enough to cover a typical agent task; `release --label` ends it when the task finishes earlier.
+PRIORITY_HOLD_MINUTES = 120
+PRIORITIES = ('high', 'normal', 'low')
+# Priority at dispatch (references/parallelization.md § Place tasks across machines, the classification table).
+# `place` takes --priority from the orchestrator's judgement; with none it reads the --label against these words.
+HIGH_WORDS = ('p0', 'p1', 'urgent', 'tonight', 'asap', 'blocking', 'blocks merge', 'hotfix', 'incident')
+LOW_WORDS = ('sre', 'upkeep', 'maintenance', 'bot', 'cleanup', 'backlog', 'config learning', 'config-learning',
+             'nightly', 'reaper', 'green pr', 'already green', 'verify green', 'recheck', 'housekeeping')
+
+
+def classify_priority(label):
+    """(priority, reason) from a task label when the caller passed no --priority: high words win, then low words,
+    else normal. A word matches on whole-word boundaries, so 'bot' never matches 'robot'."""
+    import re
+    text = (label or '').lower()
+    for level, words in (('high', HIGH_WORDS), ('low', LOW_WORDS)):
+        hit = next((w for w in words if re.search(r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(w), text)), None)
+        if hit:
+            return level, 'label names "%s"' % hit
+    return 'normal', 'no priority word in the label' if text else 'no label and no --priority'
 
 
 def reservations_path():
     return registry_path().with_name('reservations.json')
 
 
-def _reserved(now_ts):
+def _rows(now_ts):
+    """Every live reservation row: its load charge unexpired, or its priority hold (high or low work) still on."""
     try:
         rows = json.loads(reservations_path().read_text())
     except (OSError, ValueError):
         return []
-    return [r for r in rows if r['expires'] > now_ts]
+    return [r for r in rows if max(r.get('expires', 0), r.get('hold', 0)) > now_ts]
+
+
+def _reserved(now_ts):
+    """Rows whose load charge is unexpired (RESERVE_MINUTES): these are added to the live load."""
+    return [r for r in _rows(now_ts) if r.get('expires', 0) > now_ts]
+
+
+def _held(now_ts):
+    """Rows of high or low work placed within PRIORITY_HOLD_MINUTES and not released: where each priority runs.
+    place() reads them so low work yields to high work and never takes the fast machine while high work waits."""
+    return [r for r in _rows(now_ts) if r.get('hold', 0) > now_ts]
 
 
 def apply_reservations(data, loads, now_ts):
@@ -161,8 +195,15 @@ def charge(load, hw):
 def reserve(placements, now_ts, task=None, label=None):
     path = reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    rows = _reserved(now_ts) + [{'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
-                                 'task': task, 'label': label} for p in placements]
+    hold = {}
+    if task and task.get('priority') in ('high', 'low'):
+        hold = {'hold': now_ts + PRIORITY_HOLD_MINUTES * 60}
+    rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
+                                  'task': task, 'label': label}, **hold) for p in placements]
+    _write_rows(path, rows)
+
+
+def _write_rows(path, rows):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(rows))
     os.chmod(tmp, 0o600)
@@ -603,6 +644,9 @@ def balance_decision(machines, loads, task, source, state, remaining_s=0, checkp
     running_min_remaining_s left, a clean checkpoint (committed and pushed, no live stack, simulator or port),
     the source saturated for at least running_min_saturated_s, and moving beats staying (move_decision)."""
     t = thresholds()
+    moved = priority_decision(machines, loads, task, source, state, checkpoint_clean, pinned)
+    if moved:
+        return moved
     if state == 'running':
         blockers = [why for bad, why in (
             (remaining_s < t['running_min_remaining_s'], 'under %d s left' % t['running_min_remaining_s']),
@@ -616,6 +660,36 @@ def balance_decision(machines, loads, task, source, state, remaining_s=0, checkp
     if decision.get('to') and not pinned and 'not saturated' not in decision.get('reason', ''):
         decision.update(move=True, reason='steal queued work: %s is saturated, %s has headroom' % (source, decision['to']))
     return decision
+
+
+def priority_decision(machines, loads, task, source, state, checkpoint_clean=False, pinned=None):
+    """The priority half of should-move, or None to fall through to the load rules. A low task on the orchestrator
+    moves to a worker that can take it; a high task on a machine past its busy line moves to one under its own line.
+    Neither waits for saturation or a long remaining time; a running one still needs a clean checkpoint."""
+    level = task.get('priority')
+    by_name = {m['name']: m for m in machines}
+    here, load = by_name.get(source), loads.get(source)
+    if level not in ('high', 'low') or pinned or not here or not load or not here.get('audit'):
+        return None
+    if state == 'running' and not checkpoint_clean:
+        return None
+    if level == 'low':
+        if not is_orchestrator(here, machines):
+            return None
+        others = [m for m in machines if m['name'] != source and not is_orchestrator(m, machines)]
+    else:
+        if not busy_reason(here, load):
+            return None
+        others = [m for m in machines if m['name'] != source]
+    picked = place(others, {m['name']: loads.get(m['name']) for m in others}, task)['placements']
+    if not picked:
+        return None
+    target = by_name[picked[0]['name']]
+    if level == 'high' and busy_reason(target, loads[target['name']]):
+        return None
+    why = ('low priority leaves the orchestrator for a worker' if level == 'low' else
+           'high priority leaves %s (%s) for a machine under its busy line' % (source, busy_reason(here, load)))
+    return {'move': True, 'from': source, 'to': target['name'], 'reason': why}
 
 
 def split_decision(slices):
@@ -664,10 +738,12 @@ def move_decision(machines, loads, task, source, remaining_s, pinned=None, hando
     return out
 
 
-def place(machines, loads, task, count=1):
-    """machines: registry entries; loads: name -> load dict or None (unreachable).
+def place(machines, loads, task, count=1, held=()):
+    """machines: registry entries; loads: name -> load dict or None (unreachable); held: the _held() rows (where
+    high and low work runs now).
 
-    Returns {"placements": [...], "refused": {name: reason}, "busy": {name: reason}, "fallback": bool}.
+    Returns {"placements": [...], "refused": {name: reason}, "busy": {name: reason}, "fallback": bool,
+    "yield": [low work on the machine a high task took, with where it moves]}.
     """
     refused, busy, eligible, broker = {}, {}, [], {}
     for machine in machines:
@@ -684,7 +760,7 @@ def place(machines, loads, task, count=1):
         eligible.append((machine, dict(load)))
         broker[machine['name']] = brokered
     result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False, 'saturated': False,
-              'spill': False, 'spilled_from': None}
+              'spill': False, 'spilled_from': None, 'yield': []}
     if not eligible:
         return result
     max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
@@ -703,9 +779,20 @@ def place(machines, loads, task, count=1):
     #   to ordinary work only. ORCHESTRATOR_MAX_LOAD_PER_CORE, thrash and budget still hold.
     # measure: a timing or performance run places only on a machine under its busy line (never saturated), so the
     #   number it records is not the load's; its placement carries the load it ran at.
+    # priority 'low' (upkeep, SRE and bot work, re-checks of green PRs, backlog, config learning): workers only while
+    #   any worker passes the hard filters, a full one before the orchestrator. It takes the orchestrator last, only
+    #   under its busy line, and never while high work is held there or held past its line on any machine (that high
+    #   work gets the orchestrator first: priority_moves). High work treats low work held on a machine as yielding:
+    #   the orchestrator core cap does not stop it there, and the placement lists that low work under 'yield'.
     names = [m for m, _ in eligible]
     any_worker = any(not is_orchestrator(m, names) for m in names)
     prefer, high, measure = task.get('prefer'), task.get('priority') == 'high', bool(task.get('measure'))
+    low = task.get('priority') == 'low'
+    rows_of = lambda level: [r for r in held if (r.get('task') or {}).get('priority') == level]  # noqa: E731
+    high_rows, low_rows = rows_of('high'), rows_of('low')
+    by_name = {m['name']: (m, l) for m, l in eligible}
+    high_waiting = sorted({r['name'] for r in high_rows if r['name'] in by_name
+                           and busy_reason(*by_name[r['name']])})
     for _ in range(count):
         ranked = []
         for machine, load in eligible:
@@ -714,10 +801,18 @@ def place(machines, loads, task, count=1):
             if thrash_reason(load) or budget_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load)
                 continue
-            if lead and any_worker and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE:
+            yields = high and any(r['name'] == machine['name'] for r in low_rows)
+            if lead and any_worker and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
                                          'can run waits for one' % load['load_per_core'])
                 continue
+            if low and lead and any_worker:
+                gate = ('it holds high work' if any(r['name'] == machine['name'] for r in high_rows) else
+                        'high work on %s waits past its busy line' % ', '.join(high_waiting) if high_waiting else
+                        busy_reason(machine, load))
+                if gate:
+                    busy[machine['name']] = 'low priority stays off the orchestrator: ' + gate
+                    continue
             full = busy_reason(machine, load) if (lead or high or measure) else worker_full_reason(machine, load)
             if full and measure:
                 busy[machine['name']] = full + '; a timing run waits for a machine under its busy line'
@@ -734,6 +829,8 @@ def place(machines, loads, task, count=1):
             else:
                 busy.pop(machine['name'], None)
                 tier = (0 if strong else 1) if high else (2 if strong else 3) if lead else (0 if strong else 1)
+            if low and lead and any_worker:
+                tier = 5  # after every worker, full ones included
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
             ranked.append((tier, headroom(load, hw, limit), strength, machine, load))
         if not ranked:
@@ -761,8 +858,44 @@ def place(machines, loads, task, count=1):
                                      'orchestrator': is_orchestrator(machine, names), 'tier': tier,
                                      'broker': broker.get(machine['name'], []),
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
+        if high:
+            result['yield'] += [{'label': r.get('label'), 'from': machine['name']}
+                                for r in low_rows if r['name'] == machine['name']]
         charge(load, machine['audit']['hardware'])
     return result
+
+
+def priority_moves(machines, loads, held):
+    """Re-placements the held priorities call for now, each {priority, label, from, to}:
+    - high work held on a machine past its busy line moves to a machine under its own line (the orchestrator
+      included), so high work never waits behind other work;
+    - low work held on the orchestrator moves to a worker that can take it, so the fast machine stays free for
+      high work. Both run through `should-move --priority` (a running task moves at a clean checkpoint) or a
+      relaunch on the target with the same brief."""
+    by_name = {m['name']: m for m in machines}
+    moves = []
+    for r in held:
+        level, here = (r.get('task') or {}).get('priority'), by_name.get(r['name'])
+        if level not in ('high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
+            continue
+        others = [m for m in machines if m['name'] != r['name']]
+        if level == 'high':
+            if not busy_reason(here, loads[r['name']]):
+                continue
+            candidates = others
+        else:
+            if not is_orchestrator(here, machines):
+                continue
+            candidates = [m for m in others if not is_orchestrator(m, machines)]
+        picked = place(candidates, {m['name']: loads.get(m['name']) for m in candidates},
+                       dict(r['task'], prefer=None), held=())['placements']
+        if not picked:
+            continue
+        target = by_name[picked[0]['name']]
+        if level == 'high' and busy_reason(target, loads[target['name']]):
+            continue  # nowhere under its line: moving buys nothing
+        moves.append({'priority': level, 'label': r.get('label'), 'from': r['name'], 'to': target['name']})
+    return moves
 
 
 # ---------- self-learning: whole vs split ----------
@@ -954,6 +1087,9 @@ def cmd_place(args):
     import fcntl
     import time
     deadline = time.monotonic() + 60 * (getattr(args, 'wait_min', 0) or 0)
+    priority, priority_why = getattr(args, 'priority', None), 'given'
+    if not priority:
+        priority, priority_why = classify_priority(getattr(args, 'label', None))
     first = True
     while True:
         data = read_registry()
@@ -970,9 +1106,12 @@ def cmd_place(args):
             apply_reservations(data, loads, now_ts)
             task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
                     'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
-                    'prefer': getattr(args, 'prefer', None), 'priority': getattr(args, 'priority', 'normal'),
+                    'prefer': getattr(args, 'prefer', None), 'priority': priority,
                     'measure': getattr(args, 'measure', False)}
-            result = place(data['machines'], loads, task, args.count)
+            held = _held(now_ts)
+            result = place(data['machines'], loads, task, args.count, held)
+            result['priority'], result['priority_reason'] = priority, priority_why
+            result['moves'] = priority_moves(data['machines'], loads, held)
             if not args.dry_run:
                 reserve(result['placements'], now_ts, task, getattr(args, 'label', None))
         remaining = deadline - time.monotonic()
@@ -993,6 +1132,13 @@ def cmd_place(args):
             print('spilled: %s (the named machine) cannot take it now (%s), so this runs on %s' % (
                 result['spilled_from'], result.get('spill_reason'),
                 result['placements'][0]['name']))
+        print('priority: %s (%s)' % (result['priority'], result['priority_reason']))
+        for y in result.get('yield', []):
+            print('yield: low work %s on %s pauses its heavy steps or moves (should-move --priority low)' % (
+                y['label'] or '(unlabelled)', y['from']))
+        for mv in result.get('moves', []):
+            print('move: %s work %s from %s to %s (should-move --priority %s, or relaunch there with its brief)' % (
+                mv['priority'], mv['label'] or '(unlabelled)', mv['from'], mv['to'], mv['priority']))
         if result.get('spill'):
             print('spill: every worker is full or thrashing, so this runs on the orchestrator')
         if result.get('saturated'):
@@ -1096,6 +1242,9 @@ def cmd_balance_audit(args):
     data = read_registry()
     loads, _ = live_loads(data)
     rows, flags = balance_audit(data['machines'], loads, local_processes(), _reserved(time.time()))
+    flags += ['PRIORITY MOVE: %s work %s from %s to %s (should-move --priority %s)' % (
+        mv['priority'], mv['label'] or '(unlabelled)', mv['from'], mv['to'], mv['priority'])
+        for mv in priority_moves(data['machines'], loads, _held(time.time()))]
     if args.json:
         print(json.dumps({'machines': rows, 'flags': flags}, indent=2))
     else:
@@ -1112,6 +1261,18 @@ def cmd_balance_audit(args):
         if not flags:
             print('balanced: no Linux-capable work on the orchestrator while a worker has room')
     return 1 if flags else 0
+
+
+def cmd_release(args):
+    """End the priority hold of a finished task (by its --label), so it stops steering later placements."""
+    import time
+    path = reservations_path()
+    rows = _rows(time.time())
+    kept = [r for r in rows if r.get('label') != args.label]
+    if len(kept) != len(rows):
+        _write_rows(path, kept)
+    print('released %d row(s) labelled %s' % (len(rows) - len(kept), args.label))
+    return 0 if len(kept) != len(rows) else 1
 
 
 def cmd_record(args):
@@ -1135,7 +1296,8 @@ def cmd_should_move(args):
     data = read_registry()
     loads, _ = live_loads(data)
     task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
-            'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None))}
+            'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
+            'priority': getattr(args, 'priority', 'normal')}
     handoff = args.handoff_s
     if handoff is None:
         import orchestrator_log
@@ -1195,8 +1357,9 @@ def main(argv=None):
     p.add_argument('--label', help='what the task is, shown by balance-audit')
     p.add_argument('--prefer', help="the machine Simon named (\"on remote\", \"on this machine\"): first choice while "
                    'under its busy line, never a cap; spills to a machine under its own line once it is not')
-    p.add_argument('--priority', default='normal', choices=('high', 'normal'),
-                   help='high: first claim on the least-loaded eligible machine, orchestrator included')
+    p.add_argument('--priority', choices=PRIORITIES,
+                   help='high: first claim on the least-loaded eligible machine, orchestrator included; low: workers '
+                        'first, the orchestrator last and never while high work waits; default: from --label')
     p.add_argument('--measure', action='store_true',
                    help='a timing or performance run: only a machine under its busy line; never a saturated one')
     p.add_argument('--wait-min', type=float, default=0,
@@ -1219,7 +1382,13 @@ def main(argv=None):
     p.add_argument('--needs')
     p.add_argument('--checkpoint-clean', action='store_true', help='committed and pushed, no live stack, simulator or port')
     p.add_argument('--saturated-for-s', type=float, default=0, help='how long the source has been over its busy line')
+    p.add_argument('--priority', default='normal', choices=PRIORITIES,
+                   help='low: leave the orchestrator for a worker that can take it; high: leave a machine past its '
+                        'busy line for one under its line (a running task needs --checkpoint-clean)')
     p.set_defaults(fn=cmd_should_move)
+    p = sub.add_parser('release', help='end the priority hold of a finished task placed with --label; exit 1 if none')
+    p.add_argument('--label', required=True)
+    p.set_defaults(fn=cmd_release)
     p = sub.add_parser('balance-audit', help='per machine: role, capabilities, logins, live state; flags Linux-capable '
                        'work on the orchestrator while a worker has room (exit 1 when any is flagged)')
     p.add_argument('--json', action='store_true')

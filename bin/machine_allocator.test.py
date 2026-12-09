@@ -529,6 +529,112 @@ class PreferPriorityMeasure(unittest.TestCase):
         self.assertIn('timing run waits', both['busy']['box'])
 
 
+class PriorityPlacement(unittest.TestCase):
+    """2026-12-09: a low-priority SRE re-check of two green PRs went to the free Mac while a teammate's merge-tonight
+    PR and a P0 ticket (both high) ran on the loaded server; Simon moved the SRE task to the server himself."""
+    MAC_FREE = dict(IDLE_MAC, cpu_idle_percent=80, swap_io_mib_s=0.0)
+    BOX_LOADED = dict(IDLE_LINUX, load_per_core=1.2, cpu_idle_percent=3, psi_memory_some10=0.0)  # full, not overloaded
+    BOX_OVERLOADED = dict(IDLE_LINUX, load_per_core=2.0, cpu_idle_percent=1, psi_memory_some10=0.0)
+
+    @staticmethod
+    def held(name, level, label):
+        return {'name': name, 'task': dict(task(), priority=level), 'label': label}
+
+    def highs_on_box(self):
+        return [self.held('box', 'high', 'merge tonight PR'), self.held('box', 'high', 'P0 ticket')]
+
+    def loads(self, box):
+        return {'mac': dict(self.MAC_FREE), 'box': dict(box)}
+
+    def test_labels_classify_into_high_normal_and_low(self):
+        for label, level in (('SRE checkout-guard PR recheck', 'low'), ('verify already green PRs', 'low'),
+                             ('config learning', 'low'), ("teammate's PR: merge tonight", 'high'),
+                             ('P0 ticket fix', 'high'), ('build the settings screen', 'normal'),
+                             ('robotics notes', 'normal'), (None, 'normal')):
+            with self.subTest(label=label):
+                self.assertEqual(alloc.classify_priority(label)[0], level)
+
+    def test_a_low_sre_task_goes_to_the_loaded_server_while_the_mac_is_free_and_highs_get_offered_the_mac(self):
+        highs = self.highs_on_box()
+        normal = alloc.place([MAC, LINUX], self.loads(self.BOX_LOADED), task(), held=highs)
+        self.assertEqual(normal['placements'][0]['name'], 'mac')  # the old outcome: the full server spills to the Mac
+        low = alloc.place([MAC, LINUX], self.loads(self.BOX_LOADED), dict(task(), priority='low'), held=highs)
+        self.assertEqual(low['placements'][0]['name'], 'box')
+        self.assertIn('high work on box waits', low['busy']['mac'])
+        moves = alloc.priority_moves([MAC, LINUX], self.loads(self.BOX_LOADED), highs)
+        self.assertEqual([(m['label'], m['from'], m['to']) for m in moves],
+                         [('merge tonight PR', 'box', 'mac'), ('P0 ticket', 'box', 'mac')])
+
+    def test_a_low_task_waits_rather_than_take_the_mac_while_high_work_waits_on_an_overloaded_server(self):
+        low = alloc.place([MAC, LINUX], self.loads(self.BOX_OVERLOADED), dict(task(), priority='low'),
+                          held=self.highs_on_box())
+        self.assertEqual(low['placements'], [])  # exit 75: it queues; the highs take the Mac first
+        self.assertIn('overloaded', low['busy']['box'])
+        # with no high work anywhere, a low task may take the orchestrator last, under its busy line
+        alone = alloc.place([MAC, LINUX], self.loads(self.BOX_OVERLOADED), dict(task(), priority='low'))
+        self.assertEqual(alone['placements'][0]['name'], 'mac')
+        self.assertEqual(alone['placements'][0]['tier'], 5)
+
+    def test_a_low_task_never_takes_the_mac_while_the_mac_holds_high_work(self):
+        held = [self.held('mac', 'high', 'P0 ticket')]
+        low = alloc.place([MAC, LINUX], self.loads(self.BOX_OVERLOADED), dict(task(), priority='low'), held=held)
+        self.assertEqual(low['placements'], [])
+        self.assertIn('it holds high work', low['busy']['mac'])
+
+    def test_a_low_task_needing_a_mac_only_login_stays_on_the_mac_whatever_its_priority(self):
+        mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': [], 'logins': ['gh'], 'browser_profiles': None}))
+        low = alloc.place([mac, LINUX], self.loads(self.BOX_LOADED), dict(task(), priority='low', needs=['login:gh']),
+                          held=self.highs_on_box())
+        self.assertEqual(low['placements'][0]['name'], 'mac')
+
+    def test_high_work_does_not_wait_behind_low_work_on_the_mac(self):
+        mac = dict(self.MAC_FREE, load_per_core=1.1, cpu_idle_percent=40)  # past the orchestrator core cap
+        loads = lambda: {'mac': dict(mac), 'box': dict(self.BOX_OVERLOADED)}  # noqa: E731
+        blocked = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'))
+        self.assertEqual(blocked['placements'], [])  # the cap holds when the Mac's load is not low work
+        held = [self.held('mac', 'low', 'SRE recheck')]
+        high = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'), held=held)
+        self.assertEqual(high['placements'][0]['name'], 'mac')
+        self.assertEqual(high['yield'], [{'label': 'SRE recheck', 'from': 'mac'}])
+
+    def test_should_move_sends_low_work_off_the_mac_and_high_work_off_a_busy_server(self):
+        box_room = dict(IDLE_LINUX, cpu_idle_percent=60, psi_memory_some10=0.0)
+        loads = {'mac': dict(self.MAC_FREE), 'box': box_room}
+        low = dict(task(), priority='low')
+        moved = alloc.balance_decision([MAC, LINUX], loads, low, 'mac', 'running', remaining_s=300,
+                                       checkpoint_clean=True)
+        self.assertEqual((moved['move'], moved['to']), (True, 'box'))  # no saturation or long-remaining wait
+        stays = alloc.balance_decision([MAC, LINUX], loads, low, 'mac', 'running', remaining_s=300)
+        self.assertFalse(stays['move'])  # running with no clean checkpoint: let it finish
+        self.assertFalse(alloc.balance_decision([MAC, LINUX], loads, task(), 'mac', 'queued', 300)['move'])
+        high = alloc.balance_decision([MAC, LINUX], self.loads(self.BOX_LOADED), dict(task(), priority='high'),
+                                      'box', 'queued', remaining_s=300)
+        self.assertEqual((high['move'], high['to']), (True, 'mac'))
+        self.assertIn('high priority leaves box', high['reason'])
+
+    def test_place_classifies_from_the_label_holds_the_priority_and_release_ends_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'mac': {'load': dict(self.MAC_FREE, cores=8, ram_gib=24)},
+                                           'box': {'load': dict(self.BOX_LOADED, cores=4, ram_gib=16)}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
+            run = lambda *a: subprocess.run([sys.executable, str(SOURCE)] + list(a), capture_output=True,  # noqa: E731
+                                            text=True, env=env)
+            high = run('place', '--boundary', 'work', '--priority', 'high', '--prefer', 'box', '--label', 'P0 ticket')
+            self.assertEqual(high.returncode, 0, high.stdout + high.stderr)
+            self.assertIn('place on mac', high.stdout)  # "on remote" spills: the server is full, the Mac is free
+            rows = json.loads((Path(tmp) / 'reservations.json').read_text())
+            self.assertTrue(rows[0]['hold'] > rows[0]['expires'])
+            low = run('place', '--boundary', 'work', '--label', 'SRE recheck of green PRs')
+            self.assertIn('priority: low (label names "sre")', low.stdout)
+            self.assertIn('place on box', low.stdout)
+            self.assertIn('busy mac: low priority stays off the orchestrator: it holds high work', low.stdout)
+            self.assertEqual(run('release', '--label', 'P0 ticket').returncode, 0)
+            self.assertEqual(run('release', '--label', 'P0 ticket').returncode, 1)
+
+
 class HerdrNames(unittest.TestCase):
     LISTING = [{'name': 'box-vps', 'host': 'box-ssh'}]
 

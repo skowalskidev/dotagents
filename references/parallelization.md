@@ -249,18 +249,47 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   TEST (`PreferPriorityMeasure`): a box at load 38 on 4 cores beside a Mac at load 4 on 8 sends the next
   task to the Mac; no dispatch row names a machine `place` did not return (the fix for about 10 workers on
   a 4-core box at load 38 while the 8-core Mac idled with 3 free heavy slots, 2026-12-09).
-- **DO schedule priority first across machines:** place each priority task with `place --priority high`
-  (Simon named it priority, P0, "tonight", or it blocks a merge he asked for): it takes the least-loaded
-  eligible machine, the orchestrator included, ahead of the worker-first tiers. When a priority arrives
-  on a saturated machine, re-place lower-priority work rather than only pausing it: `should-move --state
-  queued` for every not-started item there, and `should-move` for running heavy work with a clean
-  checkpoint; place the rest of the queue in priority order after it. NUMBER: zero tasks wait on a queue
-  or load gate while `place --dry-run` returns a placement for them. Run a timing, latency or performance
-  measurement only through `place --measure` (a machine under its busy line, never a saturated one) and
-  record the load per core it ran at beside each number; a number taken past the busy line is noise, not
-  evidence. TEST (`PreferPriorityMeasure`): a priority task goes to the idle Mac while ordinary work fills
-  the server; a timing run never places on a machine past its line (the fix for a P0 timing taken on the
-  overloaded box while the Mac idled, and 9 tasks held behind a load gate, 2026-12-09).
+- **DO classify every task's priority at dispatch and pass it as `place --priority high|normal|low`
+  with a `--label`** (with no `--priority`, `place` classifies the label from `HIGH_WORDS`/`LOW_WORDS` and
+  prints a `priority:` line; your judgement from this table wins):
+
+  | Priority | The task is |
+  |---|---|
+  | high | named by Simon as a priority or urgent; a teammate's dated ask ("merge tonight"); a P0/P1 ticket; anything blocking a merge he is waiting on |
+  | normal | every other ask of Simon's |
+  | low | background upkeep; SRE or bot maintenance; verification of already-green PRs; queued backlog; config learning |
+
+  Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
+  - **high** takes the least-loaded eligible machine, the orchestrator included, ahead of the worker-first
+    tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
+    cap does not stop high work there) and `place` prints a `yield:` line for it.
+  - **low** takes a worker, a full one before the orchestrator (tier 5, last). It takes the orchestrator
+    only under its busy line, and never while high work is held there or held on a machine past its busy
+    line: it waits (exit 75) instead, and that high work gets the orchestrator first.
+  - **normal** fills whatever is free (the worker-first tiers).
+  - **A need overrides priority:** a task needing a login or capability only one machine holds runs there
+    (`--needs login:<cli>`), whatever its priority; a read it needs is brokered (`connector:<cap>.read`) so
+    the task itself still goes where its priority says.
+
+  A high or low placement holds its machine for `PRIORITY_HOLD_MINUTES` (120) in `reservations.json`; run
+  `machine_allocator.py release --label <label>` when the task ends. `place` and `balance-audit` print a
+  `move:` / `PRIORITY MOVE:` line for each held task that sits wrong: high work on a machine past its busy
+  line while another machine is under its own, and low work on the orchestrator while a worker can take it.
+  Act on each one: `should-move --priority high|low` (a queued task moves at once; a running one at a clean
+  checkpoint, with no saturation or remaining-time wait), or relaunch it on the target with its brief.
+  When a priority arrives on a saturated machine, re-place lower-priority work rather than only pausing it:
+  `should-move --state queued` for every not-started item there, and `should-move` for running heavy work
+  with a clean checkpoint; place the rest of the queue in priority order after it. NUMBER: zero high tasks
+  wait while low work holds a machine they could use; zero tasks wait on a queue or load gate while
+  `place --dry-run` returns a placement for them. Run a timing, latency or performance measurement only
+  through `place --measure` (a machine under its busy line, never a saturated one) and record the load per
+  core it ran at beside each number; a number taken past the busy line is noise, not evidence.
+  TEST (`PreferPriorityMeasure`, `PriorityPlacement`): a priority task goes to the idle Mac while ordinary
+  work fills the server; a timing run never places on a machine past its line; a low SRE task with the Mac
+  free and two high tasks on the loaded server goes to the server and the high tasks get a `move:` to the
+  Mac (the fixes for a P0 timing taken on the overloaded box while the Mac idled and 9 tasks held behind a
+  load gate, and for an SRE re-check of green PRs placed on the free Mac while a merge-tonight PR and a P0
+  ran on the loaded server, 2026-12-09).
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable

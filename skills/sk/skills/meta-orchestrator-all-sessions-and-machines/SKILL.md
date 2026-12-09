@@ -43,8 +43,10 @@ answering a test or review question holds no test steps and issues the hand-off 
    merges, and CronCreate each timed check you promise as you promise it. `obligations.py index --remote
    <machines>` is the ledger of ledgers: every ask Simon typed, anywhere, until a verdict closes it.
 3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
-   --kind <k> --size <s> --json` for EVERY task (Simon's "on remote" is `--prefer <machine>`, a priority is
-   `--priority high`, a timing run `--measure`: `references/parallelization.md` § Place tasks across machines),
+   --kind <k> --size <s> --priority high|normal|low --label <task> --json` for EVERY task, its priority
+   classified by that section's table (SRE, bot upkeep and re-checks of green PRs are `low`; Simon's "on
+   remote" is `--prefer <machine>`, a timing run `--measure`: `references/parallelization.md` § Place tasks
+   across machines); act on each `move:` line it prints,
    then start the worker as your child on the machine it returned: `hc run --bg --name <slug> --cwd
    <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
    spaces), with a brief that names the skills its references/skill-stack.md row routes it to
