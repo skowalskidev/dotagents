@@ -3,9 +3,11 @@
 DO run config learning once, at the session's end: unasked when nothing needs Simon, else on his go (`references/session-performance.md`
 § End-of-session learning, `/sk:agent-config-self-optimize-analysis-after-run`), never per task batch;
 no cron or watcher but `references/session-performance.md` § Nightly learning.
+DO land each verified repair at once, one at a time (`references/git-pr-deploy.md` § Land each finished
+unit on its own).
 DO carry out Simon's instruction first, by any route that works now within the guards; repair the config
-defect in its way in parallel, in the background. A repair never gates his ask (Simon, 2026-12-08: "act on
-what I said, and the fix comes as a follow-up"). TEST: no instruction of his waits on a config landing.
+defect in its way in parallel, in the background. A repair never gates his ask. TEST: no instruction of
+his waits on a config landing.
 
 ## Standing authorization
 
@@ -33,7 +35,7 @@ in EITHER direction, tighten, loosen or revert, via `/sk:agent-config-update` an
 2. is listed under `Safeguard changes:` in the session's hand-back;
 3. leaves no runtime approval only Simon gives grantable by an agent (inline prefix, own marker).
 DON'T land one failing 3; ask Simon. TEST: commit states evidence, before, after; hand-back lists it;
-no agent-typed string passes a human-only gate (the fix for an agent-typed `AGENT_ALLOW_DAEMON=1`).
+no agent-typed string passes a human-only gate.
 
 ## Automatic triggers
 

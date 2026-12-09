@@ -171,6 +171,7 @@ CONTRACTS: dict[str, dict] = {
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
             "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
+            "The lander holding agent-config-land.lock holds agent-config-suite-first.lock for its re-check; every other suite caller gives a freed suite lock back while that is held, so a landing waits for at most the suite already running (bin/config-land-check.test.py test_a_landing_takes_the_suite_lock_before_queued_validations).",
             "Two branches that edit one file at different lines both survive the second landing, and a same-line clash exits non-zero and pushes nothing (bin/config-land-check.test.py), so a landing never overwrites another lander's change.",
             "bin/config-land-check.test.py drives serialization, the named holder, the timeout, a killed holder, a conflicting main, a kept review after a main edit elsewhere in a touched file, the same-tree pass reuse, the other-tree and stale passes, and both load-timeout retries against a temp repo with stub checks; hooks/git-commit-guard.test.py drives its refusals.",
         ],
@@ -324,7 +325,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Give every task-bearing session one gauntlet record; capture each new requirement with stable IDs and source references before continuing, without an ordinary-session options interview.",
             "Reconcile every request after tangents, compaction and handoff; continue ready authorized work and retain explicit cancellation decisions and blocked next actions.",
-            "Own draft mode as SSOT: while Simon gives feedback, answer questions, make small visible changes and queue the rest in the plan's Draft queue; no per-message check; feedback after a shipped batch re-enters draft mode with local edits and no new pushed head; his exit word builds the queue and runs each check once.",
+            "Own draft mode as SSOT: while Simon gives feedback, answer questions, make small visible changes and queue the rest in the plan's Draft queue; no per-message check; feedback after a shipped batch re-enters draft mode with local edits and no new pushed head; his exit word builds the queue and runs each check once; a Mode: draft worker commits and pushes within a 10-minute time box with no full build, or pushes what it has and reports the blocker; during a live walk the fix goes to the agent holding the walk stack or the orchestrator, never a worker inside a long-running step, with a 2-minute acknowledgement re-route, a background PR head watch pulling the new head into the walk stack, and under 10 minutes from report to re-check link.",
             "State each acceptance criterion as the ask's own routing or scoping clause, quoted near-verbatim from its source message, never a paraphrase that narrows or widens a boundary; flag drift as an interpretation and confirm it before dispatch or verdict.",
             "Split each ask into clause IDs; keep a complete source log and a when/who/what/why decision log in the plan from intake to hand-back; every brief quotes its clauses, and briefs plus decisions cover every clause of every ask.",
             "Check every brief, plan addition and proposed change against the Decisions log before dispatch: each brief quotes the Simon decisions it honours; a part contradicting or narrowing one is dropped or raised as a named reversal, never built.",
@@ -1193,7 +1194,7 @@ CONTRACTS: dict[str, dict] = {
             "Never trust a subagent's self-report; verify on disk.",
             "A session that must start after another session finishes waits for one DONE message confirmed earlier by a TEST OK reply, recorded in the sender's plan; an idle notice never starts it.",
             "A multi-stage worker continues past each skill report to its final report, and its brief never lists the built-in /security-review, which the orchestrator owns.",
-            "Give each independent deliverable its own isolated worktree worker in parallel; the orchestrator edits no product code, checks head, clean status and owned-file diff on disk, and captures the screen itself.",
+            "Give each independent deliverable its own isolated worktree worker in parallel; the orchestrator edits no product code except a live-walk draft visual fix no walk-stack agent acknowledged within 2 minutes, checks head, clean status and owned-file diff on disk, and captures the screen itself.",
             "Send fixes as numbered file:line rounds to the same resumed worker; answer worker questions with the recommended option recorded as a decision, asking Simon only for product or data decisions.",
             "Start one fresh worker per independent job (one per PR), named for its PR, in parallel up to the machine's free slots, launched by the orchestrator with no standing remote coordinator; decide each follow-up by the resume table (another deliverable, 200k tokens or compacted, or a cold cache at 100k tokens or over: a fresh worker with the handoff file; else resume); every worker writes a seven-part handoff file per deliverable that the orchestrator reads when a message is missing.",
             "Give each finished deliverable a fresh reviewer briefed with the diff range and risk checklist, never builder conclusions; each verified finding returns to the builder as one commit with a regression test.",
@@ -1689,7 +1690,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Draft mode's trigger: the line hooks/task-intake.sh injects for a feedback prompt and for a worker brief marked Mode: draft.",
         "criteria": [
             "prompt prints the DRAFT MODE line when the text names open work (a PR number, PR, preview, screenshot, mockup, or this/the screen, page or design) and a visible change, or says draft mode; it prints nothing for new work, a question or an exit word (done, implement, ship it, implementation mode) (bin/draft_mode.test.py).",
-            "The line bounds a relayed worker brief: it starts with Mode: draft, one edit, the affected test file, at most 3 screenshots, full checks only on the exit word; prompt --worker prints the worker bounds only for a brief with a Mode: draft line.",
+            "The line bounds a relayed worker brief: it starts with Mode: draft, one edit, the affected test file, at most 3 screenshots, a 10-minute time box to commit and push with no full build, static export, measurement pass or screenshot sweep, full checks only on the exit word; the orchestrator line routes a live-walk fix to the walk stack's agent or the orchestrator, re-routes after 2 minutes without an ack and starts a background PR head watch; prompt --worker prints the worker bounds only for a brief with a Mode: draft line.",
             "hooks/task-intake.sh puts the line first in Simon's routing context and in a delegated worker's notice (bin/draft_mode.test.py IntakeTests).",
             "A restore ask (original, as it was, as before, keep the design, restore) adds the BASELINE clause to either line: compare to the earliest approved image of the screen, never the previous head or a main that holds the change, captions naming the baseline file (bin/draft_mode.test.py BaselineTests).",
         ],
@@ -3104,6 +3105,7 @@ CONTRACTS: dict[str, dict] = {
             "A branch is unlanded until origin/main contains it; activity is the newer of its last commit and its owner's heartbeat.",
             "stop_gate lists only the calling session's own unlanded branches with no blocker or supersede record; block needs the blocker and its next action (at least 4 words) and supersede needs evidence.",
             "adoptable lists unlanded, non-superseded branches idle longer than ADOPT_AFTER_HOURS (4 h: past the longest leased suite run plus queue, and the config fetch cadence); a fresh heartbeat keeps a claim and adopt transfers ownership.",
+            "landable lists unlanded, non-blocked, non-superseded branches whose last commit is over LAND_AFTER_MIN (10) minutes old, in a clean worktree, with no lander running for it and no process working in it, oldest first; another session's branch only once its owner's heartbeat is that old too.",
             "bin/config_branches.test.py pins each of these.",
         ],
     },
@@ -3148,10 +3150,10 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/config-branch-gate.py": {
         "mission": "The session that drafted a config change lands it or records why it cannot, so no rule sits unlanded for days.",
-        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks the archive line while the session owns an unlanded branch with no recorded blocker, never a task turn.",
+        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks a task turn while the session owns a landable (finished, no live lander) branch, and the archive line while it owns any unlanded branch with no recorded blocker.",
         "criteria": [
             "Wired in settings.json on Stop and on PostToolUse Bash.",
-            "Blocks only the owning session and only a turn ending with the archive line (a task turn never waits on config landing), names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
+            "Blocks a task turn of the owning session only for a landable branch (bin/config_branches.py landable), so each verified repair lands at the next turn boundary; blocks the archive line for any owned unlanded branch, names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
             "bin/config_branches.test.py drives each direction.",
         ],
     },
@@ -3162,6 +3164,7 @@ CONTRACTS: dict[str, dict] = {
             "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
+            "Lists every landable branch (bin/config_branches.py landable) under LANDABLE with its land command, to land at that turn boundary, oldest first, one at a time.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],

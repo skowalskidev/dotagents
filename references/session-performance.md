@@ -239,6 +239,8 @@ this standing config authorization does not grant new remote or production actio
 Safeguard changes land in either direction unasked because Simon asked so, 2026-11-22: "the reverts or
 any updates should be automatic ... ensure that future updates in either direction are automatic"
 (`rules/self-healing-config.md` § Safeguard changes).
+Its TEST that no agent-typed string passes a human-only gate is the fix for an agent-typed
+`AGENT_ALLOW_DAEMON=1`.
 
 DO read the owning contract and current source before editing. Keep one owner per concern; when
 another active session owns the same fix, attach the finding to its plan instead of creating a

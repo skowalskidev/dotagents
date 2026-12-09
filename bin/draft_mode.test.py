@@ -24,6 +24,8 @@ class TriggerTests(unittest.TestCase):
                        "stay in draft mode"):
             self.assertEqual(dm.line(prompt), dm.LINE, prompt)
         self.assertIn("Mode: draft", dm.LINE)
+        for phrase in ("agent holding the walk stack", "no ack in 2 minutes", "background PR head watch"):
+            self.assertIn(phrase, dm.LINE)
 
     def test_new_work_questions_and_exit_words_do_not(self):
         for prompt in ("build a settings page with a show/hide toggle",
@@ -36,6 +38,8 @@ class TriggerTests(unittest.TestCase):
     def test_a_worker_brief_carries_the_mode(self):
         self.assertEqual(dm.line("PR #1938\nMode: draft\nMove the X to an overlay.", worker=True), dm.WORKER_LINE)
         self.assertEqual(dm.line("PR #1938\nMove the X to an overlay.", worker=True), "")
+        self.assertIn("10-minute time box", dm.WORKER_LINE)
+        self.assertIn("no full build", dm.WORKER_LINE)
 
 
 class BaselineTests(unittest.TestCase):
