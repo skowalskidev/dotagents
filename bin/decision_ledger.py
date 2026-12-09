@@ -293,19 +293,11 @@ def open_prs(root: Path) -> list:
 
 
 def last_assistant_text(path: str) -> str:
-    text = ""
+    """The newest assistant text, read from the transcript's end (bin/transcript_index.py), at most 1500 chars."""
     try:
-        for line in Path(path).read_text(encoding="utf-8").splitlines()[-400:]:
-            e = json.loads(line)
-            if e.get("type") == "assistant" and not e.get("isSidechain"):
-                parts = (e.get("message") or {}).get("content")
-                got = "\n".join(c.get("text", "") for c in parts if isinstance(c, dict) and c.get("type") == "text") \
-                    if isinstance(parts, list) else str(parts or "")
-                if got.strip():
-                    text = got
+        return _guard()._transcript_index().last_assistant_text(path, "\n")[-1500:] if path else ""
     except Exception:
-        pass
-    return text[-1500:]
+        return ""
 
 
 # ------------------------------------------------------------------ record, bind, surface
@@ -566,26 +558,12 @@ def retract(root: Path, prompt: str) -> list:
     return [d["id"] for d in hit]
 
 
-def assistant_texts(path: str) -> list:
-    """Every assistant text of the session's main chain (transcript), the source of truth for what was not typed."""
-    out = []
-    try:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            e = json.loads(line)
-            if e.get("type") == "assistant" and not e.get("isSidechain"):
-                parts = (e.get("message") or {}).get("content")
-                out.append("\n".join(c.get("text", "") for c in parts if isinstance(c, dict) and c.get("type") == "text")
-                           if isinstance(parts, list) else str(parts or ""))
-    except Exception:
-        pass
-    return out
-
-
 def record(root: Path, payload: dict, prs: list | None = None) -> None:
     # A reply he pasted back to ask about it is not his order: only his own new words count (git-commit-guard.py
     # strip_echoes, 2026-12-08: five merge orders logged from a pasted reply).
+    # The corpus comes from the session's transcript index, so a multi-day transcript costs only its new bytes.
     prompt = _guard().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
-                                   assistant_texts(str(payload.get("transcript_path") or "")))
+                                   _guard().said_corpus(str(payload.get("transcript_path") or "")))
     _record_finish_line(root, payload, prompt)
     retract(root, prompt)
     explicit = explicit_orders(prompt)

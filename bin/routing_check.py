@@ -39,16 +39,50 @@ def tool_uses(path):
     return out
 
 
+def _index():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_transcript_index", Path(__file__).resolve().parent / "transcript_index.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ROUTING_V = 1  # bump when _routing_step changes what it records
+
+
+def _routing_init():
+    return {"edited": "", "routed": False}
+
+
+def _routing_step(state, entry, _streams):
+    """The first config edit outside .context and whether the config-update skill ran, folded per entry."""
+    for block in (entry.get("message") or {}).get("content") or []:
+        if not (isinstance(block, dict) and block.get("type") == "tool_use"):
+            continue
+        n, i = block.get("name"), block.get("input") or {}
+        path = str(i.get("file_path", ""))
+        if (n in EDITS and not state["edited"] and path.startswith(CONFIG + "/") and "/.context/" not in path
+                and "/.intent-ledger/" not in path):
+            state["edited"] = path
+        if (n == "Skill" and SKILL in str(i.get("skill", ""))) or (n == "Read" and f"{SKILL}/SKILL.md" in path):
+            state["routed"] = True
+    return state
+
+
 def missed(path):
-    uses = tool_uses(path)
-    edited = [i.get("file_path", "") for n, i in uses if n in EDITS and str(i.get("file_path", "")).startswith(CONFIG + "/")]
-    edited = [p for p in edited if "/.context/" not in p and "/.intent-ledger/" not in p]
-    if not edited:
+    """Read incrementally from the session's transcript index (bin/transcript_index.py): a Stop costs only the
+    entries appended since the last one, not the whole multi-day transcript."""
+    ti = _index()
+    try:
+        state, _ = ti.fold(path, "routing", f"{ROUTING_V}:{CONFIG}", _routing_init, _routing_step)
+    except OSError:
         return []
-    routed = any((n == "Skill" and SKILL in str(i.get("skill", ""))) or
-                 (n == "Read" and f"{SKILL}/SKILL.md" in str(i.get("file_path", ""))) for n, i in uses)
-    return [] if routed else [f"config edited ({edited[0]}) without /sk:{SKILL}: route it through the skill "
-                              "(/sk:meta-dotagents-copilot-start-here-for-any-task routes every ask)"]
+    except Exception:
+        state, _ = ti.fold_memory(path, _routing_init, _routing_step)
+    if not state["edited"] or state["routed"]:
+        return []
+    return [f"config edited ({state['edited']}) without /sk:{SKILL}: route it through the skill "
+            "(/sk:meta-dotagents-copilot-start-here-for-any-task routes every ask)"]
 
 
 def skill_misses(path):

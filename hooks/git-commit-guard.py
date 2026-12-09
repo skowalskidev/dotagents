@@ -53,6 +53,7 @@ might merge declines.
 """
 
 import datetime
+import hashlib
 import itertools
 import json
 import os
@@ -63,6 +64,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from urllib.parse import quote, unquote
 
 MAX_DEPTH = 6
@@ -972,11 +974,13 @@ def strip_echoes(text: str, said: list) -> str:
     #1834, #1833, #1728 and #1655 pass their final check with your waiver", logged five merge orders)."""
     if not text or not said:
         return text
-    corpus = [_flat(s) for s in said if s]
+    # said: a list of assistant texts, or said_corpus()'s flattened lines. A core holds no newline, so a match in
+    # the joined corpus is a match inside one text.
+    corpus = said if isinstance(said, str) else "\n".join(_flat(s) for s in said if s)
     keep = []
     for line in text.split("\n"):
         core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
-        if len(core) >= ECHO_MIN_CHARS and any(core in c for c in corpus):
+        if len(core) >= ECHO_MIN_CHARS and core in corpus:
             continue
         keep.append(line)
     return "\n".join(keep).strip()
@@ -999,54 +1003,125 @@ class Typed(list):
         self.times = []
 
 
+def _transcript_index():
+    """bin/transcript_index.py (the incremental transcript reader), loaded once."""
+    mod = sys.modules.get("_transcript_index")
+    if mod is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_transcript_index", Path(__file__).resolve().parent.parent / "bin" / "transcript_index.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["_transcript_index"] = mod
+    return mod
+
+
+def _typed_init() -> dict:
+    return {"merge": [], "fresh": True, "handbacks": 0, "replied": True}
+
+
+def _typed_step(state: dict, e: dict, streams) -> dict:
+    """One transcript entry folded into the typed-message state (typed_messages). Streams: "said" holds every
+    main-chain assistant text, flattened (_flat), one per line; "typed" one JSON row per message Simon typed."""
+    kind, message = e.get("type"), e.get("message") or {}
+    if kind == "assistant" and not e.get("isSidechain"):
+        flat = _flat(part_text(message.get("content")))
+        if flat:
+            streams.append("said", flat + "\n")
+    if kind == "assistant" and message.get("stop_reason") == "end_turn":
+        state["handbacks"] += 1
+        found = handback_merge_list(part_text(message.get("content")))
+        if found:
+            # Asks since Simon's last typed message add up ("merge #1539" then "merge #1339", then "merge both");
+            # an ask made before his last message is not carried into a new one (it was answered or dropped).
+            state["merge"] = sorted(found if state["replied"] else set(state["merge"]) | found)
+            state["fresh"], state["replied"] = True, False
+        elif state["merge"]:
+            # A hand-back with no merge ask (a status line) keeps the last ask as the referent of "merge both",
+            # the fix for "merge both" refused after a one-line status reply (2026-12-02).
+            state["fresh"] = False
+        return state
+    text = None
+    if kind == "attachment":
+        att = e.get("attachment") or {}
+        origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
+        if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"
+                and origin.get("kind") not in ("task-notification", "peer")):
+            text = str(att.get("prompt") or "")
+    elif (kind == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
+          and typed_origin(e)):
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
+                                                   for x in content):
+            text = part_text(content)
+    text = strip_echoes(own_text(text), streams.read("said")) if text else ""
+    if text:
+        streams.append("typed", json.dumps([text, state["merge"], state["fresh"], state["handbacks"],
+                                            str(e.get("timestamp") or "")]) + "\n")
+        state["replied"] = True
+    return state
+
+
+def _typed_version() -> str:
+    """The typed fold's version: this file's hash, so any change to what counts as typed rebuilds the index."""
+    try:
+        return hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "unknown"
+
+
+_TYPED_CACHE: dict = {}
+
+
+def _typed_fold(path: str):
+    """(state, streams) of the typed fold: the incremental index (bin/transcript_index.py), parsing only what was
+    appended since the last read; the whole transcript in memory only when the index cannot be used."""
+    try:
+        st = os.stat(path)
+        memo = (path, st.st_ino, st.st_size, st.st_mtime_ns)  # the same file, unchanged since the last read
+    except OSError:
+        memo = None
+    if memo and memo in _TYPED_CACHE:
+        return _TYPED_CACHE[memo]
+    ti = _transcript_index()
+    try:
+        got = ti.fold(path, "typed", _typed_version(), _typed_init, _typed_step, streams=("said", "typed"))
+    except Exception:
+        got = ti.fold_memory(path, _typed_init, _typed_step)
+    if memo:
+        _TYPED_CACHE[memo] = got
+    return got
+
+
+def said_corpus(path: str) -> str:
+    """Every main-chain assistant text of the session, flattened, one per line: strip_echoes' corpus."""
+    if not path:
+        return ""
+    return _typed_fold(path)[1].read("said")
+
+
 def typed_messages(path: str) -> tuple:
     """([(text, merge list it answers, hand-backs before it)], hand-backs in all) for every message Simon
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
-    isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his."""
-    msgs, merge_list, handbacks, replied, said = Typed(), AskList(), 0, True, []
-    for line in _transcript(path):
-        e = _entry(line)
-        if not e:
+    isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his.
+    Read from the session's transcript index (_typed_fold), so a 136 MB transcript costs only its new bytes."""
+    msgs = Typed()
+    if not path:
+        return msgs, 0
+    state, streams = _typed_fold(path)
+    for line in streams.lines("typed"):
+        try:
+            text, merge, fresh, handbacks, stamp = json.loads(line)
+        except ValueError:
             continue
-        kind, message = e.get("type"), e.get("message") or {}
-        if kind == "assistant" and not e.get("isSidechain"):
-            said.append(part_text(message.get("content")))
-        if kind == "assistant" and message.get("stop_reason") == "end_turn":
-            handbacks += 1
-            found = handback_merge_list(part_text(message.get("content")))
-            if found:
-                # Asks since Simon's last typed message add up ("merge #1539" then "merge #1339", then "merge both");
-                # an ask made before his last message is not carried into a new one (it was answered or dropped).
-                merge_list = AskList(found if replied else set(merge_list) | found)
-                replied = False
-            elif merge_list:
-                # A hand-back with no merge ask (a status line) keeps the last ask as the referent of "merge both",
-                # the fix for "merge both" refused after a one-line status reply (2026-12-02).
-                merge_list = AskList(merge_list)
-                merge_list.fresh = False
-            continue
-        text = None
-        if kind == "attachment":
-            att = e.get("attachment") or {}
-            origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
-            if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"
-                    and origin.get("kind") not in ("task-notification", "peer")):
-                text = str(att.get("prompt") or "")
-        elif (kind == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
-              and typed_origin(e)):
-            content = message.get("content")
-            if isinstance(content, str):
-                text = content
-            elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
-                                                       for x in content):
-                text = part_text(content)
-        text = strip_echoes(own_text(text), said) if text else ""
-        if text:
-            msgs.append((text, merge_list, handbacks))
-            msgs.times.append(str(e.get("timestamp") or ""))
-            replied = True
-    return msgs, handbacks
+        asked = AskList(merge)
+        asked.fresh = fresh
+        msgs.append((text, asked, handbacks))
+        msgs.times.append(stamp)
+    return msgs, state["handbacks"]
 
 
 # ---------------------------------------------------------------- the default-branch push
@@ -1913,6 +1988,20 @@ def _head_committed_at(slug: str, head: str) -> str:
     return when
 
 
+_HC_READS: dict = {}
+
+
+def _hc_read(hc: str, machine: str, path: str):
+    """`hc file read --on <machine> <path>`, read once per hook run (several gate checks in one run share it).
+    Never cached across runs: a copy on disk would be a file an agent can write, and a forged PASS there would
+    merge (rules/self-healing-config.md § Safeguard changes, point 3)."""
+    key = (machine, path)
+    if key not in _HC_READS:
+        _HC_READS[key] = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
+                              timeout=min(10, time_left()))
+    return _HC_READS[key]
+
+
 def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None) -> tuple:
     """(ok, cause): a gate PASS for branch at head recorded by a botPrs.gateOwners machine, read by this guard with
     `hc file read --on <machine> <ledgerPath>` from the overlay (never from the command, the transcript or a
@@ -1929,8 +2018,7 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
     for owner in owners:
         machine, path = owner["machine"], owner["ledgerPath"]
         try:
-            p = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
-                     timeout=min(10, time_left()))
+            p = _hc_read(hc, machine, path)
         except OutOfTime:
             raise
         except Exception:
@@ -2808,13 +2896,7 @@ HOLD_LABEL_RE = re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked
 
 def last_assistant_text(path: str) -> str:
     """The assistant's newest text in this session's transcript (the message the merge call belongs to)."""
-    for line in reversed(_transcript(path)):
-        e = _entry(line)
-        if e and e.get("type") == "assistant" and not e.get("isSidechain"):
-            text = part_text((e.get("message") or {}).get("content"))
-            if text.strip():
-                return text
-    return ""
+    return _transcript_index().last_assistant_text(path, " ") if path else ""
 
 
 def stated_merge(number: str, window: list, transcript: str, words: list, slug: str, where) -> tuple:

@@ -137,12 +137,37 @@ def _typed():
     return lambda entry: mod._is_typed(entry, reader)
 
 
-def requests(path, typed=None):
-    """[{prompt, uses: [(name, input)], results: {id: text}, text: str}] per typed request, in order."""
+def _last_request_lines(path, typed):
+    """The transcript lines from the last typed request (a compaction recap aside) to the end, read backwards from
+    the file's end (bin/transcript_index.py), so a Stop check costs one turn, not the whole session."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_transcript_index", CODE / "bin" / "transcript_index.py")
+    ti = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ti)
+    back = []
+    for raw in ti.reverse_lines(path):
+        line = raw.decode("utf-8", errors="replace")
+        back.append(line)
+        if '"user"' not in line and "queued_command" not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        prompt = typed(entry) if isinstance(entry, dict) else ""
+        if prompt and not CONTINUED.match(prompt):
+            return back[::-1]
+    return back[::-1]
+
+
+def requests(path, typed=None, last_only=False):
+    """[{prompt, uses: [(name, input)], results: {id: text}, text: str}] per typed request, in order. last_only
+    reads just the newest request from the file's end."""
     typed = typed or _typed()
     out, cur = [], None
     try:
-        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = (_last_request_lines(path, typed) if last_only
+                 else Path(path).read_text(encoding="utf-8", errors="replace").splitlines())
     except OSError:
         return []
     for line in lines:
@@ -212,9 +237,9 @@ def ladder_gap(req):
     return [p + "/" + r for p, r in listed if (p, r) not in tried]
 
 
-def evaluate(path, typed=None):
+def evaluate(path, typed=None, last_only=False):
     """[(request index, match, honoured)] for every request that acted, plus ladder gaps per request."""
-    reqs = requests(path, typed)
+    reqs = requests(path, typed, last_only)
     rows, gaps = [], {}
     for i, req in enumerate(reqs):
         acted = any(name in ACTIONS for name, _, _ in req["uses"])
@@ -231,7 +256,8 @@ def evaluate(path, typed=None):
 
 
 def check(path, typed=None):
-    reqs, rows, gaps = evaluate(path, typed)
+    # Only the last request's verdicts are reported, and _honored reads only requests after it: read just that one.
+    reqs, rows, gaps = evaluate(path, typed, last_only=True)
     if not reqs:
         return []
     last = len(reqs) - 1

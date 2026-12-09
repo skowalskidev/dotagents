@@ -273,6 +273,11 @@ machine, so no session prunes by hand and nothing runs on a timer.
   entry of each kind, the newest receipt per (skill, branch) and gate per branch, the oldest reconcile
   listing a clause still open, and fallback ledgers (`intent-ledger.<sid>.md`).
 - Caps: intent ledger 1 MiB (a second 1-day pass when over), config logs 4 MB (4 gzip rotations).
+- A multi-day session (an orchestrator with no learning record yet): an ask entry with no word Simon typed
+  (a worker relay, a notification) is a note once a later reconcile exists and leaves after its window; closed
+  obligation rows leave after 14 days when the replay of open and blocked items is unchanged; an idle session's
+  typed-message index is copied to `state/ledger-archive/typed/` and kept. His typed asks and
+  `decisions.jsonl` orders follow the windows above, never these.
 - Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
   `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
   Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
@@ -289,6 +294,27 @@ and compaction plus structured notes outside the context window
 ([Anthropic](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
 TEST: `python3 ~/.agents/bin/state_retention.py measure --root <repo>` shows the intent ledger at most
 1 MiB once only protected entries remain and `decision_prompt_bytes` at most 300 after the first prompt.
+
+## Transcript index
+
+DO read a session transcript only through `bin/transcript_index.py` in any hook or engine that runs during a
+session: a fold over the entries appended since its last byte offset (`fold`), or a read from the file's end
+(`tail_lines`, `last_assistant_text`, `reverse_lines`). DON'T `read_text()` or iterate the whole transcript in
+a hook. Orders come from `decisions.jsonl` first (`bin/decision_ledger.py`); the typed-message fold is the
+fallback and the record of Simon's words. A full read is only for an offline engine (`bin/kpi.py`, nightly
+learning). NUMBER: each hook reader at most 1 s on a 150 MB transcript once the index exists; the merge guard
+at most 5 s. TEST: `python3 ~/.agents/bin/transcript_index.test.py` and
+`python3 ~/.agents/hooks/git-commit-guard.test.py --only long-transcript`.
+WHY: on 9 Dec 2026 an orchestrator's transcript reached 136 MB; the merge guard re-parsed it per call (9.1 s of
+22 s, the whole guard 16.4 s), routing_check took 15.6 s at Stop, and `gh pr merge` was refused 4+ times.
+
+| Practice | Source | What we take |
+|---|---|---|
+| Transcript is append-only JSONL, set aside (not rewritten) when replaced; swept after `cleanupPeriodDays` | [Claude Code: application data](https://code.claude.com/docs/en/claude-directory#application-data) | Tail by offset; detect a replaced file; archive typed words before the sweep |
+| `transcript_path` may lag; Stop hooks get `last_assistant_message` | [Claude Code hooks](https://code.claude.com/docs/en/hooks) | Fold complete lines only; prefer the payload field |
+| Registry of last offset per file, resume there | [Filebeat: how it works](https://www.elastic.co/docs/reference/beats/filebeat/how-filebeat-works), [Fluent Bit tail `DB`](https://docs.fluentbit.io/manual/pipeline/inputs/tail) | Persist offset + file identity per fold |
+| State is a fold over the event log; snapshot + newer events | [Fowler: Event Sourcing](https://martinfowler.com/eaaDev/EventSourcing.html) | Persist fold state, replay only the tail |
+| Structured state outside the context window; progress files | [Anthropic: context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [Anthropic: long-running harnesses](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents) | Decision ledger and index are the source; the transcript is the fallback |
 
 ## Reconcile asynchronous reports
 
