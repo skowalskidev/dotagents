@@ -1724,6 +1724,7 @@ CONTRACTS: dict[str, dict] = {
             "A worker finishing with two items queued gets the higher-priority one at once and the other stays queued; a server with only Mac-only items left records its slot idle (bin/work_queue.test.py FinishPullsNext).",
             "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
             "check lists a slot idle IDLE_MIN (10) minutes or more beside a fitting item, a running row with no worker after 10 minutes and a waiting row with no named step, exit 1 on any; --apply hands each idle slot its item in the same call (bin/work_queue.test.py IdleFinding).",
+            "A queue that ran empty is not the end: with nothing queued or running, open_work rebuilds it from this account's open PRs that are DIRTY, behind, failing a check or still draft and from open obligations not owned by Simon; check flags every worker done beside that work (QUEUE EMPTY WITH OPEN WORK, exit 1) and --apply queues it and hands it to idle workers whose machine's load per core is under 1.0 (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
             "hook: UserPromptSubmit turns each <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; Stop runs check --apply and blocks once per finding set, only in a session whose transcript uses the queue; no daemon, no polling loop.",
         ],
     },

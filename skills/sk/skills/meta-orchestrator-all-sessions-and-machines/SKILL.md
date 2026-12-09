@@ -107,7 +107,9 @@ DO keep every pending task in the one work queue and hand out the next item the 
 queued --where mac|any --brief "<brief>"` for each task you cannot start now; act in the same turn on every
 `QUEUE NEXT` line the `work_queue.py hook` injects when a worker reports done, ready or blocked; relay each
 READY or BLOCKED report to Simon in that same reply; run `work_queue.py check --apply` at every turn boundary
-beside `fill`. The queue goes empty only when every item is done or waits on a named step only Simon can do.
+beside `fill`; an empty queue is refilled from open PRs with agent work and open obligations not owned by
+Simon, never read as "all done". The queue goes empty only when every item is done or waits on a named step
+only Simon can do.
 Simon, 2026-12-10: "so it doesnt go silent when it's done but there's more work it could be doing".
 TEST: no worker slot sits idle 10 minutes beside a fitting queued item, and no READY report waits past the
 next reply.

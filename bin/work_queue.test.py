@@ -86,6 +86,54 @@ class IdleFinding(unittest.TestCase):
         self.assertTrue(any(f.startswith('UNNAMED WAIT: b') for f in found), found)
 
 
+class EmptyQueueIsNotTheEnd(unittest.TestCase):
+    """Replay 2026-12-09 ~23:30 UTC: every server worker was done at load 0.97 on 4 cores, the queue had run out, and
+    15+ open PRs still had agent work (DIRTY drafts, unfinished gates). Nothing refilled it."""
+    PRS = [{'number': 2036, 'title': 'last test', 'isDraft': True, 'mergeStateStatus': 'DIRTY', 'url': 'u/2036'},
+           {'number': 2041, 'title': 'pip page', 'isDraft': True, 'mergeStateStatus': 'CLEAN', 'url': 'u/2041'},
+           {'number': 2047, 'title': 'failing gate', 'isDraft': False, 'mergeStateStatus': 'BLOCKED', 'url': 'u/2047',
+            'statusCheckRollup': [{'name': 'site-unit', 'conclusion': 'FAILURE'}]},
+           {'number': 2050, 'title': 'green and ready', 'isDraft': False, 'mergeStateStatus': 'CLEAN', 'url': 'u/2050'}]
+    SIMON_OB = {'id': 'o-1', 'kind': 'simon', 'status': 'simon', 'item': 'merge word', 'next': ''}
+    T1_OB = {'id': 'h1', 'kind': 'self', 'status': 'overdue', 'item': 'queued analysis', 'next': 'run it'}
+
+    def test_all_workers_done_beside_open_dirty_prs_is_a_finding_and_apply_refills_and_dispatches(self):
+        rows = [dict(row('#2032 timing', state='waiting-human'), on="Simon's look: verdict")]
+        workers = {'box/t1': {'machine': 'box', 'idle_since': 0}, 'box/t2': {'machine': 'box', 'idle_since': 0}}
+        work = wq.open_work('.', prs=self.PRS, obligation_rows=[self.SIMON_OB, self.T1_OB])
+        self.assertEqual([w[0] for w in work], ['#2036 last test', '#2041 pip page', '#2047 failing gate', 'ob h1'])
+        found, _, _ = wq.findings(list(rows), dict(workers), ts=30 * 60, machines=MACHINES, work=work)
+        self.assertTrue(found and found[0].startswith('QUEUE EMPTY WITH OPEN WORK: every worker is done while 4'),
+                        found)
+        found, rows, workers = wq.findings(rows, workers, ts=30 * 60, machines=MACHINES, work=work, apply=True,
+                                           loads={'box': {'load_per_core': 0.24}})
+        self.assertEqual(sum(r['state'] == 'running' for r in rows), 2)  # both idle server workers got one
+        self.assertEqual(sum(r['state'] == 'queued' for r in rows), 2)
+        self.assertTrue(any('launch: #2036 last test' in f for f in found), found)
+
+    def test_a_machine_at_its_core_count_is_held_and_no_open_work_means_no_finding(self):
+        rows, _ = wq.refill([], [('#2036', 'b')], 0)
+        found, rows, _ = wq.findings(rows, {'box/t1': {'machine': 'box', 'idle_since': 0}}, ts=30 * 60,
+                                     machines=MACHINES, apply=True, loads={'box': {'load_per_core': 1.1}})
+        self.assertTrue(found[0].startswith('HELD: box'), found)
+        self.assertEqual(rows[0]['state'], 'queued')
+        found, _, _ = wq.findings([], {}, ts=0, machines=MACHINES,
+                                  work=wq.open_work('.', prs=[self.PRS[3]], obligation_rows=[self.SIMON_OB]))
+        self.assertEqual(found, [])  # a green ready PR and a Simon-owned item are not agent work
+
+    def test_cli_check_fails_on_tonights_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(tmp) / 'machines.json'), CLAUDE_PROJECT_DIR=tmp,
+                       AGENT_OBLIGATION_EVENTS=str(Path(tmp) / 'ev.jsonl'), WORK_QUEUE_PRS=json.dumps(self.PRS),
+                       OBLIGATIONS_PR_STATES='{}', OBLIGATIONS_LIVE='')
+            (Path(tmp) / 'machines.json').write_text(json.dumps({'machines': [MAC, BOX]}))
+            (Path(tmp) / 'parked.json').write_text('[]')
+            out = subprocess.run([sys.executable, str(SOURCE), 'check', '--root', tmp], capture_output=True,
+                                 text=True, env=env)
+            self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+            self.assertIn('QUEUE EMPTY WITH OPEN WORK', out.stdout)
+
+
 class Reports(unittest.TestCase):
     def test_ready_and_blocked_wait_on_a_named_step_and_free_the_machine(self):
         rows = [dict(row('#2032 timing', state='running'), worker='box/t3', to='box'), row('next one', at=3)]

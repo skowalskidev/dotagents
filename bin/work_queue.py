@@ -18,10 +18,14 @@ the states the allocator's `fill` leaves alone:
         record a worker's report and run `next` for its machine. ready and blocked need --on (the named step only
         Simon can do); anything else is not a block: requeue it with `park --state queued`.
   work_queue.py started --label L --worker ADDR      bind the worker a `launch:` line started
-  work_queue.py check [--json] [--apply]
+  work_queue.py check [--json] [--apply] [--root DIR]
         findings at a turn boundary: a worker idle IDLE_MIN+ minutes while an item fits its machine (with the
         `next` line that fixes it; --apply hands the item out), a running row with no worker after IDLE_MIN, a
-        waiting row with no named step. Exit 1 on any finding.
+        waiting row with no named step. A queue that ran empty is not the end: with nothing queued or running,
+        open work is rebuilt (open_work: this account's open PRs that are DIRTY, behind, failing a check or still
+        draft, and open obligations not owned by Simon) and "every worker done" beside it is a finding
+        (QUEUE EMPTY WITH OPEN WORK); --apply queues it and hands it to idle workers whose machine is under its
+        core count. Exit 1 on any finding.
   work_queue.py hook
         UserPromptSubmit: every worker report in an <hc>/<task-notification> block (bin/obligations.py handoffs)
         runs `report` + `next` and injects the QUEUE NEXT line, so nothing waits for the orchestrator to remember.
@@ -155,17 +159,102 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
     return lines, rows, workers
 
 
-def findings(rows, workers, ts=None, machines=None, apply=False):
+def open_prs(root):
+    """This account's open PRs in the session's repo: WORK_QUEUE_PRS (JSON) in tests, else one `gh pr list`."""
+    fixture = os.environ.get('WORK_QUEUE_PRS')
+    if fixture is not None:
+        return json.loads(fixture) if fixture.strip() else []
+    import subprocess
+    try:
+        out = subprocess.run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json',
+                              'number,title,isDraft,mergeStateStatus,url,statusCheckRollup'], cwd=str(root),
+                             capture_output=True, text=True, timeout=20)
+        return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def pr_work(pr):
+    """What an agent still has to do on an open PR, or None: conflicts, behind main, a failing check, still draft."""
+    state = (pr.get('mergeStateStatus') or '').upper()
+    if state == 'DIRTY':
+        return 'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates'
+    failing = [c.get('name') or c.get('context') or '?' for c in pr.get('statusCheckRollup') or []
+               if (c.get('conclusion') or c.get('state') or '').upper() in ('FAILURE', 'ERROR', 'TIMED_OUT')]
+    if failing:
+        return 'failing check %s: fix it and push' % ', '.join(failing[:3])
+    if state == 'BEHIND':
+        return 'behind main: merge origin/main and rerun its gates'
+    if pr.get('isDraft'):
+        return 'still draft: finish its unfinished gates and evidence'
+    return None
+
+
+def open_work(root, sid='', prs=None, obligation_rows=None):
+    """[(label, brief)] an agent can do now, rebuilt from open work when the queue ran empty: open PRs with work
+    left (pr_work) and open obligations whose owner is not Simon (bin/obligations.py collect)."""
+    out = []
+    for pr in (open_prs(root) if prs is None else prs):
+        why = pr_work(pr)
+        if why:
+            out.append((('#%s %s' % (pr['number'], (pr.get('title') or '')[:60])).strip(),
+                        'Finish PR #%s (%s): %s. Report to your parent with hc send; never address Simon.'
+                        % (pr['number'], pr.get('url', ''), why)))
+    if obligation_rows is None:
+        try:
+            import obligations
+            obligation_rows, _ = obligations.collect(root, obligations._ledger_text(root), sid)
+        except Exception:  # noqa: BLE001 - a missing ledger or hc never hides the PR half
+            obligation_rows = []
+    for r in obligation_rows:
+        if r.get('kind') != 'simon' and r.get('status') in ('overdue', 'worker'):
+            out.append(('ob %s' % r['id'], 'Open obligation %s: %s. Next: %s. Report to your parent with hc send; '
+                        'never address Simon.' % (r['id'], r.get('item', ''), r.get('next', ''))))
+    return out
+
+
+def all_done(rows):
+    """True when nothing is queued, paused or running: every worker is done or waiting on Simon."""
+    return not any(r.get('state', 'queued') in alloc.FILLABLE + ('running',) for r in rows)
+
+
+def refill(rows, work, ts):
+    """Queue each open-work item not already in the queue; returns (rows, added labels)."""
+    have = {r.get('label') for r in rows}
+    added = []
+    for label, brief in work:
+        if label in have:
+            continue
+        rows.append({'label': label, 'state': 'queued', 'priority': 'normal', 'machine': None, 'worker': None,
+                     'at': ts, 'brief': brief, 'owner': None, 'where': 'any', 'boundary': None, 'refilled': True})
+        added.append(label)
+    return rows, added
+
+
+def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     out = []
+    if work and all_done(rows):
+        fresh = [w for w in work if w[0] not in {r.get('label') for r in rows}]
+        if fresh:
+            out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
+                       'the queue %s' % (len(fresh), ', '.join(w[0] for w in fresh[:6]),
+                                         'is refilled with them' if apply else 'needs them: work_queue.py check --apply'))
+            if apply:
+                rows, _ = refill(rows, fresh, ts)
     for addr, w in sorted(workers.items()):
         idle_min = (ts - w.get('idle_since', ts)) / 60
         machine = machines.get(w.get('machine')) or {'name': w.get('machine'), 'audit': {}}
         row = pick(rows, machine, addr)
+        load = (loads or {}).get(machine['name']) or {}
+        if row is not None and load.get('load_per_core') is not None and load['load_per_core'] >= 1.0:
+            out.append('HELD: %s has "%s" for it but its load is at its core count (%.2f per core)' % (
+                machine['name'], row['label'], load['load_per_core']))
+            continue
         if idle_min >= IDLE_MIN and row is not None:
             head = 'IDLE: %s on %s for %d min while "%s" (%s) fits it' % (addr, machine['name'], idle_min,
                                                                            row['label'], row.get('priority', 'normal'))
@@ -224,7 +313,7 @@ def uses_queue(payload):
             tail = f.read().decode('utf-8', 'replace')
     except OSError:
         return False
-    return 'work_queue.py' in tail or 'QUEUE NEXT' in tail
+    return any(m in tail for m in ('work_queue.py', 'QUEUE NEXT', 'machine_allocator.py', 'worker_launch.py'))
 
 
 def hook(payload):
@@ -247,7 +336,17 @@ def hook(payload):
         return '\n'.join(out)
     if ev == 'Stop' and not payload.get('stop_hook_active') and uses_queue(payload):
         rows, workers = alloc.read_parked(), read_workers()
-        found, rows, workers = findings(rows, workers, apply=True)
+        work, loads = None, None
+        if all_done(rows):  # the queue ran out: rebuild it from open work before calling the fleet done
+            import obligations
+            root = obligations._root(payload.get('cwd'))
+            work = open_work(root, str(payload.get('session_id') or ''))
+            if work and workers:
+                try:
+                    loads, _ = alloc.live_loads(alloc.read_registry())
+                except Exception:  # noqa: BLE001 - an unreachable box never blocks the refill
+                    loads = None
+        found, rows, workers = findings(rows, workers, apply=True, work=work, loads=loads)
         if found:
             write(rows, workers)
             import obligations
@@ -291,7 +390,11 @@ def cmd_started(args):
 
 def cmd_check(args):
     rows, workers = alloc.read_parked(), read_workers()
-    found, rows, workers = findings(rows, workers, apply=args.apply)
+    work = None
+    if all_done(rows):
+        import obligations
+        work = open_work(obligations._root(args.root), '')
+    found, rows, workers = findings(rows, workers, apply=args.apply, work=work)
     if args.apply:
         write(rows, workers)
     if args.json:
@@ -324,6 +427,7 @@ def main(argv=None):
     p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')
     p.add_argument('--json', action='store_true')
     p.add_argument('--apply', action='store_true', help='hand each idle slot its fitting item now (the Stop hook does)')
+    p.add_argument('--root', help='the repo whose open PRs and obligations refill an empty queue (default: cwd)')
     p.set_defaults(fn=cmd_check)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)

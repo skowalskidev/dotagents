@@ -657,6 +657,14 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   uses the queue). A worker slot idle `IDLE_MIN` (10) minutes or more while an item fits its machine is a
   finding, and `--apply` hands that item out in the same call; a handed-out row with no worker after 10
   minutes and a wait with no named step are findings too.
+- **DO treat a queue that runs empty as a refill, never the end.** With nothing queued or running,
+  `work_queue.py check --apply` (and the Stop hook) rebuilds the queue from open work: this account's open
+  PRs that are DIRTY, behind main, failing a check or still draft, and open obligations whose owner is not
+  Simon. "Every worker done" beside that work is a finding (`QUEUE EMPTY WITH OPEN WORK`), like OVERDUE;
+  `--apply` queues it and hands it to idle workers whose machine's load is under its core count. TEST
+  (`EmptyQueueIsNotTheEnd`): an empty queue, every server worker done and open DIRTY draft PRs fails the
+  check (the fix for every server worker done at load 0.97 on 4 cores beside 15+ open PRs with agent work,
+  2026-12-09 23:30 UTC).
 - **DO let the queue go empty only when every item is done or waits on a named human-only step.** `report
   --status ready|blocked` requires `--on "<the step only Simon can do>"`; a block an agent can clear is
   requeued with `park --state queued`, never parked as a wait.
