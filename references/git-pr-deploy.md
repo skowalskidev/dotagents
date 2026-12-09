@@ -151,6 +151,30 @@ TEST: no task runs `git remote set-url` or a `git config` write inside a worktre
 remote.origin.url` in the main checkout is unchanged after the task (the fix for a sandbox setup that
 repointed the shared origin of every checkout).
 
+### Main checkouts stay pulled
+
+Simon, 2026-12-08: "also herdr repo is behind update the config to keep repos updated ie main pulled".
+DO keep every main checkout agents use on its current remote default branch through
+`bin/repo_freshness.py`, wired to SessionStart and UserPromptSubmit on every machine (one `settings.json`):
+the hook fast-forwards the session repo's main checkout to the already-fetched `origin/<default>` with no
+network (budget 2 s), then starts one detached `git fetch` (60 s timeout) plus the same fast-forward for
+each due repo, at most every 5 min per repo. Repos are derived, never listed: main checkouts under `~/dev`
+(depth 1-2) used in the last 14 days and the main checkout behind each `~/.herdr/worktrees/<repo>/<name>`;
+`~/.agents` stays with § Every machine keeps the current config.
+DO fast-forward only a checkout that is on its default branch (`origin/HEAD`), has no tracked changes,
+no operation in progress and no commits missing from origin, with `git merge --ff-only`
+([git-merge](https://git-scm.com/docs/git-merge): refuses and exits non-zero when not a fast-forward).
+Every other state prints one SessionStart line, `repo-freshness: <repo> is N behind origin/<branch>;
+skipped: <reason>`. DON'T stash, reset, rebase or pull over WIP to clear it. `git maintenance` prefetch is
+no substitute: it writes only `refs/prefetch/` and leaves `@{u}` where it was
+([git-maintenance](https://git-scm.com/docs/git-maintenance)).
+`python3 ~/.agents/bin/repo_freshness.py sync` does the same for every repo now, one line each;
+`status` reads without fetching; `AGENT_REPO_FRESHNESS=off` turns it off.
+TEST: `bin/repo_freshness.test.py`: a clean behind main ends 0 behind, a dirty, feature-branch or
+diverged one is skipped with its reason and left byte-identical, a Herdr worktree session updates its
+main checkout, and the hook returns in under 2 s with an unreachable remote (the fix for the Herdr main
+checkout and a server project main 320 behind, on 2026-12-08).
+
 ## Force-pushing a shared PR branch
 
 Applies to every rewrite push (`--force-with-lease`, `--force`) on a branch another session, workspace

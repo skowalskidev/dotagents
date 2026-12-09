@@ -122,6 +122,11 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
   prints nothing when both are on the subscription and one fix line per CLI when not. The
   SessionStart hook `hooks/config-status.sh` runs the same check on every session, on every machine.
+- **DO keep `~/.claude/settings.json` linked to `~/.agents/settings.json` on the box** (`agents-link.sh
+  repair`), so `bin/repo_freshness.py` fast-forwards its project main checkouts (`~/dev/<org>/<repo>`) at
+  every session start there too: `references/git-pr-deploy.md` § Main checkouts stay pulled. Prove it with
+  `ssh <host> 'python3 ~/.agents/bin/repo_freshness.py sync'`; expect one line per repo, `is current` or a
+  named skip reason.
 - **DO install `bubblewrap` on Ubuntu 24.04 or later** (`sudo apt-get install -y bubblewrap`):
   Ubuntu's AppArmor restricts unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns
   = 1`) and its exception covers only `/usr/bin/bwrap`, so Codex's bundled bwrap fails with `bwrap:
