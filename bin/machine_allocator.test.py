@@ -159,7 +159,7 @@ class LoadAndCapacity(unittest.TestCase):
     def test_overloaded_machine_takes_no_task(self):
         result = alloc.place([MAC, LINUX], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertIn('over 1.5', result['busy']['mac'])
+        self.assertIn('core count', result['busy']['mac'])  # past its cores: worker-capable work never spills there
 
     def test_both_saturated_without_thrash_still_places_on_the_least_saturated(self):
         # Simon 2026-12-02: "it would be fine for both the computers to be maxed out" - queue only on thrash
@@ -431,6 +431,23 @@ class ProviderCpuBudget(unittest.TestCase):
         result = alloc.place([MAC, LINUX], {'mac': self.MAC_ROOM, 'box': box}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertIsNone(alloc.budget_reason(LINUX, box))
+
+    def test_a_mac_past_its_core_count_makes_server_work_wait_not_spill(self):
+        # 2026-12-08: the Mac at load 524 on 8 cores while web stacks ran on it
+        box = dict(IDLE_LINUX, cpu_idle_percent=40, psi_memory_some10=0.0, load15_per_core=0.6)
+        hot_mac = dict(self.MAC_ROOM, load_per_core=1.2)
+        result = alloc.place([MAC, self.BOX], {'mac': hot_mac, 'box': box}, task())
+        self.assertEqual(result['placements'], [])
+        self.assertIn('core count', result['busy']['mac'])
+        cool_mac = dict(self.MAC_ROOM, load_per_core=0.8)
+        self.assertEqual(alloc.place([MAC, self.BOX], {'mac': cool_mac, 'box': box}, task())['placements'][0]['name'],
+                         'mac')
+
+    def test_a_mac_past_its_core_count_still_takes_mac_only_work(self):
+        hot_mac = dict(self.MAC_ROOM, load_per_core=3.0)
+        result = alloc.place([MAC, self.BOX], {'mac': hot_mac, 'box': dict(IDLE_LINUX, load15_per_core=0.1)},
+                             dict(task(kind='ios'), stage='native'))
+        self.assertEqual(result['placements'][0]['name'], 'mac')
 
     def test_the_slice_quota_is_the_same_number(self):
         self.assertEqual(alloc.cpu_slice_quota(self.BOX), '200%')  # 0.5 x 4 vCPU = 2 CPUs

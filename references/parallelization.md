@@ -280,9 +280,12 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 every machine past
   its line and not thrashing, the most CPU left first (`saturated: true`), so a worker at 100% loses to a Mac at
   86%. Inside a tier the
-  most headroom wins, so several workers share load. The orchestrator has NO extra CPU cap (Simon: "There
-  shouldn't be a cap ... still allow it to be to 100"): once workers are full it fills to 100% under the same
-  thrash guard as any machine. Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
+  most headroom wins, so several workers share load. The orchestrator has no CPU-percent cap (Simon: "There
+  shouldn't be a cap ... still allow it to be to 100"), but it takes work a worker could run only while its
+  load is under its core count (`ORCHESTRATOR_MAX_LOAD_PER_CORE` 1.0; Simon 2026-12-08: "my MacBook is getting
+  tapped out ... push as much as you can to the remote server", the Mac at load 524 on 8 cores); past it that
+  work waits for a worker (exit 75, `--wait-min`). A worker with a provider CPU budget is full at its budget
+  (`references/remote-machine-setup.md` § CPU budget on a burstable VPS). Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
   orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:
   orchestrator`, or the local machine when no role is set. Why: Kubernetes keeps workloads off the
   control-plane node ([`node-role.kubernetes.io/control-plane` taint](https://kubernetes.io/docs/reference/labels-annotations-taints/),
@@ -294,7 +297,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   and [Nomad `binpack`](https://developer.hashicorp.com/nomad/api-docs/operator/scheduler).
   TEST (`bin/machine_allocator.test.py`): a server at 90% CPU takes a Linux task while the Mac idles; an iOS
   native task stays on the Mac; a thrashing or full server spills to the Mac; the Mac then fills past 70%
-  with no cap, and a thrashing Mac takes nothing.
+  CPU while its load is under its cores, a Mac past its cores makes server-capable work wait and still takes
+  Mac-only work, and a thrashing Mac takes nothing.
 - **DO run `machine_allocator.py balance-audit` at each dispatch round and on any local CPU or memory
   deferral:** per machine its role, what it can run, logins, connector count and live state; then
   `MISPLACED:` for each Linux-capable process (headless Chrome, Playwright, vitest, jest, tsc, webpack, ...,
