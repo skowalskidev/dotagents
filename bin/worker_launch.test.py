@@ -115,6 +115,15 @@ state, run = fake_hc(codex_starts=True, origin=WORK, email='me@acme.test')
 rc, result = worker_launch.launch(args('server', boundary='personal'), run=run, sleep=lambda s: None)
 check(rc == 2 and not state['runs'], f'boundary: --boundary disagreeing with the repo must refuse: {result}')
 
+# Simon, 2026-12-08: "use cloud as much as possible instead of codex": Claude first, Codex only as fallback.
+ident.write_text(json.dumps({**IDENT, 'workerProviderOrder': ['anthropic', 'openai']}))
+log.unlink(missing_ok=True)
+state, run = fake_hc(codex_starts=True)
+rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
+check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_from']
+      and 'claude-launch.py' in state['runs'][0][-2],
+      f'claude-first order: claude was not started first, or codex ran: {result} {state["runs"]}')
+
 ident.write_text('{}')
 os.environ['CLAUDECODE'] = '1'
 check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inherit claude: {worker_launch.order()}')
