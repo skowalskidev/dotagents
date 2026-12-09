@@ -212,6 +212,13 @@ CRITERIA: list[tuple[str, str]] = [
     ("edge-case-hunt-feeds-every-walk",
      "Every walkthrough of a human-facing change starts from one edge-case hunt over entry points x states x "
      "failure modes, owned by testing-strategy.md; the matrix, co-pilot, ship-report and pre-merge walk point at it."),
+    ("draft-worker-fix-is-time-boxed",
+     "A Mode: draft worker fix keeps its 10-minute time box and its no-full-build bounds in "
+     "references/workflow-loops.md § Draft mode and in bin/draft_mode.py's worker line, and the "
+     "orchestrator's live-walk routing (walk-stack agent or itself, never a worker inside a long-running step, "
+     "2-minute acknowledgement re-route, background PR head watch, 10-minute report-to-re-check target) and "
+     "10-minute nudge stay in references/parallelization.md and its skill (the fix for a one-line visual fix "
+     "that ran a 29-minute static build on a worker, and a spacing fix that took 68 minutes)."),
     ("question-form-asks-stay-open",
      "An agent's answer to Simon's question-form ask stays open-for-Simon until his own words decide it; "
      "reconcile and ship-report never count it covered."),
@@ -3631,6 +3638,28 @@ def check_edge_case_hunt_feeds_every_walk() -> None:
                 "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md"):
         text = " ".join((ROOT / rel).read_text().split())
         check(heading in text, rel + " no longer points at § " + heading)
+
+
+def check_draft_worker_fix_is_time_boxed() -> None:
+    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
+    for required in ("time-boxes a draft visual fix at 10 minutes", "commit and push within 10 minutes",
+                     "No full build, static export, measurement pass or screenshot sweep on the worker",
+                     "push what it has and report the one blocker"):
+        check(required in loops, "workflow-loops.md § Draft mode lost: " + required)
+    worker = " ".join((ROOT / "bin/draft_mode.py").read_text().split())
+    for required in ("10-minute time box", "no full build, static export"):
+        check(required in worker, "bin/draft_mode.py worker line lost: " + required)
+    for rel in ("references/parallelization.md",
+                "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md"):
+        text = " ".join((ROOT / rel).read_text().split())
+        check("Simon's live preview" in text and "10 minutes" in text,
+              rel + " lost the draft-fix live-preview routing or 10-minute nudge")
+        for required in ("2 minutes", "head watch", "long-running step"):
+            check(required in text, rel + " lost the live-walk draft-fix rule: " + required)
+    check("under 10 minutes from Simon's report to the re-check link" in loops,
+          "workflow-loops.md § Draft mode lost the 10-minute report-to-re-check target")
+    for required in ("agent holding the walk stack", "no ack in 2 minutes", "PR head watch"):
+        check(required in worker, "bin/draft_mode.py orchestrator line lost: " + required)
 
 
 def check_question_form_asks_stay_open() -> None:
