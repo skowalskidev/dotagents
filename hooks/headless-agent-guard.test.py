@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory() as d:
         ("an absolute path to the binary", "/opt/homebrew/bin/claude -p hi"),
         ("codex exec under timeout", "cd /tmp && timeout 60 codex exec 'hi'"),
         ("a later stage of a chain", "cd /tmp && timeout 120 claude -p --output-format json 'x' > o.json"),
+        ("the incident: a Reviewer started as the Orchestrator's child (2026-12-08)",
+         "hc run --bg --name reviewer --cwd /r claude 'You are the Reviewer'"),
+        ("a role label even with --no-parent", "hc run --bg --no-parent --label role=reviewer claude 'brief'"),
+        ("a template named for a role", "hc run --bg reviewer 'review #12'"),
+        ("a brief naming the reviewer skill", "hc run --bg --name r2 claude '/sk:meta-reviewer-conveyor-belt-review-priority-queue go'"),
+        ("an orchestrator role agent", "hc run --bg --name orchestrator claude 'x'"),
     ]
     must_pass = [
         ("the launcher function as typed", "claude -p 'reply ok'"),
@@ -57,6 +63,9 @@ with tempfile.TemporaryDirectory() as d:
         ("quoted text naming the commands", "printf 'guard (unmarked claude -p/codex exec) landed' > n.md"),
         ("a double-quoted message", 'git commit -m "timeout 60 claude -p is now blocked"'),
         ("a heredoc body naming the commands", "cat > n.md <<'EOF'\nrun timeout 60 claude -p here\nEOF\nwc -l n.md"),
+        ("a task worker under the Orchestrator", "hc run --bg --name pr1931-gate --cwd /r claude 'gate #1931'"),
+        ("a Reviewer's prep worker", "hc run --bg --name review-1922 claude 'prepare #1922; report to the Reviewer'"),
+        ("the role helper itself", "python3 ~/.agents/bin/agent_roles.py send reviewer --cwd /r 'walk #1922'"),
         ("the config's own bin script", f"python3 {GUARD.parent.parent / 'bin' / 'haiku_judge.py'} --help"),
     ]
     for name, cmd in must_fire:

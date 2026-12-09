@@ -164,9 +164,20 @@ emit_once() {
 
 sweep_state() { # one cleanup for every path, owned by bin/session_learning.py prune-state: a file goes once it
   # is 7 days old (30 for the recorder-failure and once-per-session listing markers) AND an end-of-session
-  # learning record covers its session, so no session's state is cleaned before it was learned from
-  python3 "$CFG_ROOT/bin/session_learning.py" prune-state >/dev/null 2>&1
+  # learning record covers its session, so no session's state is cleaned before it was learned from.
+  # Detached, every stream closed: housekeeping never holds the prompt path or the jq pipe below.
+  nohup python3 "$CFG_ROOT/bin/session_learning.py" prune-state </dev/null >/dev/null 2>&1 &
   return 0
+}
+
+# bounded SECONDS CMD... — run an optional prompt-path step under a deadline. The ask is already on disk
+# before any caller runs, so a step cut off here loses one notice, never a record; each caller's notice
+# repeats on the next prompt. Without a timeout binary the step runs unbounded, as before.
+bounded() {
+  s="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$s" "$@"
+  else "$@"; fi
 }
 
 mark_unrecorded() { # a real prompt of a known session could not be read or recorded
@@ -1068,8 +1079,10 @@ open as a blocker in your first reply):" \
       '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $l)}}'
   fi
   # Obligations (bin/obligations.py): an open ask clause whose trigger fired (a landing, a READY, a merge)
-  # or that names no owner is shown on every prompt until a reconcile marks it done.
-  due="$(python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
+  # or that names no owner is shown on every prompt until a reconcile marks it done. Bounded: on a
+  # saturated machine this scan pushed the hook past its limit, and the harness then discards every
+  # notice this run printed. A skipped scan shows again on the next prompt.
+  due="$(bounded 1.5 python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
   if [ -n "$due" ]; then
     jq -cn --arg d "$due" --arg c "OBLIGATIONS DUE (act on each before replying; mark it done in a reconcile, or add its owner): a trigger fired or the ask has no owner. Simon's past asks must not wait for him to repeat them."       '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $d)}}'
   fi
