@@ -25,6 +25,21 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py stats <ledger>...   the Ask coverage SLIs for delegated clauses (KPIS.md): unowned, fired and
                                      unactioned, open age p90 in hours, done in the last 24 h
 
+  obligations.py open [--root DIR] [--all] [--json]
+                                ONE view of every open obligation (Simon, 2026-12-08: "a class fix for not following
+                                through with agreed on tasks and sub tasks and checking yourself periodically"):
+                                ledger clauses (latest line per #PR thread, else per ask), logged merge orders
+                                (bin/decision_ledger.py), promised timed runs (bin/scheduled_tasks.py) and worker
+                                hand-offs; each with owner, next action and minutes since its last progress.
+                                Groups: OVERDUE (this session's, stale past OVERDUE_MIN), waiting, workers, needs Simon.
+  obligations.py add "<item>" --next "<action>" [--owner t1] [--root DIR]
+                                register an event-based follow-up ("smoke after deploy") the moment it is promised
+  obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
+  obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
+                                READY becomes an item with its next action, then OVERDUE lines are injected.
+                                Stop: blocks once per overdue set, and once when the reply promises a timed check
+                                with no task scheduled this turn (CronCreate, recorded by scheduled_tasks.py).
+
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
 session re-reads (https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents); Temporal
 records each workflow step in an event history so a workflow runs to completion
@@ -36,6 +51,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
@@ -186,7 +202,7 @@ def stats(texts, evts, now=None):
     ages.sort()
     p90 = round(ages[min(len(ages) - 1, int(0.9 * len(ages)))], 1) if ages else None
     return {"delegatedUnowned": unowned, "firedUnactioned": fired, "openDelegated": len(ages),
-            "openAgeHoursP90": p90, "delegatedDoneLast24h": done24}
+            "openAgeHoursP90": p90, "delegatedDoneLast24h": done24, **ask_stats(texts, now)}
 
 
 def register(ledger, path=None):
@@ -209,6 +225,720 @@ def registered(path=None):
         return []
 
 
+# ------------------------------------------------------------------ one open-obligations view (2026-12-08)
+# OVERDUE_MIN: a step this session owns, with no event to wait on, that has made no progress for 30 min is overdue.
+# Why 30: one merge-queue cycle is about 8 min and a CI run 15-20 min, so a green "ready to queue" is actionable well
+# inside it; KPIS.md Ask coverage holds re-asks at <= 0.02 (Simon re-asked merge orders after hours) and the open
+# delegated age p90 at <= 8 h, while Speed holds Stop blocks at <= 0.3 per request, so a shorter window would block
+# turns still inside one CI run. Waits on a worker, a message or a queue use DEFAULT_WITHIN_H (4 h) instead.
+OVERDUE_MIN = 30
+WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
+SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
+SIMON = {"simon", "you"}
+STATE_RE = re.compile(r"->\s*(open|blocked|done)\s*:", re.I)
+WHEN_ANY = re.compile(r"\bwhen:\s*([a-z]+):\s*([^|]+?)\s*(?:\||$)", re.I)
+PR_RE = re.compile(r"#(\d{2,6})\b")
+SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+LONG_RUNNING = re.compile(r"\b(watch|smoke|re-?read|re-?check|deploy|monitor)\b", re.I)
+STORE = Path(".context") / "obligations.jsonl"
+BLOCK_RE = re.compile(r"<(hc|agent-message|cross-session-message|task-notification)\b([^>]*)>([\s\S]*?)</\1>", re.I)
+READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship)|queue-ready|\bPASS\b|"
+                      r"done, preserved:|REPORT TO ORCHESTRATOR:|DATA REQUEST:|needs? (?:a |your |simon'?s )?(?:decision|merge word)")
+FROM_RE = re.compile(r'\bfrom="([^"]+)"', re.I)
+PROMISE_VERB = re.compile(r"\b(re-?check|re-?read|re-?run|check (?:back|again|on it)|look again|smoke|verify|follow up|"
+                          r"revisit|resume|ping|watch|read)\b", re.I)
+PROMISE_FUTURE = re.compile(r"\b(I'?ll|I will|we'?ll|will|going to|next (?:check|read)|then)\b", re.I)
+PROMISE_TIME = re.compile(r"\bat \d{1,2}(?::\d{2})?\s*(?:am|pm|utc|z)?\b|\b\d{1,2}:\d{2}\s*(?:utc|z)\b|\btomorrow\b|"
+                          r"\btonight\b|\bin \d+\s*(?:min(?:ute)?s?|h|hrs?|hours?)\b|\bafter (?:the )?(?:deploy|release|"
+                          r"merge|window)\b|\blater today\b|\bthis (?:evening|afternoon)\b|\bin the morning\b|"
+                          r"\bonce (?:it|#\d+|the pr) (?:lands|merges|deploys)\b", re.I)
+
+
+PAST = re.compile(r"\b(in progress|done|ran|merged|passed|finished)\b", re.I)
+SAID_SCHEDULED = re.compile(r"\b(?:is|was|already|been|now) (?:scheduled|armed|registered)\b", re.I)
+
+
+def _now(now=None):
+    if now is not None:
+        return now
+    fixed = os.environ.get("OBLIGATIONS_NOW")
+    return _stamp(fixed) if fixed else time.time()
+
+
+def _local(text):
+    """Epoch of a naive local or offset ISO stamp (decision_ledger.py and scheduled_tasks.py write local time)."""
+    import datetime as dt
+    try:
+        t = dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+        return (t if t.tzinfo else t.astimezone()).timestamp()
+    except ValueError:
+        return None
+
+
+def owner_kind(owner):
+    o = (owner or "").strip().lower()
+    me = os.environ.get("HC_TERMINAL_ID", "").lower()
+    if not o:
+        return "none"
+    if o in SIMON or o.startswith("simon"):
+        return "simon"
+    if o in SELF or (me and o in (me, me.rsplit("/", 1)[-1])):
+        return "self"
+    return "worker"
+
+
+def thread(line):
+    pre = line.split("->")[0]
+    m = PR_RE.search(pre)
+    return "#" + m.group(1) if m else key(line)
+
+
+def ledger_items(ledger_text, now=None, include_old=False):
+    """Latest line per thread across EVERY reconcile (a newer note need not repeat older clauses), still open or
+    blocked. Age is since that exact line first appeared, so a rewritten line counts as progress."""
+    now = _now(now)
+    latest, first = {}, {}
+    for stamp, lines in reconciles(ledger_text):
+        for line in lines:
+            k = thread(line)
+            if k in latest and latest[k][1] == line:
+                continue
+            latest[k], first[k] = (stamp, line), stamp
+    out, old = [], 0
+    for k, (stamp, line) in latest.items():
+        st = STATE_RE.search(line)
+        if not st or st.group(1).lower() == "done" or not stamp:
+            continue
+        if not include_old and now - stamp > WINDOW_H * 3600:
+            old += 1
+            continue
+        owner = OWNER.search(line)
+        when = WHEN_ANY.search(line)
+        out.append({"id": k, "source": "ledger", "owner": owner.group(1).strip() if owner else "",
+                    "item": line.split("->")[0].strip("- ").strip()[:160],
+                    "next": line.split("->", 1)[1].split("|")[0].split(":", 1)[-1].strip()[:160],
+                    "state": st.group(1).lower(), "when": (when.group(1).lower(), when.group(2).strip()) if when else None,
+                    "since": first[k], "pr": k[1:] if k.startswith("#") else ""})
+    return out, old
+
+
+def store_rows(root):
+    try:
+        return [json.loads(x) for x in (Path(root) / STORE).read_text(encoding="utf-8").splitlines() if x.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def store_add(root, row):
+    path = Path(root) / STORE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"ts": _now(), **row}
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
+
+
+def store_state(root):
+    """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
+    items, overrides = {}, {}
+    for r in store_rows(root):
+        t = r.get("t")
+        if t == "open":
+            for o in items.values():  # a newer hand-back from the same sender on the same PR replaces the old one
+                if o["state"] == "open" and o.get("pr") and o.get("pr") == r.get("pr") and o.get("from") == r.get("from"):
+                    o["state"] = "superseded"
+            items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+        elif t in ("close", "block"):
+            target = str(r.get("id", ""))
+            hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
+            for o in hits:
+                o["state"] = "closed" if t == "close" else "blocked"
+                o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
+                if r.get("owner"):
+                    o["owner"] = r["owner"]
+            overrides[target] = r  # also a ledger thread, an order or a scheduled task: applied in collect()
+    return items, overrides
+
+
+def pr_states(root, numbers=()):
+    """{"1938": "OPEN"|"MERGED"|"CLOSED"} for the PRs asked about: one GraphQL call for the uncached ones, each
+    answer cached 10 min (state/obligation-pr-states.json), never a call per PR."""
+    stub = os.environ.get("OBLIGATIONS_PR_STATES")
+    if stub is not None:
+        return json.loads(stub or "{}")
+    cache_path = LOG.parent / "obligation-pr-states.json"
+    try:
+        cache = json.loads(cache_path.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    now, out, missing = time.time(), {}, []
+    for n in {str(x) for x in numbers if x}:
+        hit = cache.get(f"{root}#{n}")
+        if hit and now - hit[1] < 600:
+            out[n] = hit[0]
+        else:
+            missing.append(n)
+    if missing:
+        import subprocess
+        try:
+            url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True,
+                                 text=True, timeout=3).stdout
+            m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
+            q = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
+                f"p{n}:pullRequest(number:{n}){{state}}" for n in missing[:100]))
+            p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
+            repo = (json.loads(p.stdout or "{}").get("data") or {}).get("repository") or {}
+            for n in missing[:100]:
+                state = (repo.get(f"p{n}") or {}).get("state")
+                if state:
+                    out[n], cache[f"{root}#{n}"] = state, [state, now]
+        except Exception:
+            pass
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({k: v for k, v in cache.items() if now - v[1] < 86400}))
+        except OSError:
+            pass
+    return out
+
+
+def _decisions(root, session=""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import decision_ledger
+        return [d for d in decision_ledger.replay(Path(root)).values() if d["action"] == "merge"
+                and d["status"] in ("pending", "queued") and not (session and d.get("session") and d["session"] != session)]
+    except Exception:
+        return []
+
+
+def _scheduled(root):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import scheduled_tasks as st
+        at = st.now()
+        return [(t, *st.state(t, at)) for t in st.load(Path(root))]
+    except Exception:
+        return []
+
+
+AGENT_APPS = ("claude-code", "codex")
+
+
+def live_terminals():
+    """[{address, agent, state, where}] from one `hc ls --json` (cached 60 s), or None when hc cannot answer (then no
+    owner is judged dead). OBLIGATIONS_LIVE stubs it in tests."""
+    stub = os.environ.get("OBLIGATIONS_LIVE")
+    if stub is not None:
+        return json.loads(stub) if stub else None
+    cache = LOG.parent / "obligation-hc-ls.json"
+    try:
+        got = json.loads(cache.read_text())
+        if time.time() - got["t"] < 60:
+            return got["terminals"]
+    except (OSError, ValueError, KeyError):
+        pass
+    import subprocess
+    try:
+        p = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=5)
+        rows = json.loads(p.stdout).get("terminals") if p.returncode == 0 else None
+    except Exception:
+        rows = None
+    if rows is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"t": time.time(), "terminals": rows}))
+        except OSError:
+            pass
+    return rows
+
+
+def owner_alive(owner, terminals):
+    """True when an agent still runs in the owner's terminal (address, its tail after the machine, or its space name),
+    False when the terminal is gone or only a shell is left (the agent exited), None when unknown."""
+    if terminals is None:
+        return None
+    o = (owner or "").strip().lower()
+    for t in terminals:
+        addr = str(t.get("address", "")).lower()
+        space = str(t.get("where", "")).lower().split(" / ")[0]
+        if o and o in (addr, addr.rsplit("/", 1)[-1], space):
+            return t.get("state") == "live" and t.get("agent") in AGENT_APPS
+    return False
+
+
+def collect(root, ledger_text="", session="", now=None, include_old=False):
+    """Every open obligation as {id, source, owner, kind, item, next, age_min, status} where status is overdue,
+    waiting, worker, simon or blocked."""
+    now = _now(now)
+    items, overrides = store_state(root)
+    rows, old = ledger_items(ledger_text, now, include_old) if ledger_text else ([], 0)
+    orders = _decisions(root, session)
+    prs = pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
+        "open", "blocked")] + [d["pr"] for d in orders])
+    shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
+    terms = live_terminals() if any(owner_kind(d["owner"]) == "worker" for d in rows) else None
+    out = []
+
+    def push(d, status):
+        """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
+        close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
+        o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") else None)
+        if o and o["ts"] >= (d.get("since") or 0):
+            if o["t"] == "close":
+                return
+            d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
+            status = "simon" if owner_kind(d["owner"]) == "simon" else (
+                "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
+        d["age_min"] = int((now - d["since"]) / 60) if d.get("since") else 0
+        d["status"], d["kind"] = status, owner_kind(d.get("owner"))
+        out.append(d)
+        return d
+
+    for d in rows:
+        if d["pr"] and prs.get(d["pr"]) in ("MERGED", "CLOSED") and not LONG_RUNNING.search(d["item"] + d["next"]) \
+                and not (d["when"] and d["when"][0] == "time"):
+            continue
+        kind, age_s = owner_kind(d["owner"]), now - d["since"]
+        if d["id"] in shown and not (kind == "worker" and owner_alive(d["owner"], terms) is False):
+            continue  # the intent-ledger hook already shows it as OBLIGATIONS DUE
+        if d["state"] == "blocked" or kind == "simon":
+            push(d, "simon" if kind == "simon" else "blocked")
+        elif kind == "worker" and d["state"] == "open" and owner_alive(d["owner"], terms) is False:
+            d["next"] = (f"owner {d['owner']} is gone (no live agent in hc ls): re-dispatch it this turn "
+                         f"(machine_allocator.py place, hc run) and write the new owner: {d['next']}")
+            push(d, "overdue")
+        elif kind != "self":  # a worker's clause, or an ownerless one: t1 chases it once stale
+            if kind == "none" or age_s > DEFAULT_WITHIN_H * 3600:
+                d["next"] = f"check on {d['owner'] or 'its owner'} (hc read; ask for a resend or reassign): {d['next']}"
+            push(d, "worker" if kind == "worker" and age_s <= DEFAULT_WITHIN_H * 3600 else "overdue")
+        elif d["when"] and d["when"][0] == "time":
+            due_at = _local(d["when"][1])
+            push(d, "overdue" if due_at and now >= due_at else "waiting")
+        elif d["when"]:
+            push(d, "overdue" if age_s > DEFAULT_WITHIN_H * 3600 else "waiting")
+        else:
+            push(d, "overdue" if age_s > OVERDUE_MIN * 60 else "waiting")
+
+    for o in items.values():
+        if o["state"] not in ("open", "blocked"):
+            continue
+        if o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+            continue
+        d = {"id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
+             "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
+        kind = owner_kind(d["owner"])
+        if kind == "simon":
+            push(d, "simon")
+        elif o["state"] == "open":
+            push(d, "overdue" if now - o["since"] > OVERDUE_MIN * 60 else ("waiting" if kind == "self" else "worker"))
+        else:
+            push(d, "blocked")  # push() re-dates it from the block and resurfaces it after DEFAULT_WITHIN_H
+
+    for dcs in orders:
+        if dcs["pr"] and prs.get(dcs["pr"]) in ("MERGED", "CLOSED"):
+            continue
+        since = _local(dcs.get("ts")) or now
+        d = {"id": "o-" + dcs["id"], "source": "decision", "owner": "t1", "pr": dcs["pr"], "since": since,
+             "item": f"Simon's merge order #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
+        if dcs["status"] == "queued":
+            d["next"] = f"follow #{dcs['pr']} in the merge queue"
+            push(d, "waiting")
+        elif not dcs["pr"]:
+            d["next"] = "bind the order to the PR its work became"
+            push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
+        else:
+            d["next"] = (f"queue #{dcs['pr']}: once CI is green on its head, gh pr merge {dcs['pr']} "
+                         f"--match-head-commit <head sha>")
+            push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
+
+    for t, kind, when in _scheduled(root):
+        if kind not in ("overdue", "pending"):
+            continue
+        d = {"id": "task-" + str(t.get("id")), "source": "scheduled", "owner": "t1", "pr": "",
+             "item": t["prompt"][:120], "next": f"run its prompt, then scheduled_tasks.py done {t.get('id')}",
+             "since": when.timestamp() if when else now}
+        push(d, "overdue" if kind == "overdue" else "waiting")
+    return out, old
+
+
+def handoffs(prompt):
+    """[(sender, text)] for each worker or peer report in a prompt that asks the parent for a next step."""
+    out = []
+    for m in BLOCK_RE.finditer(prompt or ""):
+        body = m.group(3).strip()
+        if READY_RE.search(body):
+            sender = FROM_RE.search(m.group(2) or "")
+            out.append((sender.group(1) if sender else m.group(1).lower(), body))
+    return out
+
+
+def next_for(text, sender, orders):
+    if "DATA REQUEST:" in text:
+        return f"serve {sender}'s data request (references/connectors-setup.md § Remote data requests)"
+    pr, sha = PR_RE.search(text), SHA_RE.search(text)
+    if "done, preserved:" in text.lower():
+        return f"check {sha.group(0) if sha else 'its sha or PR'} is on the remote and its learning is recorded, then hc kill {sender}"
+    if pr:
+        n = pr.group(1)
+        at = f" at {sha.group(0)}" if sha else ""
+        if n in orders:
+            return f"queue #{n}{at}: gh pr merge {n} --match-head-commit {sha.group(0) if sha else '<head sha>'}"
+        return f"hand #{n}{at} to the Reviewer for Simon's look, or queue it on his logged word"
+    return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
+
+
+def record_handoffs(root, prompt, session=""):
+    orders = {d["pr"] for d in _decisions(root) if d["status"] == "pending" and d["pr"]}
+    made = []
+    for sender, text in handoffs(prompt):
+        pr = PR_RE.search(text)
+        row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6],
+                               "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "",
+                               "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders),
+                               "session": session})
+        event("ready", f"{sender} {text[:400]}")
+        made.append(row)
+    return made
+
+
+SHOW_MAX = 8  # OVERDUE lines injected per prompt; the rest are counted and listed by `open`
+RANK = {"decision": 0, "handoff": 1, "scheduled": 2, "promise": 3}
+
+
+def overdue_text(rows):
+    due_rows = sorted((r for r in rows if r["status"] == "overdue"),
+                      key=lambda r: (RANK.get(r["source"], 4), r["kind"] != "self", -r["age_min"]))
+    lines = [f"OVERDUE: {r['item']} [{r['id']}, {r['age_min']} min since progress] — next action {r['next']}"
+             for r in due_rows[:SHOW_MAX]]
+    if not lines:
+        return ""
+    if len(due_rows) > SHOW_MAX:
+        lines.append(f"OVERDUE: {len(due_rows) - SHOW_MAX} more; list them with `obligations.py open --root <project>`")
+    return "\n".join(lines) + ("\nAct on each OVERDUE item before anything else in this turn, or mark it: "
+                               "`obligations.py close <id> --evidence <sha|#PR|link>` / `obligations.py block <id> "
+                               "\"<reason>\" [--owner simon]` (references/planning-and-tracking.md § Open obligations).")
+
+
+def turn_window(transcript):
+    """(turn start epoch, all assistant text since it) from the transcript tail."""
+    start, texts = None, []
+    try:
+        lines = Path(transcript).read_text(encoding="utf-8").splitlines()[-3000:]
+    except OSError:
+        return None, ""
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("isSidechain"):
+            continue
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") == "user" and (isinstance(content, str) or any(
+                isinstance(c, dict) and c.get("type") == "text" for c in (content or []))):
+            start, texts = _local(e.get("timestamp", "")), []
+        elif e.get("type") == "assistant" and isinstance(content, list):
+            texts += [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+    return start, "\n".join(texts)
+
+
+def promises(text):
+    """Sentences that promise a later check at a time or after an event. A bare imperative ("Re-check kill count
+    tomorrow.") counts; a bold label or heading (a Deploy TLDR step) and a report of a past run do not."""
+    out = []
+    for s in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        verb, bare = PROMISE_VERB.search(s), s.strip(" -*`>")
+        if not verb or not PROMISE_TIME.search(s) or bare.endswith(":"):
+            continue
+        future = PROMISE_FUTURE.search(s)
+        imperative = bare.lower().startswith(verb.group(1).lower()) and "**" not in s and not PAST.search(s)
+        if future or imperative:
+            out.append(s.strip()[:200])
+    return out
+
+
+def unregistered_promises(root, text, turn_start):
+    """The promises in this turn's reply when nothing was registered this turn: no scheduled task created and no
+    `obligations.py add` item since the turn began."""
+    found = promises(text)
+    if not found:
+        return []
+    since = (turn_start or _now() - 3600) - 5
+    tasks = _scheduled(root)
+    for t, _kind, _when in tasks:
+        if (_local(t.get("created")) or 0) >= since:
+            return []
+    if any(k == "pending" for _t, k, _w in tasks):  # "the 18:07 recheck is scheduled" names a task already armed
+        found = [p for p in found if not SAID_SCHEDULED.search(p)]
+    if any(r.get("t") == "open" and r.get("source") == "promise" and r.get("ts", 0) >= since for r in store_rows(root)):
+        return []
+    return found
+
+
+def _gate_once(name, sid, payload_text):
+    import hashlib
+    mark = LOG.parent / "obligation-gates" / f"{sid or 'nosession'}.{name}"
+    digest = hashlib.sha256(payload_text.encode()).hexdigest()
+    try:
+        if mark.read_text() == digest:
+            return False
+    except OSError:
+        pass
+    try:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(digest)
+    except OSError:
+        return False
+    return True
+
+
+def _root(cwd):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import scheduled_tasks
+    return scheduled_tasks.root_of(cwd)
+
+
+def _ledger_text(root):
+    try:
+        return (Path(root) / ".context" / "intent-ledger.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def hook(payload):
+    root = _root(payload.get("cwd"))
+    sid = str(payload.get("session_id") or "")
+    ev = payload.get("hook_event_name")
+    ledger = Path(root) / ".context" / "intent-ledger.md"
+    if ledger.exists():
+        register(ledger.resolve())  # every session's ledger joins the ledger of ledgers (`index`)
+    if ev == "UserPromptSubmit":
+        record_handoffs(root, str(payload.get("prompt") or ""), sid)
+        rows, _ = collect(root, _ledger_text(root), sid)
+        text = overdue_text(rows)
+        simon = sum(r["status"] == "simon" for r in rows)
+        if text or simon:
+            return (text + "\n" if text else "") + (f"NEEDS SIMON: {simon} open item(s); list them with "
+                                                    f"`obligations.py open` in your reply's Action needed block." if simon else "")
+        return ""
+    if ev == "Stop" and not payload.get("stop_hook_active"):
+        start, said = turn_window(str(payload.get("transcript_path") or ""))
+        said = (said + "\n" + str(payload.get("last_assistant_message") or "")).strip()
+        loose = unregistered_promises(root, said, start)
+        if loose and _gate_once("promise", sid, "\n".join(loose)):
+            return json.dumps({"decision": "block", "reason": (
+                "Your reply promises a later check with nothing registered:\n" + "\n".join("- " + p for p in loose) +
+                "\nRegister it now: CronCreate the time (bin/scheduled_tasks.py records it durably), or for an event "
+                "(\"after deploy\") `obligations.py add \"<item>\" --next \"<action>\" --source promise`. "
+                "Fires once per promise set.")})
+        rows, _ = collect(root, _ledger_text(root), sid)
+        text = overdue_text(rows)
+        if text and _gate_once("overdue", sid, "\n".join(sorted(r["id"] for r in rows if r["status"] == "overdue"))):
+            return json.dumps({"decision": "block", "reason": text + "\nFires once per overdue set."})
+    return ""
+
+
+def render(rows, old):
+    groups = [("overdue", "OVERDUE (this session's, act first)"), ("waiting", "Waiting on an event (this session)"),
+              ("worker", "Workers"), ("blocked", "Blocked"), ("simon", "Needs Simon")]
+    out = []
+    for key_, title in groups:
+        got = [r for r in rows if r["status"] == key_]
+        if got:
+            out.append(f"{title}:")
+            out += [f"  [{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
+                    + (f" | {r['reason']}" if r.get("reason") else "") for r in got]
+    if old:
+        out.append(f"({old} older ledger thread(s) untouched over {WINDOW_H} h: `obligations.py open --all`)")
+    return "\n".join(out) or "no open obligations"
+
+
+
+# ------------------------------------------------------------------ ledger of ledgers: one row per typed ask (2026-12-08)
+# Practice: a single intake where every request becomes a ticket with an SLA timer that starts on create, pauses while
+# waiting on the requester and stops on resolution (Jira Service Management "Setting up SLAs",
+# https://confluence.atlassian.com/servicemanagementserver102/setting-up-slas-1473873888.html); capture everything
+# into one collection tool (GTD, https://gettingthingsdone.com/what-is-gtd/); a durable history replayed so work runs
+# "to completion" (Temporal, https://docs.temporal.io/temporal); a feature list agents may only flip from failing to
+# passing, never remove (Anthropic, https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents).
+ASK_SLA_H = DEFAULT_WITHIN_H  # an ask open this long with no stated blocker breaches; blocked pauses it (JSM pause)
+ASK_WINDOW_D = 14             # KPIS.md window
+CLOSING = ("done", "dropped", "superseded")
+VERDICT_RE = re.compile(r"->\s*(open|blocked|done|dropped|superseded)\s*:", re.I)
+ASK_HEAD = re.compile(r"^## (\d{4}-\S+) · ask · session (\S+)")
+NOT_SIMON = re.compile(r"<(hc|task-notification|system-reminder|system_instruction|agent-message|cross-session-message|"
+                       r"command-name|command-message|command-args|local-command-std(?:out|err)|bash-input|"
+                       r"bash-std(?:out|err)|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
+PEER_OPENER = re.compile(r"\A\W*(another claude session|(from|relayed from|forwarded from|message from)\s+(the\s+)?"
+                         r"[A-Za-z0-9._-]+\s+session\b|\[?(peer|agent) message\b|stop hook feedback|"
+                         r"\[(request interrupted|image)|this session is being continued|caveat: the messages below|"
+                         r"<artifact-content-authored-by-others|post-merge suite (passed|failed))", re.I)
+ACK = re.compile(r"\A\W*(ok(ay)?|yes|yep|yeah|y|k|thanks?( you)?|ty|cool|great|nice|sure|good|perfect|done|go|"
+                 r"continue|proceed|test|just fyi|fyi|which is fine|got it)\W*\Z", re.I)
+LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.+)$", re.M)
+WORD = re.compile(r"[a-z0-9#]{3,}")
+STOP = set("the and for that this with you your are was but not have has had its from they them then what when "
+           "will can all any just also into out our get got let lets make need want should would could does did "
+           "there their here about which been being than only some more very".split())
+
+
+def own_words(text):
+    """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
+    s = NOT_SIMON.sub("", text or "").strip()
+    return "" if not s or PEER_OPENER.search(s) or ACK.match(s) else s
+
+
+LIST_MAX = 1200  # a longer prompt with a list is a pasted document (a handoff, a report), one row
+
+
+def split_asks(text):
+    """One row per ask: each list item of a bundled prompt, else the prompt."""
+    items = [m.group(1).strip() for m in LIST_ITEM.finditer(text)] if len(text) <= LIST_MAX else []
+    return items if len(items) >= 2 else [text]
+
+
+def ledger_asks(ledger_text, session=""):
+    """[(epoch, session, ask)] from the intent ledger's recorded `ask` sections."""
+    out, cur, buf, fence = [], None, [], False
+    for line in ledger_text.splitlines() + ["## end"]:
+        if line.startswith("## "):
+            if cur and buf:
+                for a in split_asks(own_words("\n".join(buf))):
+                    out.append((cur[0], cur[1], a)) if a else None
+            m = ASK_HEAD.match(line)
+            cur = (_stamp(m.group(1)), m.group(2)) if m and (not session or m.group(2) == session) else None
+            buf, fence = [], False
+            continue
+        if cur is not None:
+            if FENCE.match(line):
+                fence = not fence
+                continue
+            if fence:
+                buf.append(line)
+    return [r for r in out if r[2]]
+
+
+def transcript_asks(path):
+    """[(epoch, session, ask)] Simon typed into one transcript: prompts and the messages queued mid-turn."""
+    out = []
+    try:
+        handle = open(path, encoding="utf-8")
+    except OSError:
+        return out
+    with handle:
+        for line in handle:
+            if '"user"' not in line and "queued_command" not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            text = ""
+            if e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain"):
+                c = (e.get("message") or {}).get("content")
+                text = c if isinstance(c, str) else "\n".join(
+                    x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
+            elif e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
+                text = str(e["attachment"].get("prompt") or "")
+            for a in split_asks(own_words(text)):
+                if a:
+                    out.append((_local(e.get("timestamp", "")) or 0, e.get("sessionId", ""), a))
+    return out
+
+
+def _tokens(text):
+    return {w for w in WORD.findall(text.lower()) if w not in STOP}
+
+
+def ask_verdicts(asks, ledger_text, now=None):
+    """Each ask with its newest matching reconcile verdict. A reconcile line matches when it was written after the ask
+    and shares 40% of the ask's first 12 content words (min 2), or quotes the ask's opening words."""
+    now = _now(now)
+    lines = [(stamp, line) for stamp, ls in reconciles(ledger_text) for line in ls if VERDICT_RE.search(line)]
+    idx = [(stamp, line, _tokens(line.split("->")[0]), line.split("->")[0].lower()) for stamp, line in lines]
+    rows = []
+    for t, sid, ask in asks:
+        words = [w for w in WORD.findall(ask.lower()) if w not in STOP][:12]
+        want, head = set(words), " ".join(ask.lower().split())[:40]
+        best = None
+        for stamp, line, toks, pre in idx:
+            if stamp is None or stamp < t - 60:
+                continue
+            hit = (len(want) >= 2 and len(want & toks) >= max(2, round(len(want) * 0.4))) or (len(head) > 12 and head in pre)
+            if hit:
+                best = (stamp, line)
+        verdict = VERDICT_RE.search(best[1]).group(1).lower() if best else "none"
+        closed = verdict in CLOSING
+        who = OWNER.search(best[1]) if best else None
+        rows.append({"ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
+                     "owner": who.group(1).strip() if who else "",
+                     "line": best[1][:200] if best else "", "closed": bool(closed),
+                     "breach": not closed and verdict != "blocked" and now - t > ASK_SLA_H * 3600})
+    return rows
+
+
+def ask_stats(texts, now=None):
+    """KPIS.md: asks closed with a verdict / asks typed, and asks open past the SLA with no stated blocker."""
+    now = _now(now)
+    typed = closed = breach = 0
+    for text in texts:
+        asks = [a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400]
+        rows = ask_verdicts(asks, text, now)
+        typed += len(rows)
+        closed += sum(r["closed"] for r in rows)
+        breach += sum(r["breach"] for r in rows)
+    return {"asksTyped": typed, "asksClosed": closed, "askClosedRatio": round(closed / typed, 3) if typed else None,
+            "asksOpenPastSla": breach}
+
+
+def ask_rows(verdicts, terminals, now, root=""):
+    """Open asks as obligation rows. Every open ask names a live owner: none named past OVERDUE_MIN, or an owner with
+    no live agent (hc ls), is OVERDUE at once with a re-dispatch next action (2026-12-08: the server worker holding
+    about 12 merge orders died unnoticed and five PRs sat ownerless for hours)."""
+    out = []
+    for r in verdicts:
+        if r["closed"] or r["verdict"] == "blocked":
+            continue
+        age, kind = now - r["ts"], owner_kind(r.get("owner"))
+        row = {"id": "ask", "source": "ask", "owner": r.get("owner", ""), "item": r["ask"], "root": root,
+               "age_min": int(age / 60), "kind": kind, "next": "give it a verdict and a live owner", "status": "waiting"}
+        if kind == "worker" and owner_alive(r["owner"], terminals) is False:
+            row.update(status="overdue", next=f"owner {r['owner']} is gone: re-dispatch it this turn and write the new owner")
+        elif kind == "simon":
+            row["status"] = "simon"
+        elif r["breach"] or (kind == "none" and age > OVERDUE_MIN * 60):
+            row["status"] = "overdue"
+        out.append(row)
+    return out
+
+
+def index(remote=(), now=None):
+    """The ledger of ledgers: every registered ledger on this machine (each session's hooks register theirs), and each
+    remote machine's own index through `hc exec`, as one list of open obligations and unclosed asks."""
+    now = _now(now)
+    out = []
+    for ledger in registered():
+        root = Path(ledger).resolve().parent.parent
+        text = Path(ledger).read_text(encoding="utf-8")
+        rows, _ = collect(root, text, now=now)
+        out += [{**r, "root": str(root)} for r in rows]
+        out += ask_rows(ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now),
+                        live_terminals(), now, str(root))
+    import subprocess
+    for machine in remote:
+        try:
+            p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
+                                "--json"], capture_output=True, text=True, timeout=30)
+            out += [{**r, "root": f"{machine}:{r.get('root', '')}"} for r in json.loads(p.stdout or "[]")]
+        except Exception:
+            out.append({"id": "remote", "source": "remote", "owner": "t1", "item": f"{machine} index unreadable",
+                        "next": f"hc read the {machine} sessions by hand", "status": "overdue", "age_min": 0,
+                        "root": machine})
+    return out
+
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -217,11 +947,87 @@ def main(argv):
     e.add_argument("--text", required=True)
     d = sub.add_parser("due")
     d.add_argument("ledger")
+    o = sub.add_parser("open")
+    o.add_argument("--root")
+    o.add_argument("--all", action="store_true")
+    o.add_argument("--json", action="store_true")
+    o.add_argument("--session", default="")
+    ad = sub.add_parser("add")
+    ad.add_argument("item")
+    ad.add_argument("--next", required=True)
+    ad.add_argument("--owner", default="t1")
+    ad.add_argument("--source", default="promise")
+    ad.add_argument("--root")
+    for name in ("close", "block"):
+        c = sub.add_parser(name)
+        c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
+        c.add_argument("--evidence", default="")
+        c.add_argument("--owner", default="")
+        c.add_argument("--root")
+    sub.add_parser("hook")
+    ak = sub.add_parser("asks", help="one row per typed ask with its verdict; --open lists those with no closing verdict")
+    ak.add_argument("--root")
+    ak.add_argument("--transcript", help="read the asks from a session transcript (backfill), not the ledger")
+    ak.add_argument("--since", help="ISO time; asks before it are skipped")
+    ak.add_argument("--open", action="store_true")
+    ak.add_argument("--json", action="store_true")
+    ix = sub.add_parser("index", help="the ledger of ledgers: every registered ledger, plus --remote machines")
+    ix.add_argument("--remote", default="", help="comma-separated hc machine names")
+    ix.add_argument("--json", action="store_true")
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
     if a.cmd == "event":
         print(json.dumps(event(a.kind, a.text)))
+        return 0
+    if a.cmd == "hook":
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+            return 0
+        try:
+            out = hook(json.loads(sys.stdin.read() or "{}"))
+        except Exception:
+            out = ""  # fails open: a hook error never stops a turn
+        if out:
+            print(out)
+        return 0
+    if a.cmd == "asks":
+        root = _root(a.root)
+        text = _ledger_text(root)
+        asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
+        since = _local(a.since) if a.since else 0
+        rows = [r for r in ask_verdicts([x for x in asks if x[0] >= since], text) if not a.open or not r["closed"]]
+        if a.json:
+            print(json.dumps(rows))
+        else:
+            import datetime as dt
+            for r in rows:
+                print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
+            print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
+        return 1 if a.open and rows else 0
+    if a.cmd == "index":
+        rows = index([m for m in a.remote.split(",") if m])
+        print(json.dumps(rows, default=str) if a.json else render(rows, 0))
+        return 0
+    if a.cmd in ("open", "add", "close", "block"):
+        root = _root(a.root)
+        if a.cmd == "open":
+            rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all)
+            print(json.dumps(rows, default=str) if a.json else render(rows, old))
+            return 1 if any(r["status"] == "overdue" for r in rows) else 0
+        if a.cmd == "add":
+            print(json.dumps(store_add(root, {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
+                                              "owner": a.owner, "item": a.item, "next": a.next, "pr": (
+                                                  PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")})))
+            return 0
+        ids, why = (a.ids[:-1], a.ids[-1]) if a.cmd == "block" and len(a.ids) > 1 else (a.ids, a.evidence)
+        if not why:
+            raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
+                                                   else "a reason after the ids"))
+        for i in ids:
+            row = {"t": a.cmd, "id": i, "evidence": why, "reason": why}
+            if a.owner:
+                row["owner"] = a.owner
+            print(json.dumps(store_add(root, row)))
         return 0
     if a.cmd == "stats":
         texts = [Path(p).read_text(encoding="utf-8") for p in (a.ledgers or registered()) if Path(p).exists()]
