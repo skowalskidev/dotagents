@@ -504,6 +504,10 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
   to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
   repair still runs through `/sk:agent-config-update`.
+- **DO route a `Mode: draft` fix to whichever machine holds Simon's live preview stack when that is
+  faster than the PR worker's box, and nudge its worker at 10 minutes** with no push or blocker
+  report. The 10-minute time box and its no-full-build bounds live in `references/workflow-loops.md`
+  § Draft mode.
 - **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
   machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
   its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`

@@ -206,6 +206,11 @@ CRITERIA: list[tuple[str, str]] = [
     ("edge-case-hunt-feeds-every-walk",
      "Every walkthrough of a human-facing change starts from one edge-case hunt over entry points x states x "
      "failure modes, owned by testing-strategy.md; the matrix, co-pilot, ship-report and pre-merge walk point at it."),
+    ("draft-worker-fix-is-time-boxed",
+     "A Mode: draft worker fix keeps its 10-minute time box and its no-full-build bounds in "
+     "references/workflow-loops.md § Draft mode and in bin/draft_mode.py's worker line, and the "
+     "orchestrator's live-preview routing and 10-minute nudge stay in references/parallelization.md and "
+     "its skill (the fix for a one-line visual fix that ran a 29-minute static build on a worker)."),
     ("question-form-asks-stay-open",
      "An agent's answer to Simon's question-form ask stays open-for-Simon until his own words decide it; "
      "reconcile and ship-report never count it covered."),
@@ -3575,6 +3580,22 @@ def check_edge_case_hunt_feeds_every_walk() -> None:
                 "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md"):
         text = " ".join((ROOT / rel).read_text().split())
         check(heading in text, rel + " no longer points at § " + heading)
+
+
+def check_draft_worker_fix_is_time_boxed() -> None:
+    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
+    for required in ("time-boxes a draft visual fix at 10 minutes", "commit and push within 10 minutes",
+                     "No full build, static export, measurement pass or screenshot sweep on the worker",
+                     "push what it has and report the one blocker"):
+        check(required in loops, "workflow-loops.md § Draft mode lost: " + required)
+    worker = " ".join((ROOT / "bin/draft_mode.py").read_text().split())
+    for required in ("10-minute time box", "no full build, static export"):
+        check(required in worker, "bin/draft_mode.py worker line lost: " + required)
+    for rel in ("references/parallelization.md",
+                "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md"):
+        text = " ".join((ROOT / rel).read_text().split())
+        check("Simon's live preview" in text and "10 minutes" in text,
+              rel + " lost the draft-fix live-preview routing or 10-minute nudge")
 
 
 def check_question_form_asks_stay_open() -> None:

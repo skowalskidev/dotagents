@@ -36,6 +36,8 @@ class TriggerTests(unittest.TestCase):
     def test_a_worker_brief_carries_the_mode(self):
         self.assertEqual(dm.line("PR #1938\nMode: draft\nMove the X to an overlay.", worker=True), dm.WORKER_LINE)
         self.assertEqual(dm.line("PR #1938\nMove the X to an overlay.", worker=True), "")
+        self.assertIn("10-minute time box", dm.WORKER_LINE)
+        self.assertIn("no full build", dm.WORKER_LINE)
 
 
 class BaselineTests(unittest.TestCase):

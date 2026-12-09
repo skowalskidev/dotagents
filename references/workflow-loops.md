@@ -134,7 +134,15 @@ enters draft mode. `hooks/task-intake.sh` injects a `DRAFT MODE` line for design
 open work (`bin/draft_mode.py`); act on it, and enter draft mode on feedback it misses too. **DO relay
 draft feedback to the worker that owns the PR with a brief that starts `Mode: draft`:** one edit, the
 affected test file, at most 3 screenshots at the viewport he used, full checks only on his exit word;
-DON'T brief a pixel diff, a second viewport or full proof before it. Record each switch as a
+DON'T brief a pixel diff, a second viewport or full proof before it. **The worker time-boxes a draft
+visual fix at 10 minutes:** edit, run the affected test file only, commit and push within 10 minutes
+of the brief. No full build, static export, measurement pass or screenshot sweep on the worker; the
+hot-reloading preview stack Simon is looking at shows the change. At 10 minutes unfinished, push
+what it has and report the one blocker. The brief carries the box (`10-minute time box`); routing
+and the nudge are the orchestrator's (`references/parallelization.md` § Orchestrate from the top).
+TEST: no draft-brief worker runs a full build or passes 10 minutes without a push or a blocker report
+(the fix for a one-line overlap fix that ran a 29-minute static site build on a loaded remote box).
+Record each switch as a
 `## Decisions & rationale` line. The feedback round is ONE
 authorized batch under `references/testing-strategy.md` § Defects first; this section owns how it runs.
 WHY: a check run per message repeats every suite, build and walk once per message.
