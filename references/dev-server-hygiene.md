@@ -254,6 +254,18 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
+DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
+profile --name <n> --dedicated on`): admission there skips the CPU idle and load lines and defers only on
+memory, the way CI runners and build farms size work (Gradle workers and Bazel jobs default to the core
+count, [Gradle](https://docs.gradle.org/current/userguide/build_environment.html),
+[Bazel](https://bazel.build/reference/command-line-reference)); the allocator gives it one slot per core.
+The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](https://docs.kernel.org/accounting/psi.html);
+systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
+or available RAM under max(1 GiB, 10% of RAM); a run queue 1.5x the cores with no idle CPU still queues,
+and a provider `cpu_budget` still binds first. Simon's daily laptop stays conservative.
+TEST: `local-capacity.py cpu` on a dedicated box at 0% idle with PSI memory 0 prints `GO dedicated`; at
+PSI memory 25 it exits 75 naming the memory stall.
+
 DO fill spare capacity beside the primary, waiting and resuming automatically and yielding at safe command
 boundaries (moved from `rules/process.md`; exit 75 and `prioritize` below).
 

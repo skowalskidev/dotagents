@@ -37,13 +37,14 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
+  profile --name N --dedicated on|off   a dedicated agent/build box: jobs = cores, admitted by memory, not CPU
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
    android-emulator); boundary (a personal task runs only on personal or shared machines, a work task
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
-2. Busy: load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
+2. Busy (a `dedicated` machine skips the CPU lines: memory, steal and its budget only): load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
    available RAM under SLOT_RAM_GIB. A busy machine takes no new task. A machine with a provider CPU budget
    (`cpu_budget`) takes nothing once its 15-minute load per core reaches the budget (budget_reason).
 3. Score = the smaller of the CPU free share (1 - load_per_core / busy line) and the RAM free share
@@ -94,6 +95,22 @@ BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund t
 # core reaches it, or once steal shows a throttle in force. Evidence (2026-12-07): ~85% for 5 h, then steal ~60% and
 # usable CPU ~28% from 22:30 to 03:30. This overrides "max out the server" for a budgeted machine only.
 CPU_BUDGET_SLICE = 'user-%d.slice'
+# A DEDICATED machine (`dedicated: true` on its registry entry) is an agent/build box nobody works at: it runs flat
+# out the way CI runners and build farms do. Jobs = cores is the mainstream default (Gradle org.gradle.workers.max
+# "Default is the number of CPU processors", https://docs.gradle.org/current/userguide/build_environment.html; Bazel
+# --jobs=auto and --local_resources limit concurrency by host CPU and RAM,
+# https://bazel.build/reference/command-line-reference; Buildkite --spawn-per-cpu), and the back-off signal is memory,
+# not CPU: Linux PSI memory stall (https://docs.kernel.org/accounting/psi.html; systemd-oomd acts at 60% for 30 s,
+# https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html), swap paging and available RAM. So a
+# dedicated machine is never busy for CPU idle or load: it takes work up to one slot per core while memory holds,
+# and its floor is thrash_reason (swap paging, PSI memory some avg10 at busy_psi_memory, available RAM under
+# DEDICATED_MIN_AVAILABLE_GIB or DEDICATED_MIN_AVAILABLE_SHARE of RAM), plus overload_reason (run queue 1.5x cores
+# with no idle CPU). A provider cpu_budget still binds first (credits are the provider's throttle, not ours).
+# Simon 2026-12-11: "this is a laptop in my house that I have dedicated to doing this ... just max it out"; evidence:
+# asus (4 cores, 7 GiB) read slots=1 and deferred every heavy step at CPU idle under 20% while PSI memory was 0.
+# Simon's daily Mac stays on the conservative profile (no `dedicated`).
+DEDICATED_MIN_AVAILABLE_GIB = 1.0
+DEDICATED_MIN_AVAILABLE_SHARE = 0.10
 # The orchestrator takes Linux-capable work only while its load is under its core count (Simon 2026-12-08: "my
 # MacBook is getting tapped out ... push as much as you can to the remote server"; evidence: the Mac at load 524 on
 # 8 cores while web stacks and merge-prep runs sat on it). Past it, such work waits for a worker; work only the Mac
@@ -417,8 +434,35 @@ def audit(machine):
 
 # ---------- the placement engine (pure functions over machine dicts) ----------
 
-def slots(hw):
+def slots(hw, machine=None):
+    """Agent sessions a machine takes at once: one per SLOT_CORES and per SLOT_RAM_GIB; a dedicated machine one per
+    core (jobs = cores), its memory gated live by thrash_reason instead of the up-front RAM estimate."""
+    if is_dedicated(machine):
+        return max(1, int(hw['cores'] // SLOT_CORES))
     return max(1, min(int(hw['cores'] // SLOT_CORES), int((hw['ram_gib'] or SLOT_RAM_GIB) // SLOT_RAM_GIB)))
+
+
+def is_dedicated(machine):
+    """True for a registry entry marked `dedicated: true` (an agent/build box nobody works at)."""
+    return bool((machine or {}).get('dedicated'))
+
+
+def this_dedicated(data=None):
+    """This machine's own profile: its `local` registry entry's `dedicated`, False when unregistered or unreadable."""
+    try:
+        data = data or read_registry()
+    except (OSError, ValueError, SystemExit):
+        return False
+    return any(m.get('local') and is_dedicated(m) for m in data.get('machines', []))
+
+
+def memory_floor_gib(machine, load):
+    """Available RAM under which a machine takes no new work: SLOT_RAM_GIB, or on a dedicated machine the larger of
+    DEDICATED_MIN_AVAILABLE_GIB and DEDICATED_MIN_AVAILABLE_SHARE of its RAM (kept free so it never OOMs)."""
+    if not is_dedicated(machine):
+        return SLOT_RAM_GIB
+    ram = load.get('ram_gib') or ((machine.get('audit') or {}).get('hardware') or {}).get('ram_gib') or 0
+    return max(DEDICATED_MIN_AVAILABLE_GIB, round(DEDICATED_MIN_AVAILABLE_SHARE * ram, 1))
 
 
 def allowed_boundaries(machine):
@@ -508,6 +552,10 @@ def busy_reason(machine, load):
     budget = budget_reason(machine, load)
     if budget:
         return budget
+    if is_dedicated(machine):  # CPU at 100% is the point of a dedicated box; steal and memory still stop it
+        if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
+            return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+        return thrash_reason(load, machine)
     os_name = machine['audit'].get('os', 'linux')
     limit = BUSY_LOAD_PER_CORE.get(os_name, 1.0)
     if load.get('cpu_idle_percent') is None and load['load_per_core'] >= limit:
@@ -518,10 +566,10 @@ def busy_reason(machine, load):
     idle = load.get('cpu_idle_percent')
     if idle is not None and idle < t['busy_idle_percent']:
         return 'CPU idle %.0f%% under %d%%' % (idle, t['busy_idle_percent'])
-    return thrash_reason(load)
+    return thrash_reason(load, machine)
 
 
-def thrash_reason(load):
+def thrash_reason(load, machine=None):
     """Past the throughput peak: memory thrash (swap paging, Linux PSI memory, available RAM under a slot).
     CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
     thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
@@ -532,8 +580,9 @@ def thrash_reason(load):
     psi = load.get('psi_memory_some10')
     if psi is not None and psi >= t['busy_psi_memory']:
         return 'memory stall (PSI some) %.0f%% over %d%%' % (psi, t['busy_psi_memory'])
-    if load.get('mem_available_gib') is not None and load['mem_available_gib'] < SLOT_RAM_GIB:
-        return 'available RAM %.1f GiB under %d' % (load['mem_available_gib'], SLOT_RAM_GIB)
+    floor = memory_floor_gib(machine, load)
+    if load.get('mem_available_gib') is not None and load['mem_available_gib'] < floor:
+        return 'available RAM %.1f GiB under %g' % (load['mem_available_gib'], floor)
     return None
 
 
@@ -578,9 +627,9 @@ def worker_full_reason(machine, load):
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
         return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
     used = _cpu_used_share(machine, load)
-    if used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
+    if not is_dedicated(machine) and used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
         return 'worker full: CPU %.0f%% used, at or over %d%%' % (100 * used, 100 - t['worker_full_idle_percent'])
-    return thrash_reason(load)
+    return thrash_reason(load, machine)
 
 
 HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
@@ -837,8 +886,8 @@ def place(machines, loads, task, count=1, held=()):
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load) or budget_reason(machine, load):
-                busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load)
+            if thrash_reason(load, machine) or budget_reason(machine, load):
+                busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
             if lead and any_worker and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
@@ -1063,7 +1112,7 @@ def route_live(workers, machines=(), loads=None, holder=None):
             continue
         m, load = by_name.get(w.get('machine')), loads.get(w.get('machine'))
         if m and load and m.get('audit'):
-            why = thrash_reason(load) or overload_reason(m, load)
+            why = thrash_reason(load, m) or overload_reason(m, load)
             if why:
                 skipped[addr] = 'machine %s: %s' % (w.get('machine'), why)
                 continue
@@ -1114,7 +1163,7 @@ def capacity_rows(machines, loads, parked, now_iso=None):
             continue
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
                      'free': fill_reason(m, load, machines) is None,
-                     'over': bool(thrash_reason(load) or overload_reason(m, load)),
+                     'over': bool(thrash_reason(load, m) or overload_reason(m, load)),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])])})
     return rows
 
@@ -1221,6 +1270,8 @@ def cmd_register(args):
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role}
     if args.cpu_budget:
         machine['cpu_budget'] = args.cpu_budget
+    if args.dedicated:
+        machine['dedicated'] = True
     name, problem = herdr_name(machine, herdr_machines())
     if problem and name == machine['herdr']:
         raise SystemExit('register: ' + problem)
@@ -1231,6 +1282,19 @@ def cmd_register(args):
     data['machines'].append(machine)
     write_registry(data)
     print('registered %s (%s)%s' % (args.name, args.boundary, '' if machine.get('audit') else '; audit failed'))
+    return 0
+
+
+def cmd_profile(args):
+    data = read_registry()
+    machine = find(data, args.name)
+    if args.dedicated == 'on':
+        machine['dedicated'] = True
+    else:
+        machine.pop('dedicated', None)
+    write_registry(data)
+    print('%s: %s' % (args.name, 'dedicated (jobs = cores, admitted by memory)' if args.dedicated == 'on'
+                      else 'conservative (CPU idle and load lines)'))
     return 0
 
 
@@ -1325,7 +1389,7 @@ def cmd_status(args):
         load = loads[machine['name']]
         hw = (machine.get('audit') or {}).get('hardware') or {}
         rows.append({'name': machine['name'], 'boundary': machine['boundary'], 'load': load,
-                     'slots': slots(hw) if hw else None,
+                     'slots': slots(hw, machine) if hw else None,
                      'busy': (busy_reason(machine, load) if load and machine.get('audit') else 'unreachable'),
                      'reaudited': machine['name'] in changed})
     log_rows(capacity_rows(data['machines'], loads, read_parked()))
@@ -1469,8 +1533,8 @@ def balance_audit(machines, loads, processes, reservations=()):
         lead = is_orchestrator(m, machines)
         if not load or not a:
             state = 'unreachable'
-        elif thrash_reason(load):
-            state = 'thrashing: ' + thrash_reason(load)
+        elif thrash_reason(load, m):
+            state = 'thrashing: ' + thrash_reason(load, m)
         else:
             full = busy_reason(m, load) if lead else worker_full_reason(m, load)
             state = ('full: ' + full) if full else 'has room'
@@ -1767,7 +1831,13 @@ def main(argv=None):
     p.add_argument('--role', choices=ROLES, default='worker', help='orchestrator (one per fleet) or worker')
     p.add_argument('--cpu-budget', type=float, help='sustained share of vCPUs a burstable VPS may use (0..1), '
                    'e.g. 0.5 for Hostinger KVM 2-8; see references/remote-machine-setup.md § CPU budget')
+    p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: jobs = cores, '
+                   'admitted by memory, not CPU idle (references/dev-server-hygiene.md § Machine-wide capacity)')
     p.set_defaults(fn=cmd_register)
+    p = sub.add_parser('profile', help="set a registered machine's dedicated profile on or off")
+    p.add_argument('--name', required=True)
+    p.add_argument('--dedicated', required=True, choices=('on', 'off'))
+    p.set_defaults(fn=cmd_profile)
     p = sub.add_parser('cpu-slice', help="print, or with --apply set, this machine's user-slice CPUQuota from its cpu_budget")
     p.add_argument('--apply', action='store_true')
     p.set_defaults(fn=cmd_cpu_slice)

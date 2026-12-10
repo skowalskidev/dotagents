@@ -89,6 +89,7 @@ TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 AGENT_WORKTREE = re.compile(r"agent-([A-Za-z0-9_-]{1,64})\Z")
 SIMCTL_FIXTURE = None
 PRESSURE_FIXTURE = None
+DEDICATED_FIXTURE = None  # tests: {"dedicated": bool, "psi_memory_some10": n, "mem_available_gib": n, "ram_gib": n}
 HOST_FIXTURE = None
 DEVICE_PATH = re.compile(r"/CoreSimulator/Devices/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})/")
 TEST_BROWSER = "/Contents/MacOS/Google Chrome for Testing"
@@ -812,12 +813,51 @@ def background_cpu_percent(cores):
         return 0.0
 
 
-def host_reading(priority_allowance=False, sample=None):
+def dedicated_profile():
+    """(dedicated?, memory reading) for this machine. Dedicated = its own registry entry says `dedicated: true`
+    (bin/machine_allocator.py, the one owner of the profile); the memory reading feeds the allocator's thrash_reason.
+    Unreadable registry or probe = (False, None): the conservative profile."""
+    if DEDICATED_FIXTURE is not None:
+        fixture = dict(DEDICATED_FIXTURE)
+        return bool(fixture.pop("dedicated", False)), fixture
+    try:
+        import machine_allocator
+        if not machine_allocator.this_dedicated():
+            return False, None
+        info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
+        return True, {"psi_memory_some10": host_platform._psi_some10("memory"),
+                      "mem_available_gib": host_platform._gib(info.get("MemAvailable")),
+                      "ram_gib": host_platform._gib(info.get("MemTotal"))}
+    except Exception:
+        return False, None
+
+
+def dedicated_memory_reason(memory):
+    """The dedicated box's floor, from the allocator's one definition (PSI memory, available RAM), or None."""
+    import machine_allocator
+    return machine_allocator.thrash_reason(memory, {"dedicated": True})
+
+
+def host_reading(priority_allowance=False, sample=None, profile=None):
     """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention only.
     Swap paging is a hard gate even under a priority: a thrashing machine completes less work with every job added
-    (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work)."""
+    (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work). A dedicated machine (registry
+    `dedicated: true`, machine_allocator.py) waives the CPU idle and load lines the way CI runners run jobs = cores,
+    and defers on memory instead: PSI memory stall or available RAM under its floor (machine_allocator.thrash_reason)."""
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
+    dedicated, memory = dedicated_profile() if profile is None else profile
+    if dedicated:
+        reasons = []
+        if swap is not None and swap >= MAX_SWAP_MIB_S:
+            reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
+        floor = dedicated_memory_reason(memory or {})
+        if floor:
+            reasons.append(floor)
+        mem = memory or {}
+        line = "%s dedicated: CPU may run flat out (idle=%.0f%% load=%.1f on %d cores); memory psi=%s avail=%s GiB" % (
+            "DEFER" if reasons else "GO", idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
+        return line, "; ".join(reasons) or None
     reasons = []
     if swap is not None and swap >= MAX_SWAP_MIB_S:
         reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
@@ -2925,7 +2965,7 @@ def main(argv=None):
                 raise GateError("--max-min must be a finite number at or above 0")
             background_wait(root, args.what, args.max_min * 60)
         elif args.action == "jobs":
-            print(host_platform.build_jobs(sample_host()[0]))
+            print(host_platform.build_jobs(sample_host()[0], dedicated=dedicated_profile()[0]))
         elif args.action == "watchdog":
             reap_dead_leases(root)
             lines = [line for line in watchdog_lines(root) if line != "watchdog: clear"]

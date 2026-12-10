@@ -944,5 +944,61 @@ class Cli(unittest.TestCase):
             self.assertIn('busy: excluded', out.stdout)
 
 
+
+class DedicatedProfile(unittest.TestCase):
+    """A dedicated box (asus: 4 cores, 7 GiB) runs flat out, admitted by memory; Simon's Mac keeps its CPU lines."""
+    BOX = dict(machine('asus', 'linux', LINUX_CAPS, 4, 7.1, 'shared', [WORK_CLAUDE]), dedicated=True)
+    PLAIN = machine('asus', 'linux', LINUX_CAPS, 4, 7.1, 'shared', [WORK_CLAUDE])
+    # The 2026-12-11 reading on asus: CPU saturated, memory idle.
+    SATURATED = {'load_per_core': 1.44, 'load5_per_core': 1.4, 'cpu_idle_percent': 0.7, 'psi_memory_some10': 0.0,
+                 'mem_available_gib': 5.0, 'ram_gib': 7.1, 'steal_percent': 0.0, 'swap_io_mib_s': 0.0, 'agents': 1}
+
+    def test_before_the_conservative_profile_refuses_a_saturated_box(self):
+        self.assertEqual(alloc.slots(self.PLAIN['audit']['hardware'], self.PLAIN), 1)
+        self.assertIn('CPU idle', alloc.busy_reason(self.PLAIN, dict(self.SATURATED)))
+        self.assertIn('worker full', alloc.worker_full_reason(self.PLAIN, dict(self.SATURATED)))
+
+    def test_dedicated_takes_one_slot_per_core_at_full_cpu(self):
+        self.assertEqual(alloc.slots(self.BOX['audit']['hardware'], self.BOX), 4)
+        self.assertIsNone(alloc.busy_reason(self.BOX, dict(self.SATURATED)))
+        self.assertIsNone(alloc.worker_full_reason(self.BOX, dict(self.SATURATED)))
+
+    def test_dedicated_floor_is_memory(self):
+        stalled = dict(self.SATURATED, psi_memory_some10=25.0)
+        self.assertIn('memory stall', alloc.busy_reason(self.BOX, stalled))
+        paging = dict(self.SATURATED, swap_io_mib_s=50.0)
+        self.assertIn('swap paging', alloc.busy_reason(self.BOX, paging))
+        low = dict(self.SATURATED, mem_available_gib=0.6)
+        self.assertIn('available RAM 0.6 GiB under 1', alloc.busy_reason(self.BOX, low))
+        self.assertIsNone(alloc.busy_reason(self.BOX, dict(self.SATURATED, mem_available_gib=1.2)))
+        self.assertIn('under 4', alloc.thrash_reason(dict(self.SATURATED, mem_available_gib=1.2), self.PLAIN))
+
+    def test_dedicated_still_queues_past_overload_and_honours_a_cpu_budget(self):
+        over = dict(self.SATURATED, load_per_core=1.6, cpu_idle_percent=0.0)
+        self.assertIn('overloaded', alloc.overload_reason(self.BOX, over))
+        budgeted = dict(self.BOX, cpu_budget=0.5)
+        self.assertIn('provider CPU budget', alloc.busy_reason(budgeted, dict(self.SATURATED, load15_per_core=0.9)))
+
+    def test_the_daily_mac_keeps_the_conservative_profile(self):
+        self.assertFalse(alloc.is_dedicated(MAC))
+        self.assertIsNotNone(alloc.busy_reason(MAC, dict(BUSY_MAC, cpu_idle_percent=5.0)))
+
+    def test_this_dedicated_reads_the_local_entry(self):
+        self.assertTrue(alloc.this_dedicated({'machines': [dict(self.BOX, local=True)]}))
+        self.assertFalse(alloc.this_dedicated({'machines': [dict(self.BOX, local=False), dict(MAC)]}))
+
+    def test_profile_command_sets_and_clears_the_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = Path(tmp) / 'machines.json'
+            reg.write_text(json.dumps({'machines': [dict(self.PLAIN)]}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(reg))
+            run = lambda v: subprocess.run([sys.executable, str(SOURCE), 'profile', '--name', 'asus', '--dedicated', v],  # noqa: E731
+                                           capture_output=True, text=True, env=env)
+            self.assertEqual(run('on').returncode, 0)
+            self.assertTrue(json.loads(reg.read_text())['machines'][0]['dedicated'])
+            self.assertEqual(run('off').returncode, 0)
+            self.assertNotIn('dedicated', json.loads(reg.read_text())['machines'][0])
+
+
 if __name__ == '__main__':
     unittest.main()

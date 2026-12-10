@@ -23,6 +23,9 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("local-capacity.py")
+# Every test reads the conservative profile unless it pins one: no registry, so never this box's own `dedicated`
+# (a run on a dedicated machine would otherwise waive the CPU lines the tests below check).
+os.environ["AGENT_MACHINE_REGISTRY"] = os.path.join(tempfile.mkdtemp(), "no-machines.json")
 spec = importlib.util.spec_from_file_location("local_capacity", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
@@ -384,6 +387,21 @@ class GateTests(unittest.TestCase):
         self.assertTrue(line.startswith("GO "))
         self.assertFalse([cmd for cmd in calls if cmd[0] == "/usr/sbin/sysctl"])
         self.assertFalse(hasattr(gate, "memory_pressure_level"))
+
+    def test_a_dedicated_box_runs_flat_out_and_defers_on_memory(self):
+        # asus 2026-12-11: 4 cores at 0.7% idle, load 5.8, PSI memory 0, 5 GiB of 7.1 available
+        saturated = (0.7, 5.8, 4, 0.0)
+        calm = {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.1}
+        before = gate.host_reading(sample=saturated, profile=(False, None))
+        self.assertTrue(before[0].startswith("DEFER"))
+        self.assertIn("CPU idle", before[1])
+        line, reason = gate.host_reading(sample=saturated, profile=(True, calm))
+        self.assertTrue(line.startswith("GO dedicated"), line)
+        self.assertIsNone(reason)
+        self.assertIn("memory stall", gate.host_reading(sample=saturated, profile=(True, dict(calm, psi_memory_some10=30.0)))[1])
+        self.assertIn("available RAM 0.5 GiB under 1", gate.host_reading(sample=saturated, profile=(True, dict(calm, mem_available_gib=0.5)))[1])
+        self.assertIn("memory thrash", gate.host_reading(sample=(0.7, 5.8, 4, 20.0), profile=(True, calm))[1])
+        self.assertEqual(gate.dedicated_profile(), (False, None))  # no registry entry: conservative
 
     def test_swap_paging_defers_a_heavy_lease_until_it_clears(self):
         # measured 2026-12-03: a thrashing Mac paged 7-17 MiB/s with CPU idle still 5-20%
