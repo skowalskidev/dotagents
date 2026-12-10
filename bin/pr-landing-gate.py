@@ -667,6 +667,56 @@ def check_runs_above_screenshots(order):
     return ["Verification runs: place this section (the comparison video) directly above ## Screenshots"]
 
 
+# references/screenshot-review.md § One current evidence set: the body holds ONE Screenshots and ONE Verification
+# runs section and ONE video, all for the current head; a later push replaces them in place, and an older set
+# stays reachable through the body's edit history (the fix for a PR whose follow-up pushes stacked evidence).
+EVIDENCE_HEADINGS = ("screenshots", "verification runs", "verification run")
+ONE_SET_FIX = "python3 ~/.agents/bin/pr-evidence.py one-set"
+# A PR comment a workflow posted as evidence: the skill's marker, or its first line naming the evidence
+# ("Head 8e46e85. Before and after at phone width", "Comparison video, base main", "Phone-width shots").
+EVIDENCE_COMMENT = re.compile(r"<!--\s*sk:screenshot-changes\s*-->|\A[^\n]*\b(?:screenshots?|shots|verification runs?|"
+                              r"evidence|before (?:and|&) after|before/after|comparison video|follow-up)\b", re.I)
+MEDIA = re.compile(r"user-attachments/assets/|<img\s|<video\s", re.I)
+
+
+def evidence_blocks(order):
+    """(level, text, line) of every level-1/2 Screenshots or Verification runs heading."""
+    return [(lv, text, i) for lv, text, i in order
+            if lv <= 2 and any(matches(text, h) for h in EVIDENCE_HEADINGS)]
+
+
+def check_one_evidence_set(body, order):
+    out = []
+    blocks = evidence_blocks(order)
+    shots = sum(1 for _, text, _ in blocks if matches(text, "screenshots"))
+    runs = len(blocks) - shots
+    if shots > 1 or runs > 1:
+        out.append(f"Evidence set: {shots} Screenshots and {runs} Verification runs sections; keep ONE current set, "
+                   f"an older set stays in the body's edit history ({ONE_SET_FIX} BODY.md)")
+    videos = len(VIDEO.findall(prose_mask(body)))
+    if videos > 1:
+        out.append(f"Evidence set: {videos} videos in the body; keep the ONE current comparison video ({ONE_SET_FIX})")
+    return out
+
+
+def evidence_comments(comments, author):
+    """The PR author's live (not minimized) comments that post evidence media: [{id, author, body, isMinimized}]."""
+    return [c for c in comments if c.get("author") == author and not c.get("isMinimized")
+            and MEDIA.search(c.get("body") or "") and EVIDENCE_COMMENT.search((c.get("body") or "").lstrip())]
+
+
+def check_evidence_comments(comments, author, body):
+    """Evidence lives in the body's one set; a comment carries it only as the one proven fallback, when the body
+    posts no evidence media (references/screenshot-review.md § One current evidence set)."""
+    live = evidence_comments(comments, author)
+    found = sections(body)[0]
+    in_body = any(MEDIA.search(prose_mask(found.get(row) or "")) for row in ("Screenshots", "Verification runs"))
+    if len(live) <= (0 if in_body else 1):
+        return []
+    return [f"Evidence comments: {len(live)} live evidence comments beside the body's set; minimize each superseded one "
+            f"as OUTDATED ({ONE_SET_FIX} --repo R --pr N --apply)"]
+
+
 def check_comparison_video(body, runs, head=None, order=(), carry=None):
     """The single comparison-video row; media playback itself is verified in the recording browser."""
     errors = []
@@ -1056,6 +1106,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images, or one composed "
                        f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
+    missing += check_one_evidence_set(body, order)
     runs = found.get("Verification runs")
     if runs is not None and shots is not None:
         missing += check_runs_above_screenshots(order)
@@ -1363,6 +1414,29 @@ def fetch(repo, pr):
             ships_native_app(roots), changed)
 
 
+COMMENTS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
+  repository(owner:$owner,name:$name){pullRequest(number:$pr){author{login}
+    comments(first:100,after:$after){nodes{id databaseId isMinimized body author{login}}
+      pageInfo{hasNextPage endCursor}}}}}"""
+
+
+def fetch_comments(repo, pr):
+    """(PR author login, [{id, databaseId, author, body, isMinimized}]) for every issue comment on the PR."""
+    owner, name = repo.split("/", 1)
+    out, after = [], None
+    while True:
+        args = ["api", "graphql", "-f", "query=" + COMMENTS_QUERY, "-F", f"owner={owner}",
+                "-F", f"name={name}", "-F", f"pr={pr}"]
+        if after:
+            args += ["-F", f"after={after}"]
+        pull = gh(*args)["data"]["repository"]["pullRequest"]
+        author = (pull.get("author") or {}).get("login") or ""
+        out += [{**c, "author": (c.get("author") or {}).get("login") or ""} for c in pull["comments"]["nodes"]]
+        if not pull["comments"]["pageInfo"]["hasNextPage"]:
+            return author, out
+        after = pull["comments"]["pageInfo"]["endCursor"]
+
+
 def feedback_count(repo, pr):
     """Every review and review comment on the PR, plus every comment a person (not a bot) posted on it.
 
@@ -1395,6 +1469,7 @@ def main():
         return 0
     try:
         body, body_html, unresolved, modified, installed, head, native, changed = fetch(args.repo, args.pr)
+        author, comments = fetch_comments(args.repo, args.pr)
     except (RuntimeError, KeyError, TypeError, ValueError) as err:
         print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
         return 2
@@ -1404,6 +1479,7 @@ def main():
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head))
+    missing += check_evidence_comments(comments, author, body)
     missing, waived = evidence_waiver(missing, body, bool(missing) and merge_ordered(args.repo, args.pr))
     for row in waived:
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: Simon's logged merge order, "

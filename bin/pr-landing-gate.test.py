@@ -993,8 +993,10 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
     nodes = [{"isResolved": False}] * unresolved + [{"isResolved": True}]
+    # One file answers every graphql query: the review threads, and the issue comments fetch_comments reads.
     (stub / "threads.json").write_text(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
-        "nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
+        "nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}, "author": {"login": "simon"},
+        "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -1481,6 +1483,32 @@ NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible 
                                                      "and the admin page on base and head.\n")
 check(gate.evidence_waiver(EVIDENCE_MISSING, NO_SURFACE_BODY, True)[1] == EVIDENCE_MISSING[:3],
       "merge-order waiver: a no-surface PR with a logged order did not waive its evidence rows")
+
+# One current evidence set (references/screenshot-review.md): a body whose follow-up pushes stacked 3 evidence sets
+# (each a Verification runs section with its own video, then a Screenshots section) fails, naming the stacking.
+EVIDENCE_AT = PASSING.index(RUNS)
+ONE_SET = PASSING[EVIDENCE_AT:]
+STACKED = PASSING[:EVIDENCE_AT] + "\n".join(ONE_SET.replace("abc1234", sha).replace("1111-1111-1111-111111111111", sha + "-1111-1111")
+                                            for sha in ("aaa1111", "bbb2222", "abc1234"))
+stacked_rows = gate.check_body(STACKED, HTML, 0)
+check(any(m.startswith("Evidence set: 3 Screenshots and 3 Verification runs") for m in stacked_rows),
+      f"3 stacked evidence sets passed the one-set row: {stacked_rows}")
+check(any(m.startswith("Evidence set: 3 videos") for m in stacked_rows), f"3 stacked videos passed: {stacked_rows}")
+check(not [m for m in gate.check_body(PASSING, HTML, 0) if m.startswith("Evidence set")], "one evidence set failed")
+# Evidence posted as PR comments beside the body's set fails; minimized ones, other authors and plain review talk pass.
+MEDIA_URL = "https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222"
+COMMENTS = [{"author": "simon", "isMinimized": False, "body": "Screenshots, head ba85802\n\n" + MEDIA_URL},
+            {"author": "simon", "isMinimized": False, "body": "Verification run, head ba85802\n\n" + MEDIA_URL},
+            {"author": "simon", "isMinimized": True, "body": "Evidence, head 1a98201\n\n" + MEDIA_URL},
+            {"author": "reviewer", "isMinimized": False, "body": "Screenshots of the bug I hit\n\n" + MEDIA_URL},
+            {"author": "simon", "isMinimized": False, "body": "Looks good, merging after CI."},
+            {"author": "simon", "isMinimized": False, "body": "Head 8e46e85. Before and after at phone width\n\n" + MEDIA_URL}]
+check(any(m.startswith("Evidence comments: 3 live") for m in gate.check_evidence_comments(COMMENTS, "simon", PASSING)),
+      "two live evidence comments beside the body's set passed")
+check(gate.check_evidence_comments(COMMENTS[2:5], "simon", PASSING) == [], "minimized or other authors' comments failed")
+NO_MEDIA = section(NO_SURFACE_BODY, "Verification runs (head abc1234)", "")
+check(gate.check_evidence_comments(COMMENTS[:1], "simon", NO_MEDIA) == [],
+      "the one fallback evidence comment failed while the body posts no evidence media")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))

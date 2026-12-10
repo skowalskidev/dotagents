@@ -41,11 +41,29 @@ labels and keep the current comparison targets separate. For fresh BEFORE use a 
 `git merge-base origin/<base> HEAD`;
 pass that commit as `pr-evidence.py --before-sha`, which refuses a PR commit.
 DON'T reuse a previous AFTER as the new BEFORE, and DON'T let a follow-up's own delta (old head vs new
-head) replace the body's base-vs-head pair: show that delta to Simon in chat, or in a PR comment
-labelled `Follow-up: <what changed>`.
+head) replace the body's base-vs-head pair: show that delta to Simon in chat, never as a PR comment.
 TEST: every BEFORE in the PR body has a `<out>.json` provenance whose `before_sha` is the merge-base or
 a later base commit (the fix for a PR whose screenshots showed the previous follow-up as BEFORE instead
 of main).
+
+### One current evidence set
+
+DEFAULT: a PR holds exactly ONE evidence set, in its body, for the current head: one `## Verification
+runs` section with the ONE comparison video, then one `## Screenshots` section with one BEFORE/AFTER
+set per changed surface. A later push REPLACES that set in place; it never appends a second
+`## Screenshots` or `## Verification runs` section, and never posts the set, a follow-up delta or an
+upload as a PR comment. The older set drops out of the body entirely; its attachments stay reachable
+through the body's edit history, so nothing is lost.
+DO write the refresh with `python3 ~/.agents/bin/pr-evidence.py one-set BODY.md --new SET.md` (replace
+in place, every other byte kept) and clean a PR that already stacked with
+`pr-evidence.py one-set --repo <owner/name> --pr <n> --apply`: it keeps the latest set and minimizes
+the author's superseded evidence comments as OUTDATED (collapsed, still readable).
+NUMBER: 1 Screenshots section, 1 Verification runs section, 1 video per body; 0 live evidence comments
+beside it (1 only as the proven fallback when the body cannot embed media).
+TEST: `bin/pr-landing-gate.py` fails a body with more than one Screenshots or Verification runs
+section or more than one video (`Evidence set:` row), and a PR with live evidence comments beside the
+body's set (`Evidence comments:` row) (the fix for a PR whose follow-up pushes left 4 evidence comments
+beside the body's set, 10 Dec 2026).
 
 DO reopen that pending refresh if another follow-up arrives before hand-back, or a fix changes the
 captured UI after publication. Finish the new work, then replace stale points once. Carry forward

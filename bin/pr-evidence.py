@@ -11,6 +11,14 @@
                        --out OUT.mp4
   pr-evidence.py compare --manifest scenarios.json --before-sha BASE --repo CHECKOUT --out review.mp4
   pr-evidence.py size-images BODY.md [--width 300|600|800] [--desktop-width 800]
+  pr-evidence.py one-set (BODY.md [--out OUT.md] | --repo OWNER/NAME --pr N [--apply]) [--new SET.md] [--head SHA]
+
+`one-set` keeps ONE current evidence set in a PR body: with --new it replaces every Screenshots and
+Verification runs section with the fresh set, in place; without it, it keeps the last section of each
+kind and drops the older ones. Every other byte stays. With --repo/--pr --apply it patches the live
+body (refusing if the body changed mid-run) and minimizes the author's superseded evidence comments as
+OUTDATED; the older sets stay reachable through the body's and comments' edit history. Rule:
+references/screenshot-review.md § One current evidence set.
 
 Every caption sits in a coloured band STACKED ABOVE its frame (never overlaid on the UI): red
 BEFORE band titled with the base, green AFTER band titled with the PR number. Portrait (phone)
@@ -55,6 +63,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -532,6 +541,105 @@ def cmd_size_images(args) -> int:
     return 0
 
 
+OPEN_MARK = re.compile(r"^\s*<!--\s*(?:sk:screenshot-changes|evidence-refresh:[^>]*)\s*-->\s*$")
+CLOSE_MARK = re.compile(r"^\s*<!--\s*/sk:screenshot-changes\s*-->\s*$")
+
+
+def one_set(body: str, new: str | None = None, head: str = "") -> tuple[str, int]:
+    """(body holding ONE evidence set, sections dropped). Every level-1/2 Screenshots or Verification runs section
+    (bin/pr-landing-gate.py evidence_blocks) is a candidate. With `new`, all are dropped and `new` goes where the
+    first one stood; without it, the last section of each kind is kept (the last naming `head`, when given). Every
+    other byte of the body is kept as it was."""
+    gate = landing_gate()
+    order, lines = gate.headings(body)
+    blocks = []
+    for n, (level, text, start) in enumerate(order):
+        if (level, text, start) not in gate.evidence_blocks(order):
+            continue
+        end = next((s for lv, _, s in order[n + 1:] if lv <= level), len(lines))
+        end = next((i for i in range(start + 1, end) if CLOSE_MARK.match(lines[i])), end)
+        while start > 0 and (OPEN_MARK.match(lines[start - 1]) or not lines[start - 1].strip()):
+            start -= 1
+        kind = "shots" if gate.matches(text, "screenshots") else "runs"
+        blocks.append((kind, start, end))
+    keep = set()
+    if new is None:
+        for kind in ("shots", "runs"):
+            mine = [b for b in blocks if b[0] == kind]
+            named = [b for b in mine if head and head[:7] in "\n".join(lines[b[1]:b[2]])]
+            if named or mine:
+                keep.add((named or mine)[-1])
+    drop = [b for b in blocks if b not in keep]
+    if not drop:
+        return body, 0
+    out, at, cut = [], 0, set()
+    for _, a, b in sorted(drop, key=lambda b: b[1]):
+        if a < at:
+            a = at
+        out += lines[at:a]
+        if new is not None and not cut:
+            out += ([""] if out and out[-1].strip() else []) + new.strip("\n").splitlines() + [""]
+        cut.add(a)
+        at = max(at, b)
+    out += lines[at:]
+    # A dropped set leaves its closing marker behind: keep only as many closing markers as opening ones.
+    opens = sum(1 for ln in out if re.match(r"^\s*<!--\s*sk:screenshot-changes\s*-->\s*$", ln))
+    extra = sum(1 for ln in out if CLOSE_MARK.match(ln)) - opens
+    final = []
+    for ln in out:
+        if extra > 0 and CLOSE_MARK.match(ln):
+            extra -= 1
+            continue
+        if not ln.strip() and final and not final[-1].strip():
+            continue  # one blank line at each seam
+        final.append(ln)
+    return "\n".join(final) + ("\n" if body.endswith("\n") else ""), len(drop)
+
+
+def cmd_one_set(args) -> int:
+    gate = landing_gate()
+    new = Path(args.new).read_text() if args.new else None
+    if args.body:
+        path = Path(args.body)
+        if not path.is_file():
+            die(f"one-set: no body file at {path}")
+        text, dropped = one_set(path.read_text(), new, args.head or "")
+        Path(args.out or path).write_text(text)
+        print(f"one-set: {dropped} evidence sections replaced: {args.out or path}")
+        return 0
+    if not (args.repo and args.pr):
+        die("one-set: give BODY.md, or --repo owner/name --pr N")
+    pull = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
+                                     text=True, check=True).stdout)
+    body = (pull.get("body") or "").replace("\r\n", "\n")
+    text, dropped = one_set(body, new, args.head or pull["head"]["sha"])
+    author, comments = gate.fetch_comments(args.repo, args.pr)
+    stale = gate.evidence_comments(comments, author)
+    found = gate.sections(text)[0]
+    if not any(gate.MEDIA.search(gate.prose_mask(found.get(r) or "")) for r in ("Screenshots", "Verification runs")):
+        stale = stale[:-1]  # the body posts no evidence: the newest comment stays as the one fallback
+    print(f"one-set {args.repo}#{args.pr}: {dropped} body evidence sections to drop, "
+          f"{len(stale)} evidence comments to minimize: {[c['databaseId'] for c in stale]}")
+    if not args.apply:
+        return 0
+    if dropped:
+        again = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
+                                          text=True, check=True).stdout)
+        if (again.get("body") or "").replace("\r\n", "\n") != body:
+            die("one-set: the body changed while this ran; run it again")
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(text)
+        subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-F", f"body=@{f.name}"],
+                       check=True, capture_output=True)
+        os.unlink(f.name)
+    for c in stale:
+        subprocess.run(["gh", "api", "graphql", "-f", "query=mutation($id:ID!){minimizeComment(input:{subjectId:$id,"
+                        "classifier:OUTDATED}){minimizedComment{isMinimized}}}", "-F", f"id={c['id']}"],
+                       check=True, capture_output=True)
+    print(f"one-set {args.repo}#{args.pr}: applied")
+    return 0
+
+
 def _git(repo: str, *args: str) -> str:
     r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=30)
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -843,6 +951,14 @@ def main(argv=None) -> int:
                    help="300 a single phone frame, 600 a phone pair (default), 800 desktop")
     z.add_argument("--desktop-width", type=int, choices=(300, 600, 800), default=800,
                    help="width for an image whose alt names Desktop")
+    o = sub.add_parser("one-set", help="a PR body -> ONE current evidence set; superseded evidence comments minimized")
+    o.add_argument("body", nargs="?", help="a saved PR body, rewritten in place (or --out)")
+    o.add_argument("--new", help="the fresh evidence set (markdown): replaces every Screenshots/Verification runs section")
+    o.add_argument("--head", help="keep the last section naming this sha (default: the last of each kind)")
+    o.add_argument("--out", help="write here instead of rewriting BODY.md")
+    o.add_argument("--repo", help="owner/name: fetch the live PR instead of a file")
+    o.add_argument("--pr", help="PR number, with --repo")
+    o.add_argument("--apply", action="store_true", help="with --repo: patch the body and minimize the stale comments")
     c = sub.add_parser("compare", help="ordered step-aligned base/head clips -> ONE review MP4, chapters and verdict table")
     c.add_argument("--manifest", required=True)
     c.add_argument("--before-sha", required=True)
@@ -868,6 +984,8 @@ def main(argv=None) -> int:
             die(f"invalid comparison manifest or file: {exc}")
     if args.cmd == "size-images":
         return cmd_size_images(args)
+    if args.cmd == "one-set":
+        return cmd_one_set(args)
     if args.cmd == "video" and not (10 <= args.target <= 15 and 4 <= args.hold <= 5):
         die("--target must be 10-15 s and --hold 4-5 s")
     if args.cmd in ("shots", "video"):
