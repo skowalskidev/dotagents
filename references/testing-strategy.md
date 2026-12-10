@@ -245,6 +245,30 @@ physical core (https://pytest-xdist.readthedocs.io/en/stable/distribution.html);
 `--onlyFailures`, `--bail` and `--maxWorkers` (https://jestjs.io/docs/cli); Vitest `--bail` defaults
 to 0 (run everything) and `--changed` runs the tests changed files affect (https://vitest.dev/guide/cli).
 
+## Resource preflight
+
+**DEFAULT: before the first heavy run of a tool on a box in a session (a test suite with workers, a
+build, a simulator or container batch), size it to the box from the tool's own documentation, not by
+waiting for an OOM or a timeout.**
+1. Read the tool's worker default and flag from its docs: Jest `--maxWorkers` defaults to cores minus
+   one and takes a percentage (https://jestjs.io/docs/cli); Playwright `workers` "Defaults to half of the
+   number of logical CPU cores" (https://playwright.dev/docs/api/class-testconfig); pytest-xdist
+   `-n auto` runs one worker per physical core (https://pytest-xdist.readthedocs.io/en/stable/distribution.html).
+2. Read free memory: Linux `free -g` (the `available` column), macOS `memory_pressure` or `vm_stat`.
+3. Know per-worker memory: the tool's documented figure, else one run with 1 worker under
+   `/usr/bin/time -v` (Linux, "Maximum resident set size") or `/usr/bin/time -l` (macOS).
+4. Cap workers at the smallest of the tool default, cores minus one, and
+   `floor(available GB x 0.75 / per-worker GB)`; pass the cap on the command line.
+**NUMBER:** keep 25% of available memory free; on a box under 8 GB of RAM start at 1-2 workers. A
+start-time memory check alone does not hold memory down once jobs grow: GNU parallel's `--memfree`
+kills the youngest job when free memory later drops under half the limit
+(https://www.gnu.org/software/parallel/parallel.html), and a cgroup `MemoryMax=` is "the absolute limit
+on memory usage" of a unit (https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+`references/dev-server-hygiene.md` § Machine-wide capacity owns admission; this step sizes the run it admits.
+TEST: the first heavy command of a session names a worker cap that the arithmetic above gives, and an
+OOM kill or timeout from oversubscription is a missed preflight. `hooks/mainstream-first-guard.py`
+notes the first uncapped `playwright test`, `jest`, `vitest`, `pytest`, `xcodebuild test` or `cargo test`.
+
 ## Follow-up pushes and waivers
 
 **DO carry a light or standard head's stage receipts to a later push of the SAME branch whose own delta

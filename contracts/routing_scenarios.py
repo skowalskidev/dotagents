@@ -667,3 +667,22 @@ HOOK_ROUTING += [
      'decides': {'connector-first-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
 ]
+
+# The mainstream-first guard reads every Bash call and every Edit/Write/MultiEdit: a new config-repo utility
+# under bin/, hooks/ or scripts/ without a `mainstream:` line naming the option, signal and link is denied;
+# an added dependency, an install command or a session's first uncapped heavy run gets a note only
+# (hooks/mainstream-first-guard.py, references/code-best-practices.md § Mainstream first).
+for case in HOOK_ROUTING:
+    if case['event'] == 'PreToolUse' and case['tool'] in {'Bash', 'Edit', 'Write', 'MultiEdit'}:
+        case['expect'].append('mainstream-first-guard.py')
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': 'Write',
+     'expect': ['memory-durability-guard.py', 'worktree-path-guard.py', 'mainstream-first-guard.py'],
+     'tool_input': {'file_path': '/nonexistent-mf/.agents/bin/' + name, 'content': content},
+     'decides': {'mainstream-first-guard.py': decision}}
+    for name, content, decision in (
+        ('retry_helper.py', 'import time\n', 'deny'),
+        ('retry_helper.py', '# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity\n', 'allow'),
+        ('retry_helper.test.py', 'x', 'allow'),
+    )
+]
