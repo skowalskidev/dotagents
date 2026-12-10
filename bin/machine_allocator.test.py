@@ -32,7 +32,7 @@ def machine(name, os_name, caps, cores, ram, boundary, subs, runs=None, local=Fa
     full = {cap: False for cap in alloc.host_platform.REASONS}
     full.update(caps)
     return {'name': name, 'local': local, 'ssh': None if local else name, 'herdr': None if local else name,
-            'boundary': boundary, 'runs': runs, 'subscriptions': subs,
+            'boundary': boundary, 'runs': runs, 'subscriptions': subs, 'state': 'ready',
             'audit': {'os': os_name, 'machine': 'x', 'capabilities': full,
                       'hardware': {'cores': cores, 'ram_gib': ram, 'disk_free_gib': 100, 'gpu': None}}}
 
@@ -159,6 +159,41 @@ class HardFilters(unittest.TestCase):
 
     def test_unreachable_machine_is_refused(self):
         self.assertEqual(alloc.place([LINUX], {'box': None}, task())['refused']['box'], 'unreachable')
+
+
+class SetupBeforeWork(unittest.TestCase):
+    """Simon, 2026-12-11: "i cant believe you didnt setup asus fully first then once fully capable added normal tasks
+    to ti". A machine in setup takes only setup jobs; regular work waits for every verify row to pass."""
+
+    def setUp(self):
+        self.box = dict(LINUX, state='setup')
+
+    def test_regular_task_on_a_setup_machine_is_refused(self):
+        result = alloc.place([self.box], {'box': IDLE_LINUX}, task())
+        self.assertEqual(result['placements'], [])
+        self.assertIn('machine in setup', result['refused']['box'])
+
+    def test_unmarked_machine_counts_as_setup(self):
+        box = {k: v for k, v in LINUX.items() if k != 'state'}
+        self.assertIn('machine in setup', alloc.place([box], {'box': IDLE_LINUX}, task())['refused']['box'])
+
+    def test_regular_task_goes_to_the_ready_machine_instead(self):
+        result = alloc.place([MAC, self.box], {'mac': IDLE_MAC, 'box': IDLE_LINUX}, task())
+        self.assertEqual([p['name'] for p in result['placements']], ['mac'])
+
+    def test_setup_job_places_on_the_setup_machine(self):
+        result = alloc.place([self.box], {'box': IDLE_LINUX}, dict(task(), setup=True))
+        self.assertEqual([p['name'] for p in result['placements']], ['box'])
+
+    def test_pass_table_with_a_failing_or_partial_row_is_not_ready(self):
+        table = ('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 CI gate list | PARTIAL | admin-unit OOM |\n'
+                 '| 2 Agent e2e | PASS | ok |\n| 4b Config suite | FAIL (5) | 5 fail |\n'
+                 '| 6 Load | PASS on steal, FAIL on memory | OOM |\n')
+        self.assertEqual(len(alloc.failing_rows(table)), 3)
+
+    def test_all_pass_table_has_no_failing_rows(self):
+        table = '| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 2 | PASS | b |\n'
+        self.assertEqual(alloc.failing_rows(table), [])
 
 
 class LoadAndCapacity(unittest.TestCase):
@@ -989,6 +1024,27 @@ class PriorityHeavyHolds(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_setup_machine_refuses_regular_place_and_set_state_needs_a_green_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [dict(LINUX, state='setup')]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'box': {'load': dict(IDLE_LINUX, cores=4, ram_gib=16)}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
+            run = lambda *a: subprocess.run([sys.executable, str(SOURCE)] + list(a),  # noqa: E731
+                                            capture_output=True, text=True, env=env)
+            refused = run('place', '--boundary', 'work', '--dry-run')
+            self.assertEqual(refused.returncode, 3, refused.stdout + refused.stderr)
+            self.assertIn('machine in setup', refused.stdout)
+            self.assertEqual(run('place', '--boundary', 'work', '--dry-run', '--setup').returncode, 0)
+            table = Path(tmp) / 'verify.md'
+            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | FAIL (5) | b |\n')
+            self.assertNotEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
+            self.assertNotEqual(run('set-state', '--name', 'box', '--state', 'ready').returncode, 0)
+            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | PASS | b |\n')
+            self.assertEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
+            self.assertEqual(run('place', '--boundary', 'work', '--dry-run').returncode, 0)
+
     def test_place_refuses_ios_on_linux_fleet_with_exit_3(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp) / 'machines.json'
