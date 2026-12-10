@@ -1759,7 +1759,7 @@ CONTRACTS: dict[str, dict] = {
             "median wait per machine.",
             "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
             "moves exist, else None; summary counts finished moves and those that saved time.",
-            "lb_metrics owns the load-balancing SLIs and SLOs over a time window: live queued seconds (max, median, count over 120 s) from live rows, idle-capacity minutes while work was parked and overload minutes from consecutive cap rows of one machine (a pair counts at most 4 h), each judged against LB_SLOS (liveQueuedSMax 120, idleWhileParkedMin 10, overloadMin 15); summary prints it; AGENT_ORCHESTRATOR_LOG overrides the log path (bin/orchestrator_log.test.py).",
+            "lb_metrics owns the load-balancing SLIs and SLOs over a time window: live queued seconds (max, median, count over 120 s) from live rows, idle-capacity minutes while work was parked and overload minutes from consecutive cap rows of one machine (a pair counts at most 4 h), each judged against LB_SLOS (liveQueuedSMax 120, idleWhileParkedMin 10, overloadMin 15), with met null (no data) for the two capacity SLIs when the window holds fewer than 2 cap rows; summary prints it; AGENT_ORCHESTRATOR_LOG overrides the log path (bin/orchestrator_log.test.py).",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -3219,6 +3219,7 @@ CONTRACTS: dict[str, dict] = {
             "units and session report loadBalancing from orchestrator_log.lb_metrics: units over the window, session over the transcript's first timestamp to now, so each session measures its own live waits, idle capacity while work was parked and overload minutes against their SLOs (bin/kpi.test.py).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
+            "Streams each transcript line by line, so a multi-day orchestrator transcript over 64 MB is measured, not skipped; re-asks include 'I already told you' and 'i told you' (bin/kpi.test.py).",
             "Prints and stores counts only, never command, prompt or tool-input text.",
             "Reports wall minutes; SLO verdicts use counts only.",
             "bin/kpi.test.py drives it on a synthetic transcript.",

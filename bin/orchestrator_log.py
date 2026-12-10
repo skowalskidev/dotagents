@@ -194,7 +194,13 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
            "liveQueuedSMedian": statistics.median(live) if live else None,
            "liveOverAck": sum(1 for s in live if s > LB_SLOS["liveQueuedSMax"]),
            "idleWhileParkedMin": round(idle / 60, 1), "overloadMin": round(over / 60, 1)}
-    out["slo"] = {k: {"value": out[k], "target": t, "met": out[k] <= t} for k, t in LB_SLOS.items()}
+    caps = sum(1 for r in rows if r.get("t") == "cap")
+    out["capReads"] = caps
+    # No `cap` rows means nothing was measured, never a met SLO: on 2026-12-10 the log was absent through 80
+    # worker launches and the summary still read every load-balancing SLO as met.
+    out["slo"] = {k: {"value": out[k], "target": t,
+                      "met": None if k != "liveQueuedSMax" and caps < 2 else out[k] <= t}
+                  for k, t in LB_SLOS.items()}
     return out
 
 
