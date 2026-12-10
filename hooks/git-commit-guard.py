@@ -3123,6 +3123,24 @@ def public_scan_passed(url: str, head: str) -> bool:
     return mod.passed(got.group(1), head)
 
 
+# Output trimming an agent appends to a merge ("... --squash 2>&1 | tail -3"): it changes what is printed, never what
+# merges, and the outer lexer has already judged the executed command. Stripped before the one-plain-command check,
+# because refusing it made the deny text ask Simon for a merge word his standing order already gives (2026-12-10:
+# dark-night-herdr #10 refused twice for `2>&1 | tail -3`, then merged as a plain command).
+OWN_REPO_OUTPUT_TAIL = re.compile(r"(?:\s+2>&1)?(?:\s*\|\s*(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?)?\s*\Z")
+
+
+def own_repo_denial(number: str, cause: str) -> str:
+    """The deny text for a PR on a listed own repo below its bar: the bar's cause and the fix, never a request for
+    Simon's merge word, since his standing order already covers every listed repo (2026-12-10: "you shouldn't be
+    asking me. You should just auto merge"). A typed hold is his word, so it names the hold and stops there."""
+    if "holds merging" in cause:
+        return f"Blocked `gh pr merge {number}`: {cause}. Wait for the user to lift the hold."
+    return (f"Blocked `gh pr merge {number}`: {cause}. This repository merges at its bar under the user's standing "
+            "order (bin/public_repo_scan.py SCANNED_REPOS): fix the cause and rerun one plain command; do not ask "
+            f"the user to say 'merge #{number}'.")
+
+
 def own_repo_merge(command: str, window: list, where) -> tuple:
     """(allowed, cause) for a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py
     SCANNED_REPOS), which merge at their bar with no per-PR word, like his config repairs (Simon, 2026-12-07:
@@ -3133,6 +3151,7 @@ def own_repo_merge(command: str, window: list, where) -> tuple:
     hold label, its head equal to the pinned sha, and that head's public-repo scan (its secret, identity and
     private-string checks plus the repo's own tests) recorded as passed. (False, "") for any other repo, so the
     other paths decide; a listed repo below its bar gets the named cause."""
+    command = OWN_REPO_OUTPUT_TAIL.sub("", command)
     number, slug, pinned, why_not = monitoring_shape(command)
     mod = _scan_module()
     repo = slug
@@ -3312,7 +3331,7 @@ def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     if own_ok:
         return ""
     if own_cause:
-        mline += f"\nCause (own-repo merge at its bar): {own_cause}."
+        return own_repo_denial(number, own_cause)
     if _delegated(payload):
         return (f"Blocked `gh pr merge {number}`: a delegated worker reads a task brief, not the user's messages, "
                 f"so it never merges. Hand #{number} back to the parent session: a remote worker sends it a queue "

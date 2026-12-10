@@ -404,7 +404,10 @@ in order:
 4. Merge with `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha> --squash`,
    one plain command. The guard (`own_repo_merge`) allows it when the repo is listed, the PR is the gh
    user's own, open, not a draft, CLEAN, free of changes-requested reviews and hold labels, the command
-   pins its head, the scan passed on that head and no message Simon typed holds it.
+   pins its head, the scan passed on that head and no message Simon typed holds it. A trailing
+   `2>&1 | tail -N` is accepted. Below the bar, the deny names the cause and never asks for a merge word:
+   fix the cause and rerun; DON'T ask Simon for "merge #N" on a listed repo (2026-12-10: "you shouldn't
+   be asking me. You should just auto merge").
 Simon, 2026-12-03: "yes ofc you can automerge all of those"; 2026-12-04: "i want you to merge to the herd
 layout so you do so aotumativcally without me"; 2026-12-07: "herdr theme is always allowed to automerge like
 the config". If the guard holds a merge that meets this bar, stop and report the hold; never edit the guard

@@ -936,6 +936,9 @@ def own_repo_failures(only: str) -> tuple:
         ("listed repo, hold label", plain, {"labels": [{"name": "hold"}]}, "pass", "build it", False, True),
         ("listed repo, changes requested", plain, {"reviewDecision": "CHANGES_REQUESTED"}, "pass", "build it", False, True),
         ("listed repo, typed hold", plain, {}, "pass", "hold #9", False, True),
+        ("listed repo, output trimmed", plain + " 2>&1 | tail -3", {}, "pass", "keep the theme tidy", True, False),
+        ("listed repo, piped to a shell", plain + " | sh", {}, "pass", "build it", False, True),
+        ("listed repo, chained command", plain + " && echo done", {}, "pass", "build it", False, True),
     ]
     failures = []
     real = g._gh_json
@@ -965,7 +968,17 @@ def own_repo_failures(only: str) -> tuple:
                  turn=[("open-human", "build it")])
     if not reason:
         failures.append("own-repo-merge work repo through the hook: allowed with no merge word")
-    return failures, len(cases) + 1
+    elif "Say 'merge #" not in reason:
+        failures.append(f"own-repo-merge work repo through the hook: no merge-word ask ({reason[:120]!r})")
+    # A listed repo below its bar never asks Simon for a merge word (2026-12-10: herdr #10 and #11); a typed hold
+    # still names his hold.
+    below = g.own_repo_denial("11", "#11 on skowalskidev/dark-night-herdr is not at its bar: it is a draft")
+    if "Say 'merge #" in below or "do not ask the user" not in below:
+        failures.append(f"own-repo-merge denial asks for a merge word: {below!r}")
+    held = g.own_repo_denial("11", "the user's message (\"hold #11\") holds merging")
+    if "lift the hold" not in held:
+        failures.append(f"own-repo-merge hold denial: {held!r}")
+    return failures, len(cases) + 3
 
 
 B40, E40, F40 = "b" * 40, "e" * 40, "f" * 40
