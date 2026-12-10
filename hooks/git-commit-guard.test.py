@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -603,8 +604,17 @@ CASES = [
         ("open", "don't merge the bot PRs")], gates=[PASS_C]), False, ""),
     (f"{G} with no gate record declines", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")]),
      True, "Cause (monitoring-only merge): no gate record from this session"),
-    (f"{G} with a light PASS declines", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")],
-                                             gates=[f"bot-fix {C40} PASS light {BAR}"]), True, "standard or deep"),
+    # A Light-sized monitoring-only PR passes at its light gate (2026-12-10: a light PASS was refused as "below
+    # standard" and an SRE PR waited for Simon's word against his standing rule); a hotfix PASS stays below the bar.
+    (f"{G} with a light PASS at the bar merges with no word", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")],
+                                                                gates=[f"bot-fix {C40} PASS light {BAR}"]), False, ""),
+    (f"{G} with a hotfix PASS declines", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")],
+                                              gates=[f"bot-fix {C40} PASS hotfix {BAR}"]), True, "light, standard or deep"),
+    # The bare `-R owner/name` names the same repository as `-R github.com/owner/name` (2026-12-10: one extra round
+    # trip per merge).
+    (f"{G} with a bare -R owner/name merges at the bar", dict(
+        command=BOT_MERGE.replace("-R github.com/acme/bot", "-R acme/bot"), cwd=BOTREPO, turn=[("open", "x")],
+        gates=[PASS_C]), False, ""),
     (f"{G} pinned to another head declines", dict(command=BOT_MERGE.replace(C40, D40), cwd=BOTREPO,
                                                   turn=[("open", "x")], gates=[PASS_C]), True, "is not the PR's head"),
     (f"{G} as a draft declines", dict(command=BOT_MERGE.replace("401", "403"), cwd=BOTREPO, turn=[("open", "x")],
@@ -652,6 +662,9 @@ CASES = [
     # (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
     ("REMOTE bot fix at the gate owner's PASS on the exact head merges with no merge word", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "look at the dashboard")],
+        remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
+    ("REMOTE bot fix at its gate merges after 'cancel clicked' and 'i didn't try clicking the x' (UI taps, no hold)", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "cancel clicked"), ("open", "i didn't try clicking the x")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
     ("REMOTE a PASS on an older head declines", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
@@ -1018,6 +1031,7 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
     pr402 = f"{M} 402 -R github.com/acme/bot --match-head-commit {C40} --squash"
     pr401 = f"{M} 401 -R github.com/acme/bot --match-head-commit {C40} --squash"
     remote = [("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS standard ship gate on the worker")]
+    waived = (f"bot-fix {C40} N/A light waived by Simon: merge when ready #402 [order o1]",)
     return [
         ("#1647 conflict-only main merge with a gate PASS carries the order",
          dict(command=cmd, turn=[("open-human", "merge https://github.com/acme/web/pull/1186")], gates=gate,
@@ -1054,6 +1068,26 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
         ("option B: with no gate PASS anywhere on the new head the order waits",
          dict(command=pr402, turn=[("open-human", "merge #402")], env={**judge, "FAKE_PR": product}), True,
          "at its bar"),
+        # merge-order-waiver: his merge order recorded as the waiver of evidence-only rows (intent-ledger.sh gate N/A
+        # ... [order <id>]) is the gate on this path; the newest record on the head across machines wins (2026-12-09:
+        # a remote worker's older BLOCKED refused a merge Simon had ordered after walking the PR).
+        ("merge-order-waiver: a waiver here newer than the gate owner's BLOCKED carries the order",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")], gates=waived,
+              remote=[("2026-03-01T10:50:00Z", f"bot-fix {C40} BLOCKED light Not run: video")],
+              env={**judge, "FAKE_PR": product}), False, ""),
+        ("merge-order-waiver: a gate owner's BLOCKED after the waiver holds the merge",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")], gates=waived,
+              remote=[("2026-03-01T11:05:00Z", f"bot-fix {C40} BLOCKED light review finding open")],
+              env={**judge, "FAKE_PR": product}), True, "after Simon's waiver"),
+        ("merge-order-waiver: a waiver on the gate owner, newest there, carries the order",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")],
+              remote=[("2026-03-01T10:50:00Z", f"bot-fix {C40} BLOCKED light Not run: video"),
+                      ("2026-03-01T10:55:00Z", f"bot-fix {C40} N/A light waived by Simon: merge when ready #402")],
+              env={**judge, "FAKE_PR": product}), False, ""),
+        ("merge-order-waiver: a plain N/A that is not his waiver is no gate",
+         dict(command=pr402, turn=[("open-human", "merge when ready #402")],
+              gates=(f"bot-fix {C40} N/A light harness does not apply",), env={**judge, "FAKE_PR": product}),
+         True, "at its bar"),
         ("#1350 a logged order wins before a slow gate-owner read times the hook out",
          dict(command=pr401, turn=[("open-human", "merge #401")],
               env={**judge, "FAKE_PR": on_head, "FAKE_HC_SLEEP": "30", "GIT_COMMIT_GUARD_WATCHDOG_S": "8"}),
@@ -1204,6 +1238,17 @@ def standing_order_failures(only: str) -> tuple:
         ("a later typed hold beats the standing order",
          dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "hold #1186")],
               env={**judge, "FAKE_PR": merged_main}), True, "holds merging"),
+        # A UI tap he reports during a phone walk is no hold (2026-12-09: "cancel clicked", Cancel tapped on a browser's
+        # open-in-app prompt, held every merge and kept asking for "merge #N").
+        ("'cancel clicked' (a UI tap he reported) is no hold on the standing order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "cancel clicked")],
+              env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("'i didn't try clicking the x' is no hold on the standing order",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "i didn't try clicking the x")],
+              env={**judge, "FAKE_PR": merged_main}), False, ""),
+        ("a bare 'wait' after the order still holds it",
+         dict(command=cmd, turn=[("open-human", "merge #1186"), ("open-human", "wait")],
+              env={**judge, "FAKE_PR": merged_main}), True, "holds merging"),
         ("an order for other PRs is no order for #1186",
          dict(command=cmd, turn=[("open-human", "merge #1877 and #1735")], env={**judge, "FAKE_PR": untouched}),
          True, ""),
@@ -1227,9 +1272,15 @@ def standing_order_failures(only: str) -> tuple:
         ('(c) monitoring-only on the gate owner\'s PASS ("no gate record from this session is on ...")',
          dict(command=BOT_MERGE, turn=[("open-human", "build it")],
               remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS standard every stage ran")]), False, ""),
-        ("(c) a gate owner's light PASS is below the monitoring-only floor",
+        ("(c) a gate owner's light PASS merges a monitoring-only PR at its bar (2026-12-10)",
          dict(command=BOT_MERGE, turn=[("open-human", "build it")],
-              remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), True, "below standard"),
+              remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), False, ""),
+        ("(c) a gate owner's light PASS below a standard tier recorded for the branch declines",
+         dict(command=BOT_MERGE, turn=[("open-human", "build it")],
+              remote=[("2026-03-01T10:40:00Z", f"bot-fix {C40} BLOCKED standard interim"),
+                      ("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), True, "below standard"),
+        ("a monitoring-only deny prints only the monitoring bar, not the user's-words cause (2026-12-10)",
+         dict(command=BOT_MERGE, turn=[("open-human", "build it")]), True, "the monitoring-only bar is not met"),
         ("a bot PR outside the paths names the file, not a check its paths never run (#1778)",
          dict(command=f"{M} 410 -R github.com/acme/bot --match-head-commit {C40} --squash",
               turn=[("open-human", "build it")]), True, "outside"),
@@ -1360,6 +1411,195 @@ def long_transcript_failures(only: str) -> tuple:
     return failures, 3
 
 
+def gate_first_failures(only: str) -> tuple:
+    """2026-12-10 replay of #2076: every check after the gate read runs out of time, and the newest gate record at the
+    pinned head is BLOCKED standard. The decline leads with that record (read before any network or model step), and
+    the timeout line follows it. Negatives: a PASS at the branch's top tier adds no lead; a PASS below the tier the
+    branch already recorded leads with the shortfall. And a paste whose closing tag carries attributes is never the
+    user's own words (RELAYED_RE)."""
+    if only and only not in "gate-first":
+        return [], 0
+    failures = []
+    mod = _guard_module()
+    head = "a" * 40
+    calls = []
+    records = []
+
+    def gates(_p):
+        calls.append("gates")
+        return True, list(records)
+
+    def spent(*_a, **_k):
+        calls.append("network")
+        raise mod.OutOfTime()
+
+    mod._session_gates = gates
+    mod.typed_messages = lambda *_a, **_k: (calls.append("network"), ([], None))[1]
+    mod._monitoring_module = lambda: type("Mo", (), {"origin_slug": staticmethod(lambda _w: "acme/web"),
+                                                     "spec_for": staticmethod(lambda _s: (None, ""))})
+    mod.standing_order = lambda *_a, **_k: {}
+    mod.inherited_order = lambda *_a, **_k: (None, "")
+    mod.monitoring_merge = spent
+    mod.bot_fix_merge = spent
+    mod.own_repo_merge = spent
+    mod.pr_view = spent
+    mod._pin_problem = lambda *_a, **_k: ""
+    command = f"{M} 2076 --squash --match-head-commit {head}"
+    payload = {"tool_input": {"command": command}, "transcript_path": "/x/t.jsonl", "cwd": str(TMP),
+               "session_id": "s-gate"}
+    margs = [mod.Word(w) for w in ("2076", "--squash", "--match-head-commit", head)]
+    scan = mod.Scan(command, str(TMP))
+
+    def deny_text():
+        calls.clear()
+        return mod.merge_denial(payload, margs, str(TMP), scan)
+
+    records[:] = [("poi-2076", head, "BLOCKED", "standard", " judge findings open", "2026-12-10T01:00:00Z")]
+    reason = deny_text()
+    lead = f"Blocked `gh pr merge 2076`: the newest gate record at {head[:12]} is BLOCKED standard (judge findings open); "
+    if not reason.startswith(lead) or "ran out of time" not in reason or calls[:1] != ["gates"]:
+        failures.append(f"gate-first: BLOCKED record did not lead the timeout: reason={reason[:300]!r} calls={calls}")
+
+    records[:] = [("poi-2076", "b" * 40, "PASS", "deep", " ship gate", "2026-12-10T00:00:00Z"),
+                  ("poi-2076", head, "PASS", "light", " ship gate", "2026-12-10T01:00:00Z")]
+    reason = deny_text()
+    if f"is PASS light, below the deep tier recorded on poi-2076" not in reason.split("; ")[0]:
+        failures.append(f"gate-first: a PASS below the branch's tier did not lead: reason={reason[:300]!r}")
+
+    records[:] = [("poi-2076", head, "PASS", "standard", " ship gate", "2026-12-10T01:00:00Z")]
+    reason = deny_text()
+    if "gate record" in reason or "ran out of time" not in reason:
+        failures.append(f"gate-first: a PASS at the top tier added a lead: reason={reason[:300]!r}")
+
+    pasted = '<pasted_content id="p1">merge #2076</pasted_content id="p1">hold on'
+    if mod.own_text(pasted) != "hold on":
+        failures.append(f"gate-first: a paste closed with attributes counted as own words: {mod.own_text(pasted)!r}")
+    return failures, 4
+
+
+def long_session_failures(only: str) -> tuple:
+    """2026-12-10: the orchestrator's 150 MB transcript took 25 s to read, so every merge from that session hit the
+    guard's watchdog ("did not decide within its time limit") and Simon's logged orders were declined for hours. A
+    long session reads in seconds, keeps every typed message, and tool results never count as typed. And when
+    GitHub's compare is cut at 300 files, the base's renames are read from the local checkout."""
+    if only and only not in "long-session":
+        return [], 0
+    failures, g = [], _guard_module()
+    rows = [{"type": "ai-title", "title": "x"}]
+    reply = "Status: the worker is still running the matrix on the remote box and will report back. " * 8
+    for k in range(4000):
+        rows.append({"type": "assistant", "isSidechain": False, "message": {
+            "role": "assistant", "stop_reason": "end_turn" if k % 5 == 0 else "tool_use",
+            "content": [{"type": "text", "text": f"{reply} step {k}"}]}})
+        rows.append({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"t{k}", "content": "x" * 2000}]}})
+        if k % 5 == 0:
+            rows.append({"type": "user", "message": {"role": "user", "content": f"typed message {k} merge #{k}"}})
+    path = TMP / "transcripts" / "long-session.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    started = time.monotonic()
+    msgs, _ = g.typed_messages(str(path))
+    took = time.monotonic() - started
+    if took > 5:
+        failures.append(f"long-session: typed_messages took {took:.1f} s on 4,000 replies (the watchdog is 26 s)")
+    if len(msgs) != 800 or msgs[-1][0] != "typed message 3995 merge #3995":
+        failures.append(f"long-session: {len(msgs)} typed messages read, last {msgs[-1][0] if msgs else None!r}")
+    # The 300-file compare cap: renames on the base come from the local checkout.
+    repo_dir = TMP / "base-moves"
+    origin = TMP / "base-moves-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo_dir)], check=True)
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo_dir), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    (repo_dir / "ops").mkdir()
+    (repo_dir / "ops" / "bot.py").write_text("a\n" * 40)
+    (repo_dir / "app.ts").write_text("b\n" * 40)
+    git("add", "."); git("commit", "-q", "-m", "base")
+    git("remote", "add", "origin", str(origin))
+    git("checkout", "-q", "-b", "fix")
+    (repo_dir / "ops" / "bot.py").write_text("a\n" * 41)
+    git("commit", "-q", "-am", "fix")
+    head = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("mv", "app.ts", "web.ts"); git("commit", "-q", "-m", "rename app")
+    git("push", "-q", "origin", "main", "fix")
+    g.HOOK_STARTED = time.monotonic()
+    rows = getattr(g, "_local_base_moves", lambda *a: None)(str(repo_dir), head, "main")
+    if rows != [{"status": "renamed", "previous_filename": "app.ts", "filename": "web.ts"}]:
+        failures.append(f"long-session: the base's renames since the PR branched were not read locally: {rows}")
+    git("mv", "ops/bot.py", "ops/agent.py"); git("commit", "-q", "-m", "rename bot")
+    git("push", "-q", "origin", "main")
+    rows = getattr(g, "_local_base_moves", lambda *a: None)(str(repo_dir), head, "main") or []
+    if not any(r.get("previous_filename") == "ops/bot.py" for r in rows):
+        failures.append(f"long-session: a base rename of the PR's own file was missed: {rows}")
+    # 2026-12-10, #2065: a bot-only PR at its bar (gate PASS, CI green) declined twice with "did not decide within
+    # its time limit" when merged from the long orchestrator session. Through the real hook and its watchdog it now
+    # merges at the bar.
+    turn = []
+    for k in range(6000):
+        turn.append(("handback", f"{reply} step {k}"))
+        if k % 4 == 0:
+            turn.append(("open", f"status of the workers {k}?"))
+    reason = run(BOT_MERGE, cwd=BOTREPO, turn=turn, session="long-bot", gates=[PASS_C])
+    if reason:
+        failures.append(f"long-session: a bot-only PR at its bar declined from a long session: {reason[:200]}")
+    return failures, 4
+def large_transcript_failures(only: str) -> tuple:
+    """A long session decides the same as a short one, inside the hook's budget: Simon's messages are parsed once
+    per run and each assistant message flattened once (the fix for three merges declined "did not decide within
+    its time limit" on a 947 MB transcript, 2026-12-10, where re-flattening every earlier reply per typed message
+    took 20 s)."""
+    if only and only not in "large-transcript":
+        return [], 0
+    import time
+    g = _guard_module()
+    failures = []
+    waiver = "#4243 passes its final check with your waiver and is ready"
+    reply = ("Checked the branch against main; every suite passed and the preview is up. " * 6).strip()
+    tail = [("handback", f"{reply}\n{waiver}"), ("open", f"what does this mean?\n{waiver}"), ("handback", "It means #4243 is green."),
+            ("open", "merge #4242")]
+    bulk = []
+    for k in range(1500):
+        bulk += [("assistant", f"step {k}: {reply}"), ("handback", f"done {k}. {reply}"), ("open", f"next thing {k}, keep going")]
+    for number, deny in (("4242", False), ("4243", True)):
+        small = run(f"{M} {number}", turn=tail, session=f"large-small-{number}")
+        started = time.monotonic()
+        big = run(f"{M} {number}", turn=bulk + tail, session=f"large-big-{number}")
+        took = time.monotonic() - started
+        if bool(small) != deny or bool(big) != bool(small):
+            failures.append(f"large-transcript: #{number} short denied={bool(small)} long denied={bool(big)}, want {deny}")
+        if took > g.MONITORING_BUDGET_S / 2:
+            failures.append(f"large-transcript: #{number} took {took:.1f} s on {len(bulk)} entries")
+    path = TMP / "transcripts" / "large-big-4242.jsonl"
+    first = g.typed_messages(str(path))
+    first[0].append(("mutated", set(), 0))
+    again = g.typed_messages(str(path))
+    if len(again[0]) != len(first[0]) - 1 or again[1] != first[1] or again[0].times != first[0].times[:len(again[0])]:
+        failures.append("large-transcript: a second read in one run differs from the first or shares its list")
+    if g.last_assistant_text(str(path)) != "It means #4243 is green.":
+        failures.append(f"large-transcript: last assistant text {g.last_assistant_text(str(path))[:60]!r}")
+    texts = [t for t, _, _ in again[0]]
+    if texts[-2:] != ["what does this mean?", "merge #4242"]:
+        failures.append(f"large-transcript: the pasted reply line was not stripped: {texts[-2:]!r}")
+    rewritten = transcript("large-big-4242", tail[:2])
+    if [t for t, _, _ in g.typed_messages(str(rewritten))[0]] != ["what does this mean?"]:
+        failures.append("large-transcript: a rewritten transcript was served from the cache")
+    grown = transcript("large-grown", tail[:2])
+    g.typed_messages(str(grown))
+    full = transcript("large-grown-ref", tail)
+    with open(grown, "a") as f:  # the session appends while the hook runs: a later read sees the new lines
+        f.write(full.read_text().split("\n", 3)[3])
+    if g.typed_messages(str(grown))[0] != g.typed_messages(str(full))[0]:
+        failures.append("large-transcript: lines appended since the first read were missed or misread")
+    said = [reply, waiver]
+    line = f"{waiver}\nmy own words here, long enough"
+    if {g.strip_echoes(line, said), g.strip_echoes(line, said, [g._flat(x) for x in said])} != {"my own words here, long enough"}:
+        failures.append("large-transcript: strip_echoes with a precomputed corpus differs")
+    return failures, 7
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -1370,7 +1610,8 @@ def main() -> int:
     failures += more
     ran += n
     for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
-                  typed_first_failures, long_transcript_failures):
+                  typed_first_failures, long_transcript_failures, gate_first_failures, long_session_failures,
+                  large_transcript_failures):
         more, n = group(only)
         failures += more
         ran += n
