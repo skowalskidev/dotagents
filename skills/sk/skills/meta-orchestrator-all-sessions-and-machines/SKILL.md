@@ -72,7 +72,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    --worker <addr> --priority <p> --label <task>` in the same turn.
 3b. **Fill free capacity.** Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
    after step 1, and act on each line it prints: `resume:` is the exact `hc send ... "resume heavy"`, `place:`
-   the exact `place` call (`references/parallelization.md` § Place tasks across machines, the fill bullet). When two tasks compete for
+   the exact `place` call, `reroute:` a live item you make yourself now, `pull <machine>:` the next queued item
+   to park (`references/parallelization.md` § Place tasks across machines, the fill bullet). **Route every live
+   item** (Simon waiting on it now) with `machine_allocator.py route --label <item>`, run `ack --label <item>`
+   when the agent answers, and never `hc send` it to a worker inside a long step (same section, the
+   one-priority-model bullet). When two tasks compete for
    one machine or the config landing slot, the functional one (workflow, correctness, capacity,
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
@@ -94,6 +98,9 @@ answering a test or review question holds no test steps and issues the hand-off 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
    TEST: a worker progress message with no ready item and no ask produces no message to Simon.
    A ready high-priority item outranks everything: it leads your very next message.
+   On every worker event, and before any line calling a worker running, read its liveness from evidence
+   and take a stalled one over that turn (`references/parallelization.md` § Verify a worker is alive
+   before you call it running).
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § Orchestrator overview, then § PR status block when PRs moved.
    A low-priority walkthrough Simon runs with you goes one short step per reply and waits while a

@@ -19,11 +19,14 @@
                                           one review-belt event (/sk:meta-reviewer-conveyor-belt-review-priority-queue);
                                           priority 1 is the highest; a fixed item logs `ready` again at its original priority
   orchestrator_log.py summary [--hours 24]
-                                          per machine: share of agent terminals working vs idle, waits and their median
+                                          per machine: share of agent terminals working vs idle, waits and their median;
+                                          the load-balancing misses (lb_metrics) over the same window
 
 Event-driven: the orchestrator runs `snapshot` on each status answer and each dispatch; no daemon. Rows go to the
-untracked state/orchestrator-log.jsonl (they carry space names). The end-of-session learning reads `summary`:
-a machine whose agents sit idle while another machine's tasks wait is a placement defect to repair.
+untracked state/orchestrator-log.jsonl (they carry space names; AGENT_ORCHESTRATOR_LOG overrides the path). The
+end-of-session learning reads `summary`: a machine whose agents sit idle while another machine's tasks wait is a
+placement defect to repair. bin/machine_allocator.py appends `cap` rows (each place, fill and status read) and `live`
+rows (route, ack, re-route); lb_metrics turns them into the KPIS.md load-balancing SLIs.
 """
 import argparse
 import datetime as dt
@@ -33,7 +36,12 @@ import statistics
 import subprocess
 import sys
 
-LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "orchestrator-log.jsonl")
+LOG = os.environ.get("AGENT_ORCHESTRATOR_LOG") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "state", "orchestrator-log.jsonl")
+
+
+def log_path() -> str:
+    return os.environ.get("AGENT_ORCHESTRATOR_LOG") or LOG
 AGENT_APPS = ("claude-code", "codex")
 
 
@@ -156,6 +164,40 @@ def belt_metrics(rows: list) -> dict:
             "leadHoursRestMedian": med(lead["rest"])}
 
 
+LB_GAP_CAP_S = 4 * 3600  # one pair of reads counts at most this long: a longer gap is a missing record, not a fact
+LB_SLOS = {"liveQueuedSMax": 120, "idleWhileParkedMin": 10, "overloadMin": 15}
+
+
+def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
+    """The KPIS.md load-balancing SLIs over rows with start <= at <= end:
+    - liveQueuedSMax / liveQueuedSMedian / liveOverAck: seconds each live item (Simon waiting on it now) sat before an
+      agent acknowledged it or it was re-routed to the orchestrator; liveOverAck counts those over 120 s;
+    - idleWhileParkedMin: minutes a machine could take one more task (with its reserve slot) while work sat parked,
+      summed over consecutive `cap` reads of the same machine that both say free and parked;
+    - overloadMin: minutes a machine was thrashing or overloaded, over consecutive reads that both say so.
+    Each SLI is checked against LB_SLOS in `slo`."""
+    rows = [r for r in rows if start <= r.get("at", "") <= end]
+    live = [float(r.get("queued_s", 0)) for r in rows if r.get("t") == "live"]
+    idle = over = 0.0
+    last = {}
+    for r in sorted((r for r in rows if r.get("t") == "cap"), key=lambda r: r["at"]):
+        prev = last.get(r["machine"])
+        last[r["machine"]] = r
+        if not prev:
+            continue
+        gap = min(LB_GAP_CAP_S, max(0.0, _secs(prev["at"], r["at"])))
+        if prev.get("free") and r.get("free") and prev.get("parked") and r.get("parked"):
+            idle += gap
+        if prev.get("over") and r.get("over"):
+            over += gap
+    out = {"liveItems": len(live), "liveQueuedSMax": max(live) if live else 0,
+           "liveQueuedSMedian": statistics.median(live) if live else None,
+           "liveOverAck": sum(1 for s in live if s > LB_SLOS["liveQueuedSMax"]),
+           "idleWhileParkedMin": round(idle / 60, 1), "overloadMin": round(over / 60, 1)}
+    out["slo"] = {k: {"value": out[k], "target": t, "met": out[k] <= t} for k, t in LB_SLOS.items()}
+    return out
+
+
 THRESHOLDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "allocator-thresholds.json")
 
 
@@ -235,6 +277,7 @@ def summary(hours: float, path: str = LOG) -> dict:
     outcomes = move_outcomes(_rows(path, cutoff))
     out["moves"] = {"finished": len(outcomes), "won": sum(1 for _, won in outcomes if won)}
     out["belt"] = belt_metrics(_rows(path, cutoff))
+    out["loadBalancing"] = lb_metrics(_rows(path, cutoff))
     return out
 
 
@@ -300,6 +343,7 @@ def main(argv: list) -> int:
         moves = result.pop("moves")
         print(f"moves: {moves['finished']} finished, {moves['won']} saved time")
         print("review belt: " + json.dumps(result.pop("belt")))
+        print("load balancing: " + json.dumps(result.pop("loadBalancing")))
         for machine, m in result.items():
             print(f"{machine}: {m['samples']} samples, working {m['working_share']}, idle {m['idle_share']}, "
                   f"{m['waits']} waits, median {m['median_wait_s']} s")
