@@ -65,6 +65,25 @@ of `remote-box-login.sh` on a set-up box prints `already logged in` three times 
   tool on top (Herdr) is this.
 TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no prompt.
 
+## 1b · Keep it awake: a dedicated box never sleeps
+
+- **DO stop every sleep path on a dedicated agent box** (`dotfiles/remote-box-sudo.sh` does all three):
+  a logind drop-in `/etc/systemd/logind.conf.d/90-agent-box.conf` setting `HandleSuspendKey`,
+  `HandleSuspendKeyLongPress`, `HandleHibernateKey`, `HandleLidSwitch`, `HandleLidSwitchExternalPower`,
+  `HandleLidSwitchDocked` and `IdleAction` to `ignore`
+  ([logind.conf](https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html)); `systemctl
+  mask sleep.target suspend.target hibernate.target hybrid-sleep.target`, so nothing else can start them
+  ([systemd.special](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)); and
+  the screen off with the box awake: kernel `consoleblank=60` in `GRUB_CMDLINE_LINUX_DEFAULT`, then
+  `update-grub` (seconds of inactivity before the console blanks:
+  [kernel parameters](https://docs.kernel.org/admin-guide/kernel-parameters.html), `consoleblank=`).
+  The last one fits a box with no desktop, console on tty1 only. Apply the drop-in with `systemctl
+  reload systemd-logind` (`CanReload=yes` on systemd 259); no restart is needed. (The fix for a laptop box suspended by a stray press of its
+  suspend key, 2026-12-11.)
+TEST: `systemctl is-enabled suspend.target` prints `masked`; `systemd-analyze cat-config
+systemd/logind.conf` shows the seven `ignore` lines; `cat /proc/cmdline` holds `consoleblank=60` after
+the next reboot.
+
 ## 2 · Register it with Herdr
 
 - **DO name the machine after its own short hostname** (`ssh <host> hostname -s`) in Herdr (`--name`),
@@ -279,6 +298,7 @@ Run each, and hand back one pass table, one row per check:
    burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
    (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
+6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` (§ 1b).
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".

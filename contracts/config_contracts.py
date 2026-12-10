@@ -3544,6 +3544,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
         "criteria": [
             "/usr/local/bin/codex execs bin/codex-launch.py with the native binary found under the npm root pinned in AGENT_CODEX_BIN.",
+            "Keeps a dedicated box awake: a logind drop-in ignoring suspend, hibernate, lid and idle, masked sleep targets, consoleblank=60, and a logind reload to apply it.",
         ],
     },
     "dotfiles/remote-box-login.sh": {

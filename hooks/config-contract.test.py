@@ -464,8 +464,10 @@ CRITERIA: list[tuple[str, str]] = [
      "remote-box-sudo.sh and remote-box-login.sh, so Simon's block is one ssh -t line plus the "
      "additionalDirectories line: the preflight names a changed host key with its ssh-keygen -R fix "
      "and never edits ~/.ssh, the PATH block puts /usr/local/bin after fnm env, the login script skips "
-     "a done login, and gstack setup restores the tracked settings.json (the fix for the asus setup's "
-     "seven separate human steps, 2026-12-11)."),
+     "a done login, gstack setup restores the tracked settings.json, and the sudo script keeps a "
+     "dedicated box from ever sleeping (logind ignores, masked sleep targets, consoleblank) with a "
+     "verify row on suspend.target (the fix for the asus setup's seven separate human steps and its "
+     "accidental suspend, 2026-12-11)."),
     ("remote-machine-named-after-its-hostname",
      "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
      "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
@@ -4184,6 +4186,16 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
     login = read("dotfiles/remote-box-login.sh")
     check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    for key in ("HandleSuspendKey=ignore", "HandleSuspendKeyLongPress=ignore", "HandleHibernateKey=ignore",
+                "HandleLidSwitch=ignore", "HandleLidSwitchExternalPower=ignore",
+                "HandleLidSwitchDocked=ignore", "IdleAction=ignore",
+                "mask sleep.target suspend.target hibernate.target hybrid-sleep.target", "consoleblank=60"):
+        check(key in sudo, f"remote-box-sudo.sh must keep the box awake: {key} is missing.")
+    check("systemctl restart systemd-logind" not in sudo,
+          "remote-box-sudo.sh must reload logind to apply the drop-in, not restart it.")
+    check("is-enabled suspend.target" in ref and "masked" in ref,
+          "references/remote-machine-setup.md must verify `systemctl is-enabled suspend.target` prints masked.")
     tps = read("bin/install-third-party-skills.sh")
     check("--setup-gstack" in tps and "checkout -- \"$settings\"" in tps,
           "install-third-party-skills.sh --setup-gstack must restore the tracked settings.json.")

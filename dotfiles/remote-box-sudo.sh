@@ -5,7 +5,7 @@
 #   bash ~/.agents/dotfiles/remote-box-sudo.sh
 #
 # Installs gh from GitHub's apt repository, dotfiles/apt-packages.txt, Playwright's Chromium
-# libraries, and puts claude, codex (the config launcher with the native binary pinned) and any
+# libraries, keeps the box from ever sleeping (screen blanks, box stays up), and puts claude, codex (the config launcher with the native binary pinned) and any
 # user-installed gitleaks on the non-login PATH in /usr/local/bin. Idempotent.
 set -euo pipefail
 DOT="${AGENT_HOME:-$HOME/.agents}"
@@ -35,4 +35,22 @@ printf '#!/bin/sh\nexport AGENT_CODEX_BIN="%s"\nexec "$HOME/.agents/bin/codex-la
 sudo chmod 755 /usr/local/bin/codex
 [ -x "$HOME/.local/bin/gitleaks" ] && sudo install -m 755 "$HOME/.local/bin/gitleaks" /usr/local/bin/gitleaks
 
-echo "remote-box-sudo: done: gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"
+# A dedicated agent box never sleeps (logind.conf(5), systemd.special(7)): keys, lid and idle are
+# ignored, the sleep targets are masked, and only the console blanks (kernel consoleblank=, seconds).
+sudo mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\n%s\n' "HandleSuspendKey=ignore
+HandleSuspendKeyLongPress=ignore
+HandleHibernateKey=ignore
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+IdleAction=ignore" | sudo tee /etc/systemd/logind.conf.d/90-agent-box.conf >/dev/null
+sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null
+if [ -f /etc/default/grub ] && ! grep -q 'consoleblank=' /etc/default/grub; then
+  sudo sed -i 's/^\(GRUB_CMDLINE_LINUX_DEFAULT="[^"]*\)"/\1 consoleblank=60"/' /etc/default/grub
+  sudo update-grub >/dev/null 2>&1
+fi
+# Reload logind to apply the drop-in (CanReload=yes on systemd 259); no restart needed.
+sudo systemctl reload systemd-logind 2>/dev/null || sudo systemctl kill -s HUP systemd-logind
+
+echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"
