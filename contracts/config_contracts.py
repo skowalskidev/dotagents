@@ -635,6 +635,7 @@ CONTRACTS: dict[str, dict] = {
             "In a repo with a top-level ios/ or android/ directory, fail every Standard or Deep PR, native-only and web-only ones included, and every Light PR whose diff reaches an installed build, whose Deploy TLDR section holds no 'No app build needed: <why>' or 'Needs an app build: <which parts wait>' line with a reason of at least three words on the same line.",
             "Exit 0 with one PASS line, 1 with one FAIL line per missing row, 2 on bad arguments, a gh failure or a body under 200 characters.",
             "Fail a Deploy TLDR whose text holds a second-approval phrase (SECOND_APPROVAL: 'only on/after/with <someone>\'s word/yes/go-ahead', 'not part of this merge', 'separate approval'); a stated trigger condition and Simon's quoted keep-it-off pass.",
+            "With Simon's logged merge order for the PR (merge_ordered) and a 'Walked by Simon: <where, when, what>' line (SIMON_WALK) or a Screenshots no-visible-surface line with no image, evidence_waiver prints each Verification runs and Screenshots row as WAIVED and drops it from the failures; every other row still fails, and with no order or no walk nothing is waived (bin/pr-landing-gate.test.py merge-order waiver).",
             "Python 3.9+, standard library only; keep bin/pr-landing-gate.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -1101,6 +1102,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Every merge runs as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha>` (plus the repo's method flag) alone in its own Bash call; reads of the head, CI and gate run in earlier calls, never chained with &&, ;, |, cd or a second merge.",
             "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
             "An open PR merges its base once, at merge prep, after review rounds converge; a mid-review base move is no reason to merge unless a file the PR touches conflicts or the fix needs the change.",
             "An authorized merge runs as soon as its required gates pass (required CI, the three same-turn reads, the tier's landing-gate stages, Simon's named conditions); self-added checks run beside or after it, a red one stops it, and a required-gate wait past 10 minutes is reported with its bound.",
@@ -1316,7 +1318,7 @@ CONTRACTS: dict[str, dict] = {
             "Own the Light, Standard and Deep verification tiers: classify from the diff before any check, take the deeper tier when unclear, escalate on an unexpected finding, and record tier, trigger and skipped stages on the PR and gate.",
             "Own the Hotfix tier: production broken now by a production read, one product file, no migration, schema, SQL or new surface; mitigate first when a switch-off restores service; run only the reproduction, root-cause chain, module suite, one other-provider judge, happy and paid path regression, PR rows, CI, merge word and prod check; keep the safety rows the diff touches.",
             "Light covers a change of at most 200 changed product lines on one or a team-only surface with no Deep trigger, API-contract or native-build change, a behaviour-preserving shared UI component edit or extraction included; Deep keeps money, price, entitlement, auth, stored data, migrations, native builds and a behaviour change in a part 2+ customer-facing surfaces render.",
-            "Own Follow-up pushes and waivers: a light or standard head's receipts carry across a Light-sized delta of the PR's own commits (no Deep path, no base merge on a PR file) and only the delta's checks run; Deep never carries; Simon's waiver is an N/A quoting his recorded words that covers the branch's later non-Deep-path heads.",
+            "Own Follow-up pushes and waivers: a light or standard head's receipts carry across a Light-sized delta of the PR's own commits (no Deep path, no base merge on a PR file) and only the delta's checks run; Deep never carries; Simon's waiver is an N/A quoting his recorded words that covers the branch's later non-Deep-path heads; his merge order is that waiver for the evidence-only rows (video, chapters, screenshot refresh) once he walked the change or it has no visible surface, recorded unasked with [order <id>], never for tests, CI, review findings, prod data or deploy safety.",
             "Every tier keeps CI, required hooks, the project gate list, PR feedback handling, read-only production, spend approval and the post-deploy prod check; a Deep trigger always gets the full harness.",
             "Re-read the CI gate list after every base merge or rebase, and run it in one pass over CI's own scope, secret scan included, before the ready-flip that starts CI.",
             "At merge prep, before a ready-flip, enqueue, merge or deploy, re-derive the list with ci-gate-list.py on the final head and run every row locally, leased; record each mirrored row and each skip reason.",
@@ -1721,6 +1723,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
             "hooks/intent-ledger.sh shows due on every prompt and blocks Stop once per ledger snapshot while any is due; bin/config-land-check.py writes a landed event after each landing.",
+            "Each merge or approve order Simon logged (decision ledger, pending or queued) is an obligation: pending past OVERDUE_MIN (30 min), or queued with no progress for OVERDUE_MIN since its queue run, is OVERDUE; an approve order's next action names trying every other allowed route before asking him (bin/obligations.test.py, the #2043 case).",
             "stats reports delegatedUnowned, firedUnactioned, openDelegated, openAgeHoursP90 and delegatedDoneLast24h for KPIS.md; kpi.py units reads it; no second ask store (the ledger is the record).",
             "open lists every open obligation from the ledger (latest line per #PR thread across all reconciles), decision_ledger merge orders, scheduled_tasks runs and worker hand-offs, each with owner, next action and minutes since progress; a Simon-owned item is under needs Simon, never overdue.",
             "hook, on every UserPromptSubmit and at Stop: a READY, PASS, done-preserved or DATA REQUEST message becomes a hand-off item; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; Stop blocks once per overdue set and once per reply that promises a timed check with no task scheduled that turn.",
@@ -2843,7 +2846,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
             "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
-            "A monitoring bot's own PR that reaches past its declared paths merges with no merge word (bot_fix_merge) only when the overlay's monitoringOnly.botPrs author login and branch prefix match, the head is in the same repository, every check is SUCCESS or SKIPPED, the state is CLEAN or HAS_HOOKS, the merge squashes, the command pins the head, this session's newest gate record on that branch and head is a PASS at a named tier, or the guard's own `hc file read --on` of an overlay-listed botPrs.gateOwners ledger shows that head's newest record a PASS at or above every tier recorded for the branch, stamped after the head's commit, with no later non-PASS there or in this session (a failed read declines; nothing in the command or transcript counts), and the session is not delegated; a person's PR or a fork gets no such pass (hooks/git-commit-guard.test.py bot fix, REMOTE).",
+            "A monitoring bot's own PR that reaches past its declared paths merges with no merge word (bot_fix_merge) only when the overlay's monitoringOnly.botPrs author login and branch prefix match, the head is in the same repository, every check is SUCCESS or SKIPPED, the state is CLEAN or HAS_HOOKS, the merge squashes, the command pins the head, this session's newest gate record on that branch and head is a PASS at a named tier, or the guard's own `hc file read --on` of an overlay-listed botPrs.gateOwners ledger shows that head's newest record a PASS at or above every tier recorded for the branch, stamped after the head's commit, with no later non-PASS other than Simon's waiver there or in this session (a failed read declines; nothing in the command or transcript counts), and the session is not delegated; a person's PR or a fork gets no such pass (hooks/git-commit-guard.test.py bot fix, REMOTE).",
             "A PR on a repo in bin/public_repo_scan.py SCANNED_REPOS merges with no merge word and no stated line (own_repo_merge) only through one plain `gh pr merge <N> -R github.com/<owner/name> --match-head-commit <sha>` (at most --squash) when the PR is the gh user's own, open, not a draft, CLEAN, with no changes-requested review or hold label, the pinned sha is its head, that head's scan (tests included) passed and no typed message holds #N; any other repo, a work repo included, gets no such pass (hooks/git-commit-guard.test.py own-repo-merge).",
             "Judges only commands the shell runs, from its own lexer: wrappers, bash -c, eval, command "
             "substitutions, functions, gh and git aliases, find -exec, xargs and a heredoc or here-string a "
@@ -2881,6 +2884,28 @@ CONTRACTS: dict[str, dict] = {
             "nothing and the deny asks which PR (hooks/git-commit-guard.test.py standing-order: conflict-only main "
             "merge, restamp, seven fix commits, rebuild dropping files, conditions, foreign and bot commits, hold, "
             "red CI, slow gate-owner read, 'merge v' and the 8 Dec retraction sequence).",
+            "A logged order decides with no model step and never times out into a void: standing_order reads the "
+            "decision ledger with bind_ok False, and a signed decision logged in ANOTHER session (session field) counts "
+            "in the session holding the PR, every typed message there still able to hold it; typed_messages skips "
+            "tool-result and tool-call-only lines unparsed, flattens each reply once and is read once per run, so a "
+            "4,000-reply session reads in under 5 s (the 2026-12-10 watchdog declines); a GitHub read timing out "
+            "while carrying out an order denies saying the order stands (hooks/git-commit-guard.test.py long-session, "
+            "bin/decision_ledger.test.py order_survives_timeouts).",
+            "A bare hold (bare_hold) is a hold word in a message of at most 4 words followed only by BARE_HOLD_TAIL_RE "
+            "words; 'cancel clicked' and 'i didn't try clicking the x' never hold.",
+            "A monitoring-only PR passes at a light, standard or deep gate PASS (MONITORING_TIERS; a gateOwners PASS at "
+            "the light floor and at or above every tier its records set for the branch); when GitHub's compare lists "
+            "300 or more base files, _local_base_moves reads the base's renames, copies and removals from the local "
+            "checkout; `-R owner/name` and `-R github.com/owner/name` both name the repository; a deny prints only the "
+            "deciding cause (the order's bar, else the monitoring-only bar for a monitoring-only PR, else his words with "
+            "the outside-the-class line).",
+            "On the order path (_gate_pass) Simon's waiver (_waiver: an N/A gate record whose reason holds 'waived by "
+            "Simon:', which intent-ledger.sh records only from his recorded words or a logged merge order) passes the "
+            "gate while it is the newest record on the head across this session and the gateOwners ledgers by "
+            "timestamp: a gate owner's BLOCKED stamped before it never overrides it, one stamped after it holds the "
+            "merge, an unreadable owner ledger leaves it standing, and a waiver is never a veto of an older PASS "
+            "(_vetoes). The bot and monitoring paths never accept a waiver as their PASS "
+            "(hooks/git-commit-guard.test.py merge-order-waiver).",
             "A follow-up PR with no order of its own inherits its parent's (inherited_order): its title or body cites "
             "the parent (#N or link), Simon typed an order for the parent (explicit, or the ledger's pending, queued or "
             "executed decision via decision_ledger.parent_order) with no later hold or retraction on the parent or on "
@@ -2905,7 +2930,9 @@ CONTRACTS: dict[str, dict] = {
             "newest that orders #N (a present-tense merge verb, not negated, not a question or a noun) names #N, "
             "or uses a referent (both, it, them) in an imperative aimed at it (the verb within 3 words of the referent or starting its clause, the sentence not defining or generalising merging) while it names #N or answers a hand-back that asked a merge "
             "word for #N under its PR status block's Needs your ok group, else on its Action needed line or an end-block numbered step holding a merge "
-            "verb, and no later typed message holds merges (a standalone hold of at most 4 words, 'hold #N', a "
+            "verb, and no later typed message holds merges (a standalone hold of at most 4 words whose hold word is "
+            "followed only by BARE_HOLD_TAIL_RE words, so 'cancel clicked' reporting a UI tap and 'i didn't try clicking "
+            "the x' hold nothing, 'hold #N', a "
             "hold word within 3 words before a merge verb, 'hold off' or a dequeue; a hold word about other "
             "work never holds). Anything else denies with one line ending "
             "\"Say 'merge #N' to merge it\".",
@@ -2925,6 +2952,7 @@ CONTRACTS: dict[str, dict] = {
             "A stall past the watchdog or a crash on a command naming merge or push declines; malformed "
             "input naming neither passes. hooks/git-commit-guard.test.py runs every false-block example "
             "(allowed) and every real hold (denied) with the judge off (the fallback); bin/haiku_judge.test.py drives the judged path with a stub.",
+            "A long session decides as a short one, inside the 22 s budget: one hook run parses the transcript once and a later read parses only lines appended since, and each assistant message is flattened once for the echo check, so a 954 MB transcript reads in about 5 s, not 20 s per read (hooks/git-commit-guard.test.py large-transcript).",
         ],
     },
     "hooks/background-process-guard.py": {
@@ -3321,7 +3349,10 @@ CONTRACTS: dict[str, dict] = {
             "Waiver: `gate <branch> <sha> N/A [tier] \"waived by Simon: <quote>\"` records only when the quote (8+ "
             "characters, case, curly quotes and whitespace normalized) appears in an ask recorded in the ledger; a "
             "waiver as PASS exits 2. Stop treats the branch's later pushed heads as gated while the delta since the "
-            "waived head touches no DEEP_PATH_RE product file.",
+            "waived head touches no DEEP_PATH_RE product file. Written \"waived by Simon: <quote> [order <id>]\", the "
+            "quote is checked instead against that logged merge order (bin/decision_ledger.py quote <id>); the record "
+            "then needs a tier, a receipt for every stage of it outside EVIDENCE_STAGES, and landing_check to pass "
+            "(the landing gate and CI), else exits 2 or 1.",
             "`gate PASS` for a branch with an open PR on a GitHub origin records only when bin/pr-landing-gate.py "
             "exits 0 and bin/pr-ci-wait.py --once exits 0 for the gate's sha (resolved to the full id when local), "
             "else exits 1 printing the missing rows or the failing, pending or moved-head CI line; a failed PR "
@@ -3675,6 +3706,11 @@ CONTRACTS: dict[str, dict] = {
             "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged, bound or returned by decision_for; decision_for finds a bound decision before any decision-bind call; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
+            "A decision-extract that timed out or failed on a message holding a merge verb (no explicit order, not a "
+            "question) is kept as a signed `unextracted` record and extracted again at Stop (retry_unextracted, newest "
+            "first, within HAIKU_S); after UNEXTRACTED_TRIES failed tries it is marked lost and Stop blocks once naming "
+            "the message (bin/decision_ledger.test.py order_survives_timeouts: the #2043 'ok so do that ie automerge').",
+            "`quote <id>` (order_quote) prints the words of a signed merge decision that is pending, queued or executed and binds a PR, else of a verified unexpired relay token with that id, and exits 1 for anything else (a hold, a superseded or unknown id); intent-ledger.sh gate reads it for a \"[order <id>]\" waiver (bin/decision_ledger.test.py order_quote).",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
         ],
     },
