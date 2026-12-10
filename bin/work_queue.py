@@ -20,7 +20,8 @@ the states the allocator's `fill` leaves alone:
   work_queue.py started --label L --worker ADDR      bind the worker a `launch:` line started
   work_queue.py check [--json] [--apply] [--root DIR]
         findings at a turn boundary: a worker idle IDLE_MIN+ minutes while an item fits its machine (with the
-        `next` line that fixes it; --apply hands the item out), a running row with no worker after IDLE_MIN, a
+        `next` line that fixes it; --apply hands the item out), a machine running no agent at all while an item fits
+        it (IDLE MACHINE; held only by the quota rules, quota_hold), a running row with no worker after IDLE_MIN, a
         waiting row with no named step. A queue that ran empty is not the end: with nothing queued or running,
         open work is rebuilt (open_work: this account's open PRs that are DIRTY, behind, failing a check or still
         draft, and open obligations not owned by Simon) and "every worker done" beside it is a finding
@@ -43,6 +44,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -231,7 +233,41 @@ def refill(rows, work, ts):
     return rows, added
 
 
-def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None):
+def machine_activity(machines):
+    """Working agents per machine name from `hc ls` (Claude or Codex, status working), or None when hc fails."""
+    try:
+        out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=30)
+        terms = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+    if terms is None:
+        return None
+    counts = {name: 0 for name in machines}
+    by_herdr = {m.get('herdr'): name for name, m in machines.items() if m.get('herdr')}
+    for t in terms:
+        if t.get('agent') in ('claude-code', 'codex') and t.get('status') == 'working':
+            name = machine_of(t.get('address'), machines)
+            name = by_herdr.get(name, name)          # an address carries the Herdr name, the registry its own
+            if name in counts:
+                counts[name] += 1
+    return counts
+
+
+def quota_hold():
+    """True while every subscription is past its floor or soft stop: the one standing reason a machine may sit idle
+    with work queued (Simon 2026-12-11: "keep working until they've done all what i asked ... except for the quota
+    rules"). bin/subscription_balance.py and bin/quota_resume.py own those rules."""
+    try:
+        import quota_resume
+        import subscription_balance
+        if subscription_balance.load_subs():
+            return not subscription_balance.decide()['order']
+        return bool(quota_resume.soft_stop('claude')) and bool(quota_resume.soft_stop('codex'))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
@@ -263,6 +299,18 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                 out.append(head + '; handed out, act on it now: ' + line)
             else:
                 out.append(head + '; fix: work_queue.py next --machine %s --worker %s' % (machine['name'], addr))
+    for name, count in sorted((active or {}).items()):   # a whole machine running no agent beside fitting work
+        machine = machines.get(name)
+        row = pick(rows, machine, None) if machine and count == 0 else None
+        if row is None or hold:
+            continue
+        head = 'IDLE MACHINE: %s runs no agent while "%s" (%s) fits it' % (name, row['label'],
+                                                                         row.get('priority', 'normal'))
+        if apply:
+            _, line, rows, workers = take_next(rows, workers, name, None, ts, machines)
+            out.append(head + '; handed out, act on it now: ' + line)
+        else:
+            out.append(head + '; fix: work_queue.py next --machine %s' % name)
     for r in rows:
         if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
             out.append('NOT LAUNCHED: %s was handed to %s %d min ago and no worker took it; launch it, then '
@@ -346,7 +394,8 @@ def hook(payload):
                     loads, _ = alloc.live_loads(alloc.read_registry())
                 except Exception:  # noqa: BLE001 - an unreachable box never blocks the refill
                     loads = None
-        found, rows, workers = findings(rows, workers, apply=True, work=work, loads=loads)
+        found, rows, workers = findings(rows, workers, apply=True, work=work, loads=loads,
+                                        active=machine_activity(machines_by_name()), hold=quota_hold())
         if found:
             write(rows, workers)
             import obligations
@@ -394,7 +443,8 @@ def cmd_check(args):
     if all_done(rows):
         import obligations
         work = open_work(obligations._root(args.root), '')
-    found, rows, workers = findings(rows, workers, apply=args.apply, work=work)
+    found, rows, workers = findings(rows, workers, apply=args.apply, work=work,
+                                    active=machine_activity(machines_by_name()), hold=quota_hold())
     if args.apply:
         write(rows, workers)
     if args.json:

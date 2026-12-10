@@ -121,6 +121,18 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
                                   work=wq.open_work('.', prs=[self.PRS[3]], obligation_rows=[self.SIMON_OB]))
         self.assertEqual(found, [])  # a green ready PR and a Simon-owned item are not agent work
 
+    def test_a_machine_running_no_agent_beside_queued_work_is_a_finding_unless_quota_holds(self):
+        rows = [row('fix the pay page'), row('mac walk', where='mac')]
+        found, _, _ = wq.findings(list(rows), {}, ts=0, machines=MACHINES, active={'mac': 1, 'box': 0})
+        self.assertTrue(any(f.startswith('IDLE MACHINE: box') and 'fix the pay page' in f for f in found), found)
+        self.assertFalse(any('IDLE MACHINE: mac' in f for f in found), found)
+        found, _, _ = wq.findings(list(rows), {}, ts=0, machines=MACHINES, active={'mac': 1, 'box': 0}, hold=True)
+        self.assertFalse(any('IDLE MACHINE' in f for f in found), 'the quota rules are the one reason to sit idle')
+        found, rows2, _ = wq.findings([dict(r) for r in rows], {}, ts=0, machines=MACHINES,
+                                      active={'mac': 0, 'box': 0}, apply=True)
+        self.assertEqual(sum('handed out' in f for f in found), 2, found)
+        self.assertTrue(all(r['state'] == 'running' for r in rows2))
+
     def test_cli_check_fails_on_tonights_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(tmp) / 'machines.json'), CLAUDE_PROJECT_DIR=tmp,
