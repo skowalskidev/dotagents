@@ -116,6 +116,10 @@ DO record Simon's merge order as the waiver of evidence-only rows when he walked
 visible surface, unasked, and merge with one plain `gh pr merge <N> ... --match-head-commit <sha>` in its own
 Bash call (`references/testing-strategy.md` § A merge order waives evidence-only rows). DON'T ask him to type a
 waiver (2026-12-09: "if i told you to merge then you should have waived").
+DO carry out every order of his by each other allowed route, in the same turn, when a guard or tool blocks it,
+and ask him again only after all failed, naming each (`references/git-pr-deploy.md` § Simon's merge order
+stands until the PR merges). DON'T hand him the command to run (2026-12-09: "if i told you to do something then
+you cannot ignore me like with this merge and backfill").
 
 DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
 tell Simon in one line the prompt text and `hc attach <machine/tN>`; never answer it yourself. Launch workers

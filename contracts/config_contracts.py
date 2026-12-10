@@ -1710,6 +1710,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
             "hooks/intent-ledger.sh shows due on every prompt and blocks Stop once per ledger snapshot while any is due; bin/config-land-check.py writes a landed event after each landing.",
+            "Each merge or approve order Simon logged (decision ledger, pending or queued) is an obligation: pending past OVERDUE_MIN (30 min), or queued with no progress for OVERDUE_MIN since its queue run, is OVERDUE; an approve order's next action names trying every other allowed route before asking him (bin/obligations.test.py, the #2043 case).",
             "stats reports delegatedUnowned, firedUnactioned, openDelegated, openAgeHoursP90 and delegatedDoneLast24h for KPIS.md; kpi.py units reads it; no second ask store (the ledger is the record).",
             "open lists every open obligation from the ledger (latest line per #PR thread across all reconciles), decision_ledger merge orders, scheduled_tasks runs and worker hand-offs, each with owner, next action and minutes since progress; a Simon-owned item is under needs Simon, never overdue.",
             "hook, on every UserPromptSubmit and at Stop: a READY, PASS, done-preserved or DATA REQUEST message becomes a hand-off item; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; Stop blocks once per overdue set and once per reply that promises a timed check with no task scheduled that turn.",
@@ -2869,6 +2870,21 @@ CONTRACTS: dict[str, dict] = {
             "nothing and the deny asks which PR (hooks/git-commit-guard.test.py standing-order: conflict-only main "
             "merge, restamp, seven fix commits, rebuild dropping files, conditions, foreign and bot commits, hold, "
             "red CI, slow gate-owner read, 'merge v' and the 8 Dec retraction sequence).",
+            "A logged order decides with no model step and never times out into a void: standing_order reads the "
+            "decision ledger with bind_ok False, and a signed decision logged in ANOTHER session (session field) counts "
+            "in the session holding the PR, every typed message there still able to hold it; typed_messages skips "
+            "tool-result and tool-call-only lines unparsed, flattens each reply once and is read once per run, so a "
+            "4,000-reply session reads in under 5 s (the 2026-12-10 watchdog declines); a GitHub read timing out "
+            "while carrying out an order denies saying the order stands (hooks/git-commit-guard.test.py long-session, "
+            "bin/decision_ledger.test.py order_survives_timeouts).",
+            "A bare hold (bare_hold) is a hold word in a message of at most 4 words followed only by BARE_HOLD_TAIL_RE "
+            "words; 'cancel clicked' and 'i didn't try clicking the x' never hold.",
+            "A monitoring-only PR passes at a light, standard or deep gate PASS (MONITORING_TIERS; a gateOwners PASS at "
+            "the light floor and at or above every tier its records set for the branch); when GitHub's compare lists "
+            "300 or more base files, _local_base_moves reads the base's renames, copies and removals from the local "
+            "checkout; `-R owner/name` and `-R github.com/owner/name` both name the repository; a deny prints only the "
+            "deciding cause (the order's bar, else the monitoring-only bar for a monitoring-only PR, else his words with "
+            "the outside-the-class line).",
             "On the order path (_gate_pass) Simon's waiver (_waiver: an N/A gate record whose reason holds 'waived by "
             "Simon:', which intent-ledger.sh records only from his recorded words or a logged merge order) passes the "
             "gate while it is the newest record on the head across this session and the gateOwners ledgers by "
@@ -3653,6 +3669,10 @@ CONTRACTS: dict[str, dict] = {
             "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged, bound or returned by decision_for; decision_for finds a bound decision before any decision-bind call; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
+            "A decision-extract that timed out or failed on a message holding a merge verb (no explicit order, not a "
+            "question) is kept as a signed `unextracted` record and extracted again at Stop (retry_unextracted, newest "
+            "first, within HAIKU_S); after UNEXTRACTED_TRIES failed tries it is marked lost and Stop blocks once naming "
+            "the message (bin/decision_ledger.test.py order_survives_timeouts: the #2043 'ok so do that ie automerge').",
             "`quote <id>` (order_quote) prints the words of a signed merge decision that is pending, queued or executed and binds a PR, else of a verified unexpired relay token with that id, and exits 1 for anything else (a hold, a superseded or unknown id); intent-ledger.sh gate reads it for a \"[order <id>]\" waiver (bin/decision_ledger.test.py order_quote).",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
         ],

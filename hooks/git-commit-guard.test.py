@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -601,8 +602,17 @@ CASES = [
         ("open", "don't merge the bot PRs")], gates=[PASS_C]), False, ""),
     (f"{G} with no gate record declines", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")]),
      True, "Cause (monitoring-only merge): no gate record from this session"),
-    (f"{G} with a light PASS declines", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")],
-                                             gates=[f"bot-fix {C40} PASS light {BAR}"]), True, "standard or deep"),
+    # A Light-sized monitoring-only PR passes at its light gate (2026-12-10: a light PASS was refused as "below
+    # standard" and an SRE PR waited for Simon's word against his standing rule); a hotfix PASS stays below the bar.
+    (f"{G} with a light PASS at the bar merges with no word", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")],
+                                                                gates=[f"bot-fix {C40} PASS light {BAR}"]), False, ""),
+    (f"{G} with a hotfix PASS declines", dict(command=BOT_MERGE, cwd=BOTREPO, turn=[("open", "x")],
+                                              gates=[f"bot-fix {C40} PASS hotfix {BAR}"]), True, "light, standard or deep"),
+    # The bare `-R owner/name` names the same repository as `-R github.com/owner/name` (2026-12-10: one extra round
+    # trip per merge).
+    (f"{G} with a bare -R owner/name merges at the bar", dict(
+        command=BOT_MERGE.replace("-R github.com/acme/bot", "-R acme/bot"), cwd=BOTREPO, turn=[("open", "x")],
+        gates=[PASS_C]), False, ""),
     (f"{G} pinned to another head declines", dict(command=BOT_MERGE.replace(C40, D40), cwd=BOTREPO,
                                                   turn=[("open", "x")], gates=[PASS_C]), True, "is not the PR's head"),
     (f"{G} as a draft declines", dict(command=BOT_MERGE.replace("401", "403"), cwd=BOTREPO, turn=[("open", "x")],
@@ -1260,9 +1270,15 @@ def standing_order_failures(only: str) -> tuple:
         ('(c) monitoring-only on the gate owner\'s PASS ("no gate record from this session is on ...")',
          dict(command=BOT_MERGE, turn=[("open-human", "build it")],
               remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS standard every stage ran")]), False, ""),
-        ("(c) a gate owner's light PASS is below the monitoring-only floor",
+        ("(c) a gate owner's light PASS merges a monitoring-only PR at its bar (2026-12-10)",
          dict(command=BOT_MERGE, turn=[("open-human", "build it")],
-              remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), True, "below standard"),
+              remote=[("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), False, ""),
+        ("(c) a gate owner's light PASS below a standard tier recorded for the branch declines",
+         dict(command=BOT_MERGE, turn=[("open-human", "build it")],
+              remote=[("2026-03-01T10:40:00Z", f"bot-fix {C40} BLOCKED standard interim"),
+                      ("2026-03-01T11:00:00Z", f"bot-fix {C40} PASS light every stage ran")]), True, "below standard"),
+        ("a monitoring-only deny prints only the monitoring bar, not the user's-words cause (2026-12-10)",
+         dict(command=BOT_MERGE, turn=[("open-human", "build it")]), True, "the monitoring-only bar is not met"),
         ("a bot PR outside the paths names the file, not a check its paths never run (#1778)",
          dict(command=f"{M} 410 -R github.com/acme/bot --match-head-commit {C40} --squash",
               turn=[("open-human", "build it")]), True, "outside"),
@@ -1323,6 +1339,66 @@ def typed_first_failures(only: str) -> tuple:
     return failures, 2
 
 
+def long_session_failures(only: str) -> tuple:
+    """2026-12-10: the orchestrator's 150 MB transcript took 25 s to read, so every merge from that session hit the
+    guard's watchdog ("did not decide within its time limit") and Simon's logged orders were declined for hours. A
+    long session reads in seconds, keeps every typed message, and tool results never count as typed. And when
+    GitHub's compare is cut at 300 files, the base's renames are read from the local checkout."""
+    if only and only not in "long-session":
+        return [], 0
+    failures, g = [], _guard_module()
+    rows = [{"type": "ai-title", "title": "x"}]
+    reply = "Status: the worker is still running the matrix on the remote box and will report back. " * 8
+    for k in range(4000):
+        rows.append({"type": "assistant", "isSidechain": False, "message": {
+            "role": "assistant", "stop_reason": "end_turn" if k % 5 == 0 else "tool_use",
+            "content": [{"type": "text", "text": f"{reply} step {k}"}]}})
+        rows.append({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"t{k}", "content": "x" * 2000}]}})
+        if k % 5 == 0:
+            rows.append({"type": "user", "message": {"role": "user", "content": f"typed message {k} merge #{k}"}})
+    path = TMP / "transcripts" / "long-session.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    started = time.monotonic()
+    msgs, _ = g.typed_messages(str(path))
+    took = time.monotonic() - started
+    if took > 5:
+        failures.append(f"long-session: typed_messages took {took:.1f} s on 4,000 replies (the watchdog is 26 s)")
+    if len(msgs) != 800 or msgs[-1][0] != "typed message 3995 merge #3995":
+        failures.append(f"long-session: {len(msgs)} typed messages read, last {msgs[-1][0] if msgs else None!r}")
+    # The 300-file compare cap: renames on the base come from the local checkout.
+    repo_dir = TMP / "base-moves"
+    origin = TMP / "base-moves-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo_dir)], check=True)
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo_dir), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    (repo_dir / "ops").mkdir()
+    (repo_dir / "ops" / "bot.py").write_text("a\n" * 40)
+    (repo_dir / "app.ts").write_text("b\n" * 40)
+    git("add", "."); git("commit", "-q", "-m", "base")
+    git("remote", "add", "origin", str(origin))
+    git("checkout", "-q", "-b", "fix")
+    (repo_dir / "ops" / "bot.py").write_text("a\n" * 41)
+    git("commit", "-q", "-am", "fix")
+    head = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("mv", "app.ts", "web.ts"); git("commit", "-q", "-m", "rename app")
+    git("push", "-q", "origin", "main", "fix")
+    g.HOOK_STARTED = time.monotonic()
+    rows = getattr(g, "_local_base_moves", lambda *a: None)(str(repo_dir), head, "main")
+    if rows != [{"status": "renamed", "previous_filename": "app.ts", "filename": "web.ts"}]:
+        failures.append(f"long-session: the base's renames since the PR branched were not read locally: {rows}")
+    git("mv", "ops/bot.py", "ops/agent.py"); git("commit", "-q", "-m", "rename bot")
+    git("push", "-q", "origin", "main")
+    rows = getattr(g, "_local_base_moves", lambda *a: None)(str(repo_dir), head, "main") or []
+    if not any(r.get("previous_filename") == "ops/bot.py" for r in rows):
+        failures.append(f"long-session: a base rename of the PR's own file was missed: {rows}")
+    return failures, 3
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -1333,7 +1409,7 @@ def main() -> int:
     failures += more
     ran += n
     for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
-                  typed_first_failures):
+                  typed_first_failures, long_session_failures):
         more, n = group(only)
         failures += more
         ran += n

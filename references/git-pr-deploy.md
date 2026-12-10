@@ -524,6 +524,18 @@ gate PASS, and that session runs the pinned merge on his logged order with no re
 PASS from the overlay's gateOwners ledger. WHY: one guard decides on one ledger, so no order text or key copy
 crosses machines; a verified relay token (§ Relayed merge orders) stays the path for a worker that must merge
 itself.
+**DO carry out an order of his by every other allowed route, in the same turn, when a guard or tool blocks
+it; ask him again only after each route failed, naming each one and its failure.** For a merge, in order:
+rerun the same pinned command once (a timeout never voids his order), hand it to the session holding the
+order (`hc send <session> "queue #N at <head>"`), forward his logged decision as a verified relay token
+(§ Relayed merge orders), then fix the guard's false decline as a config repair. DON'T hand him a command
+to run himself. The guard reads his logged order from the decision ledger with no model step (a decision
+logged in another session counts in the session holding the PR), reads a long session's transcript in
+seconds, and a decision-extract that timed out is kept and extracted again at Stop
+(`bin/decision_ledger.py retry_unextracted`). `bin/obligations.py` flags each merge or approve order of his
+that has made no progress for 30 min, a queued merge included, as OVERDUE.
+TEST: no hand-back asks Simon to rerun or retype an order while an untried route remains (the fix for
+#2043, ordered at 18:11 and refused for 5 hours as "the merge check ran out of time", 2026-12-09).
 
 ## Monitoring-only changes — merge at the bar, no merge word
 
@@ -544,11 +556,13 @@ declares for its monitoring bot merges without his merge word once it meets the 
   to the living plan as "run the monitoring-only bar on #N and merge when it passes". Skip a PR another live session owns.
 - **DO run the bar on the PR's final head:** `references/testing-strategy.md` § Size the checks to the
   change, monitoring-only bar. Mark a draft ready only once the bar passes. Whoever wrote the PR (the bot or
-  a session fixing the bot), a PASS at standard or above recorded by an overlay `gateOwners` machine (the remote
-  worker that ran the stages) counts as this session's bar PASS (2026-12-07: #1918, #1920 and #1921 refused
-  with the PASS on the remote worker).
+  a session fixing the bot), a PASS at light or above (and at or above every tier recorded for the branch)
+  recorded by an overlay `gateOwners` machine (the remote worker that ran the stages) counts as this
+  session's bar PASS (2026-12-07: #1918, #1920 and #1921 refused with the PASS on the remote worker;
+  2026-12-10: a Light-sized SRE PR's light PASS was refused as "below standard"). When GitHub's compare is
+  cut at 300 files, the guard reads the base's renames from the local checkout instead.
 - **DO record the gate last, then at once run exactly `gh pr merge <N> -R github.com/<owner>/<name>
-  --match-head-commit <full head sha> --squash`** (`-s` is the same; never `--merge`, whose merge commit
+  --match-head-commit <full head sha> --squash`** (`-R <owner>/<name>` is accepted the same) (`-s` is the same; never `--merge`, whose merge commit
   makes an ancestor PR's head part of main so GitHub marks that PR merged too, nor `--rebase`, which
   replays commits the file list does not show), and no `--delete-branch` (it switches and pulls the local
   checkout, and a queued merge returns before merging so it deletes nothing; the repo's own branch
