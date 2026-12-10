@@ -40,7 +40,7 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual(dm.line("On #42 the tab order is wrong"), dm.LINE)
         self.assertEqual(dm.line("Do not leave draft mode."), dm.LINE)
         self.assertEqual(dm.line('Stay in draft mode. The log says "implementation mode".'), dm.LINE)
-        self.assertEqual(dm.line('<hc from="t1">hold #42 in draft mode</hc>\nship it'), "")
+        self.assertEqual(dm.line('<hc from="t1">hold #42 in draft mode</hc>\nship it'), dm.EXIT_LINE)
 
     def test_visual_feedback_on_open_work_starts_draft_mode(self):
         for prompt in ("on #1938 move the X to an overlay on the photo",
@@ -53,13 +53,36 @@ class TriggerTests(unittest.TestCase):
         for phrase in ("agent holding the walk stack", "no ack in 2 minutes", "background PR head watch"):
             self.assertIn(phrase, dm.LINE)
 
-    def test_new_work_questions_and_exit_words_do_not(self):
+    def test_new_work_and_questions_do_not(self):
         for prompt in ("build a settings page with a show/hide toggle",
-                       "why did the nightly job fail?",
-                       "done, implement it all",
-                       "ship it",
-                       "the preview looks good, implementation mode now"):
+                       "why did the nightly job fail?"):
             self.assertEqual(dm.line(prompt), "", prompt)
+
+    def test_exit_words_merge_orders_and_leaving_end_draft_mode(self):
+        # The guarantee moved (2026-12-11): an exit used to print nothing and leave the held mode to memory, so a
+        # draft mode entered overnight held every PR's review, gate and push until Simon woke.
+        for prompt in ("done, implement it all", "ship it", "the preview looks good, implementation mode now",
+                       "merge #2128", "ok merge https://github.com/o/r/pull/2125", "merge #2131 when ready",
+                       "going to bed, keep shipping", "I'm off, back tomorrow", "goodnight",
+                       "keep going overnight while I'm asleep"):
+            self.assertEqual(dm.line(prompt), dm.EXIT_LINE, prompt)
+        for phrase in ("review, gate and push now", "keep shipping while he is away", "his next own typed design"):
+            self.assertIn(phrase, dm.EXIT_LINE)
+
+    def test_relayed_worker_reports_never_enter_or_leave_draft_mode(self):
+        for prompt in (
+            '<hc from="box/t6q">READY #2128: screenshot evidence posted; the button moved to the bottom</hc>',
+            '<hc from="t6q" to="t6g">EVIDENCE #2131: before/after screenshots show the card header layout</hc>',
+            "REPORT TO ORCHESTRATOR: #2128 evidence screenshots posted, the button moved to the bottom",
+            "READY #2128 screenshot evidence: padding on the card header fixed, preview updated",
+            "EVIDENCE: #2131 screenshot of the preview, the label is smaller now",
+            "[from box/t6q] #2128 screenshot evidence: padding on the card header fixed",
+            '<hc from="t6q">merge #2128 when ready, going to bed</hc>',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(dm.line(prompt), "")
+        # Simon's own lower-case words stay his.
+        self.assertEqual(dm.line("ready? on #2128 the button should move to the bottom"), dm.LINE)
 
     def test_a_worker_brief_carries_the_mode(self):
         self.assertEqual(dm.line("PR #1938\nMode: draft\nMove the X to an overlay.", worker=True), dm.WORKER_LINE)

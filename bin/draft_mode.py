@@ -9,8 +9,12 @@ because the routing context named only the quick path's gate list and no brief c
 
 A prompt is draft feedback when its author's own text names open work (a PR, preview, screenshot, mockup, or this/the
 screen, page or design) AND a visible change (move, overlay, padding, colour, size, position, copy...), or says "draft
-mode" as a request. A direct exit word ("done", "implement", "ship it", "implementation mode") wins.
-Silence means this prompt adds no draft instruction. It never releases an existing hold.
+mode" as a request. Only Simon's own typed text counts (decision_ledger.typed_only): an hc relay or a worker's
+report (READY, BLOCKED, EVIDENCE, REPORT TO ORCHESTRATOR, [from <address>]) never enters or leaves draft mode, however
+many screenshot or evidence words it holds. A direct exit word ("done", "implement", "ship it", "implementation
+mode"), a merge order, or Simon saying he is leaving prints EXIT_LINE, which ends draft mode: the queued checks,
+review, gate and push run now, so work keeps shipping while he is away (2026-12-11: a draft mode entered from worker
+reports held every PR's review, gate and push overnight). Silence means this prompt changes nothing.
 A worker brief is draft when it carries a `Mode: draft` line. A restore ask ("original", "as it was", "keep
 the design") adds the BASELINE clause: the before image is the earliest approved one, never a prior head.
 """
@@ -18,7 +22,7 @@ the design") adds the BASELINE clause: the before image is the earliest approved
 import re
 import sys
 
-from decision_ledger import typed_only
+from decision_ledger import explicit_orders, typed_only
 
 WORK = re.compile(
     r"(#\d+|\bpr\b|pull request|\bpreview|screenshot|mock-?up|on my phone|\blooks?\b|"
@@ -41,6 +45,10 @@ EXPLICIT = re.compile(
 # A quoted label can be the subject of a visual edit, but its words cannot switch modes.
 INLINE_QUOTE = re.compile(r'''"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)|‘[^’\n]*’''')
 EXIT = re.compile(r"(^\s*(done|implement\b|ship it)|implementation mode|\bi'?m done\b|\bthat'?s all\b)", re.I | re.M)
+# Simon stepping away ends the feedback loop: nobody is left to give the exit word.
+LEAVING = re.compile(r"\b(?:going to (?:bed|sleep)|off to (?:bed|sleep)|good ?night|i'?m (?:off|leaving|heading out)\b|"
+                     r"heading (?:out|off)|(?:be )?back (?:tomorrow|later|in the morning)|signing off|logging off|afk|"
+                     r"(?:while|when) i(?:'m| am) (?:asleep|away|out|gone)|overnight)", re.I)
 WORKER = re.compile(r"^\s*mode:\s*draft\b", re.I | re.M)
 
 RULE = ("make the visible edit and let his preview show it; run only the affected test file; queue every "
@@ -54,6 +62,9 @@ LINE = ("DRAFT MODE (design or visual feedback on open work; references/workflow
         "worker inside a long-running step; no ack in 2 minutes: make it yourself; start a background "
         "PR head watch and pull the new head into the walk stack (references/parallelization.md "
         "§ Orchestrate from the top).")
+EXIT_LINE = ("DRAFT MODE ENDED (Simon's exit word, merge order or leaving; references/workflow-loops.md § Draft mode): "
+             "run every queued check, review, gate and push now, in implementation mode, and keep shipping while he "
+             "is away; re-enter draft mode only on his next own typed design feedback.")
 WORKER_LINE = ("DRAFT MODE (your brief says Mode: draft; references/workflow-loops.md § Draft mode): make the "
                "one edit, run only the affected test file, commit and push within a 10-minute time box, "
                "return at most 3 screenshots at the viewport named; no full build, static export, measurement "
@@ -69,7 +80,7 @@ BASELINE = ("BASELINE (Simon asked for the original; references/screenshot-revie
 
 
 def is_draft(text):
-    return bool(line(text))
+    return line(text).startswith("DRAFT MODE (")
 
 
 def line(text, worker=False):
@@ -78,8 +89,8 @@ def line(text, worker=False):
     else:
         text = typed_only(text)
         commands = INLINE_QUOTE.sub(" ", text)
-        if EXIT.search(commands):
-            return ""
+        if EXIT.search(commands) or LEAVING.search(commands) or explicit_orders(commands):
+            return EXIT_LINE
         visual = VISUAL.search(text) or VISUAL_ORDER.search(text) or RESTORE.search(text)
         found = LINE if EXPLICIT.search(commands) or (WORK.search(text) and visual) else ""
     if found and RESTORE.search(text):

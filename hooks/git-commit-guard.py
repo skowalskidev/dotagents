@@ -878,6 +878,11 @@ RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.
 PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
                             r"|another claude session sent a message"
                             r"|this came from another claude session|\[?(?:peer|agent) message\b)", re.I)
+# A worker's report delivered as a prompt (hc send arrives as typed text when the relay wrapper is gone): its
+# upper-case report opener or a `[from <address>]` tag marks another agent's words, never Simon's. Case-sensitive,
+# so Simon's own lower-case "done" stays his exit word (2026-12-11: worker evidence reports entered draft mode).
+WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKED|DONE|EVIDENCE|STATUS|REPORT)(?=[ :#(\-])"
+                              r"|\[from [\w.:/-]+\])")
 # The hand-back's PR status block (references/tldr-report-formats.md § PR status block): each group label opens a
 # group that runs to the next label or a blank line; the PRs under `Needs your ok` await Simon's merge word.
 STATUS_HEAD_RE = re.compile(r"^[ \t>#*_-]*(merged|approved, merging|needs your ok|in progress|deferred / blocked"
@@ -959,7 +964,7 @@ def own_text(text: str) -> str:
     text = PASTED_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text))).strip()
     if order:
         return f"{order}. {text}".strip()
-    return "" if PEER_OPENER_RE.match(text) else text
+    return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) else text
 
 
 ECHO_MIN_CHARS = 20  # a shorter line ("merge #1830") is his own even when a reply once said the same words
