@@ -895,7 +895,7 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
 
 
 # ---------------------------------------------------------------- finished worker terminals and Herdr spaces
-CLAUDE_SESSIONS = Path(os.environ.get("AGENT_CLAUDE_SESSIONS_DIR") or HOME / ".claude" / "sessions")
+AGENT_SESSIONS_DIR = Path(os.environ.get("AGENT_CLAUDE_SESSIONS_DIR") or HOME / ".claude" / "sessions")
 FINISHED = ("done", "idle")             # hc: the agent ended its turn and waits at its prompt
 BUSY = ("working", "blocked")
 PR_LINK = re.compile(r"github\.com/([^/\s]+)/([^/\s]+?)/pull/([0-9]+)")
@@ -961,7 +961,7 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
         return f"finished less than {DONE_IDLE_HOURS:g} h ago"
     pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
     try:
-        sid = json.loads((CLAUDE_SESSIONS / f"{int(pid)}.json").read_text()).get("sessionId", "")
+        sid = json.loads((AGENT_SESSIONS_DIR / f"{int(pid)}.json").read_text()).get("sessionId", "")
     except (OSError, ValueError, TypeError):
         return "no Claude session record for its process"
     found = [p for p in learning.PROJECTS.glob(f"*/{sid}.jsonl")] if re.fullmatch(r"[0-9a-f-]{36}", str(sid)) else []
