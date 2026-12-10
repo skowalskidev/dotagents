@@ -1287,8 +1287,11 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
   `--minutes`, so name the PRs. Every other build, suite, walk or simulator run waits, or goes to another machine
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
   runs it on the registered remote host when one answers, and before any run on the Mac it calls
-  `local-capacity.py background-wait`, which waits while any priority grant is live or the host gate
-  defers, re-checks every 3 min, prints one status line and exits 75 after 240 min. DON'T start a config
+  `local-capacity.py background-wait`, which waits while any priority grant is live (exit 75 after
+  240 min), and for at most 15 min while another owner holds a heavy lease or the host pages swap, then
+  runs at low QoS; CPU load alone never holds it (the fix for nine config branches queued 2+ h at load
+  20-260 with no lease or priority held, 2026-12-10). It re-checks every 3 min, prints one status line
+  and publishes a `bin/wait_beacon.py` beacon so Herdr shows it queued, not stale. DON'T start a config
   suite, or any other non-priority heavy job, on the Mac beside priority work. TEST: with a grant live, no
   config suite starts on the Mac (`bin/config-land-check.test.py`
   `test_a_land_check_defers_its_suite_while_a_priority_is_held`; the fix for eight config landers running

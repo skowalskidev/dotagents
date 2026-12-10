@@ -359,13 +359,16 @@ class Deferred(Exception):
     pass
 
 
-YIELD_MAX_MIN = 240  # longer than the longest priority grant (local-capacity.py PRIORITY_MAX_MIN, 180)
+YIELD_MAX_MIN = 240  # a priority hold only: longer than the longest grant (local-capacity.py PRIORITY_MAX_MIN, 180).
+# Any other hold (a held heavy lease, swap paging) ends after local-capacity.py BACKGROUND_SOFT_MAX_SECONDS (15 min).
 
 
 def yield_to_priority():
     """A config suite is background work: before it starts on this machine it waits, through
-    `local-capacity.py background-wait`, while Simon's priority is held or the host is loaded, re-checking every
-    few minutes and printing one status line (Simon, 2026-12-08: "priority is front of line so also fix config",
+    `local-capacity.py background-wait`, while Simon's priority is held, or for at most 15 min while another
+    session holds a heavy lease or the host pages swap, re-checking every few minutes, printing one status line
+    and publishing a wait beacon (bin/wait_beacon.py) that Herdr shows as "queued"; CPU load alone never holds it,
+    since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
     the wait, then Deferred (exit 75)."""
@@ -385,7 +388,7 @@ def yield_to_priority():
 def local_suite(root, *extra, timeout):
     """Run the suite in its own process group, so a timeout kills its child suites too and returns at
     once instead of waiting on a grandchild that still holds the output pipes. It first yields to Simon's
-    priority and a loaded host (yield_to_priority)."""
+    priority, a held heavy lease and swap paging (yield_to_priority)."""
     yield_to_priority()
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

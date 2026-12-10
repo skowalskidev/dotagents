@@ -23,6 +23,7 @@ or stack start.
 
 from capacity_probes import probe as capacity_probe
 import host_platform
+import wait_beacon
 
 import argparse
 import fcntl
@@ -840,40 +841,81 @@ def admission_guard(what):
 
 
 BACKGROUND_RECHECK_SECONDS = 180
+# Non-priority holds (a held heavy lease, swap paging) stop holding background work after this long; the work then
+# runs anyway at the low QoS its caller sets (config suites: `taskpolicy -c utility` / nice 10). Only Simon's
+# priority grant holds it up to --max-min (2026-12-10: nine config branches queued 2+ h on CPU load alone, load
+# 20-260 on 8 cores from the orchestrator's own normal work, with no lease or priority held).
+BACKGROUND_SOFT_MAX_SECONDS = 15 * 60
 
 
-def background_defer_reason(root, sample=None):
-    """Why background work (a config landing suite) must wait now, or None. Simon's priority is front of the line
-    for every Mac resource, so a live priority grant defers it before the host is even sampled; then the
-    ordinary host gate (CPU idle, load, swap paging) with no priority allowance. An unreadable state defers too."""
+def held_leases(root):
+    """[(slot number, owner)] of the heavy leases held now (native builds, simulator walks, capacity runs)."""
+    with locked(root):
+        return [(number, lease["owner"]) for number, name in enumerate(SLOTS, 1)
+                for lease in [read_state(root, slot=name)] if lease]
+
+
+def background_hold(root, sample=None):
+    """(reason, priority) for why background work (a config landing suite) waits now, or (None, False).
+    Simon's priority is front of the line for every Mac resource, so a live grant holds it before the host is
+    sampled (priority=True). Otherwise it waits only while another session holds a heavy lease (a native build
+    or a human walk) or the host pages swap (memory thrash). CPU idle and load alone never hold it: the work
+    runs at low QoS, so the scheduler already puts task work first. An unreadable state holds too."""
     try:
         with locked(root):
             priority = read_priority(root)
     except GateError as exc:
-        return "capacity state unreadable (%s)" % exc
+        return "capacity state unreadable (%s)" % exc, False
     if priority:
-        return "Simon's priority %s is front of the line" % priority_text(priority)
+        return "Simon's priority %s is front of the line" % priority_text(priority), True
+    reasons = []
     try:
-        return host_reading(sample=sample)[1]
+        reasons += ["heavy slot %d held by %s" % held for held in held_leases(root)]
     except GateError as exc:
-        return str(exc)
+        reasons.append("capacity state unreadable (%s)" % exc)
+    try:
+        idle, load, cores, *rest = sample_host() if sample is None else sample
+    except GateError as exc:
+        return "; ".join(reasons + [str(exc)]), False
+    swap = rest[0] if rest else None
+    if swap is not None and swap >= MAX_SWAP_MIB_S:
+        reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
+    return ("; ".join(reasons) or None), False
 
 
-def background_wait(root, what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, sample=None):
-    """Hold background work until background_defer_reason clears: one status line on the first deferral, a
-    re-check every `recheck` seconds, Busy once max_seconds pass. Returns True when it waited."""
-    deadline = time.monotonic() + max_seconds
-    reason = background_defer_reason(root, sample)
+def background_defer_reason(root, sample=None):
+    """Why background work must wait now, or None (background_hold without the priority flag)."""
+    return background_hold(root, sample)[0]
+
+
+def background_wait(root, what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, sample=None,
+                    soft_seconds=BACKGROUND_SOFT_MAX_SECONDS, waits_dir=None):
+    """Hold background work while background_hold names a reason: one status line on the first hold, a re-check
+    every `recheck` seconds, and a wait beacon (bin/wait_beacon.py) refreshed on each re-check so a task list
+    shows "queued: <reason>" instead of "stale". A priority hold raises Busy once max_seconds pass; any other
+    hold ends after min(soft_seconds, max_seconds) and the work runs. Returns True when it waited."""
+    start = time.monotonic()
+    reason, priority = background_hold(root, sample)
     if not reason:
         return False
-    print("%s waits as background work: %s; rechecks every %d min, up to %d min" % (
-        what, reason, max(1, round(recheck / 60)), round(max_seconds / 60)), file=sys.stderr, flush=True)
-    while reason:
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise Busy("%s deferred: %s; gave up after %d min" % (what, reason, round(max_seconds / 60)))
-        sleep(min(recheck, left))
-        reason = background_defer_reason(root, sample)
+    soft = min(soft_seconds, max_seconds)
+    print("%s waits as background work: %s; rechecks every %d min, up to %d min (%d min unless it is Simon's "
+          "priority, then runs at low priority)" % (what, reason, max(1, round(recheck / 60)), round(max_seconds / 60),
+                                                    round(soft / 60)), file=sys.stderr, flush=True)
+    beacon = wait_beacon.Beacon(what, every=recheck, until=time.time() + max_seconds, directory=waits_dir)
+    with beacon:
+        while reason:
+            beacon.beat(reason)
+            waited = time.monotonic() - start
+            if not priority and waited >= soft:
+                print("%s stops waiting after %d min (%s) and runs at low priority" % (what, round(waited / 60), reason),
+                      file=sys.stderr, flush=True)
+                return True
+            left = (max_seconds if priority else soft) - waited
+            if left <= 0:
+                raise Busy("%s deferred: %s; gave up after %d min" % (what, reason, round(max_seconds / 60)))
+            sleep(min(recheck, left))
+            reason, priority = background_hold(root, sample)
     return True
 
 
@@ -2794,7 +2836,8 @@ def main(argv=None):
     sub.add_parser("jobs", help="parallel jobs a build or test runner may use now, from smoothed CPU idle (1-4)")
     sub.add_parser("cpu", help="one read-only line: GO or DEFER from CPU idle and load (when idle confirms it); memory is never read; exit 75 on DEFER")
     background_parser = sub.add_parser("background-wait", help="background work (config landing suites) waits while "
-                                       "Simon's priority is held or the host is loaded; exit 75 after --max-min")
+                                       "Simon's priority is held (exit 75 after --max-min), or for at most 15 min "
+                                       "while a heavy lease is held or swap pages; CPU load alone never holds it")
     background_parser.add_argument("--what", default="background work")
     background_parser.add_argument("--max-min", type=float, default=240)
     sub.add_parser("watchdog", help="read-only runaway report: hot processes, unleased simulators, extra test browsers, idle stacks")
