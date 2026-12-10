@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Pins bin/transcript_index.py and its consumers: an incremental read equals a full parse after any sequence of
+appends (a partial last line included), a replaced or rewritten transcript rebuilds, readers from the end equal a
+full read, two processes folding at once agree, and every hook reader of a 136 MB-class transcript answers within
+1 s once the index exists (9 Dec 2026: 9.1 s, 15.6 s and 0.7 s before)."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+TMP = Path(tempfile.mkdtemp(prefix="transcript-index-"))
+BIN = Path(__file__).resolve().parent
+CODE = BIN.parent
+FAILURES: list = []
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ti = load("_transcript_index", BIN / "transcript_index.py")
+sys.modules["_transcript_index"] = ti
+guard = load("_guard_t", CODE / "hooks" / "git-commit-guard.py")
+
+
+def check(ok, msg):
+    if not ok:
+        FAILURES.append(msg)
+        print("FAIL:", msg)
+
+
+def row(kind, text, n):
+    ts = f"2026-03-01T10:{n // 60 % 60:02d}:{n % 60:02d}.000Z"
+    if kind == "typed":
+        return {"type": "user", "timestamp": ts, "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
+    if kind == "relay":
+        return {"type": "user", "timestamp": ts, "isMeta": True, "origin": {"kind": "peer"},
+                "message": {"role": "user", "content": f'<hc from="t1">{text}</hc>'}}
+    if kind == "tool":
+        return {"type": "user", "timestamp": ts, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"u{n}", "content": text}]}}
+    return {"type": "assistant", "timestamp": ts, "message": {"role": "assistant",
+            "stop_reason": "end_turn" if kind == "handback" else "tool_use", "content": [{"type": "text", "text": text}]}}
+
+
+def script(n):
+    """A session: typed asks, hand-backs asking for merge words, echoes, relays and tool traffic."""
+    out = []
+    for k in range(n):
+        out.append(row("typed", f"merge #{100 + k} when green" if k % 5 == 0 else f"status of worker {k}?", k))
+        out.append(row("tool", "x" * 500, k))
+        out.append(row("relay", f"ready: merge #{200 + k}", k))
+        out.append(row("handback", f"Action needed: say `merge #{300 + k}`. Worker {k} report is long enough to echo.", k))
+        if k % 7 == 3:  # Simon pastes a line of the reply back: an echo, not his words
+            out.append(row("typed", f"> Worker {k - 1} report is long enough to echo.\nwhy?", k))
+    return [json.dumps(r) + "\n" for r in out]
+
+
+def full(path):
+    """typed_messages' answer from a full in-memory parse: the reference an incremental read must equal."""
+    state, streams = ti.fold_memory(str(path), guard._typed_init, guard._typed_step)
+    return streams.lines("typed"), state["handbacks"]
+
+
+def indexed(path):
+    guard._TYPED_CACHE.clear()
+    msgs, handbacks = guard.typed_messages(str(path))
+    return [json.dumps([t, sorted(m), m.fresh, h, s]) for (t, m, h), s in zip(msgs, msgs.times)], handbacks
+
+
+def incremental_case():
+    lines = script(40)
+    path = TMP / "inc" / "s1.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("")
+    cut = 0
+    for step in (3, 11, 1, 40, len(lines)):
+        chunk = "".join(lines[cut:step])
+        cut = step
+        half = len(chunk) // 2
+        with open(path, "a") as f:  # a partial last line first, finished on the next write
+            f.write(chunk[:half])
+        indexed(path)
+        with open(path, "a") as f:
+            f.write(chunk[half:])
+        got, ref = indexed(path), full(path)
+        check(got[0] == ref[0] and got[1] == ref[1], f"incremental: after {step} lines the index differs from a full parse")
+    check(len(indexed(path)[0]) > 40, "incremental: typed messages missing")
+    first = json.loads(indexed(path)[0][0])[0]
+    check(first == "merge #100 when green", f"incremental: the first typed order is not kept ({first!r})")
+    echoes = [json.loads(x)[0] for x in indexed(path)[0] if "why?" in x]
+    check(echoes and all("report is long enough" not in e for e in echoes), "incremental: an echoed line was kept")
+
+
+def rewrite_case():
+    path = TMP / "rw" / "s2.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(script(10)))
+    indexed(path)
+    path.write_text("".join(script(4)))  # shorter: replaced
+    check(indexed(path)[0] == full(path)[0], "rewrite: a shorter rewrite was read from the old offset")
+    lines = script(10)
+    lines[1] = lines[1].replace("x" * 500, "y" * 500)
+    path.write_text("".join(lines) + "".join(script(3)))  # same start, changed middle, longer
+    check(indexed(path)[0] == full(path)[0], "rewrite: a changed folded block was not detected")
+    os.replace(TMP / "rw" / "s2.jsonl", TMP / "rw" / "old.jsonl")
+    path.write_text("".join(script(6)))  # a new inode at the same path (Claude Code's set-aside)
+    check(indexed(path)[0] == full(path)[0], "rewrite: a new file at the same path reused the old index")
+
+
+def readers_case():
+    path = TMP / "rd" / "s3.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(script(30)) + '{"partial": ')
+    naive = path.read_text().splitlines()
+    check(ti.tail_lines(str(path), 25) == naive[-25:], "readers: tail_lines differs from splitlines()[-n:]")
+    want = ""
+    for line in naive:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "assistant":
+            want = e["message"]["content"][0]["text"]
+    check(ti.last_assistant_text(str(path)) == want, "readers: last_assistant_text is not the newest reply")
+
+
+def concurrent_case():
+    path = TMP / "cc" / "s4.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(script(60)))
+    code = (f"import importlib.util,sys,json;s=importlib.util.spec_from_file_location('g',{str(CODE / 'hooks' / 'git-commit-guard.py')!r});"
+            f"g=importlib.util.module_from_spec(s);s.loader.exec_module(g);m,h=g.typed_messages({str(path)!r});print(len(m),h)")
+    procs = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) for _ in range(4)]
+    outs = {p.communicate(timeout=60)[0].strip() for p in procs}
+    ref = full(path)
+    check(outs == {f"{len(ref[0])} {ref[1]}"}, f"concurrent: four readers disagreed: {outs} vs {len(ref[0])} {ref[1]}")
+
+
+def big_case():
+    """Every hook reader of a large orchestrator transcript answers within 1 s once the index exists."""
+    path = TMP / "big" / "s5.jsonl"
+    path.parent.mkdir(parents=True)
+    unit = "".join(script(200))
+    blob = json.dumps(row("tool", "z" * 60_000, 1)) + "\n"
+    with open(path, "w") as f:
+        size = 0
+        while size < 150 * 1024 * 1024:
+            f.write(unit + blob * 40)
+            size += len(unit) + len(blob) * 40
+    rc = load("_rc_t", BIN / "routing_check.py")
+    sm = load("_sm_t", BIN / "skill_match.py")
+    ob = load("_ob_t", BIN / "obligations.py")
+    br = load("_br_t", CODE / "hooks" / "bare-reference-guard.py")
+    dl = load("_dl_t", BIN / "decision_ledger.py")
+    guard._TYPED_CACHE.clear()
+    guard.typed_messages(str(path))  # the first read builds the index (once per session, then incremental)
+    rc.missed(str(path))
+    readers = {
+        "git-commit-guard typed_messages": lambda: (guard._TYPED_CACHE.clear(), guard.typed_messages(str(path))),
+        "git-commit-guard last_assistant_text": lambda: guard.last_assistant_text(str(path)),
+        "decision_ledger said corpus": lambda: (guard._TYPED_CACHE.clear(), dl._guard().said_corpus(str(path))),
+        "decision_ledger last_assistant_text": lambda: dl.last_assistant_text(str(path)),
+        "obligations turn_window": lambda: ob.turn_window(str(path)),
+        "bare-reference-guard last_message": lambda: br.last_message({"transcript_path": str(path)}),
+        "routing_check missed": lambda: rc.missed(str(path)),
+        "skill_match check": lambda: sm.check(str(path)),
+    }
+    for name, fn in readers.items():
+        start = time.monotonic()
+        fn()
+        took = time.monotonic() - start
+        print(f"  {name}: {took:.3f}s")
+        check(took < 1.0, f"big: {name} took {took:.2f}s on 150 MB (target under 1 s)")
+    path.unlink()
+
+
+def main():
+    incremental_case()
+    rewrite_case()
+    readers_case()
+    concurrent_case()
+    if "--quick" not in sys.argv:
+        big_case()
+    print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

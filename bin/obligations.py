@@ -336,11 +336,28 @@ def store_rows(root):
         return []
 
 
+class store_lock:
+    """The store's flock: store_add appends under it, bin/state_retention.py rewrites under it."""
+
+    def __init__(self, root):
+        self.path = Path(root) / STORE.with_name(STORE.name + ".lock")
+
+    def __enter__(self):
+        import fcntl
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(self.path, "a")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
 def store_add(root, row):
     path = Path(root) / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {"ts": _now(), **row}
-    with open(path, "a", encoding="utf-8") as f:
+    with store_lock(root), open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
     return row
 
@@ -413,7 +430,9 @@ def _decisions(root, session=""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import decision_ledger
-        return [d for d in decision_ledger.replay(Path(root)).values() if d["action"] == "merge"
+        # Merge and approve orders both bind work to a PR ("merge #N", "and backfill #N"): each is his order, owed
+        # until done (2026-12-09: a backfill he approved with the merge sat unflagged for hours).
+        return [d for d in decision_ledger.replay(Path(root)).values() if d["action"] in ("merge", "approve")
                 and d["status"] in ("pending", "queued") and not (session and d.get("session") and d["session"] != session)]
     except Exception:
         return []
@@ -546,11 +565,20 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
         if dcs["pr"] and prs.get(dcs["pr"]) in ("MERGED", "CLOSED"):
             continue
         since = _local(dcs.get("ts")) or now
+        kind = "merge order" if dcs["action"] == "merge" else "order"
         d = {"id": "o-" + dcs["id"], "source": "decision", "owner": "t1", "pr": dcs["pr"], "since": since,
-             "item": f"Simon's merge order #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
-        if dcs["status"] == "queued":
-            d["next"] = f"follow #{dcs['pr']} in the merge queue"
-            push(d, "waiting")
+             "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
+        if dcs["action"] != "merge":
+            d["next"] = (f"carry it out ({dcs.get('target_text') or dcs['quote']})"[:160] + "; when a guard or tool "
+                         "blocks it, try every other allowed route before asking him")
+            push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
+        elif dcs["status"] == "queued":
+            # A run that queued it and then made no progress for OVERDUE_MIN is overdue too (2026-12-09: #2043 was
+            # "queued" by refused runs for 5 hours while his order went unmet).
+            queued = _local(dcs.get("queued_at")) or since
+            d["next"] = (f"follow #{dcs['pr']} in the merge queue; if it is not merging, rerun the "
+                         "pinned merge command or hand it to the session holding the order")
+            push(d, "overdue" if now - queued > OVERDUE_MIN * 60 else "waiting")
         elif not dcs["pr"]:
             d["next"] = "bind the order to the PR its work became"
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
@@ -629,11 +657,20 @@ def overdue_text(rows):
                                "\"<reason>\" [--owner simon]` (references/planning-and-tracking.md § Open obligations).")
 
 
+def _transcript_index():
+    """bin/transcript_index.py: reads a multi-day transcript from its end or from the last byte read."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_transcript_index", Path(__file__).resolve().parent / "transcript_index.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def turn_window(transcript):
     """(turn start epoch, all assistant text since it) from the transcript tail."""
     start, texts = None, []
     try:
-        lines = Path(transcript).read_text(encoding="utf-8").splitlines()[-3000:]
+        lines = _transcript_index().tail_lines(transcript, 3000)  # read from the end, not the whole file
     except OSError:
         return None, ""
     for line in lines:
