@@ -266,7 +266,7 @@ The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](h
 systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
 or available RAM under max(1 GiB, 10% of RAM) is the second guard behind the slot count; a run queue 1.5x the cores with no idle CPU still queues,
 and a provider `cpu_budget` still binds first. Simon's daily laptop stays conservative.
-DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run` starts it as
+DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run --owner <session-id>` starts it as
 `systemd-run --user --scope -p MemoryHigh= -p MemoryMax= -p MemorySwapMax=` from
 `machine_allocator.job_memory_limits` (MemoryMax = RAM - reserve - the other jobs' 2.5 GiB each, MemoryHigh 85% of
 it, swap 1 GiB), so a runaway job is throttled, then OOM-killed alone, never a neighbour. systemd: "use
