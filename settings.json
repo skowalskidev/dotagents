@@ -66,6 +66,11 @@
           },
           {
             "type": "command",
+            "command": "$HOME/.agents/hooks/detached-job-guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "$HOME/.agents/hooks/ready-claim-guard.py",
             "timeout": 15
           }
@@ -280,6 +285,11 @@
           {
             "type": "command",
             "command": "$HOME/.agents/bin/obligations.py hook",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/worker_liveness.py hook",
             "timeout": 10
           }
         ]
