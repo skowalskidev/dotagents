@@ -716,6 +716,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   no Claude or Codex agent while a queued item fits it, and `--apply` hands it out. The only reasons to
   stop are the quota rules (`quota_hold`: every subscription past its floor or soft stop,
   `references/usage-limits.md`) and a step only Simon can do, named with `report --status blocked --on`.
+  A worker at `done` or idle whose PR still has open work is `STALLED`: the Herdr child-finished note
+  (UserPromptSubmit) and the Stop hook nudge it once per 30 minutes to continue or arm a background wait
+  on CI or review. No cron: the events are the clock.
 - **DO relay every READY or BLOCKED worker report to Simon in the very next reply**: its PR or link, and
   what he does next. `obligations.py hook` (Stop) blocks once when the reply names none of the report's
   PR, link or sender.

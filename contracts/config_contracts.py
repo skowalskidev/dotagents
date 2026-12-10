@@ -1775,6 +1775,7 @@ CONTRACTS: dict[str, dict] = {
             "A queue that ran empty is not the end: with nothing queued or running, open_work rebuilds it from this account's open PRs that are DIRTY, behind, failing a check or still draft and from open obligations not owned by Simon; check flags every worker done beside that work (QUEUE EMPTY WITH OPEN WORK, exit 1) and --apply queues it and hands it to idle workers whose machine's load per core is under 1.0 (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
             "hook: UserPromptSubmit turns each <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; Stop runs check --apply and blocks once per finding set, only in a session whose transcript uses the queue; no daemon, no polling loop.",
             "check flags a machine running no Claude or Codex agent (hc ls, Herdr names mapped to registry names) while an item fits it (IDLE MACHINE) and --apply hands it out; the only exemption is quota_hold, every subscription past its floor or soft stop (bin/work_queue.test.py IdleFinding).",
+            "check, the Stop hook and a UserPromptSubmit carrying a Herdr note flag a worker at done or idle whose PR (a number in its name) still has open work (STALLED) and with apply nudge it once per 30 minutes to continue or arm a background wait; quota_hold exempts it (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
         ],
     },
     "bin/orchestrator_log.py": {

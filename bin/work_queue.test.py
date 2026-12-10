@@ -133,6 +133,27 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
         self.assertEqual(sum('handed out' in f for f in found), 2, found)
         self.assertTrue(all(r['state'] == 'running' for r in rows2))
 
+    def test_a_done_worker_whose_pr_still_has_work_is_stalled_and_nudged_once(self):
+        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False},
+               {'number': 2200, 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': [], 'isDraft': False}]
+        terms = [{'address': 'vps/t6n', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'},
+                 {'address': 'vps/t6p', 'name': 'codex-2200', 'status': 'done', 'agent': 'codex'},
+                 {'address': 'vps/t6q', 'name': 'codex-2116-b', 'status': 'working', 'agent': 'codex'}]
+        found = wq.stalled(terms, prs, ts=0)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: behind main', found[0])
+        self.assertEqual(wq.stalled(terms, prs, ts=0, hold=True), [], 'the quota rules may hold a worker')
+        calls = []
+        real = wq.subprocess.run
+        wq.subprocess.run = lambda cmd, **kw: calls.append(cmd) or real(['true'])
+        try:
+            first = wq.stalled(terms, prs, ts=100, apply=True)
+            again = wq.stalled(terms, prs, ts=200, apply=True)
+        finally:
+            wq.subprocess.run = real
+        self.assertTrue(first and first[0].endswith('nudged') and not again, (first, again))
+        self.assertEqual([c[:3] for c in calls], [['hc', 'send', 'vps/t6n']])
+
     def test_cli_check_fails_on_tonights_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(tmp) / 'machines.json'), CLAUDE_PROJECT_DIR=tmp,

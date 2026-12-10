@@ -21,7 +21,8 @@ the states the allocator's `fill` leaves alone:
   work_queue.py check [--json] [--apply] [--root DIR]
         findings at a turn boundary: a worker idle IDLE_MIN+ minutes while an item fits its machine (with the
         `next` line that fixes it; --apply hands the item out), a machine running no agent at all while an item fits
-        it (IDLE MACHINE; held only by the quota rules, quota_hold), a running row with no worker after IDLE_MIN, a
+        it (IDLE MACHINE; held only by the quota rules, quota_hold), a worker at done or idle whose PR still has
+        open work (STALLED; --apply nudges it once per 30 min), a running row with no worker after IDLE_MIN, a
         waiting row with no named step. A queue that ran empty is not the end: with nothing queued or running,
         open work is rebuilt (open_work: this account's open PRs that are DIRTY, behind, failing a check or still
         draft, and open obligations not owned by Simon) and "every worker done" beside it is a finding
@@ -233,6 +234,61 @@ def refill(rows, work, ts):
     return rows, added
 
 
+PR_IN_NAME = re.compile(r'(?<!\d)(\d{3,5})(?!\d)')
+NUDGE_EVERY = 30 * 60   # one nudge per stalled worker and PR per 30 minutes
+
+
+def agent_terminals():
+    """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] when hc fails."""
+    try:
+        out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=30)
+        terms = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else []
+    except Exception:  # noqa: BLE001
+        return []
+    return [t for t in terms if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
+
+
+def stalled(terms, prs, ts, apply=False, hold=False):
+    """STALLED findings: a worker at done or idle whose PR (a 3-5 digit number in its name) still has open work
+    (pr_work). With apply each gets one nudge per NUDGE_EVERY: continue the PR, or arm a background wait on what it
+    waits for and say so. The fix for 6 Codex workers on a server sitting at done with open PRs (2026-12-11)."""
+    if hold:
+        return []
+    by_number = {str(p.get('number')): p for p in prs}
+    seen_path = workers_path().with_name('queue-nudges.json')
+    try:
+        seen = json.loads(seen_path.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    out = []
+    for t in terms:
+        if t.get('status') not in ('done', 'idle'):
+            continue
+        for number in PR_IN_NAME.findall(t.get('name') or ''):
+            pr = by_number.get(number)
+            why = pr_work(pr) if pr else None
+            if not why:
+                continue
+            key = '%s#%s' % (t['address'], number)
+            head = 'STALLED: %s (%s) is %s while PR #%s has open work: %s' % (
+                t['address'], t.get('name'), t.get('status'), number, why)
+            if apply:
+                if key in seen and ts - seen[key] < NUDGE_EVERY:
+                    continue
+                subprocess.run(['hc', 'send', t['address'],
+                                'Your PR #%s still has open work (%s). Continue it to merge-ready now. If you are '
+                                'waiting on CI or a review, arm a background wait on it (gh pr checks %s --watch, run '
+                                'in the background) and reply with what you wait on. Stop only for a step only Simon '
+                                'can do, and name it.' % (number, why, number)],
+                               capture_output=True, text=True, timeout=60)
+                seen[key] = ts
+                head += '; nudged'
+            out.append(head)
+    if apply and out:
+        seen_path.write_text(json.dumps(seen))
+    return out
+
+
 def machine_activity(machines):
     """Working agents per machine name from `hc ls` (Claude or Codex, status working), or None when hc fails."""
     try:
@@ -377,6 +433,10 @@ def hook(payload):
             status, on = parsed
             lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on)
             out += ['QUEUE NEXT (%s %s): %s' % (sender, status, ln) for ln in lines]
+        prompt = str(payload.get('prompt') or '')
+        if '<hc' in prompt and uses_queue(payload):     # Herdr's child-finished note is the event, not a clock
+            root = obligations._root(payload.get('cwd'))
+            out += stalled(agent_terminals(), open_prs(root), now_ts(), apply=True, hold=quota_hold())
         if out:
             write(rows, workers)
             out.append('Act on each QUEUE NEXT line in this turn (references/parallelization.md § Keep every machine '
@@ -394,8 +454,12 @@ def hook(payload):
                     loads, _ = alloc.live_loads(alloc.read_registry())
                 except Exception:  # noqa: BLE001 - an unreachable box never blocks the refill
                     loads = None
+        hold = quota_hold()
         found, rows, workers = findings(rows, workers, apply=True, work=work, loads=loads,
-                                        active=machine_activity(machines_by_name()), hold=quota_hold())
+                                        active=machine_activity(machines_by_name()), hold=hold)
+        import obligations
+        found += stalled(agent_terminals(), open_prs(obligations._root(payload.get('cwd'))), now_ts(), apply=True,
+                         hold=hold)
         if found:
             write(rows, workers)
             import obligations
@@ -443,8 +507,11 @@ def cmd_check(args):
     if all_done(rows):
         import obligations
         work = open_work(obligations._root(args.root), '')
+    hold = quota_hold()
     found, rows, workers = findings(rows, workers, apply=args.apply, work=work,
-                                    active=machine_activity(machines_by_name()), hold=quota_hold())
+                                    active=machine_activity(machines_by_name()), hold=hold)
+    import obligations
+    found += stalled(agent_terminals(), open_prs(obligations._root(args.root)), now_ts(), apply=args.apply, hold=hold)
     if args.apply:
         write(rows, workers)
     if args.json:
