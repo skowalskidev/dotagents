@@ -3581,8 +3581,12 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
     check((ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md").exists(),
           "The subscription load-balance skill is gone.")
     text = read("references/usage-limits.md")
-    for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing"):
+    for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing", "quota_resume.py read",
+                     "account/rateLimits/read", "Use reset", "Add more"):
         check(required in text, "references/usage-limits.md lost: " + required)
+    sent = set(re.findall(r"'method': '([^']+)'", read("bin/quota_resume.py")))
+    check(sent == {"initialize", "initialized", "account/rateLimits/read"},
+          f"quota_resume.py may send only the read-only Codex app-server methods, got {sorted(sent)}.")
 
 
 def check_monitoring_only_class_holds() -> None:

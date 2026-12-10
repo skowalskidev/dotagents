@@ -167,6 +167,15 @@ def test_reset_message_codex_and_no_paid_env():
     os.environ['AGENT_SUBSCRIPTIONS_FILE'] = '/nonexistent/subscriptions.local.json'
     got = qr.parse_reset("You've hit your session limit · resets 3:45pm")
     check(got and got > T0 and got - T0 <= 86400, 'a "resets 3:45pm" message parses to the next 3:45pm')
+    os.environ['QUOTA_NOW'] = '1796927400'      # Fri 11 Dec 2026 01:30 Bangkok
+    wins = qr.parse_usage_text("You are currently using your subscription\n\n"
+                               "Current session: 40% used · resets 3:45am\n"
+                               "Current week (all models): 85% used · resets Dec 12 at 6pm (Asia/Bangkok)\n"
+                               "Current week (Fable): 0% used · resets Dec 12 at 6pm (Asia/Bangkok)")
+    check(wins.get('seven_day') == {'pct': 85.0, 'resets_at': 1797073200},
+          'the /usage weekly line parses to 85%% and Sat 12 Dec 18:00 Bangkok: %r' % (wins,))
+    check(wins.get('five_hour', {}).get('pct') == 40.0, 'the /usage session line parses')
+    os.environ['QUOTA_NOW'] = str(T0)
     os.environ['ANTHROPIC_API_KEY'] = 'x'
     os.environ['OPENAI_API_KEY'] = 'x'
     env = qr.child_env()

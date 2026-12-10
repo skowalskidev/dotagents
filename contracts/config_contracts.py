@@ -1642,7 +1642,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Records subs only in ~/.config/agents/subscriptions.local.json and copies it to every Herdr machine; never commits it.",
             "Cites each provider's own limits page and flags a live reset over an hour off the stated one.",
-            "Never buys credits, turns on usage credits or moves to API billing; names a needed login or plan change as Action needed.",
+            "Never clicks Use reset or Add more, buys credits, turns on reload or usage credits, or moves to API billing; names a needed login or plan change as Action needed.",
+            "Hands back a live reading per sub (status --refresh) or names the meter it could not read.",
         ],
     },
     "bin/subscription_balance.py": {
@@ -3807,6 +3808,7 @@ CONTRACTS: dict[str, dict] = {
             "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
             "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",
             "resume resumes each due checkpoint exactly once under a lock, skips one Claude Code already continued, defers one whose window is still full to that reset, strips API-key variables from every child and removes the timer after the last.",
+            "read takes both meters with zero model calls (claude -p /usage, Codex app-server account/rateLimits/read), sends no other app-server method, and never uses a reset credit or buys credits; prompts refresh meters older than 30 minutes in a detached child.",
             "SessionStart shows the last resume report once, one line per machine, and tells a resumed session to re-read its checkpoint, plan and obligations and re-check PRs and CI. bin/quota_resume.test.py covers each of these with no scheduler or hc call.",
         ],
     },

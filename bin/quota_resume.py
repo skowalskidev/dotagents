@@ -41,6 +41,8 @@ Commands:
   arm | disarm                     (re)write or remove this machine's one-shot timer
   resume [--dry-run] [--fanout] [--timer]   (AGENT_QUOTA_DRY_RUN=1 in the arming env makes the timer a rehearsal)
   status | report                  readings, checkpoints, timer; one line per machine from the last resume
+  read                             read both meters now with zero model calls: `claude -p /usage` (local command)
+                                   and Codex app-server `account/rateLimits/read`; never a reset credit or a purchase
 
 Standard library only; Python 3.9+. AGENT_HOME, QUOTA_NOW (epoch), QUOTA_CODEX_SESSIONS, QUOTA_CLAUDE_PROJECTS
 and AGENT_QUOTA_NO_SCHEDULER=1 (record the timer, touch no scheduler and run no hc) are test seams.
@@ -147,6 +149,13 @@ def claude_windows() -> dict:
 
 
 def codex_windows() -> dict:
+    meter = read_json(state() / 'codex-reading.json', {}) or {}
+    if meter.get('windows') and meter.get('read_at', 0) > now() - 6 * 3600:
+        return meter['windows']
+    return codex_log_windows()
+
+
+def codex_log_windows() -> dict:
     root = Path(os.environ.get('QUOTA_CODEX_SESSIONS') or Path.home() / '.codex' / 'sessions')
     files = sorted(glob.glob(str(root / '**' / '*.jsonl'), recursive=True), key=os.path.getmtime, reverse=True)[:3]
     for name in files:
@@ -171,6 +180,143 @@ def codex_windows() -> dict:
                     out[key] = {'pct': float(win['used_percent']), 'resets_at': int(win['resets_at'])}
             return out
     return {}
+
+
+# ------------------------------------------------------------------ meter readers (zero model calls)
+
+MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+
+def parse_reset_text(text: str):
+    """Epoch of a Claude Code reset phrase: '3:45pm', 'Mon 12:00am', 'Dec 12 at 6pm (Asia/Bangkok)'."""
+    match = re.search(r'(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2})(?:\s+at)?\s+)?(?:(?P<wd>Mon|Tue|Wed|Thu|Fri|Sat|Sun)'
+                      r'\w*\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)(?:\s*\((?P<tz>[^)]+)\))?', text or '')
+    if not match:
+        return None
+    g = match.groupdict()
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(g['tz']) if g['tz'] else None
+    except Exception:  # noqa: BLE001
+        tz = None
+    base = dt.datetime.fromtimestamp(now(), tz)
+    hour = int(g['h']) % 12 + (12 if g['ap'].lower() == 'pm' else 0)
+    when = base.replace(hour=hour, minute=int(g['m'] or 0), second=0, microsecond=0)
+    if g['mon'] and g['mon'].lower() in MONTHS:
+        when = when.replace(month=MONTHS.index(g['mon'].lower()) + 1, day=int(g['day']))
+        if when.timestamp() < now() - 86400:
+            when = when.replace(year=when.year + 1)
+        return when.timestamp()
+    if g['wd']:
+        when += dt.timedelta(days=(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].index(g['wd'].lower()) - when.weekday()) % 7)
+    if when.timestamp() <= now():
+        when += dt.timedelta(days=7 if g['wd'] else 1)
+    return when.timestamp()
+
+
+def parse_usage_text(text: str) -> dict:
+    """Windows from Claude Code's /usage text: 'Current session: 40% used · resets 3:45pm',
+    'Current week (all models): 85% used · resets Dec 12 at 6pm (Asia/Bangkok)'."""
+    windows = {}
+    for line in (text or '').splitlines():
+        match = re.match(r'\s*Current (session|week \(all models\))\s*:\s*(\d+(?:\.\d+)?)% used\s*·\s*resets\s+(.+)$', line)
+        if match:
+            resets = parse_reset_text(match.group(3))
+            if resets:
+                windows['five_hour' if match.group(1) == 'session' else 'seven_day'] = {
+                    'pct': float(match.group(2)), 'resets_at': int(resets)}
+    return windows
+
+
+def read_claude_meter() -> dict:
+    """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0)."""
+    out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
+                         timeout=90, env=dict(child_env(), AGENT_DELEGATED_WORKER='1'), cwd=str(state()))
+    data = json.loads(out.stdout)
+    if data.get('num_turns') or data.get('total_cost_usd'):
+        raise RuntimeError('/usage ran a model turn; not used as a meter')
+    windows = parse_usage_text(data.get('result', ''))
+    if windows:
+        old = read_json(state() / 'reading.json', {}) or {}
+        write_json(state() / 'reading.json', {'windows': {**(old.get('windows') or {}), **windows},
+                                              'read_at': int(now()), 'session': 'usage-command'})
+    return windows
+
+
+def read_codex_meter() -> dict:
+    """Codex app-server `account/rateLimits/read` (codex app-server generate-json-schema): the same numbers as
+    chatgpt.com/settings/usage. Sends only initialize and that read; never account/rateLimitResetCredit/consume."""
+    proc = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, env=child_env())
+    try:
+        for message in ({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'quota-reader', 'version': '1'}}},
+                        {'method': 'initialized'}, {'id': 2, 'method': 'account/rateLimits/read', 'params': None}):
+            proc.stdin.write(json.dumps(message) + '\n')
+        proc.stdin.flush()
+        deadline = time.time() + 30
+        result = None
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            reply = json.loads(line)
+            if reply.get('id') == 2:
+                result = reply.get('result') or {}
+                break
+    finally:
+        proc.kill()
+    limits = (result or {}).get('rateLimits') or {}
+    windows = {}
+    for key in ('primary', 'secondary'):
+        win = limits.get(key) or {}
+        if isinstance(win.get('usedPercent'), (int, float)) and win.get('resetsAt'):
+            windows[key] = {'pct': float(win['usedPercent']), 'resets_at': int(win['resetsAt'])}
+    resets = ((result or {}).get('rateLimitResetCredits') or {})
+    if windows:
+        write_json(state() / 'codex-reading.json', {
+            'windows': windows, 'read_at': int(now()), 'plan': limits.get('planType'),
+            'credits_balance': (limits.get('credits') or {}).get('balance'),
+            'reset_credits_available': resets.get('availableCount', 0)})
+    return windows
+
+
+METER_MAX_AGE = 30 * 60   # a prompt or session start refreshes meters older than this, in a detached child
+
+
+def refresh_meters_in_background() -> None:
+    if no_scheduler():
+        return
+    stamp = state() / 'meters-read-at'
+    try:
+        if now() - stamp.stat().st_mtime < METER_MAX_AGE:
+            return
+    except OSError:
+        pass
+    stamp.write_text(str(int(now())))
+    log = open(state() / 'resume.log', 'a')
+    subprocess.Popen([sys.executable, str(HERE), 'read'], stdout=log, stderr=log, start_new_session=True,
+                     env=child_env(), cwd=str(state()))
+
+
+def cmd_read(args) -> int:
+    """Read both meters now and print one line each. Never uses a reset credit, buys credits or turns on reload."""
+    status = 0
+    for name, reader in (('claude', read_claude_meter), ('codex', read_codex_meter)):
+        try:
+            windows = reader()
+        except Exception as exc:  # noqa: BLE001
+            windows, status = {}, 1
+            print('%s: meter unreadable (%s); fall back to references/usage-limits.md § Read the meter'
+                  % (name, type(exc).__name__))
+            continue
+        print('%s: %s' % (name, ', '.join('%s %d%% used, resets %s' % (WINDOW_NAMES.get(k, k), round(v['pct']),
+                                         clock(v['resets_at'])) for k, v in windows.items()) or 'no windows reported'))
+    extra = read_json(state() / 'codex-reading.json', {}) or {}
+    if extra.get('reset_credits_available'):
+        print('codex: %d free reset(s) and %s credits on the account; agents never use or buy them'
+              % (extra['reset_credits_available'], extra.get('credits_balance')))
+    rebalance()
+    return status
 
 
 def runtime_of(explicit: str | None = None) -> str:
@@ -507,6 +653,12 @@ def cmd_resume(args) -> int:
     args.dry_run = args.dry_run or os.environ.get('AGENT_QUOTA_DRY_RUN') == '1'
     lock = open(state() / 'resume.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
+    if not no_scheduler():                 # decide on fresh meters, not the reading from before the reset
+        for reader in (read_claude_meter, read_codex_meter):
+            try:
+                reader()
+            except Exception:  # noqa: BLE001
+                pass
     timer = read_json(state() / 'timer.json', {}) or {}
     if args.timer and timer.get('due') and now() < timer['due'] - 60:
         print('%s: timer started early (login); waiting for %s' % (machine(), clock(timer['due'])))
@@ -607,6 +759,7 @@ def cmd_hook(_args) -> int:
             print(json.dumps(context(event, text)))
         return 0
     if event in ('UserPromptSubmit', 'SessionStart'):
+        refresh_meters_in_background()
         rebalance()
     if event == 'PreToolUse' and payload.get('tool_name') == 'Bash':
         command = (payload.get('tool_input') or {}).get('command') or ''
@@ -683,6 +836,7 @@ def main(argv=None) -> int:
     p.add_argument('--summary', action='store_true')
     p.set_defaults(fn=cmd_resume)
     sub.add_parser('status').set_defaults(fn=cmd_status)
+    sub.add_parser('read').set_defaults(fn=cmd_read)
     sub.add_parser('report').set_defaults(fn=cmd_report)
     args = parser.parse_args(argv)
     if args.cmd in ('hook', 'statusline'):

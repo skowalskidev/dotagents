@@ -16,9 +16,18 @@ DO read the CLI's own signal first: Claude Code hands every status-line command
 ([status line § rate-limit usage](https://code.claude.com/docs/en/statusline)). `settings.json`
 `statusLine` runs `quota_resume.py statusline`, which stores the newest reading per machine in
 `state/quota/reading.json` and shows `5h 23% · 7d 41%`. Codex workers read their own
-`rate_limits.primary` / `secondary` from the Codex session log. `quota_resume.py status` prints both.
-DO fall back, when no reading exists, to `/usage` in an interactive session, or ask Simon to read
-claude.ai/settings/usage: Claude in Chrome refuses the Claude app's Settings pages (2026-12-11).
+`rate_limits.primary` / `secondary` from the Codex session log.
+DO read both meters on demand with `python3 ~/.agents/bin/quota_resume.py read` (zero model calls):
+Claude through `claude -p /usage` (a local command: `num_turns` 0, cost 0), Codex through the Codex
+app-server `account/rateLimits/read` (schema: `codex app-server generate-json-schema`), which returns
+the numbers chatgpt.com/settings/usage shows. A prompt or session start refreshes meters older than
+30 minutes in a detached child; `resume` reads them before deciding.
+DO fall back when a reader fails: Claude in Chrome on the signed-in chatgpt.com/settings/usage (Work
+profile) for Codex; for Claude ask Simon to read claude.ai/settings/usage, since Claude in Chrome refuses
+the Claude app's Settings pages (2026-12-11).
+DON'T click "Use reset", "Add more", buy credits or turn on automatic reload on chatgpt.com, and never
+send `account/rateLimitResetCredit/consume`: a free reset is a scarce, one-time allowance and credits
+are spend.
 DON'T click "Reset for free", "Buy usage credits" or turn on usage credits, in the page or with
 `/usage-credits`: a reset is a scarce allowance and buying is spend (`rules/spend-approval.md`).
 DON'T switch a session or worker to API billing or another paid route to keep going.

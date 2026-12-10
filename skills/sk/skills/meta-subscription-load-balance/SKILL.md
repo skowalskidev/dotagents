@@ -30,14 +30,17 @@ difference from what Simon said:
   ([Codex pricing](https://learn.chatgpt.com/docs/pricing)). Credits are spend: the credit guard in
   `quota_resume.py` denies Codex calls at 98% (`rules/spend-approval.md`).
 TEST: each sub in the report cites its provider page.
+TEST: every sub in the hand-back shows a live reading or names the meter it could not read.
 
 ## 3 · Read live usage
 
-DO prefer the live readings `status` shows: Claude from the status line's `rate_limits`
-(`state/quota/reading.json`), Codex from its session log `rate_limits`. A live reset that differs from
-the stated one by over an hour is flagged; update the file to the live value. When no live reading
-exists, say so and use Simon's stated figure; the claude.ai Settings page is closed to Claude in Chrome,
-so ask Simon to read Settings > Usage or `/usage` only when a decision turns on it.
+DO read every meter live before deciding: `python3 ~/.agents/bin/subscription_balance.py status
+--refresh` runs `quota_resume.py read` (Claude `/usage`, Codex app-server `account/rateLimits/read`; zero
+model calls) and prints each sub with its source. A live reset over an hour off the stated one is
+flagged; update the file to the live value. When a reader fails, use the fallback in
+`references/usage-limits.md` § Read the meter and say which meter could not be read.
+DON'T click "Use reset" or "Add more", buy credits, turn on automatic reload or usage credits, or use a
+free reset credit: they are spend or one-time, irreversible actions that only Simon takes.
 
 ## 4 · Apply the policy
 

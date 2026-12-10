@@ -26,7 +26,8 @@ POLICY (one decision, recomputed on every reading):
   only when it changes, and records the switch in state/quota/balance-log.jsonl.
 
 Commands:
-  status [--json]      every sub: used%, source of the figure, floor, reset, urgency; then the decided order
+  status [--json] [--refresh]  (--refresh reads both meters first)
+                       every sub: used%, source of the figure, floor, reset, urgency; then the decided order
   apply [--dry-run]    write workerProviderOrder when the decided order differs; print the switch line
   stop-pct <provider>  the soft-stop percent quota_resume.py uses for that provider (100 - floor)
 
@@ -128,6 +129,8 @@ def decide() -> dict:
 
 
 def cmd_status(args) -> int:
+    if args.refresh:
+        quota_resume.cmd_read(argparse.Namespace())
     decision = decide()
     if args.json:
         print(json.dumps(decision, indent=1))
@@ -173,6 +176,7 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('status')
     p.add_argument('--json', action='store_true')
+    p.add_argument('--refresh', action='store_true', help='read both meters first (quota_resume.py read)')
     p.set_defaults(fn=cmd_status)
     p = sub.add_parser('apply')
     p.add_argument('--dry-run', action='store_true')
