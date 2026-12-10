@@ -803,7 +803,7 @@ def heartbeat_gate(root, sid, said, terminal="", transcript="", now=None):
     if count > HEARTBEAT_MAX_BLOCKS:
         event("ready", f"heartbeat gave up after {HEARTBEAT_MAX_BLOCKS} blocks: {need[0][:120]}")
         return ""
-    return ("HEARTBEAT (bin/obligations.py heartbeat; nothing may go quiet while asks are open):\n"
+    return ("HEARTBEAT (bin/obligations.py heartbeat; references/planning-and-tracking.md § Heartbeat):\n"
             + "\n".join("- " + x for x in need) + f"\nAct on each in this turn. Block {count} of {HEARTBEAT_MAX_BLOCKS}.")
 
 

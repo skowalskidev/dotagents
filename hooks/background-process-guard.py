@@ -25,6 +25,11 @@ systemd user unit agents-session-reaper.timer, written from the tracked template
 haven't"). Its exact installer passes, run directly or as the whole command of one `ssh <alias>`; a hand-typed
 `systemctl --user enable` stays denied.
 
+ONE-SHOT, NOT PERSISTENT: bin/quota_resume.py arms a single self-removing resume timer at a usage-limit reset
+(Simon 2026-12-11: "recover gracefully from claude quota ends ... pick up gracefully after the reset"). It writes
+and loads com.agents.quota-resume from Python, never from an agent's Bash line, and removes it after the resume;
+on Linux it is a systemd-run transient timer that vanishes once fired. This guard's patterns are unchanged.
+
 Override: AGENT_ALLOW_DAEMON=1 in the ENVIRONMENT the Claude session was started with, which only
 the user sets. A `AGENT_ALLOW_DAEMON=1 ...` prefix inside the command does NOT pass: the agent types
 the command, so an inline prefix would let it approve its own gated install (rules/self-healing-config.md
