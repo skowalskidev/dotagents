@@ -16,7 +16,7 @@ WHO: a session holding the orchestrator role (contracts/agent_roles.json; its sk
   (agent_id / agent_type in the payload) are never the orchestrator: their waits block no one.
 
 WHAT (PreToolUse Bash, orchestrator only, run_in_background not true): DENY a call that is a long wait:
-  gh run watch, gh pr checks --watch, hc wait, pr-ci-wait.py (not --once), a capacity-queued run
+  gh run watch, gh pr checks --watch, hc wait, wait_beacon.py run, pr-ci-wait.py (not --once), a capacity-queued run
   (local-capacity.py run, native-slot.sh run), config-land-check.py, a full config suite, a test suite,
   a build, a --watch flag, a sleep over 10 s, a while/until loop that sleeps, or any call asking for a
   timeout over 60000 ms. The reason tells the agent to rerun the same call with run_in_background: true
@@ -56,6 +56,7 @@ WAITS = (
     ("gh run watch", _at_start(r"gh\s+run\s+watch\b")),
     ("gh pr checks --watch", _at_start(r"gh\s+pr\s+checks\b" + SEG + r"--watch\b")),
     ("hc wait", _at_start(r"hc\s+wait\b")),
+    ("a wait_beacon.py run", _at_start(r"wait_beacon\.py\s+run\b")),
     ("pr-ci-wait.py", _at_start(r"pr-ci-wait\.py\b(?!" + SEG + r"--once\b)")),
     ("a capacity-queued run", _at_start(r"(?:local-capacity\.py|native-slot\.sh)\s+run\b")),
     ("config-land-check.py", _at_start(r"config-land-check\.py\b")),

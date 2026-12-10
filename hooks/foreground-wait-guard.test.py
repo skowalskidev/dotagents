@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory() as state:
         "gh pr checks 42 --watch",
         "hc wait --children any",
         "cd /repo && hc wait t3",
+        "python3 ~/.agents/bin/wait_beacon.py run --what 'CI on #12' -- gh pr checks 12",
         "python3 ~/.agents/bin/pr-ci-wait.py --pr 42",
         "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
         "python3 ~/.agents/bin/config-land-check.py",

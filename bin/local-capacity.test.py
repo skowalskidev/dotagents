@@ -44,7 +44,8 @@ def setUpModule():
     unittest.addModuleCleanup(lambda: shutil.rmtree(samples, ignore_errors=True))
     environment = mock.patch.dict(os.environ, dict({
         key: value for key, value in os.environ.items() if not key.startswith("LOCAL_CAPACITY_")
-    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json"), LOCAL_CAPACITY_OFFLINE="1"), clear=True)
+    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json"), LOCAL_CAPACITY_OFFLINE="1",
+       HERDR_WAITS_DIR=os.path.join(samples, "waits")), clear=True)
     environment.start()
     unittest.addModuleCleanup(environment.stop)
     # Offline: the host's real swap paging never decides a fixture test (a thrashing test host would defer it).
@@ -1542,11 +1543,43 @@ class PriorityTests(unittest.TestCase):
         self.assertIn("config suite waits as background work: Simon's priority", err.getvalue())
         self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(90, 0, 8, None)))
 
-    def test_background_work_waits_on_a_loaded_host_and_gives_up_with_exit_75(self):
-        self.assertIn("CPU idle 5%", gate.background_defer_reason(self.root, sample=(5, 0, 8, None)))
-        with self.assertRaisesRegex(gate.Busy, "config suite deferred: .*gave up after 0 min"):
-            gate.background_wait(self.root, "config suite", 0, sleep=lambda _: None, sample=(5, 0, 8, None))
-        gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+    def test_background_work_never_waits_on_cpu_load_alone(self):
+        """CPU idle 5% at load 40 on 8 cores, no lease, no priority: the suite runs now at low QoS (2026-12-10:
+        nine config branches queued 2+ h on load alone)."""
+        self.assertIsNone(gate.background_defer_reason(self.root, sample=(5, 40, 8, None)))
+        self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(5, 40, 8, None)))
+        self.assertEqual(self.cli("background-wait", "--max-min", "0", load=40).returncode, 0)
+
+    def test_a_held_lease_holds_background_work_for_at_most_15_min_then_it_runs(self):
+        gate.acquire(self.root, "walker", os.getpid(), None)
+        reason, priority = gate.background_hold(self.root, sample=(90, 0, 8, None))
+        self.assertIn("heavy slot 1 held by walker", reason)
+        self.assertFalse(priority)
+        self.assertIn("memory thrash", gate.background_defer_reason(self.root, sample=(90, 0, 8, 99.0)))
+        waits = Path(self.tmp.name) / "waits"
+        clock = [0.0]
+        beacons = []
+
+        def tick(seconds):
+            beacons.append(json.loads(next(waits.glob("*.json")).read_text()))
+            clock[0] += seconds
+
+        with mock.patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertTrue(gate.background_wait(self.root, "config suite", 240 * 60, recheck=180, sleep=tick,
+                                                 sample=(90, 0, 8, None), waits_dir=waits))
+        self.assertEqual(clock[0], 15 * 60, "a lease hold ends at the 15 min cap, not at --max-min")
+        self.assertIn("runs at low priority", err.getvalue())
+        self.assertEqual(beacons[0]["what"], "config suite")
+        self.assertEqual(beacons[0]["state"], "queued")
+        self.assertIn("heavy slot 1 held by walker", beacons[0]["reason"])
+        self.assertEqual(beacons[0]["pid"], os.getpid())
+        self.assertEqual(list(waits.glob("*.json")), [], "the beacon is removed when the wait ends")
+
+    def test_a_priority_hold_still_gives_up_with_exit_75(self):
+        with self.assertRaisesRegex(gate.Busy, "config suite deferred: Simon's priority .*gave up after 0 min"):
+            gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+            gate.background_wait(self.root, "config suite", 0, sleep=lambda _: None, sample=(90, 0, 8, None))
         result = self.cli("background-wait", "--what", "config suite", "--max-min", "0")
         self.assertEqual(result.returncode, gate.BUSY, result.stderr)
         self.assertIn("config suite deferred: Simon's priority 914113e1", result.stderr)

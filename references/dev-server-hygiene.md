@@ -905,6 +905,15 @@ a log file; no run passes 1.5x its expected time without a progress reading (the
 piped through `| tail` that hung 30+ minutes on one test while reported "running", and a dead worker's
 copy that ran 8 hours).
 
+**DO wrap a background wait over 60 s that has no beacon of its own in `bin/wait_beacon.py`:**
+`python3 ~/.agents/bin/wait_beacon.py run --what "<what it waits for, 2-6 words>" -- <wait command>`, as a
+`run_in_background` call. It writes a heartbeat file Herdr's Agents list reads, so the row shows "queued"
+with the reason instead of "stale" after 30 min without output. `what` is a label, never the command
+line. The same pattern as systemd's `WATCHDOG=1`/`EXTEND_TIMEOUT_USEC` keep-alive and Sidekiq's 5 s
+heartbeat with a 60 s expiry. TEST: a background wait row older than 30 min in Herdr reads "queued" or
+"stale" because it truly made no progress, never because it was silent by design (the fix for five
+healthy config landings and six helper waits shown "stale 32 min to 2 h", 2026-12-10).
+
 **DO research a faster method at 3x a step's expected time, and reuse what a sibling platform
 proved.** An orchestrator session never waits in the foreground at all (`rules/process.md` § Never go
 silent on a long wait; `hooks/foreground-wait-guard.py`).
