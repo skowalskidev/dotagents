@@ -3195,8 +3195,19 @@ CONTRACTS: dict[str, dict] = {
             "A branch is unlanded until origin/main contains it; activity is the newer of its last commit and its owner's heartbeat.",
             "stop_gate lists only the calling session's own unlanded branches with no blocker or supersede record; block needs the blocker and its next action (at least 4 words) and supersede needs evidence.",
             "adoptable lists unlanded, non-superseded branches idle longer than ADOPT_AFTER_HOURS (4 h: past the longest leased suite run plus queue, and the config fetch cadence); a fresh heartbeat keeps a claim and adopt transfers ownership.",
-            "landable lists unlanded, non-blocked, non-superseded branches whose last commit is over LAND_AFTER_MIN (10) minutes old, in a clean worktree, with no lander running for it and no process working in it, oldest first; another session's branch only once its owner's heartbeat is that old too.",
+            "landable lists unlanded, non-blocked, non-superseded, non-queued branches whose last commit is over LAND_AFTER_MIN (10) minutes old, in a clean worktree, with no lander running for it and no process working in it, oldest first; another session's branch only once its owner's heartbeat is that old too.",
             "bin/config_branches.test.py pins each of these.",
+        ],
+    },
+    "bin/config_land_queue.py": {
+        "mission": "A finished config branch lands within 30 min without its agent waiting: one marshal owns the landing queue.",
+        "purpose": "Merge-queue owner for config landings: enqueue a reviewed config-update/* worktree and hand off; one detached marshal per machine lands the queue serially through bin/config-land-check.py and records each outcome; status, kick, lag and waiting report it.",
+        "criteria": [
+            "enqueue refuses a non-config-update branch, a dirty tracked tree or a hash that is not a sha256, marks the branch queued in bin/config_branches.py (the owner's Stop gate and the landable list release it) and starts the marshal only when none holds agent-config-marshal.lock.",
+            "The marshal lands entries oldest finished first, one at a time, records each landed sha and its finished-to-landed lag in agent-config-land-history.jsonl, removes the merged worktree and branch, and exits when the queue is empty; a second marshal exits at once.",
+            "A head that moved after review is never landed; a failed land check becomes a config_branches.py block with its log path and the marshal goes on to the next entry; exit 75 retries at most MAX_ATTEMPTS (3) times, RETRY_AFTER_S (300 s) apart, then blocks.",
+            "waiting lists unlanded, non-superseded branches past the window with queued, blocked or not-queued state; lag reports p50/p90 against the 30 min SLO in KPIS.md.",
+            "bin/config_land_queue.test.py pins each of these with a fake land command.",
         ],
     },
     "KPIS.md": {
@@ -3255,6 +3266,7 @@ CONTRACTS: dict[str, dict] = {
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
             "Lists every landable branch (bin/config_branches.py landable) under LANDABLE with its land command, to land at that turn boundary, oldest first, one at a time.",
+            "Warns under LANDING LAG with each finished branch waiting over 1 h (bin/config_land_queue.py waiting --minutes 60) and its queued, blocked or not-queued state, with the status, enqueue and kick steps.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],

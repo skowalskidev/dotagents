@@ -252,7 +252,9 @@ owns an unlanded branch with no recorded blocker; exits are landing it, `bin/con
 <branch> "<blocker; next action>"` or `supersede <branch> "<evidence>"`. A branch idle over
 `ADOPT_AFTER_HOURS` (4 h) with no fresh owner heartbeat is ADOPTABLE: SessionStart names it, and the next
 config-touching session runs `config_branches.py adopt <branch>`, merges origin/main into it, validates,
-and lands it, or supersedes it with evidence. `bin/config-land-check.py` merges main under the lock, so
+and lands it, or supersedes it with evidence. Landing is a hand-off: `bin/config_land_queue.py enqueue`
+puts the reviewed branch in the one marshal's queue and the session moves on (`/sk:agent-config-sync`).
+`bin/config-land-check.py` merges main under the lock, so
 two branches editing one file both survive and a same-line clash exits non-zero. TEST: no
 `config-update/*` branch is unlanded without a live owner, a recorded blocker or a supersede record.
 
