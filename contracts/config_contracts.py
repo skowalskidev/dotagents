@@ -3161,6 +3161,7 @@ CONTRACTS: dict[str, dict] = {
             "Denies a command ended by a single `&` or led (after wrappers) by nohup, disown or setsid, at the top level, inside sh/bash -c, eval, a subshell or $(...).",
             "Allows `&&`, redirects (2>&1, &>file, >&2), quoted and heredoc text, the start_new_session detached launcher, and a call that runs `wait` after its `&` jobs.",
             "The deny reason names run_in_background: true and the launcher plus a Monitor, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload; no override.",
+            "On a run_in_background call, denies a shell until/while loop that sleeps with no bound (no timeout/gtimeout wrapper, $SECONDS or date +%s deadline, or numeric -lt/-le/-gt/-ge test), and any such loop that waits on pgrep -f; a foreground call, a bounded loop and a loop inside a heredoc a program reads pass.",
             "hooks/detached-job-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },

@@ -900,6 +900,10 @@ a redirect, never only `| tail`. Record the expected minutes when you launch it.
 A run whose log has not moved for 5 minutes, or that sits on one test past its per-test timeout, is
 hung: kill it, then rerun the file it stopped on alone, or bisect that file, instead of waiting on it.
 NUMBER: wall-clock bound 2x expected; per-test 60 s unless the project sets one; progress check at 1.5x.
+**DO bound every background wait loop too:** a `run_in_background` call carries no harness timeout, so a
+`until/while ... sleep` loop goes inside `timeout <2x expected>m bash -c '...'` or carries a `$SECONDS`
+deadline, and never waits on `pgrep -f` (its pattern matches the loop's own shell). `hooks/detached-job-guard.py`
+denies both (the fix for four loops from agents that handed back on 8 Dec, still sleeping 48 h later).
 TEST: no test or build launch lacks a wall-clock bound, a per-test timeout where the runner has one, and
 a log file; no run passes 1.5x its expected time without a progress reading (the fix for a `flutter test`
 piped through `| tail` that hung 30+ minutes on one test while reported "running", and a dead worker's
