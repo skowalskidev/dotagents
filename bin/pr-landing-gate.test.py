@@ -1438,6 +1438,27 @@ check(not any(r.startswith("Test matrix: the heading names head") for r in gate.
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
 
+# Merge-order waiver (references/testing-strategy.md § A merge order waives evidence-only rows): with Simon's logged
+# order and his own walk, the comparison video and screenshot rows print WAIVED; every other row still fails; with no
+# order, or a visible PR he did not walk, nothing is waived.
+EVIDENCE_MISSING = ["Verification runs: no posted video", "Verification runs: scenario needs a chapter timestamp (mm:ss)",
+                    "Screenshots: no image and no stated no-visible-surface reason",
+                    "Test matrix: no Real-environment walk line", "Review threads: 1 unresolved"]
+WALKED = PASSING + "\n**Walked by Simon:** iPhone preview, 9 Dec, every onboarding scenario\n"
+kept, waived = gate.evidence_waiver(EVIDENCE_MISSING, WALKED, True)
+check(waived == EVIDENCE_MISSING[:3] and kept == EVIDENCE_MISSING[3:],
+      f"merge-order waiver, walked: waived {waived}, kept {kept}")
+check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING, []),
+      "merge-order waiver: a PR with no logged order waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING, []),
+      "merge-order waiver: a visible PR Simon did not walk waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
+      == (EVIDENCE_MISSING, []), "merge-order waiver: a walk line inside a code fence counted")
+NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "
+                                                     "and the admin page on base and head.\n")
+check(gate.evidence_waiver(EVIDENCE_MISSING, NO_SURFACE_BODY, True)[1] == EVIDENCE_MISSING[:3],
+      "merge-order waiver: a no-surface PR with a logged order did not waive its evidence rows")
+
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
     sys.exit(1)
