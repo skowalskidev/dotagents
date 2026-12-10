@@ -671,7 +671,7 @@ index or changed file for 60 minutes (`STACK_IDLE_MIN`). It runs what `supabase 
 SessionStart applies it (`hooks/port-registry-sweep.sh`) and prints what it stopped. A compose stack without that label is reported, never stopped. WHY: Docker
 Desktop's Resource Saver stops the VM only "when no containers are running for a period of time". TEST: a stack with a
 live session or a change in the last 60 minutes is never stopped, and no data volume is removed.
-DO never sweep a stack whose lease is held by a live owner or carries a keep-until marker. A lease whose owner label appears in a live session's working directory protects its stack; set the marker with `stack-acquire --keep-hours <n>` or `local-capacity.py stack-keep --workspace <path> --hours <n>` (at most 24, `STACK_KEEP_MAX_HOURS`) whenever you leave a stack running for Simon's walk-through, because your own session's cwd may be elsewhere. Only an unleased stack, or a lease whose owner is gone and whose marker expired, is swept. WHY: a preview stack left for Simon was stopped by another session's `stack-acquire` sweep an hour before his walk. TEST: a leased stack with a live owner or a future `keep_until` is kept; an unleased idle stack with no live session is stopped.
+DO never sweep a stack whose lease is held by a live owner or carries a keep-until marker. A lease whose owner label appears in a live session's working directory protects its stack; set the marker with `stack-acquire --keep-hours <n>` or `local-capacity.py stack-keep --workspace <path> --hours <n>` (at most 24, `STACK_KEEP_MAX_HOURS`) whenever you leave a stack running for Simon's walk-through, because your own session's cwd may be elsewhere. Only an unleased stack, or a lease whose owner is gone and whose marker expired, is swept. WHY: a preview stack left for Simon was stopped by another session's `stack-acquire` sweep an hour before his walk. TEST: a leased stack with a live owner or a future `keep_until` is kept; an unleased idle stack with no live session is stopped. **At the cap the keep marker protects a live owner only:** when `stack-acquire` would refuse a new stack (N of N in use), it first stops each kept stack whose owner is proven ended (transcript unchanged for `STACK_HELD_QUIET_MIN`, 120 min, and no live session in the workspace) and whose workspace is quiet as long, keeping its volumes, then admits the new one. Below the cap the marker holds to its end. TEST (`bin/local-capacity.test.py` `test_at_the_cap_a_kept_preview_of_an_ended_owner_gives_its_slot_back`): 2 of 2 with an ended owner's kept preview admits the new stack; a live owner's kept preview still refuses it (the fix for a preview kept for hours by an ended owner that blocked a new preview, 2026-12-09).
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
 
 ### Close what is finished, keep warm only what is queued
@@ -872,6 +872,39 @@ own reply that it stopped the work.
 
 ### Waiting on a background job
 
+This section owns the rule that background work is tracked, bounded and checked: every job wakes the
+session when it ends, every run has a wall-clock bound, and an overdue run is checked, never waited on.
+Delegated agents follow the same rule through `references/parallelization.md` § Verify a worker is alive
+before you call it running.
+
+**DO launch every background step through a runner the harness tracks:** a Bash call with
+`run_in_background: true`, or, for a job that must outlive the 2-hour cap (below), the detached launcher
+plus a Monitor whose until-condition is that job's done-file or PID exit. Both wake the session when the
+job ends.
+**DON'T detach with `&`, `nohup`, `disown`, `setsid` or `( ... &)`:** nothing tracks the child, so no
+notification comes and a promise to report it is never kept. `cmd1 & cmd2 & wait` inside one call stays
+allowed (the call waits). `hooks/detached-job-guard.py` denies the rest.
+**DO name the tracked task in every "I'll tell you when X":** its task id or Monitor. A promise with no
+tracked task behind it is not made.
+TEST: every background launch in a turn is a `run_in_background` call or a detached launch with its
+Monitor; every promised report names the task that wakes the session (the fix for a phone install
+launched as `( native-slot.sh run ... &)`: it finished, no notification came, and Simon waited 10 minutes
+to ask "are you stuck?").
+
+**DO bound every test, build and suite run twice, and stream its progress to a file:** a wall-clock
+bound (`timeout <2x the expected minutes>m <cmd>`, `gtimeout` where `timeout` is missing, or the Bash
+call's `timeout`) plus the runner's own per-test timeout (e.g. `flutter test --timeout 60s`, `pytest
+--timeout=60`, Jest/Vitest `--testTimeout=60000`, `go test -timeout`), with output through `tee <log>` or
+a redirect, never only `| tail`. Record the expected minutes when you launch it.
+**DO check progress at 1.5x the expected time:** the log's last line and its age, CPU seconds (below).
+A run whose log has not moved for 5 minutes, or that sits on one test past its per-test timeout, is
+hung: kill it, then rerun the file it stopped on alone, or bisect that file, instead of waiting on it.
+NUMBER: wall-clock bound 2x expected; per-test 60 s unless the project sets one; progress check at 1.5x.
+TEST: no test or build launch lacks a wall-clock bound, a per-test timeout where the runner has one, and
+a log file; no run passes 1.5x its expected time without a progress reading (the fix for a `flutter test`
+piped through `| tail` that hung 30+ minutes on one test while reported "running", and a dead worker's
+copy that ran 8 hours).
+
 **DO wait on a handle the job owns:** `wait $pid` in the same shell that launched it, a `kill -0 $pid`
 poll on the PID recorded at launch, a done-file the job writes as its last step
 (`cmd; echo $? > "$dir/done"`), or the harness's own completion notification for a `run_in_background`
@@ -899,7 +932,8 @@ single `run` whose `--wait-min` plus `--max-min` reaches 120, a human-preview ho
 in its own session so the tool's process group cannot take it down, and record the printed PID:
 `python3 -c 'import subprocess,sys; print(subprocess.Popen(sys.argv[2:], stdout=open(sys.argv[1],"w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True).pid)' <log> <command...>`
 (macOS ships no `setsid` binary, so `nohup setsid ...` fails). Have each stage write its own
-receipt, poll the log in bounded foreground waits, and confirm the PID is gone at hand-back.
+receipt, arm the Monitor above on its done-file or PID, poll the log only in bounded foreground waits,
+and confirm the PID is gone at hand-back.
 **DON'T** run such a command as a `run_in_background` task: the cap kills it mid-queue, or kills a
 hold's runner mid-session, which shuts its simulator down under the person using it and leaves a
 simulator lease that is never auto-released. (the fix for a five-stage gate chain, each step

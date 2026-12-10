@@ -928,6 +928,9 @@ case "$1 $2" in
   "pr view") f=prview.json ;;
   "run list") f=runs.json ;;
   "api graphql") f=threads.json ;;
+  "api "*contents/.github/workflows*)
+    [ -f "$GH_STUB/workflows.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    f=workflows.json ;;
   "api "*/files) f=files.txt ;;
   "api "*/reviews) f=reviews.txt ;;
   "api "*/pulls/*/comments) f=inline.txt ;;
@@ -942,15 +945,19 @@ cat "$GH_STUB/$f"
 
 
 def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.tsx",), head=None,
-          ci=("SUCCESS",), roots=("src",), feedback=("1",)):
+          ci=("SUCCESS",), roots=("src",), feedback=("1",), workflows=("ci.yml",)):
     """ci: one conclusion per check on `head` (PENDING = still running); head None serves no PR view.
+    An empty ci serves no run and no check. workflows: the files .github/workflows holds at the head;
+    empty serves a 404 (no workflow directory).
 
     feedback: the ids gh prints for the PR's reviews; None serves no feedback files (a failed read)."""
     if body and head:
         body = body.replace("head abc1234", f"head {head[:9]}")
     for name in ("prlist.json", "pull.json", "threads.json", "files.txt", "prview.json", "runs.json",
-                 "contents.txt", "reviews.txt", "inline.txt", "people.txt"):
+                 "contents.txt", "reviews.txt", "inline.txt", "people.txt", "workflows.json"):
         (stub / name).unlink(missing_ok=True)
+    if workflows:
+        (stub / "workflows.json").write_text(json.dumps([{"name": w, "type": "file"} for w in workflows]))
     if feedback is not None:
         (stub / "reviews.txt").write_text("".join(i + "\n" for i in feedback))
         (stub / "inline.txt").write_text("")
@@ -964,7 +971,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
                                                       "headRefOid": head, "statusCheckRollup": rollup}))
         (stub / "runs.json").write_text(json.dumps([{"databaseId": 1, "workflowName": "ci", "name": "ci",
                                                      "status": "in_progress" if "PENDING" in ci else "completed",
-                                                     "conclusion": ""}]))
+                                                     "conclusion": ""}] if ci else []))
     if prs is not None:
         (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}"} for n in prs]))
     if body is not None:
@@ -1088,13 +1095,43 @@ with tempfile.TemporaryDirectory() as tmp:
     r = hook_gate("feature/x", "0123abcd", "PASS", *LIGHT)
     check(r.returncode == 2 and "Not run:" in r.stderr and len(gate_lines()) == 2,
           f"gate PASS accepted a short sha with no stage receipts: {r.returncode} {r.stderr}")
+    # A repo with no CI workflow: the gatelist note for the exact head stands in for CI, never reason text
+    # (the fix for a no-CI app repo whose every head recorded BLOCKED "no CI" after the local list passed).
+    def note_gatelist(text):
+        f = base / "gatelist.md"
+        f.write_text(text)
+        return subprocess.run(["bash", str(HOOK), "note", "gatelist", str(f)], text=True, capture_output=True,
+                              cwd=repo, env=env)
+    serve(stub, PASSING, head=head, ci=(), workflows=())
+    r = hook_gate("feature/x", "HEAD", "PASS", "light", "fixture; skipped: matrix; local gate list passed")
+    check(r.returncode == 1 and "no CI workflow" in r.stderr and "note gatelist" in r.stderr
+          and len(gate_lines()) == 2, f"gate PASS on a no-CI repo recorded with no gatelist note: {r.returncode} {r.stderr}")
+    r = note_gatelist("- full test suite: PASS\n")
+    check(r.returncode == 2 and "head:" in r.stderr, f"a gatelist note with no head line was accepted: {r.returncode} {r.stderr}")
+    check(note_gatelist(f"head: {'c' * 40}\n- full test suite: PASS\n").returncode == 0, "gatelist note for another head refused")
+    r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
+    check(r.returncode == 1 and len(gate_lines()) == 2, f"a gatelist note for another head stood in for CI: {r.stderr}")
+    check(note_gatelist(f"head: {head}\n- full test suite: PASS\n- analyze: FAIL (2 issues)\n").returncode == 0,
+          "gatelist note with a FAIL row refused")
+    r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
+    check(r.returncode == 1 and len(gate_lines()) == 2, f"a gatelist note with a FAIL row stood in for CI: {r.stderr}")
+    check(note_gatelist(f"head: {head[:9]}\n- full test suite: PASS\n- analyze: PASS\n- build: skipped: no native change\n").returncode == 0,
+          "passing gatelist note refused")
+    r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
+    check(r.returncode == 0 and "NO WORKFLOWS" in r.stdout and len(gate_lines()) == 3
+          and gate_lines()[-1].endswith(f"; no CI workflows: local gate list passed at {head[:12]} (2 rows)"),
+          f"gate PASS on a no-CI repo with a passing gatelist note did not record: {r.returncode} {r.stdout}{r.stderr} {gate_lines()[-1:]}")
+    serve(stub, PASSING, head=head, ci=())
+    r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
+    check(r.returncode == 1 and "NO RUN" in r.stderr and len(gate_lines()) == 3,
+          f"a repo with workflows but no run passed on the gatelist note: {r.returncode} {r.stderr}")
     serve(stub, None, prs=())
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 0 and len(gate_lines()) == 3, f"gate PASS with no open PR changed behaviour: {r.stderr}")
+    check(r.returncode == 0 and len(gate_lines()) == 4, f"gate PASS with no open PR changed behaviour: {r.stderr}")
     git("remote", "set-url", "origin", "https://example.test/o/r.git")
     serve(stub, None, prs=None)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 0 and len(gate_lines()) == 4, f"gate PASS on a non-GitHub origin changed behaviour: {r.stderr}")
+    check(r.returncode == 0 and len(gate_lines()) == 5, f"gate PASS on a non-GitHub origin changed behaviour: {r.stderr}")
 
     # A Light head with an open PR: the PR stands in for the screenshot stage (the landing gate checks its
     # Screenshots section) and, with no review or comment, for the feedback stage. A fresh head behind a

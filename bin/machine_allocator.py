@@ -14,10 +14,18 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
-        [--prefer MACHINE] [--priority high|normal|low] [--measure] [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
+        [--prefer MACHINE] [--priority live|high|normal|low] [--measure [--quiet]] [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
                               machine(s) take the task, with the reason for every refused or busy
                               machine; exit 3 = refused, 75 = all busy
   release --label L           end the priority hold of a finished high or low task
+  route --label L [--workers FILE] [--holder ADDR] [--json]
+                              where a live item (Simon waiting on it now) goes: the stack holder or an idle agent,
+                              never one inside a long step, else the orchestrator itself; records the send
+  ack --label L               the agent acknowledged the live item (records its queued seconds)
+  live-check [--json]         live items sent LIVE_ACK_S ago with no ack: re-route each to the orchestrator; exit 1
+  ab-plan --runs N [--seed S] interleaved A/B order for a timing comparison on a loaded machine (ABBA blocks)
+  ab-verdict --a FILE --b FILE [--tolerance 0.02]
+                              paired comparison of interleaved runs: median B/A ratio, B-faster share, no-slower
   park --label L --state paused|queued [--priority P] [--machine M] [--worker ADDR]
                               record a paused or queued heavy task for `fill`
   unpark --label L            drop it (finished, cancelled, resumed by hand)
@@ -132,9 +140,23 @@ RESERVE_MINUTES = 10  # a just-started session shows in the 1-minute load averag
 # How long a high or low placement stays visible to later placements (the load charge still ends at RESERVE_MINUTES):
 # long enough to cover a typical agent task; `release --label` ends it when the task finishes earlier.
 PRIORITY_HOLD_MINUTES = 120
-PRIORITIES = ('high', 'normal', 'low')
+# ONE priority model for placement, preemption and resume (references/parallelization.md § Place tasks across machines).
+# live: Simon is waiting on it in real time (a live walk, a preview he is looking at, a fix he just reported); it
+# ranks above high, places like high, never queues behind a long step (route_live) and is acknowledged within
+# LIVE_ACK_S or re-routed to the orchestrator itself (live_overdue).
+PRIORITIES = ('live', 'high', 'normal', 'low')
+LEVEL_ORDER = {'live': -1, 'high': 0, 'normal': 1, 'low': 2}
+URGENT = ('live', 'high')  # the levels that take the least-loaded machine first and make held low work yield
+LIVE_ACK_S = 120  # Simon 2026-12-09: a live fix sat 68 min behind a worker's 9-minute build loop
+
+
+def urgent(level):
+    return level in URGENT
+
+
 # Priority at dispatch (references/parallelization.md § Place tasks across machines, the classification table).
 # `place` takes --priority from the orchestrator's judgement; with none it reads the --label against these words.
+LIVE_WORDS = ('live walk', 'live preview', 'simon is waiting', 'simon waiting', 'walking now', 'on the call')
 HIGH_WORDS = ('p0', 'p1', 'urgent', 'tonight', 'asap', 'blocking', 'blocks merge', 'hotfix', 'incident')
 LOW_WORDS = ('sre', 'upkeep', 'maintenance', 'bot', 'cleanup', 'backlog', 'config learning', 'config-learning',
              'nightly', 'reaper', 'green pr', 'already green', 'verify green', 'recheck', 'housekeeping')
@@ -145,7 +167,7 @@ def classify_priority(label):
     else normal. A word matches on whole-word boundaries, so 'bot' never matches 'robot'."""
     import re
     text = (label or '').lower()
-    for level, words in (('high', HIGH_WORDS), ('low', LOW_WORDS)):
+    for level, words in (('live', LIVE_WORDS), ('high', HIGH_WORDS), ('low', LOW_WORDS)):
         hit = next((w for w in words if re.search(r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(w), text)), None)
         if hit:
             return level, 'label names "%s"' % hit
@@ -202,7 +224,7 @@ def reserve(placements, now_ts, task=None, label=None):
     path = reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     hold = {}
-    if task and task.get('priority') in ('high', 'low'):
+    if task and task.get('priority') in ('live', 'high', 'low'):
         hold = {'hold': now_ts + PRIORITY_HOLD_MINUTES * 60}
     rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
                                   'task': task, 'label': label}, **hold) for p in placements]
@@ -682,7 +704,7 @@ def priority_decision(machines, loads, task, source, state, checkpoint_clean=Fal
     level = task.get('priority')
     by_name = {m['name']: m for m in machines}
     here, load = by_name.get(source), loads.get(source)
-    if level not in ('high', 'low') or pinned or not here or not load or not here.get('audit'):
+    if level not in ('live', 'high', 'low') or pinned or not here or not load or not here.get('audit'):
         return None
     if state == 'running' and not checkpoint_clean:
         return None
@@ -698,10 +720,10 @@ def priority_decision(machines, loads, task, source, state, checkpoint_clean=Fal
     if not picked:
         return None
     target = by_name[picked[0]['name']]
-    if level == 'high' and busy_reason(target, loads[target['name']]):
+    if urgent(level) and busy_reason(target, loads[target['name']]):
         return None
     why = ('low priority leaves the orchestrator for a worker' if level == 'low' else
-           'high priority leaves %s (%s) for a machine under its busy line' % (source, busy_reason(here, load)))
+           '%s priority leaves %s (%s) for a machine under its busy line' % (level, source, busy_reason(here, load)))
     return {'move': True, 'from': source, 'to': target['name'], 'reason': why}
 
 
@@ -790,8 +812,9 @@ def place(machines, loads, task, count=1, held=()):
     #   while under its busy line and spills to a machine under its own line once it is not (spilled_from).
     # priority 'high': first claim on the least-loaded machine, orchestrator included; the worker-first tiers apply
     #   to ordinary work only. ORCHESTRATOR_MAX_LOAD_PER_CORE, thrash and budget still hold.
-    # measure: a timing or performance run places only on a machine under its busy line (never saturated), so the
-    #   number it records is not the load's; its placement carries the load it ran at.
+    # measure: a timing or performance run places like normal work on the least-loaded eligible machine and runs its
+    #   arms INTERLEAVED (ab_plan), so shared load hits both arms alike; only --quiet (an absolute number, never an
+    #   A/B) waits for a machine under its busy line. Its placement carries the load it ran at.
     # priority 'low' (upkeep, SRE and bot work, re-checks of green PRs, backlog, config learning): workers only while
     #   any worker passes the hard filters, a full one before the orchestrator. It takes the orchestrator last, only
     #   under its busy line, and never while high work is held there or held past its line on any machine (that high
@@ -799,10 +822,11 @@ def place(machines, loads, task, count=1, held=()):
     #   the orchestrator core cap does not stop it there, and the placement lists that low work under 'yield'.
     names = [m for m, _ in eligible]
     any_worker = any(not is_orchestrator(m, names) for m in names)
-    prefer, high, measure = task.get('prefer'), task.get('priority') == 'high', bool(task.get('measure'))
+    prefer, high, measure = task.get('prefer'), urgent(task.get('priority')), bool(task.get('measure'))
+    quiet = measure and task.get('quiet')  # an absolute number: only a machine under its busy line
     low = task.get('priority') == 'low'
-    rows_of = lambda level: [r for r in held if (r.get('task') or {}).get('priority') == level]  # noqa: E731
-    high_rows, low_rows = rows_of('high'), rows_of('low')
+    rows_of = lambda levels: [r for r in held if (r.get('task') or {}).get('priority') in levels]  # noqa: E731
+    high_rows, low_rows = rows_of(URGENT), rows_of(('low',))
     by_name = {m['name']: (m, l) for m, l in eligible}
     high_waiting = sorted({r['name'] for r in high_rows if r['name'] in by_name
                            and busy_reason(*by_name[r['name']])})
@@ -827,8 +851,8 @@ def place(machines, loads, task, count=1, held=()):
                     busy[machine['name']] = 'low priority stays off the orchestrator: ' + gate
                     continue
             full = busy_reason(machine, load) if (lead or high or measure) else worker_full_reason(machine, load)
-            if full and measure:
-                busy[machine['name']] = full + '; a timing run waits for a machine under its busy line'
+            if full and quiet:
+                busy[machine['name']] = full + '; a --quiet timing run waits for a machine under its busy line'
                 continue
             strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
             strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
@@ -889,10 +913,10 @@ def priority_moves(machines, loads, held):
     moves = []
     for r in held:
         level, here = (r.get('task') or {}).get('priority'), by_name.get(r['name'])
-        if level not in ('high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
+        if level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
             continue
         others = [m for m in machines if m['name'] != r['name']]
-        if level == 'high':
+        if urgent(level):
             if not busy_reason(here, loads[r['name']]):
                 continue
             candidates = others
@@ -905,13 +929,10 @@ def priority_moves(machines, loads, held):
         if not picked:
             continue
         target = by_name[picked[0]['name']]
-        if level == 'high' and busy_reason(target, loads[target['name']]):
+        if urgent(level) and busy_reason(target, loads[target['name']]):
             continue  # nowhere under its line: moving buys nothing
         moves.append({'priority': level, 'label': r.get('label'), 'from': r['name'], 'to': target['name']})
     return moves
-
-
-LEVEL_ORDER = {'high': 0, 'normal': 1, 'low': 2}
 
 
 def parked_path():
@@ -976,7 +997,7 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
             continue
         ready.append(name)
     queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
-    high_on = {r['name'] for r in held if (r.get('task') or {}).get('priority') == 'high'}
+    high_on = {r['name'] for r in held if urgent((r.get('task') or {}).get('priority'))}
     taken = set()
     for name in ready:
         for row in queue:
@@ -991,6 +1012,130 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         else:
             notes[name] = 'free, nothing parked for it'
     return picks, notes, window
+
+
+# ---------- live items: Simon is waiting on them now ----------
+# A live item never queues behind a long step (Simon 2026-12-09: a one-line UI fix sent to a remote worker in the
+# middle of a 9-minute build loop sat queued, `hc interrupt` could not break in, and it took 68 min). An agent's
+# message queue is first-come first-served, so a message to a busy agent waits for its whole step: route to an agent
+# that can read it now, as a priority queue serves the highest class first (Kingman: waiting grows without bound as
+# a server nears full use). Agent status comes from `herdr-app ls` (idle or working); a working agent counts as
+# inside a long step unless the caller marks its step interactive.
+
+def route_live(workers, machines=(), loads=None, holder=None):
+    """{to, reason, skipped}: where a live item goes. workers: [{address, machine, status: idle|working|blocked|done,
+    step: long|interactive|none, holds: [...]}]. Order: the agent holding Simon's live stack (holder) when it can read
+    now; then an idle agent on a machine that is not thrashing or overloaded, the orchestrator's machine first (no
+    ssh hop to the stack Simon sees); else 'orchestrator': the orchestrator makes it itself."""
+    by_name = {m['name']: m for m in machines}
+    loads = loads or {}
+    skipped, ready = {}, []
+    for w in workers:
+        addr = w.get('address') or '?'
+        status, step = w.get('status', 'unknown'), w.get('step')
+        if step == 'long' or (status == 'working' and step != 'interactive'):
+            skipped[addr] = 'inside a long step: a message waits behind it'
+            continue
+        if status not in ('idle', 'working'):
+            skipped[addr] = 'status %s' % status
+            continue
+        m, load = by_name.get(w.get('machine')), loads.get(w.get('machine'))
+        if m and load and m.get('audit'):
+            why = thrash_reason(load) or overload_reason(m, load)
+            if why:
+                skipped[addr] = 'machine %s: %s' % (w.get('machine'), why)
+                continue
+        lead = bool(m and is_orchestrator(m, list(by_name.values())))
+        ready.append((0 if addr == holder or 'walk-stack' in (w.get('holds') or []) else 1, 0 if lead else 1, addr))
+    if not ready:
+        return {'to': 'orchestrator', 'reason': 'no agent can read it now; make it yourself', 'skipped': skipped}
+    first = min(ready)
+    reason = 'holds the live stack and can read now' if first[0] == 0 else 'idle agent, nearest the live stack'
+    return {'to': first[2], 'reason': reason, 'skipped': skipped}
+
+
+def live_path():
+    return registry_path().with_name('live.json')
+
+
+def read_live():
+    try:
+        return json.loads(live_path().read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def live_overdue(rows, now_ts, ack_s=LIVE_ACK_S):
+    """Live items sent at least ack_s ago to an agent (not the orchestrator) and still unacknowledged."""
+    return [r for r in rows if not r.get('acked_at') and r.get('to') != 'orchestrator'
+            and now_ts - r.get('sent_at', now_ts) >= ack_s]
+
+
+def log_rows(rows):
+    """Append load-balancing rows to the orchestrator log (bin/orchestrator_log.py owns the file and the metrics)."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append(rows, orchestrator_log.log_path())
+    except (OSError, ImportError):
+        pass
+
+
+def capacity_rows(machines, loads, parked, now_iso=None):
+    """One `cap` row per machine and read: free (could take one more task with the reserve slot), over (thrashing or
+    overloaded), and the parked count fleet-wide. orchestrator_log.lb_metrics turns consecutive rows into
+    idle-capacity minutes while work was parked and overload minutes."""
+    at = now_iso or now()
+    rows = []
+    for m in machines:
+        load = loads.get(m['name'])
+        if not load or not m.get('audit'):
+            continue
+        rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
+                     'free': fill_reason(m, load, machines) is None,
+                     'over': bool(thrash_reason(load) or overload_reason(m, load)),
+                     'parked': len([r for r in parked if r.get('machine') in (None, m['name'])])})
+    return rows
+
+
+# ---------- timing comparisons: interleave, never wait for a quiet box ----------
+# Simon 2026-12-09: a 30-run old-vs-new benchmark held a merge for hours waiting for a quiet box. On shared, noisy
+# machines the established method is randomized multiple interleaved trials (Abedi and Brecht, ICPE 2017,
+# https://research.spec.org/icpe_proceedings/2017/proceedings/p287.pdf): both arms see the same load, so their
+# paired ratio holds while absolute times drift.
+
+def ab_plan(runs, seed=0):
+    """Interleaved order for `runs` runs per arm: ABBA blocks (a linear drift cancels inside each block), with each
+    block's direction shuffled by seed so a periodic load never lines up with one arm."""
+    import random
+    rng = random.Random(seed)
+    order = []
+    for _ in range((runs + 1) // 2):
+        order += ['A', 'B', 'B', 'A'] if rng.random() < 0.5 else ['B', 'A', 'A', 'B']
+    a = b = 0
+    out = []
+    for arm in order:
+        if arm == 'A' and a < runs:
+            a += 1
+            out.append('A')
+        elif arm == 'B' and b < runs:
+            b += 1
+            out.append('B')
+    return out
+
+
+def ab_verdict(a_times, b_times, tolerance=0.02):
+    """Paired verdict for interleaved runs (pair i = the i-th A run with the i-th B run, adjacent in time): the
+    median B/A ratio, the share of pairs where B was faster, and no_slower when the median ratio is at most
+    1 + tolerance. Needs at least 5 pairs."""
+    pairs = list(zip(a_times, b_times))
+    if len(pairs) < 5:
+        return {'pairs': len(pairs), 'no_slower': None, 'reason': 'need at least 5 interleaved pairs'}
+    ratios = sorted(b / a for a, b in pairs if a > 0)
+    med = statistics.median(ratios)
+    faster = sum(1 for r in ratios if r < 1) / len(ratios)
+    return {'pairs': len(pairs), 'median_ratio': round(med, 4), 'b_faster_share': round(faster, 2),
+            'no_slower': med <= 1 + tolerance, 'tolerance': tolerance,
+            'reason': 'B median %.1f%% %s A, paired' % (abs(med - 1) * 100, 'under' if med < 1 else 'over')}
 
 
 # ---------- self-learning: whole vs split ----------
@@ -1161,6 +1306,7 @@ def cmd_status(args):
                      'slots': slots(hw) if hw else None,
                      'busy': (busy_reason(machine, load) if load and machine.get('audit') else 'unreachable'),
                      'reaudited': machine['name'] in changed})
+    log_rows(capacity_rows(data['machines'], loads, read_parked()))
     if args.json:
         print(json.dumps(rows, indent=2))
     else:
@@ -1202,13 +1348,17 @@ def cmd_place(args):
             task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
                     'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
                     'prefer': getattr(args, 'prefer', None), 'priority': priority,
-                    'measure': getattr(args, 'measure', False)}
+                    'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False)}
             held = _held(now_ts)
             result = place(data['machines'], loads, task, args.count, held)
             result['priority'], result['priority_reason'] = priority, priority_why
             result['moves'] = priority_moves(data['machines'], loads, held)
             if not args.dry_run:
                 reserve(result['placements'], now_ts, task, getattr(args, 'label', None))
+                log_rows(capacity_rows(data['machines'], loads, read_parked()))
+        if task['measure'] and not task['quiet'] and result['placements']:
+            result['interleave'] = ('run both arms on %s in the order `machine_allocator.py ab-plan --runs N` prints, '
+                                    'then `ab-verdict`; never wait for a quiet box' % result['placements'][0]['name'])
         remaining = deadline - time.monotonic()
         if result['placements'] or not result['busy'] or remaining <= 0:
             break
@@ -1228,6 +1378,11 @@ def cmd_place(args):
                 result['spilled_from'], result.get('spill_reason'),
                 result['placements'][0]['name']))
         print('priority: %s (%s)' % (result['priority'], result['priority_reason']))
+        if result.get('interleave'):
+            print('interleave: ' + result['interleave'])
+        if result['priority'] == 'live':
+            print('live: send it with `machine_allocator.py route --label <label>` (never to an agent inside a long '
+                  'step); ack within %d s or it re-routes to you' % LIVE_ACK_S)
         for y in result.get('yield', []):
             print('yield: low work %s on %s pauses its heavy steps or moves (should-move --priority low)' % (
                 y['label'] or '(unlabelled)', y['from']))
@@ -1412,7 +1567,9 @@ def cmd_fill(args):
             window = {}
         parked = read_parked()
         picks, notes, window = fill_decision(data['machines'], loads, parked, _held(now_ts), window, now_ts)
+        reroutes = [] if args.dry_run else live_reroute(now_ts)
         if not args.dry_run:
+            log_rows(capacity_rows(data['machines'], loads, parked))
             _write_rows(fill_window_path(), window)
             done = {p['label'] for p in picks}
             _write_rows(parked_path(), [r for r in parked if r.get('label') not in done])
@@ -1420,8 +1577,10 @@ def cmd_fill(args):
                 if p['state'] == 'paused':  # a queued pick is charged by its own `place`
                     reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
     if args.json:
-        print(json.dumps({'picks': picks, 'notes': notes}, indent=2))
+        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes}, indent=2))
     else:
+        for r in reroutes:
+            print(reroute_line(r))
         for p in picks:
             if p['state'] == 'paused':
                 print('resume: %s on %s (%s): hc send %s "resume heavy"' % (
@@ -1433,7 +1592,109 @@ def cmd_fill(args):
                          ' --kind %s' % p['kind'] if p.get('kind') else ''))
         for name, why in sorted(notes.items()):
             print('hold %s: %s' % (name, why))
-    return 0 if picks else 1
+            if why == 'free, nothing parked for it':
+                print('pull %s: idle capacity; park the next queued item of the plan, a teammate queue or the '
+                      'backlog (park --state queued) so the next fill places it' % name)
+    return 0 if picks or reroutes else 1
+
+
+def reroute_line(r):
+    return ('reroute: live item %s sent to %s %d s ago with no ack: make it yourself now, then hand the commit to '
+            'that agent' % (r['label'], r['to'], r['queued_s']))
+
+
+def live_reroute(now_ts):
+    """Close every overdue live item as re-routed to the orchestrator; log each; return them."""
+    rows = read_live()
+    overdue = live_overdue(rows, now_ts)
+    if not overdue:
+        return []
+    out = [{'label': r['label'], 'to': r['to'], 'queued_s': round(now_ts - r['sent_at'])} for r in overdue]
+    done = {r['label'] for r in overdue}
+    _write_rows(live_path(), [r for r in rows if r.get('label') not in done])
+    log_rows([{'t': 'live', 'at': now(), 'label': o['label'], 'to': o['to'], 'queued_s': o['queued_s'],
+               'outcome': 'rerouted'} for o in out])
+    return out
+
+
+def cmd_route(args):
+    """Pick where a live item goes and record the send; the ack clock (LIVE_ACK_S) starts now."""
+    import time
+    data = read_registry()
+    if args.workers:
+        workers = json.loads(Path(args.workers).read_text())
+    else:
+        import orchestrator_log
+        local = next((m['name'] for m in data['machines'] if m.get('local')), 'local')
+        try:
+            terms = orchestrator_log.terminals(json.loads(subprocess.run(
+                ['herdr-app', 'ls'], capture_output=True, text=True, timeout=20).stdout or '{}'))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            terms = []
+        workers = [{'address': '%s/%s' % (m, sp), 'machine': local if m == 'local' else m, 'status': st}
+                   for m, sp, st in terms]
+    loads, _ = live_loads(data) if data['machines'] else ({}, [])
+    result = route_live(workers, data['machines'], loads, args.holder)
+    if result['to'] == 'orchestrator':
+        log_rows([{'t': 'live', 'at': now(), 'label': args.label, 'to': 'orchestrator', 'queued_s': 0,
+                   'outcome': 'self'}])
+    else:
+        rows = [r for r in read_live() if r.get('label') != args.label]
+        rows.append({'label': args.label, 'to': result['to'], 'sent_at': time.time()})
+        path = live_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_rows(path, rows)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print('route: %s -> %s (%s)' % (args.label, result['to'], result['reason']))
+        for addr, why in sorted(result['skipped'].items()):
+            print('skip %s: %s' % (addr, why))
+        if result['to'] != 'orchestrator':
+            print('ack: run `machine_allocator.py ack --label "%s"` when it answers; no ack in %d s: '
+                  '`live-check` (or the next `fill`) re-routes it to you' % (args.label, LIVE_ACK_S))
+    return 0
+
+
+def cmd_ack(args):
+    import time
+    rows = read_live()
+    hit = [r for r in rows if r.get('label') == args.label]
+    if not hit:
+        print('no open live item labelled %s' % args.label)
+        return 1
+    queued = round(time.time() - hit[0]['sent_at'])
+    _write_rows(live_path(), [r for r in rows if r.get('label') != args.label])
+    log_rows([{'t': 'live', 'at': now(), 'label': args.label, 'to': hit[0]['to'], 'queued_s': queued,
+               'outcome': 'acked'}])
+    print('acked %s after %d s' % (args.label, queued))
+    return 0
+
+
+def cmd_live_check(args):
+    import time
+    out = live_reroute(time.time())
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        for r in out:
+            print(reroute_line(r))
+        for r in read_live():
+            print('waiting: live item %s at %s for %d s' % (r['label'], r['to'], time.time() - r['sent_at']))
+    return 1 if out else 0
+
+
+def cmd_ab_plan(args):
+    print(' '.join(ab_plan(args.runs, args.seed)))
+    return 0
+
+
+def cmd_ab_verdict(args):
+    read = lambda f: [float(x) for x in Path(f).read_text().split()]  # noqa: E731
+    result = ab_verdict(read(args.a), read(args.b), args.tolerance)
+    print(json.dumps(result, indent=2))
+    return 0 if result.get('no_slower') else 1
+
 
 
 def cmd_record(args):
@@ -1522,7 +1783,9 @@ def main(argv=None):
                    help='high: first claim on the least-loaded eligible machine, orchestrator included; low: workers '
                         'first, the orchestrator last and never while high work waits; default: from --label')
     p.add_argument('--measure', action='store_true',
-                   help='a timing or performance run: only a machine under its busy line; never a saturated one')
+                   help='a timing or performance run: places like normal work and runs its arms interleaved (ab-plan)')
+    p.add_argument('--quiet', action='store_true',
+                   help='with --measure: an absolute number (no A/B), only on a machine under its busy line')
     p.add_argument('--wait-min', type=float, default=0,
                    help='when every eligible machine is busy, re-read live load every %ds for up to this many '
                         'minutes and place as soon as one has headroom (exit 75 if none did)' % PLACE_RETRY_S)
@@ -1562,6 +1825,29 @@ def main(argv=None):
     p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')
     p.add_argument('--label', required=True)
     p.set_defaults(fn=cmd_unpark)
+    p = sub.add_parser('route', help='send a live item (Simon waiting now) to the stack holder or an idle agent, '
+                       'never one inside a long step, else to the orchestrator itself')
+    p.add_argument('--label', required=True)
+    p.add_argument('--workers', help='JSON list of {address, machine, status, step, holds}; default: herdr-app ls')
+    p.add_argument('--holder', help="the agent holding Simon's live stack (hc address)")
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_route)
+    p = sub.add_parser('ack', help='record that the routed agent acknowledged a live item')
+    p.add_argument('--label', required=True)
+    p.set_defaults(fn=cmd_ack)
+    p = sub.add_parser('live-check', help='re-route live items unacknowledged after %d s to the orchestrator; exit 1 '
+                       'when it re-routed any' % LIVE_ACK_S)
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_live_check)
+    p = sub.add_parser('ab-plan', help='interleaved A/B run order (ABBA blocks) for a timing comparison')
+    p.add_argument('--runs', type=int, required=True, help='runs per arm')
+    p.add_argument('--seed', type=int, default=0)
+    p.set_defaults(fn=cmd_ab_plan)
+    p = sub.add_parser('ab-verdict', help='paired verdict over interleaved runs; exit 0 when B is no slower')
+    p.add_argument('--a', required=True, help='file of A (old) seconds, one per run, in run order')
+    p.add_argument('--b', required=True, help='file of B (new) seconds, one per run, in run order')
+    p.add_argument('--tolerance', type=float, default=0.02)
+    p.set_defaults(fn=cmd_ab_verdict)
     p = sub.add_parser('fill', help='name at most one parked task per machine to resume or place now: the machine '
                        'free with a reserve slot on two reads a window apart; exit 0 with picks, 1 with none')
     p.add_argument('--json', action='store_true')

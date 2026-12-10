@@ -71,7 +71,7 @@ PRINTERS = {"cat", "tee", "head", "tail", "less", "more", "cut", "tr", "sed", "a
 ECHOERS = {"echo", "printf", "print"}
 FILTERS = {"grep", "egrep", "fgrep", "rg", "awk", "gawk", "sed", "cut"}
 STRIPE_SECRET_SAFE = 'export STRIPE_WEBHOOK_SECRET="$(stripe listen --print-secret 2>/dev/null)"'
-STRIPE_LISTEN_SAFE = ('stripe listen --forward-to <url> >"$LOG" 2>&1 & then read the log redacted: '
+STRIPE_LISTEN_SAFE = ('stripe listen --forward-to <url> >"$LOG" 2>&1 as a run_in_background call, then read the log redacted: '
                       'sed -E "s/whsec_[A-Za-z0-9]+/whsec_[redacted]/" "$LOG". Secret for the app: '
                       + STRIPE_SECRET_SAFE + ". Note --print-secret > /dev/null is not it: nothing is "
                       "captured")

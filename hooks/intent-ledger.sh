@@ -40,7 +40,11 @@
 #
 # Modes:  submit                  UserPromptSubmit — append the ask verbatim (and a receipt for a
 #                                 typed /sk:<stage> command)
-#         note <kind> <file>      called by the model — append sources|plan|pivot|reconcile|learning|design.
+#         note <kind> <file>      called by the model — append sources|plan|pivot|reconcile|learning|design|gatelist.
+#                                 A gatelist note records the merge-prep local gate list on one head:
+#                                 a "head: <sha>" line and one row per gate command with its PASS, FAIL
+#                                 or skipped result; it stands in for CI on a repo with no workflow
+#                                 (landing_check, GATELIST_NOTE_RE)
 #                                 A design note records a supplied design source at intake: one
 #                                 "board: <absolute path>" line per board, or "design source: none, <why>";
 #                                 gate PASS then needs each board's PASS report (design_check)
@@ -84,7 +88,10 @@
 #                                 the branch's later heads whose delta touches no Deep path;
 #                                 PASS for a branch with an open PR records only when
 #                                 bin/pr-landing-gate.py passes on the fetched PR and
-#                                 bin/pr-ci-wait.py --once finds every check green on <sha>
+#                                 bin/pr-ci-wait.py --once finds every check green on <sha>,
+#                                 or exits 7 (the head defines no workflow) and the newest gatelist
+#                                 note for <sha> holds a PASS row and no FAIL row; the record then
+#                                 says "no CI workflows: local gate list passed at <sha>"
 #                                 (exit 1 otherwise); any PASS also needs design_check: an ask
 #                                 naming a design build has a design note, and every noted board
 #                                 a report holding "Verdict: PASS" (exit 1 otherwise)
@@ -416,10 +423,29 @@ source), or record BLOCKED with the failing rows." >&2
   return 1
 }
 
+# gatelist_check SHA — 0 when the newest gatelist note naming SHA (either id a prefix of the other)
+# holds at least one PASS row and no FAIL row; prints its PASS row count. A repo with no CI workflow
+# gets its full verification on the exact head from this record (references/testing-strategy.md
+# § Defects first, a repo with no CI workflow), never from reason text.
+GATELIST_HEAD_RE='^head: *[0-9a-f]{7,40} *$'
+gatelist_check() {
+  section_lines_split gatelist "$LEDGER" | awk -v want="$1" '
+    function done_sec() { if (head != "" && (index(want, head) == 1 || index(head, want) == 1)) { p = pass; f = fail; seen = 1 } }
+    $0 == "\036" { done_sec(); head = ""; pass = 0; fail = 0; next }
+    /^head: *[0-9a-f]+ *$/ { h = $0; sub(/^head: */, "", h); sub(/ *$/, "", h); head = tolower(h); next }
+    { l = $0 }
+    l ~ /(^|[^A-Za-z])FAIL(ED)?([^A-Za-z]|$)/ { fail++; next }
+    l ~ /(^|[^A-Za-z])PASS(ED)?([^A-Za-z]|$)/ { pass++ }
+    END { done_sec(); if (seen && p > 0 && f == 0) { print p; exit 0 } exit 1 }'
+}
+
 # landing_check BRANCH SHA — 0 when the branch has no open PR on a GitHub origin, or when
 # bin/pr-landing-gate.py passes on that PR AND bin/pr-ci-wait.py --once finds every check on SHA
-# succeeded or skipped. Otherwise prints why and fails, so `gate PASS` records nothing. A PR that
-# cannot be looked up or fetched fails: a fetch failure never passes. No reason text bypasses red CI.
+# succeeded or skipped. A head that defines no CI workflow (pr-ci-wait exit 7) passes the CI leg on
+# the gatelist note for SHA instead, and sets NO_CI_REASON for the record. Otherwise prints why and
+# fails, so `gate PASS` records nothing. A PR that cannot be looked up or fetched fails: a fetch
+# failure never passes. No reason text bypasses red CI.
+NO_CI_REASON=""
 landing_check() {
   open_pr "$1" || { echo "gate: PASS refused: $open_pr_error" >&2; return 1; }
   [ -n "$num" ] || return 0                                   # not a GitHub origin, or no open PR
@@ -436,6 +462,19 @@ row to the PR body, then rerun gate PASS; or record BLOCKED with the blocker." >
   # SHA is the full id when this checkout has the commit; pr-ci-wait also matches a 7+ hex prefix.
   ci="$(python3 "$CFG_ROOT/bin/pr-ci-wait.py" --repo "$repo" --pr "$num" --sha "$2" --once 2>&1)"
   rc=$?
+  if [ "$rc" -eq 7 ]; then
+    rows="$(gatelist_check "$2")" || {
+      printf '%s\n' "$ci" >&2
+      echo "gate: PASS refused for $1: $repo defines no CI workflow at ${2:0:12}, so the local gate list \
+stands in for CI, and no gatelist note for this head holds a PASS row with no FAIL row. Run the \
+project's full verification on this head (references/testing-strategy.md § Defects first, a repo with \
+no CI workflow), record it with ~/.agents/hooks/intent-ledger.sh note gatelist <scratch.md> (a \
+\"head: <sha>\" line, one row per command with its result), then rerun gate PASS." >&2
+      return 1; }
+    printf '%s\n' "$ci"
+    NO_CI_REASON="no CI workflows: local gate list passed at ${2:0:12} ($rows rows)"
+    return 0
+  fi
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "$ci" >&2
     echo "gate: PASS refused for $1: CI on $repo#$num at ${2:0:12} is not all green (pr-ci-wait exit $rc). \
@@ -592,6 +631,13 @@ section_lines() { # section_lines KIND FILE — every line under a "## <ts> · K
   awk -v kind="$1" "$FENCE_AWK"'
     !fence && /^## [0-9][0-9][0-9][0-9]-/ { insec = ($0 ~ (" · " kind "$")); next }
     !fence && insec { print }
+  ' "$2"
+}
+section_lines_split() { # as section_lines, with an ASCII RS (\036) line closing each section
+  awk -v kind="$1" "$FENCE_AWK"'
+    !fence && /^## [0-9][0-9][0-9][0-9]-/ { if (insec) print "\036"; insec = ($0 ~ (" · " kind "$")); next }
+    !fence && insec { print }
+    END { if (insec) print "\036" }
   ' "$2"
 }
 
@@ -1105,8 +1151,8 @@ older work. Recording an ask does not grant approval." \
 
 note)
   kind="${2:-}"; src="${3:-}"
-  case "$kind" in sources|plan|pivot|reconcile|learning|design) ;; *)
-    echo "note: kind must be sources|plan|pivot|reconcile|learning|design" >&2; exit 2 ;;
+  case "$kind" in sources|plan|pivot|reconcile|learning|design|gatelist) ;; *)
+    echo "note: kind must be sources|plan|pivot|reconcile|learning|design|gatelist" >&2; exit 2 ;;
   esac
   [ -f "$src" ] || { echo "note: no such file: $src" >&2; exit 2; }
   resolve || { echo "note: no ledger for this worktree (see the session's ledger notice)" >&2; exit 2; }
@@ -1179,6 +1225,13 @@ note)
   if [ "$kind" = "design" ] && ! grep -qE "$DESIGN_NOTE_RE" "$src" 2>/dev/null; then
     echo "note: refusing: a design note holds one \"board: <absolute path>\" line per board, or \"design source: none, <why in 3+ words>\"." >&2
     rm -f "$snap"; exit 2
+  fi
+  if [ "$kind" = "gatelist" ]; then
+    if [ "$(grep -cE "$GATELIST_HEAD_RE" "$src" 2>/dev/null | head -1)" != 1 ] \
+       || ! grep -qE '(^|[^A-Za-z])PASS(ED)?([^A-Za-z]|$)' "$src" 2>/dev/null; then
+      echo "note: refusing: a gatelist note holds exactly one \"head: <7-40 hex sha>\" line and one row per gate command with its result (PASS, FAIL or skipped: <reason>), at least one PASS." >&2
+      rm -f "$snap"; exit 2
+    fi
   fi
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { rm -f "$snap"; echo "note: could not acquire the ledger lock" >&2; exit 2; }
   header_if_new "$LEDGER"
@@ -1498,6 +1551,7 @@ Use \"Not run: $miss\"." >&2; exit 2
   [ -n "$tier" ] && reason="$tier${reason:+ $reason}"
   [ -n "$LIGHT_WAIVED" ] && reason="$reason; stood in for by the open PR: $LIGHT_WAIVED"
   if [ "$status" = PASS ]; then design_check || exit 1; landing_check "$branch" "$sha" || exit 1; fi
+  [ -n "$NO_CI_REASON" ] && reason="$reason; $NO_CI_REASON"
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }
   header_if_new "$LEDGER"
   {
