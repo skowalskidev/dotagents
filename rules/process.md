@@ -85,6 +85,7 @@ DO post one line (what waits, on what, ETA) once a wait passes 5 min; never queu
 simulator this session holds; at 3x its ETA: `references/dev-server-hygiene.md` § Waiting on a
 background job. **DO give every orchestrator wait `run_in_background: true` or a worker, then end the
 turn; foreground calls stay under 30 s** (`hooks/foreground-wait-guard.py`).
+DO act on every HEARTBEAT line: `references/planning-and-tracking.md` § Heartbeat.
 TEST: no 5 min without a status line; no orchestrator message queued behind a wait.
 
 ### A message that arrives mid-run is a QUEUED task, not an interrupt
