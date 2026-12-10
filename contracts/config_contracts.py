@@ -1691,6 +1691,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
+            "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one.",
         ],
     },

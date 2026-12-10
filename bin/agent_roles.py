@@ -9,6 +9,10 @@ message goes).
   agent_roles.py find  <role>    the live role agent's address; exit 1 if none
   agent_roles.py start <role> [--cwd DIR] <brief...>
                                  start it TOP-LEVEL in its own tab of the space named for its role
+  agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
+                                 an orchestrator handover: tell every live agent the old terminal launched to
+                                 report to the new one (Herdr cannot re-parent a live terminal); exit 1 if a
+                                 send failed
   agent_roles.py send  <role> [--cwd DIR] <message...>
                                  send to the live one, or start one with the message as its brief; then
                                  show its space. Exit 3, typing nothing, when it is blocked on a dialog.
@@ -94,6 +98,24 @@ def find(roles, role, terminals=None):
         terminals = labelled + _terminals()
     found = [t for t in terminals if is_role_agent(t, role, space)]
     return found[0] if found else None
+
+
+def repoint_targets(old, terminals):
+    """Live agents (not shells) whose Herdr parent is `old`: the workers whose reports still go to it."""
+    return [t for t in terminals if t.get("parent") == old and t.get("state") == "live"
+            and t.get("agent") not in SHELLS]
+
+
+def repoint(old, new, terminals=None, send=None):
+    """Tell each live child of `old` to report to `new`. Workers report to their parent with hc send, and Herdr
+    has no command that re-parents a live terminal, so a successor orchestrator never hears from the old one's
+    workers until each is told (2026-12-11: remote workers kept reporting to the Claude orchestrator after the
+    Codex one took over). Returns [(address, ok)]."""
+    terminals = _terminals() if terminals is None else terminals
+    send = send or (lambda addr, text: _run(["hc", "send", addr, text]).returncode == 0)
+    text = (f"ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
+            f"from now on with `hc send {new} \"...\"`, not to {old}. Reply `hc send {new} \"ack repoint\"` now.")
+    return [(t["address"], bool(send(t["address"], text))) for t in repoint_targets(old, terminals)]
 
 
 def _select(space_name):
@@ -186,6 +208,20 @@ def main(argv):
         code, line = send(roles, role, cwd, text, agent_argv)
         print(line)
         return code
+    if argv[:1] == ["repoint"]:
+        opts = dict(zip(argv[1::2], argv[2::2]))
+        if not opts.get("--from") or not opts.get("--to"):
+            print("agent_roles: repoint needs --from <old address> --to <new address>", file=sys.stderr)
+            return 2
+        if "--dry-run" in argv:
+            for t in repoint_targets(opts["--from"], _terminals()):
+                print(f"would repoint {t['address']} ({t.get('name') or t.get('agent')})")
+            return 0
+        results = repoint(opts["--from"], opts["--to"])
+        for addr, ok in results:
+            print(f"{'repointed' if ok else 'FAILED'} {addr} -> {opts['--to']}")
+        print(f"{len(results)} live worker(s) of {opts['--from']} told to report to {opts['--to']}")
+        return 0 if all(ok for _, ok in results) else 1
     for name, r in roles.items():
         print(f"{name}: space={r['space']} owns={'; '.join(r['owns'])} down={r['routes_down'] or '-'} "
               f"up={r['escalates_to'] or '-'} talks_to_simon={r['talks_to_simon']}")

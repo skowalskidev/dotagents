@@ -783,6 +783,14 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   any machine reports only to its parent and never addresses Simon. TEST: `bin/agent_roles.test.py`:
   a config ask typed in the Reviewer routes up to the Orchestrator, a review ask typed in the
   Orchestrator routes down to the Reviewer, and a worker never talks to Simon.
+- **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
+  to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
+  terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc
+  send` its reports to the new one, and exits 1 naming a send that failed. Workers report to their
+  parent and Herdr cannot re-parent a live terminal, so without it their READY and BLOCKED lines reach
+  only the old terminal. TEST: `--dry-run` after the repoint lists only workers that acked the new
+  address (the fix for remote workers whose reports never reached the Codex orchestrator that took over
+  from the Claude one, 2026-12-11).
 - **DO send every walk, preview or test-copilot ask on an open PR to the Reviewer** (`agent_roles.py send
   reviewer`, his words verbatim): the Reviewer owns its setup, the test window, pacing and teardown.
   DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that walk only when the Reviewer
