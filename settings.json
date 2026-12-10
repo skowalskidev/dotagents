@@ -28,7 +28,7 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/git-commit-guard.py",
-            "timeout": 30
+            "timeout": 90
           },
           {
             "type": "command",
@@ -77,6 +77,26 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
             "timeout": 5
           }
         ]
@@ -132,6 +152,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/memory-durability-guard.py",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -215,6 +240,15 @@
         "hooks": [
           {
             "type": "command",
+            "command": "$HOME/.agents/bin/supervisor.py hook",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "$HOME/.agents/bin/repo_freshness.py hook",
             "timeout": 5
           }
@@ -231,6 +265,11 @@
       },
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+            "timeout": 5
+          },
           {
             "type": "command",
             "command": "$HOME/.agents/bin/quota_resume.py hook",
@@ -352,6 +391,11 @@
             "type": "command",
             "command": "$HOME/.agents/bin/work_queue.py hook",
             "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/supervisor.py hook",
+            "timeout": 5
           }
         ]
       }

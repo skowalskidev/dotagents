@@ -360,6 +360,28 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     § End-of-session learning step 4). TEST (`bin/orchestrator_log.test.py`): the box free for 3 h with 5
     parked counts 180 idle minutes, the Mac overloaded for 30 min counts 30, a 68-minute live wait fails
     `liveQueuedSMax`.
+  - **DO give every in-flight worker its priority, and let a capped machine run the top priority's heavy steps
+    first.** Placement acts only at dispatch; this is the live half. Launch with `worker_launch.py --priority
+    <p> --label <task>` (the class `place` used); when Simon names a priority later ("prioritise those PRs first")
+    or a PR gets a live merge order, run `machine_allocator.py set-priority --worker <hc address> --machine <m>
+    --priority high [--cwd <checkout>]` for each worker on it (a `--label` naming `#N` with a live merge order
+    classifies high). `fill` runs `hold-sync` every turn boundary: on each machine over its CPU budget,
+    overloaded or thrashing it writes a hold (`~/.local/state/agents/heavy-hold.json`, over the orchestrator's
+    ssh route for a remote box) whose floor is the top priority in flight. Every `local-capacity.py run --owner <id>`
+    (builds, e2e, screenshots, the full matrix) below the floor waits at admission with a wait beacon, so Herdr
+    shows it queued; nothing running is signalled or stopped. The hold lifts on the next `hold-sync` under the
+    line, when the machine's own load falls under the release line, or after 15 min unrefreshed; a step held
+    60 min exits 75 so its worker parks and reports. Act on each `offload:` line: place that top-priority
+    worker's next heavy stage on the named free machine (`place --prefer <it> --priority high`) and run it
+    there from the pushed branch. This is Kubernetes' non-preempting PriorityClass (a pending higher class
+    queues first and waits for room; [Pod Priority and Preemption](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/))
+    with Slurm's suspend-and-resume semantics at the step boundary ([Slurm Preemption](https://slurm.schedmd.com/preempt.html)),
+    never GitHub Actions' `cancel-in-progress` ([concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)).
+    NUMBER: zero hand-sent "hold heavy" messages while `hold-sync` runs; zero priority heavy steps wait behind
+    a lower one on a capped machine. TEST (`PriorityHeavyHolds`, `HeavyHoldTests`): the box at 1.5 per core
+    over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
+    free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
+    PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable
@@ -572,7 +594,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
 
 - **DO keep the orchestrator at the top: it never edits product code.** It reads (`herdr-app ls`,
   `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
-  to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
+  to a worker: a child terminal (`worker_launch.py`, or `hc send` to a live one, § Herdr spaces) or a subagent. A config
   repair still runs through `/sk:agent-config-update`. The one exception is a draft visual fix during
   a live walk (next bullet).
 - **DO route a `Mode: draft` visual fix Simon raises during a live walk to the agent holding Simon's
@@ -792,11 +814,23 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   any machine reports only to its parent and never addresses Simon. TEST: `bin/agent_roles.test.py`:
   a config ask typed in the Reviewer routes up to the Orchestrator, a review ask typed in the
   Orchestrator routes down to the Reviewer, and a worker never talks to Simon.
-- **DO send every walk, preview or test-copilot ask on an open PR to the Reviewer** (`agent_roles.py send
-  reviewer`, his words verbatim): the Reviewer owns its setup, the test window, pacing and teardown.
-  DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that walk only when the Reviewer
-  asks. TEST: `bin/agent_roles.test.py` routes "bring up the test when ready for me to walk" down to the
-  Reviewer (the fix for an Orchestrator that spawned its own setup agent for Simon's PR walk, 2026-12-08).
+- **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
+  to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
+  terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc
+  send` its reports to the new one, and exits 1 naming a send that failed. Workers report to their
+  parent and Herdr cannot re-parent a live terminal, so without it their READY and BLOCKED lines reach
+  only the old terminal. TEST: `--dry-run` after the repoint lists only workers that acked the new
+  address (the fix for remote workers whose reports never reached the Codex orchestrator that took over
+  from the Claude one, 2026-12-11).
+- **DO send every walk, preview, test-copilot or first-person test, verify or try ask on an open PR to the
+  Reviewer** (`agent_roles.py send reviewer`, his words verbatim): the Reviewer owns its setup, the test
+  window, pacing and teardown. DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that
+  walk only when the Reviewer asks. Routing matches intent (`routes_down_intent`: a self cue plus an act
+  stem, typos snapped per word), not a phrase list, and `hooks/orchestrator-walk-guard.py` adds the routing
+  to such a prompt and denies an Orchestrator spawn whose brief sets up a walk for Simon. TEST:
+  `bin/agent_roles.test.py` routes "i wqant to test it quickly to verify the happy path" and "bring up the
+  test when ready for me to walk" down, and keeps "do you need me to test?" (the fix for an Orchestrator
+  that spawned its own setup agent for Simon's PR walk, 2026-12-08 and again 2026-12-10).
 
 DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.
@@ -1008,6 +1042,9 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     Analyse every session at once) before removing anything of theirs. Simon, 2026-12-03: "ensure all the
     learnings etc from the sessions after merging are automatically learned ... and self improvement
     automatically".
+  - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
+    ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
+    nightly job, the Linux timer), so a missed done report never leaves it running for days.
   - **What stays:** only a worker with an open item. Its plan row names the reason and its owner, e.g.
     `kept: unpushed commit on <branch>`.
   - Simon, 2026-12-03: "i see a lot of idle remote workers in the interface" (17 finished server sessions,
@@ -1016,13 +1053,20 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   TEST: a finished worker with merged work and a learning record is ended on its done report; one with
   no learning record runs its learning first; one with unpushed work is kept with its reason in the plan; `hc ls` shows no finished worker older than its done
   report.
-  Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon opens to work in
-  himself; it has no parent. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
+  Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon asked for to work
+  in himself; it has no parent, so `hooks/headless-agent-guard.py` denies an agent-typed `space.new` or
+  `tab.new` that starts claude or codex, and `hc run --no-parent` of one, unless the command carries
+  `HERDR_TOP_LEVEL=simon-asked`. Role agents start through `bin/agent_roles.py`, top-level by design. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
   start. Bare `ssh` stays for one-off machine admin: installs, version and config checks. DON'T run an
   audit, build or review through `ssh` or `claude -p`: Simon cannot see or steer it.
   TEST: every dispatched worker appears in `hc ls` with `parent` set to its dispatcher (2026-12-03: the
   Orchestrator's `space.new` workers had no parent, so none nested under it, while the Reviewer's `hc run`
   workers did).
+- **DO move a file to another machine with `hc file write --on <machine> <absolute path>`, or pipe it
+  into `hc exec -i`**: without `-i`/`--stdin` hc exec hands the program an empty stdin, so a piped or
+  redirected file lands empty with exit 0. `hooks/headless-agent-guard.py` denies the pipe without `-i`.
+  TEST: a staged file's byte count on the remote matches the local one (the fix for a base64 stage
+  through `hc exec` that left an empty file, 2026-12-11).
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
   merged or closed, its post-deploy observation done (`references/git-pr-deploy.md` § Shipping is not
   done until the deploy is verified), no agent working, no question to Simon open, and its learning
@@ -1296,8 +1340,11 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
   `--minutes`, so name the PRs. Every other build, suite, walk or simulator run waits, or goes to another machine
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
   runs it on the registered remote host when one answers, and before any run on the Mac it calls
-  `local-capacity.py background-wait`, which waits while any priority grant is live or the host gate
-  defers, re-checks every 3 min, prints one status line and exits 75 after 240 min. DON'T start a config
+  `local-capacity.py background-wait`, which waits while any priority grant is live (exit 75 after
+  240 min), and for at most 15 min while another owner holds a heavy lease or the host pages swap, then
+  runs at low QoS; CPU load alone never holds it (the fix for nine config branches queued 2+ h at load
+  20-260 with no lease or priority held, 2026-12-10). It re-checks every 3 min, prints one status line
+  and publishes a `bin/wait_beacon.py` beacon so Herdr shows it queued, not stale. DON'T start a config
   suite, or any other non-priority heavy job, on the Mac beside priority work. TEST: with a grant live, no
   config suite starts on the Mac (`bin/config-land-check.test.py`
   `test_a_land_check_defers_its_suite_while_a_priority_is_held`; the fix for eight config landers running
@@ -1478,8 +1525,9 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   for five ship workers that ended their turn after the built-in review's report, two after the
   earlier reference line).
 - **DO carry `references/git-pr-deploy.md`'s one-base-merge rule into every ship or fix worker's brief:**
-  the worker merges the default branch only at merge prep, once, or for a named conflict or needed
-  change. **DON'T write "if main moved, merge it first" or "fetch and merge if behind" into a brief:** a
+  the worker merges the default branch or a parent branch only at merge prep, once, or for a named conflict or needed
+  change, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+  **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
   merge the base on its own judgement (the fix for two Deep PRs rerun through all nine stages five more
   times after briefs said "merge main first if it moved").
@@ -1627,6 +1675,15 @@ TEST: no message calls a worker running when its transcript shows no hand-back a
 minutes; every stalled worker's checkout ends committed or handed on by the orchestrator (the fix for an
 orchestrator that said "still running" twice after a worker's harness died, the last line "Waiting for
 the test run to finish.", 26 uncommitted files, found only when Simon asked "did you finish everything").
+**DO apply the supervisor's re-queue proposal for a stalled worker of your own terminal; take over every
+other stalled worker yourself.** For a `running` work-queue row (`machine_allocator.py park` /
+`work_queue.py`) whose Herdr parent is this session's terminal, agent `working`, no transcript line for
+30 min, no live wait beacon and an open PR named in its label, brief or name, the next prompt lists
+`python3 ~/.agents/bin/supervisor.py apply <id>`: it ends the terminal (`hc kill`) and re-queues the row
+with a continue-brief, so the next idle worker takes it. Restart intensity, as Erlang/OTP supervisors cap
+it: at most 3 re-queues per label in 6 h, then the row goes to the dead set (`state/supervisor/dead.jsonl`)
+and the day line names it. Terminals outside this session's queue (Simon's sessions, another orchestrator)
+are never named. TEST: no queue row sits `running` behind a worker silent for over 1 h.
 
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 

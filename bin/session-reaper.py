@@ -3,11 +3,16 @@
 
 Wired on SessionStart, SessionEnd and PostToolUse(Bash) (`hook`): it returns at once and starts ONE detached,
 one-shot `run`: the simulator lifecycle (6 below) every time, and the repo sweep at most once an hour per repo,
-one at a time. Two events skip that debounce, because they are the moment work becomes done:
+one at a time. Three events skip that debounce, because they are the moment work becomes done:
   - a `gh pr merge` / `gh pr close` command (PostToolUse; any other command starts nothing);
+  - a merge or close another hook observed (`kick`, event PRDone): bin/decision_ledger.py when a followed PR
+    reads MERGED or CLOSED, bin/obligations.py `event merged`;
   - a SessionEnd whose cwd was a task worktree (worker hand-back): that worktree skips the idle window.
-No cron, daemon or LaunchAgent: it runs only on those events, then exits. Each machine runs its own copy on its
-own sessions. The merge happens on one machine while the worktree may live on another, so the merge/close
+Events alone miss a days-long orchestrator session (it never ends) and work merged by someone else, so `tick`
+sweeps every repo of the machine with no event: the nightly LaunchAgent runs it on macOS
+(bin/nightly_learning.py), and an hourly systemd user timer on a Linux agent box (`install-timer`, run by the
+remote-machine setup; Simon, 2026-12-10, asked for cleanup to happen automatically on both machines). Each
+machine runs its own copy on its own sessions. The merge happens on one machine while the worktree may live on another, so the merge/close
 trigger also starts the same one-shot sweep over ssh on every remote machine in the machine registry
 (bin/machine_allocator.py; `AGENT_SESSION_REAPER_REMOTES` overrides), at the same repo path under $HOME.
 A merge queue lands the PR minutes after the command: when the named PR is still OPEN after the first pass,
@@ -44,7 +49,13 @@ A sweep removes ONLY:
   6. a simulator the session created (absent from its SessionStart snapshot, present at SessionEnd),
      deleted once shut down and its session is learned from, unless it is the shared `agent` device,
      is named "<purpose> for <person>", or local-capacity claims or leases it.
+  7. a finished worker terminal of this machine (`hc ls`: claude-code or codex, its turn ended over 2 h ago)
+     whose transcript is on disk, whose every worktree is gone and whose every PR (named `pr-N`, its branches,
+     the links in its last reply) is MERGED or CLOSED: `hc kill`, which keeps it in `hc ls --all`;
+  8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
 Never a remote, never `--force`, never a Conductor workspace (that is the app's archive flow).
+Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
+background tasks, reports orphans and refreshes the stale-items KPI.
 `sweep --dry-run` prints the verdict for every candidate and changes nothing.
 """
 import argparse
@@ -79,6 +90,9 @@ PR_LIMIT = 2000
 ENDED_WAIT_S = float(os.environ.get("AGENT_SESSION_REAPER_ENDED_WAIT", "15"))
 PR_DONE_CMD = re.compile(r"(^|[;&|(\s])gh\s+pr\s+(merge|close)\b(?:\s+#?([0-9]+))?")
 MERGE_LAG_S = float(os.environ.get("AGENT_SESSION_REAPER_MERGE_LAG", "900"))
+# events that mean work just became done, so the sweep skips the hourly debounce: a merge/close command
+# (PostToolUse), a merge or close another hook observed (PRDone: decision_ledger.py, obligations.py `event merged`)
+PR_EVENTS = ("PostToolUse", "PRDone")
 LEARNING_DIR = Path(os.environ.get("AGENT_SESSION_LEARNING_DIR") or HOME / ".agents" / "state" / "session-learning")
 MAX_REMOVALS = 30
 BUDGET_S = 900
@@ -177,9 +191,12 @@ def inside(child: str, parent: str) -> bool:
 
 
 def newest_activity(path: str, gitdir: str) -> float:
+    """The newest real write: the worktree root, its .git file, and the git dir's HEAD, index and HEAD log.
+    Never the git dir's own mtime: a read-only `git status` creates and deletes index.lock in it, so every
+    inventory or cleanup pass (or a prompt or app showing git status) would restart the idle clock and keep a
+    finished worktree forever (2026-12-10: every worktree read "active in the last 2 h" after one inventory)."""
     stamps = []
-    for p in (path, os.path.join(path, ".git"), gitdir, *(os.path.join(gitdir, n) for n in
-                                                          ("HEAD", "index", "logs/HEAD"))):
+    for p in (path, os.path.join(path, ".git"), *(os.path.join(gitdir, n) for n in ("HEAD", "index", "logs/HEAD"))):
         try:
             stamps.append(os.stat(p).st_mtime)
         except OSError:
@@ -289,9 +306,12 @@ def pr_list(root: str):
 
 
 def pr_index(rows) -> dict:
-    idx = {"done": {}, "done_by_branch": {}, "open_branches": set(), "open_oids": set(), "open_numbers": set()}
+    idx = {"done": {}, "done_by_branch": {}, "open_branches": set(), "open_oids": set(), "open_numbers": set(),
+           "state": {}, "by_branch": {}}
     for r in rows or []:
         state, oid = str(r.get("state", "")).upper(), str(r.get("headRefOid", ""))
+        idx["state"][int(r.get("number", 0))] = state
+        idx["by_branch"].setdefault(str(r.get("headRefName", "")), set()).add(int(r.get("number", 0)))
         if state == "OPEN":
             idx["open_branches"].add(str(r.get("headRefName", "")))
             idx["open_oids"].add(oid)
@@ -838,7 +858,7 @@ def pr_still_open(root: str, number: str) -> bool:
 def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> None:
     """The detached body of the hook: simulator lifecycle every time, the repo sweep at most hourly, except
     right after a PR merge/close command and at the hand-back of a session that worked in a task worktree."""
-    report = {"event": event, "sims": sim_lifecycle(event, sid) if event != "PostToolUse" else {}}
+    report = {"event": event, "sims": sim_lifecycle(event, sid) if event not in PR_EVENTS else {}}
     if repo:
         real = os.path.realpath(repo)
         # SessionEnd: the ending session's own worktree is the hand-back target, not an exclusion
@@ -852,13 +872,15 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
             fresh = time.time() - stamp.stat().st_mtime < DEBOUNCE_S
         except OSError:
             fresh = False
-        if event == "PostToolUse":
+        if event in PR_EVENTS:
             (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # the PR list just changed
-        if not fresh or event == "PostToolUse" or ended:
+        if not fresh or event in PR_EVENTS or ended:
             fh, _ = lock(real)
             if fh is not None:
                 stamp.touch()
                 report.update(sweep(repo, exclude, False, ended))
+                report["workers"] = finished_workers(real, False)
+                report["spaces"] = stale_spaces(False)
                 fh.close()
         if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
             if pr_still_open(real, pr):
@@ -872,6 +894,281 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
     log(report)
 
 
+# ---------------------------------------------------------------- finished worker terminals and Herdr spaces
+AGENT_SESSIONS_DIR = Path(os.environ.get("AGENT_CLAUDE_SESSIONS_DIR") or HOME / ".claude" / "sessions")
+FINISHED = ("done", "idle")             # hc: the agent ended its turn and waits at its prompt
+BUSY = ("working", "blocked")
+PR_LINK = re.compile(r"github\.com/([^/\s]+)/([^/\s]+?)/pull/([0-9]+)")
+PR_NAMED = re.compile(r"(?:^|[^0-9A-Za-z])(?:pr-?|#)([0-9]{2,6})(?![0-9])", re.I)
+
+
+def hc(*args, timeout=30):
+    """(exit code, parsed JSON or text) of one hc call; (-1, None) when hc is missing or hangs."""
+    try:
+        r = subprocess.run(["hc", *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return -1, None
+    try:
+        return r.returncode, json.loads(r.stdout)
+    except ValueError:
+        return r.returncode, r.stdout
+
+
+def origin_slug(root: str) -> str:
+    """'owner/repo' of the GitHub origin, lowercased, or ''."""
+    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", git(root, "remote", "get-url", "origin")[1])
+    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
+def transcript_facts(path: Path) -> dict:
+    """What a worker's transcript says it touched: every cwd, every git branch, the PR links of its last reply."""
+    cwds, branches, last = set(), set(), ""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                if e.get("cwd"):
+                    cwds.add(os.path.realpath(str(e["cwd"])))
+                if e.get("gitBranch"):
+                    branches.add(str(e["gitBranch"]))
+                if e.get("type") == "assistant":
+                    content = (e.get("message") or {}).get("content")
+                    texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] \
+                        if isinstance(content, list) else [str(content or "")]
+                    if any(t.strip() for t in texts):
+                        last = "\n".join(texts)
+    except OSError:
+        return {}
+    return {"cwds": cwds, "branches": branches, "links": PR_LINK.findall(last)}
+
+
+def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, now: float) -> str:
+    """'' when the finished worker terminal may be ended, else why it stays. The gates: its agent ended its turn
+    over DONE_IDLE_HOURS ago, its transcript is on disk (the evidence the learning reads), it worked in this
+    repo, every worktree it worked in is gone, and every PR it names is MERGED or CLOSED, none open."""
+    if str(term.get("status")) not in FINISHED:
+        return f"agent is {term.get('status') or 'not an agent'}"
+    rc, info = hc("get", str(term["address"]), "--json")
+    if rc or not isinstance(info, dict):
+        return "hc get failed"
+    status_ms = float(info.get("status_ms") or 0)
+    if not status_ms or now - status_ms / 1000 < DONE_IDLE_HOURS * 3600:
+        return f"finished less than {DONE_IDLE_HOURS:g} h ago"
+    pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
+    try:
+        sid = json.loads((AGENT_SESSIONS_DIR / f"{int(pid)}.json").read_text()).get("sessionId", "")
+    except (OSError, ValueError, TypeError):
+        return "no Claude session record for its process"
+    found = [p for p in learning.PROJECTS.glob(f"*/{sid}.jsonl")] if re.fullmatch(r"[0-9a-f-]{36}", str(sid)) else []
+    if not found:
+        return "transcript not on disk"
+    facts = transcript_facts(found[0])
+    cwds = facts.get("cwds", set()) | {os.path.realpath(str(term.get("cwd") or "/"))}
+    if not any(inside(c, root) or any(inside(c, w) for w in listed) for c in cwds):
+        return "not this repo's worker"
+    live = sorted({w for w in listed for c in cwds if inside(c, w)})
+    if live:
+        return f"its worktree is still there: {live[0]}"
+    nums = {int(n) for n in PR_NAMED.findall(str(term.get("name") or ""))}
+    for b in facts.get("branches", ()):
+        nums |= prs["by_branch"].get(b, set())
+    nums |= {int(n) for o, r, n in facts.get("links", ()) if not slug_ or f"{o}/{r}".lower() == slug_}
+    nums = {n for n in nums if n in prs["state"]}
+    if not nums:
+        return "no PR of this repo found"
+    still = sorted(n for n in nums if prs["state"][n] == "OPEN")
+    if still:
+        return f"PR #{still[0]} is open"
+    return ""
+
+
+def finished_workers(root: str, dry: bool) -> dict:
+    """End each finished worker terminal of this machine whose work is done (worker_verdict). `hc kill` only ends
+    the program: Herdr keeps the terminal in `hc ls --all`, and the transcript stays for the learning."""
+    rc, data = hc("ls", "--json")
+    if rc or not isinstance(data, dict):
+        return {"skipped": "hc unavailable"}
+    rows = pr_list(root)
+    if rows is None:
+        return {"skipped": "PR list unavailable"}
+    prs, slug_, now = pr_index(rows), origin_slug(root), time.time()
+    listed = [os.path.realpath(w["worktree"]) for w in worktrees(root) if os.path.realpath(w["worktree"]) != root]
+    out = {"ended": [], "kept": {}}
+    for term in data.get("terminals") or []:
+        addr = str(term.get("address") or "")
+        if not addr or "/" in addr or term.get("agent") not in ("claude-code", "codex") or term.get("state") != "live":
+            continue  # another machine's terminal: its own sweep ends it
+        try:
+            why = worker_verdict(term, root, prs, listed, slug_, now)
+        except Exception as e:  # noqa: BLE001 - one bad terminal never stops the sweep
+            why = f"check failed: {type(e).__name__}"
+        if not why and not dry:
+            why = "" if hc("kill", addr)[0] == 0 else "hc kill failed"
+        if why:
+            out["kept"][f"{addr} {term.get('name') or ''}".strip()] = why
+        else:
+            out["ended"].append(f"{addr} {term.get('name') or ''}".strip())
+    return out
+
+
+def stale_spaces(dry: bool) -> dict:
+    """Close each Herdr space whose folder no longer exists (its worktree was removed) and in which no agent is
+    working or blocked. Runs where the Herdr app runs; a remote space's folder is checked on its machine."""
+    try:
+        r = subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        spaces = json.loads(r.stdout).get("spaces") or [] if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        spaces = None
+    if spaces is None:
+        return {"skipped": "herdr-app unavailable"}
+    out = {"closed": [], "kept": {}}
+    for sp in spaces:
+        folder, machine = str(sp.get("folder") or ""), sp.get("machine")
+        if not folder or os.path.realpath(folder) in (os.path.realpath(str(HOME)), "/"):
+            continue
+        if machine:
+            rc, _ = hc("exec", "--on", str(machine), "test", "-d", folder)
+            gone = rc == 1
+        else:
+            gone = not os.path.isdir(folder)
+        if not gone:
+            continue
+        busy = [t.get("terminal") for tab in sp.get("tabs") or [] for t in tab.get("terminals") or []
+                if str(t.get("status")) in BUSY]
+        name = f"{sp.get('id')} {sp.get('name') or ''}".strip()
+        if busy:
+            out["kept"][name] = f"folder gone but {busy[0]} is working"
+            continue
+        if not dry:
+            c = subprocess.run(["herdr-app", "do", "space.close", json.dumps({"id": sp.get("id"), "confirmed": True})],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            if c.returncode:
+                out["kept"][name] = "space.close failed"
+                continue
+        out["closed"].append(name)
+    return out
+
+
+# ---------------------------------------------------------------- the timer and the nightly job: no event needed
+def machine_repos() -> list:
+    """Every repo this machine sweeps: AGENT_SESSION_REAPER_REPOS, else the repos earlier event runs swept (this
+    log), Conductor's repo table and the main checkouts behind ~/.herdr/worktrees."""
+    if os.environ.get("AGENT_SESSION_REAPER_REPOS"):
+        return [r for r in os.environ["AGENT_SESSION_REAPER_REPOS"].split(os.pathsep) if os.path.isdir(r)]
+    roots = set()
+    try:
+        for line in (STATE / "log.jsonl").read_text().splitlines():
+            try:
+                repo = json.loads(line).get("repo")
+            except ValueError:
+                continue
+            if repo:
+                roots.add(repo)
+    except OSError:
+        pass
+    roots |= set(known_repos(str(HOME)).values()) - {str(HOME)}
+    for wt in (HOME / ".herdr" / "worktrees").glob("*/*"):
+        if (wt / ".git").is_file():
+            r = repo_root(str(wt))
+            if r:
+                roots.add(r)
+    return sorted(r for r in {os.path.realpath(x) for x in roots} if os.path.isdir(os.path.join(r, ".git")))
+
+
+def tick(event: str = "Timer") -> list:
+    """One gated sweep of every repo of this machine, then its finished workers and stale spaces: what the
+    systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end."""
+    reports = []
+    for root in machine_repos():
+        fh, key = lock(root)
+        if fh is None:
+            continue  # another sweep of this repo is running
+        (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # a merge since the last run must be seen
+        (STATE / f"{key}.stamp").touch()
+        report = {"event": event, **sweep(root, [], False)}
+        report["workers"] = finished_workers(root, False)
+        fh.close()
+        reports.append(report)
+    spaces = stale_spaces(False)
+    for report in reports or [{"event": event, "repo": ""}]:
+        report.setdefault("spaces", spaces)
+        log(report)
+    supervise(event)
+    return reports
+
+
+def supervise(event: str) -> None:
+    """The sessionless supervisor pass (bin/supervisor.py) on every tick: it signals nothing and proposes nothing;
+    it logs stale tasks, reports orphans and refreshes the KPI record. It never fails the tick."""
+    if os.environ.get("AGENT_SUPERVISOR") == "off":
+        return
+    try:
+        import supervisor
+        supervisor.run_pass(event=f"tick:{event}")
+    except Exception as e:  # noqa: BLE001 - the supervisor is a pass of its own; the sweep already logged
+        log({"event": event, "supervisor": f"failed: {type(e).__name__}"})
+
+
+def kick(repo: str, pr: str) -> None:
+    """Start the PR-done one-shot for repo in the background (decision_ledger.py on MERGED or CLOSED,
+    obligations.py `event merged`): the same run a `gh pr merge` command starts, remotes included."""
+    if os.environ.get("AGENT_SESSION_REAPER") == "off" or not repo:
+        return
+    root = repo_root(repo) if os.path.isdir(repo) else ""
+    if not root:
+        return
+    STATE.mkdir(parents=True, exist_ok=True)
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--event", "PRDone", "--repo", root,
+                      "--pr", str(pr or "0")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
+SYSTEMD_DIR = Path(os.environ.get("AGENT_SYSTEMD_USER_DIR") or HOME / ".config" / "systemd" / "user")
+UNIT = "agents-session-reaper"
+TIMER_MINUTES = 60
+
+
+def timer_units() -> dict:
+    """The systemd user service + timer a Linux agent box runs the hourly tick from (no launchd there). Simon asked
+    for automatic cleanup on every machine (2026-12-10), the ask rules/process.md requires for this job."""
+    script = Path(__file__).resolve()
+    return {
+        f"{UNIT}.service": ("[Unit]\nDescription=Agent session reaper: gated cleanup of finished worktrees, refs "
+                            "and worker terminals\n\n[Service]\nType=oneshot\nNice=10\nIOSchedulingClass=idle\n"
+                            f"Environment=PATH={HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin\n"
+                            f"ExecStart=/usr/bin/env python3 {script} tick --event Timer\n"),
+        f"{UNIT}.timer": ("[Unit]\nDescription=Run the agent session reaper hourly\n\n[Timer]\n"
+                          f"OnBootSec=10min\nOnUnitActiveSec={TIMER_MINUTES}min\nPersistent=true\n\n"
+                          "[Install]\nWantedBy=timers.target\n"),
+    }
+
+
+def install_timer() -> str:
+    if sys.platform == "darwin" and "AGENT_SYSTEMD_USER_DIR" not in os.environ:
+        return "skip: macOS runs the tick from the nightly LaunchAgent (bin/nightly_learning.py)"
+    SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
+    for name, text in timer_units().items():
+        (SYSTEMD_DIR / name).write_text(text)
+    for args in (["daemon-reload"], ["enable", "--now", f"{UNIT}.timer"]):
+        r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            return f"systemctl --user {' '.join(args)} failed: {(r.stderr or r.stdout).strip()[:200]}"
+    return f"installed {UNIT}.timer (every {TIMER_MINUTES} min)"
+
+
+def uninstall_timer() -> str:
+    subprocess.run(["systemctl", "--user", "disable", "--now", f"{UNIT}.timer"], capture_output=True, timeout=60)
+    for name in timer_units():
+        (SYSTEMD_DIR / name).unlink(missing_ok=True)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=60)
+    return f"removed {UNIT}.timer"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -882,6 +1179,13 @@ def main(argv=None) -> int:
     r.add_argument("--event", default="")
     r.add_argument("--sid", default="")
     r.add_argument("--pr", default="")
+    t = sub.add_parser("tick")
+    t.add_argument("--event", default="Timer")
+    k = sub.add_parser("kick")
+    k.add_argument("--repo", required=True)
+    k.add_argument("--pr", default="0")
+    for name in ("timer-units", "install-timer", "uninstall-timer"):
+        sub.add_parser(name)
     s = sub.add_parser("sweep")
     s.add_argument("--repo", required=True)
     s.add_argument("--exclude", action="append", default=[])
@@ -892,12 +1196,25 @@ def main(argv=None) -> int:
         faulthandler.dump_traceback_later(int(os.environ["AGENT_SESSION_REAPER_TRACE"]), exit=True)
     if a.cmd == "hook":
         return hook()
+    if a.cmd == "kick":
+        kick(a.repo, a.pr)
+        return 0
+    if a.cmd == "timer-units":
+        print("\n".join(f"# {n}\n{t}" for n, t in timer_units().items()), end="")
+        return 0
+    if a.cmd in ("install-timer", "uninstall-timer"):
+        msg = install_timer() if a.cmd == "install-timer" else uninstall_timer()
+        print(msg)
+        return 1 if "failed" in msg else 0
     try:
         os.nice(10)
     except OSError:
         pass
     if a.cmd == "run":
         run_once(a.repo, a.exclude, a.event, a.sid, a.pr)
+        return 0
+    if a.cmd == "tick":
+        tick(a.event)
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

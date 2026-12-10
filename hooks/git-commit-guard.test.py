@@ -149,6 +149,12 @@ FAKE_HC = r'''#!/usr/bin/env python3
 import os, sys, time
 time.sleep(float(os.environ.get("FAKE_HC_SLEEP") or 0))  # a slow gate-owner read (the 2026-12-08 #1350 timeout)
 a = sys.argv[1:]
+if a[:1] == ["exec"] and a[1:2] == ["--on"] and a[3:5] == ["git", "-C"] and a[6:] == ["worktree", "list", "--porcelain"]:
+    f = os.path.join(os.environ["FAKE_HC_ROOT"], a[2], a[5].lstrip("/"), ".worktree-list")  # the machine's worktrees
+    if not os.path.isfile(f):
+        sys.exit(128)
+    sys.stdout.write(open(f).read())
+    sys.exit(0)
 if a[:2] != ["file", "read"] or "--on" not in a:
     sys.exit(2)
 machine = a[a.index("--on") + 1]
@@ -240,7 +246,8 @@ def transcript(name: str, turn: list) -> Path:
 
 
 def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=None, sub_path: str = "",
-        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box", transcript_file=None) -> str:
+        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box", transcript_file=None,
+        remote_worktree=None) -> str:
     """The deny reason, or "" when the guard allows."""
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), "session_id": session}
     if turn is not None:
@@ -263,6 +270,17 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
         far.parent.mkdir(parents=True)
         far.write_text(remote if isinstance(remote, str) else "".join(
             f"\n## {stamp} · session r1 · gate\n\ngate: {g}\n" for stamp, g in remote))
+    # remote_worktree: (worktree path, branch, records): a worker's own worktree on the gate owner, listed by a fake
+    # `git worktree list --porcelain` of the ledger's checkout, with its own ledger.
+    if remote_worktree:
+        tree, branch, records = remote_worktree
+        root = REMOTE / remote_machine / REMOTE_LEDGER[:-len("/.context/intent-ledger.md")].lstrip("/")
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".worktree-list").write_text(f"worktree {REMOTE_LEDGER[:-len('/.context/intent-ledger.md')]}\n"
+                                             f"branch refs/heads/main\n\nworktree {tree}\nbranch refs/heads/{branch}\n")
+        own = REMOTE / remote_machine / tree.lstrip("/") / ".context" / "intent-ledger.md"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("".join(f"\n## {stamp} · session r9 · gate\n\ngate: {g}\n" for stamp, g in records))
     e = {k: v for k, v in os.environ.items() if k not in (
         "AGENT_ALLOW_MAIN_COMMIT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "AGENT_DELEGATED_WORKER",
         "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE", "GH_REPO", "GH_HOST")}
@@ -515,6 +533,8 @@ CASES = [
                                          env={"GIT_COMMIT_GUARD_TEST_STALL": "8", "GIT_COMMIT_GUARD_WATCHDOG_S": "3"}),
      True, "time limit"),
     ("HOLD no transcript denies", dict(command=f"{M} 1186"), True, "no message the user typed"),
+    ("LOAD a decision slowed to 30 s by a loaded machine still decides (2026-12-10: #2089, #2042 timed out at load 27)",
+     dict(command=f"{M} 1186", env={"GIT_COMMIT_GUARD_TEST_STALL": "30"}), True, "no message the user typed"),
     ("HOLD a merge enqueue (--auto) with no words denies", dict(command=f"{M} 1186 --auto", turn=[("open", "hi")]),
      True, "Say 'merge #1186'"),
 
@@ -666,6 +686,16 @@ CASES = [
     ("REMOTE bot fix at its gate merges after 'cancel clicked' and 'i didn't try clicking the x' (UI taps, no hold)", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "cancel clicked"), ("open", "i didn't try clicking the x")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
+    ("REMOTE a PASS in the worker's own worktree ledger on the gate owner merges (2026-12-10: #2104's deep gate)",
+     dict(command=BOT406, cwd=BOTREPO, turn=[("open", "look at the dashboard")],
+          remote=[("2026-03-01T09:00:00Z", f"other/branch {D40} PASS light other gate")],
+          remote_worktree=("/srv/wt/fix-x", "bot/fix-x",
+                           [("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")])), False, ""),
+    ("REMOTE a PASS in another branch's worktree ledger declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=[("2026-03-01T09:00:00Z", f"other/branch {D40} PASS light other gate")],
+        remote_worktree=("/srv/wt/other", "bot/other",
+                         [("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard forged elsewhere")])), True, "gate-box"),
     ("REMOTE a PASS on an older head declines", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {D40} PASS standard ship gate")]), True, "gate-box"),
@@ -936,6 +966,9 @@ def own_repo_failures(only: str) -> tuple:
         ("listed repo, hold label", plain, {"labels": [{"name": "hold"}]}, "pass", "build it", False, True),
         ("listed repo, changes requested", plain, {"reviewDecision": "CHANGES_REQUESTED"}, "pass", "build it", False, True),
         ("listed repo, typed hold", plain, {}, "pass", "hold #9", False, True),
+        ("listed repo, output trimmed", plain + " 2>&1 | tail -3", {}, "pass", "keep the theme tidy", True, False),
+        ("listed repo, piped to a shell", plain + " | sh", {}, "pass", "build it", False, True),
+        ("listed repo, chained command", plain + " && echo done", {}, "pass", "build it", False, True),
     ]
     failures = []
     real = g._gh_json
@@ -965,7 +998,17 @@ def own_repo_failures(only: str) -> tuple:
                  turn=[("open-human", "build it")])
     if not reason:
         failures.append("own-repo-merge work repo through the hook: allowed with no merge word")
-    return failures, len(cases) + 1
+    elif "Say 'merge #" not in reason:
+        failures.append(f"own-repo-merge work repo through the hook: no merge-word ask ({reason[:120]!r})")
+    # A listed repo below its bar never asks Simon for a merge word (2026-12-10: herdr #10 and #11); a typed hold
+    # still names his hold.
+    below = g.own_repo_denial("11", "#11 on skowalskidev/dark-night-herdr is not at its bar: it is a draft")
+    if "Say 'merge #" in below or "do not ask the user" not in below:
+        failures.append(f"own-repo-merge denial asks for a merge word: {below!r}")
+    held = g.own_repo_denial("11", "the user's message (\"hold #11\") holds merging")
+    if "lift the hold" not in held:
+        failures.append(f"own-repo-merge hold denial: {held!r}")
+    return failures, len(cases) + 3
 
 
 B40, E40, F40 = "b" * 40, "e" * 40, "f" * 40
@@ -1225,6 +1268,11 @@ def standing_order_failures(only: str) -> tuple:
          dict(command=cmd, turn=[("open-human", "merge #1920 #1921 #1186"),
                                  ("open-human", "but i want to go to sleep and not wait for the merge cycle to test")],
               env={**judge, "FAKE_PR": untouched}), False, ""),
+        ("'those don't need merge word' widens orders and holds nothing (2026-12-10: #2104 refused after it)",
+         dict(command=cmd, turn=[("open-human", "merge #1186"),
+                                 ("open-human", "also ensure to automerge my sre bot fixes prs those don't need merge "
+                                                "word")],
+              gates=gate, env={**judge, "FAKE_PR": untouched}), False, ""),
         ("conditional order before the bar: held, naming what is missing",
          dict(command=cmd, turn=[("open-human", "merge if ready https://github.com/acme/web/pull/1186")],
               env={**judge, "FAKE_PR": merged_main}), True, "stands and is carried out once"),
@@ -1502,7 +1550,7 @@ def long_session_failures(only: str) -> tuple:
     msgs, _ = g.typed_messages(str(path))
     took = time.monotonic() - started
     if took > 5:
-        failures.append(f"long-session: typed_messages took {took:.1f} s on 4,000 replies (the watchdog is 26 s)")
+        failures.append(f"long-session: typed_messages took {took:.1f} s on 4,000 replies (the per-read budget is 5 s)")
     if len(msgs) != 800 or msgs[-1][0] != "typed message 3995 merge #3995":
         failures.append(f"long-session: {len(msgs)} typed messages read, last {msgs[-1][0] if msgs else None!r}")
     # The 300-file compare cap: renames on the base come from the local checkout.
@@ -1570,8 +1618,13 @@ def large_transcript_failures(only: str) -> tuple:
         took = time.monotonic() - started
         if bool(small) != deny or bool(big) != bool(small):
             failures.append(f"large-transcript: #{number} short denied={bool(small)} long denied={bool(big)}, want {deny}")
-        if took > g.MONITORING_BUDGET_S / 2:
+        if took > 11.0:  # the old 22 s budget's half: the room added for a loaded machine is not room to slow down
             failures.append(f"large-transcript: #{number} took {took:.1f} s on {len(bulk)} entries")
+    hook = next(h for e in json.loads((Path(__file__).resolve().parents[1] / "settings.json").read_text())["hooks"]
+                ["PreToolUse"] for h in e["hooks"] if h["command"].endswith("git-commit-guard.py"))
+    if not g.MONITORING_BUDGET_S + 4 <= g.WATCHDOG_MAX_S <= hook["timeout"] - 4:
+        failures.append(f"budget: read budget {g.MONITORING_BUDGET_S} s, watchdog {g.WATCHDOG_MAX_S} s and hook timeout "
+                        f"{hook['timeout']} s must each leave 4 s: a hook past its timeout lets the merge run")
     path = TMP / "transcripts" / "large-big-4242.jsonl"
     first = g.typed_messages(str(path))
     first[0].append(("mutated", set(), 0))

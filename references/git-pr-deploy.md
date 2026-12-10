@@ -109,7 +109,7 @@ DO use the batch's final verification evidence before the completion commit (`ru
   TEST: a push whose range omits a file the change modified is stopped before `git push` runs.
 - Apply `references/project-instructions.md` before project docs. When allowed, read the project's CLAUDE.md AND CLAUDE.local.md and relevant plan docs at the start of the task — the
   local file carries machine-local setup, test accounts and secrets-by-reference the committed one omits.
-- Merge/rebase the latest default branch in before working, and re-evaluate the plan against what changed (e.g., redesigns that must now be used).
+- Read what the default branch changed before working (`git log HEAD..origin/<default>`) and re-evaluate the plan against it (e.g., redesigns that must now be used); merge it in only per § Refresh a PR branch only for a reason.
 - Resolve all merge conflicts by merging the default branch into the feature/base branch before merging the PR.
 - Fix all PR review comments: fix the code, reply inline, and resolve the threads.
 - **Keep the ticket, branch, and PR in lockstep — the routine is `references/ticket-lifecycle.md`.**
@@ -218,8 +218,8 @@ A repo with no CI workflow has no CI to start: its recorded local gate list on t
 
 **DO run merge prep for independent PRs, stacked ones included, in parallel: one worktree and one
 capacity owner per PR** (`--owner <session-id>-pr<n>`, `references/dev-server-hygiene.md`
-§ Machine-wide capacity), so each PR's heavy rows take a free heavy slot. A stacked child waits only
-for its parent's base-merge commit: merge that into the child and start the child's prep then.
+§ Machine-wide capacity), so each PR's heavy rows take a free heavy slot. A stacked child never waits
+for its parent: retarget it to the default branch and start its prep at once (§ Stacked PRs verify in parallel).
 **DON'T run two PRs' gate lists under one owner, or hold a PR's prep until a sibling's gate list ends.**
 **DO push each PR, and flip or enqueue it where merge prep does, the moment its own local pass is
 green.** A sibling PR's pass, push or CI never holds it.
@@ -255,13 +255,54 @@ change (the fix for a two-PR stack whose base, 13 merges in a day with 6 new mig
 in four times mid-review, each time renumbering migrations and rerunning all nine stages and CI on a
 PR whose own diff had not changed).
 
-**DO bring the default branch into a stack through its bottom:** merge it into the bottom PR's
-branch, then each PR's branch into its child, in stack order. A child merged with the default branch
+### Refresh a PR branch only for a reason
+
+**DO merge the default branch or a parent branch into a PR branch only for one of three reasons:**
+the merge conflicts (`git merge-tree --write-tree --name-only <branch> <source>` exits 1, or the PR
+reads DIRTY/CONFLICTING), the PR's own fix needs a change that landed there, or merge prep. A source
+that moved, a BEHIND state or green CI on an older base is no reason: the merge queue builds and tests
+the real merge result itself ([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
+and git's own workflow guide forbids merging upstream into a topic "habitually"
+([gitworkflows](https://git-scm.com/docs/gitworkflows)).
+**DO run `python3 ~/.agents/bin/refresh_merges.py check <source>` before every such merge** and skip
+the merge when it prints REFUSE. When a parent moves several times, merge it once, at the point the
+child needs it, never once per parent push; once a child targets the default branch, it stops taking
+its old parent's updates except for the three reasons above.
+**DON'T fold churn by rebasing or force-pushing a pushed branch** (§ Force-pushing a shared PR branch).
+GitHub's stacked PRs, Graphite, ghstack and Sapling restack by rebase; git-town defaults to merge.
+Allowing a rebase on a branch nobody has reviewed yet is Simon's call, not a default.
+NUMBER: at most 2 clean refresh merges per PR branch per day while its CI is green.
+TEST: `python3 ~/.agents/bin/refresh_merges.py audit --day <date> <branch>...` exits 0 for every
+PR branch the run touched (the fix for a 9-PR stack that gained 70 merge commits in one day, 5 clean
+parent re-merges per branch at every parent push, each restarting full CI).
+
+**DO bring the default branch into a stack through its bottom, when a reason above holds:** merge it into the bottom PR's
+branch, then each PR's branch into its child, in stack order, once per stack. A child merged with the default branch
 directly carries every default-branch commit its base PR's branch lacks in its own PR diff.
 **DON'T merge `origin/main` straight into a stacked child**, even when only the child's CI needs it.
 TEST: after a default-branch merge in a stack, `git diff <base-branch>...<child>` lists only the
 child's own files (the fix for a stacked child whose PR diff grew from 8 files to 51 after a direct
 default-branch merge).
+This applies while a child still targets its parent's branch; once retargeted to the default branch
+(below), merge the default branch into it directly.
+
+### Stacked PRs verify in parallel
+
+**DO point every finished PR in a stack at the default branch the moment its own work is done**
+(`gh pr edit <n> --base main`), so its diff carries the commits below it, then mark it ready
+(`gh pr ready <n>`) so CI runs on its head. Run every PR's stages at once across idle workers and
+machines (`references/parallelization.md`), one owner per PR, and record each gate at its own head.
+Merge in stack order. After a lower PR merges, an upper PR merges main and runs only the delta check:
+the scoped pass on a base-merge-only head (`references/testing-strategy.md` § Defects first) and the
+carry of § Follow-up pushes and waivers in that file.
+**DON'T hold a stacked PR's CI, stages, ready flip or gate for the PR below it to merge**, and DON'T
+record "stacked under unmerged #N", "no CI because stacked" or "full checks after #N lands" as a
+blocker: `intent-ledger.sh gate` refuses it and prints the fix. A lower PR that changes the same
+lines still verifies in parallel; only the merge order is serial.
+NUMBER: every finished PR in a stack is retargeted and ready within 10 minutes of its own work ending.
+TEST: no gate record names an unmerged lower PR as its blocker, and no finished stacked PR sits draft
+or CI-less while the PR below it is open (the fix for a 10-PR stack held BLOCKED for hours on its
+unmerged bottom PR, freed in one minute by retargeting all nine to main and marking them ready).
 
 ## After a push, and after merging the base in
 
@@ -349,13 +390,12 @@ the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested
 that the command pins its head, and that Simon's newest word on it is no hold.
 DO merge a PR on Simon's own personal tooling repos at its bar with no merge word and no stated line, the
 same standing authority his `~/.agents` config repairs have. The list is `SCANNED_REPOS` in
-`bin/public_repo_scan.py` (today `skowalskidev/dark-night-herdr`, his public Herdr theme and mods; the
-handle is already public in this repo); add a repo there only on Simon's word, never a work repo. It
-covers one the theme sync opened or one a session opened. Work there on a branch plus a PR, never a direct
-push or force push to its main. The bar, in order:
+`bin/public_repo_scan.py`; add a repo there only on Simon's word, never a work repo. Each listed repo's
+own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps only the shared bar the
+guard enforces. Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
+in order:
 1. Close every review finding on the head (no open blocker, no changes-requested review).
-2. Install the head live and check it: `bash scripts/install.sh --check` exits 0 (or the repo's own
-   install check).
+2. Run the repo's own checks from its `CLAUDE.md`.
 3. Run `python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>`. It runs the repo's
    tests (every tracked `*.test.py` and `*.test.mjs`) on the head in a throwaway worktree, the secret
    and identity scan over its commits, and checks for this machine's home path and hostname, every
@@ -364,7 +404,10 @@ push or force push to its main. The bar, in order:
 4. Merge with `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha> --squash`,
    one plain command. The guard (`own_repo_merge`) allows it when the repo is listed, the PR is the gh
    user's own, open, not a draft, CLEAN, free of changes-requested reviews and hold labels, the command
-   pins its head, the scan passed on that head and no message Simon typed holds it.
+   pins its head, the scan passed on that head and no message Simon typed holds it. A trailing
+   `2>&1 | tail -N` is accepted. Below the bar, the deny names the cause and never asks for a merge word:
+   fix the cause and rerun; DON'T ask Simon for "merge #N" on a listed repo (2026-12-10: "you shouldn't
+   be asking me. You should just auto merge").
 Simon, 2026-12-03: "yes ofc you can automerge all of those"; 2026-12-04: "i want you to merge to the herd
 layout so you do so aotumativcally without me"; 2026-12-07: "herdr theme is always allowed to automerge like
 the config". If the guard holds a merge that meets this bar, stop and report the hold; never edit the guard

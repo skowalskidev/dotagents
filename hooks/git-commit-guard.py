@@ -1322,7 +1322,11 @@ MONITORING_FLAGS = {"--squash", "-s"}
 # gets only the time left, and the path declines once too little remains.
 HOOK_STARTED = time.monotonic()
 
-MONITORING_BUDGET_S = 22.0  # 8 s under the 30 s hook timeout: the scans after the last read and the deny fit
+# 80 s, 10 s under the 90 s hook timeout (the scans after the last read and the deny fit). It was 22 s under 30 s
+# until 2026-12-10, when the Mac at load 27 on 8 cores ran every read ~4x slower and the guard declined two valid
+# bot-PR merges (#2089, #2042) with "did not decide within its time limit". Each read keeps its own cap (min(8,
+# time_left())), so a stalled read still ends; only a loaded machine gets the room to finish.
+MONITORING_BUDGET_S = 80.0
 
 class OutOfTime(Exception):
     pass
@@ -2092,10 +2096,25 @@ def _vetoes(rec) -> bool:
     return rec[2] != "PASS" and not _waiver(rec)
 
 
-def _owner_records(hc: str, owner: dict) -> tuple:
+def _owner_records(hc: str, owner: dict, branch: str = "") -> tuple:
     """(records, cause): every gate record in a gateOwners machine's ledger (_gate_records), read with
-    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole."""
+    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole. With a branch
+    the main ledger has no record for, the records of that branch's own worktree ledger on the machine are added
+    (_worktree_ledger): a worker gates in its worktree, never in the main checkout (2026-12-10: #2104's deep gate
+    sat in the worker's worktree ledger and the guard said "no gate record at the pinned head")."""
     machine, path = owner["machine"], owner["ledgerPath"]
+    records, cause = _ledger_records(hc, machine, path)
+    if records is None or not branch or any(r[0] == branch for r in records):
+        return records, cause
+    other = _worktree_ledger(hc, machine, path, branch)
+    if other and other != path:
+        more, _ = _ledger_records(hc, machine, other)
+        if more:
+            records = sorted(records + more, key=lambda r: r[5])  # newest last across both ledgers, by stamp
+    return records, cause
+
+
+def _ledger_records(hc: str, machine: str, path: str) -> tuple:
     try:
         p = _hc_read(hc, machine, path)
     except OutOfTime:
@@ -2110,6 +2129,33 @@ def _owner_records(hc: str, owner: dict) -> tuple:
     if records is None:
         return None, f"the gate ledger on {machine} ends inside a fence, so its records could not be read"
     return records, ""
+
+
+LEDGER_SUFFIX = "/.context/intent-ledger.md"
+
+
+def _worktree_ledger(hc: str, machine: str, ledger_path: str, branch: str) -> str:
+    """The intent ledger of the worktree that has `branch` checked out in the gate owner's repository (the
+    ledgerPath's checkout), read from `git worktree list --porcelain` there by this guard, or ""."""
+    if not ledger_path.endswith(LEDGER_SUFFIX):
+        return ""
+    root = ledger_path[:-len(LEDGER_SUFFIX)]
+    try:
+        p = _run([hc, "exec", "--on", machine, "git", "-C", root, "worktree", "list", "--porcelain"],
+                 capture_output=True, text=True, timeout=min(10, time_left()))
+    except OutOfTime:
+        raise
+    except Exception:
+        return ""
+    if p.returncode != 0:
+        return ""
+    tree = ""
+    for line in p.stdout.splitlines():
+        if line.startswith("worktree "):
+            tree = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and tree.startswith("/"):
+            return tree + LEDGER_SUFFIX
+    return ""
 
 
 def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None,
@@ -2130,7 +2176,7 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
     causes, committed = [], None
     for owner in owners:
         machine = owner["machine"]
-        records, cause = _owner_records(hc, owner)
+        records, cause = _owner_records(hc, owner, branch)
         if cause:
             causes.append(cause)
             continue
@@ -2313,9 +2359,17 @@ def _hold_on_merging(text: str) -> bool:
         verb = re.search(r"(?:merg|ship|deploy|land|releas|enqueue)\w*$", m.group(0), re.I)
         if verb and ASKING_RE.search(m.group(0)) and not re.match(r"(?:didn'?t|didnt|did not|never)\b", m.group(0), re.I):
             continue  # "stop asking to merge": the hold aims at the asking, not the merge
+        if verb and MERGE_MODIFIER_RE.match(text, m.end()):
+            continue  # "those don't need merge word": a noun compound about the order, not a hold on merging
         if not verb or not MERGE_NOUN_RE.search(text[:m.start() + verb.start()]):
             return True
     return False
+
+
+# A merge word used as a modifier of a noun about Simon's order ("merge word", "merge order", "merge approval"):
+# "also ensure to automerge my sre bot fixes prs those don't need merge word" (2026-12-10) widened his orders and
+# was read as a hold on #2104. "pause merge queue" still holds: the queue is the merging itself.
+MERGE_MODIFIER_RE = re.compile(r"\s+(?:words?|orders?|approvals?|asks?|requests?|buttons?|commands?)\b", re.I)
 
 
 ASKING_RE = re.compile(r"\b(?:ask\w*|tell\w*|tellin\w*|prompt\w*|request\w*|making me|make me|bother\w*|repeat\w*)\b",
@@ -2840,7 +2894,7 @@ def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = ""
         # merge Simon had ordered and waived). An unreadable owner ledger leaves the waiver standing.
         hc, stamp = _hc() if owners else "", mine[-1][5]
         for owner in owners if hc else []:
-            records, _ = _owner_records(hc, owner)
+            records, _ = _owner_records(hc, owner, branch)
             newer = [r for r in records or [] if r[0] == branch and r[1] == head and r[5] > stamp]
             if newer and _vetoes(newer[-1]):
                 return (f"{owner['machine']} recorded {newer[-1][2]} on {head[:12]} at {newer[-1][5]}, after "
@@ -3123,6 +3177,24 @@ def public_scan_passed(url: str, head: str) -> bool:
     return mod.passed(got.group(1), head)
 
 
+# Output trimming an agent appends to a merge ("... --squash 2>&1 | tail -3"): it changes what is printed, never what
+# merges, and the outer lexer has already judged the executed command. Stripped before the one-plain-command check,
+# because refusing it made the deny text ask Simon for a merge word his standing order already gives (2026-12-10:
+# dark-night-herdr #10 refused twice for `2>&1 | tail -3`, then merged as a plain command).
+OWN_REPO_OUTPUT_TAIL = re.compile(r"(?:\s+2>&1)?(?:\s*\|\s*(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?)?\s*\Z")
+
+
+def own_repo_denial(number: str, cause: str) -> str:
+    """The deny text for a PR on a listed own repo below its bar: the bar's cause and the fix, never a request for
+    Simon's merge word, since his standing order already covers every listed repo (2026-12-10: "you shouldn't be
+    asking me. You should just auto merge"). A typed hold is his word, so it names the hold and stops there."""
+    if "holds merging" in cause:
+        return f"Blocked `gh pr merge {number}`: {cause}. Wait for the user to lift the hold."
+    return (f"Blocked `gh pr merge {number}`: {cause}. This repository merges at its bar under the user's standing "
+            "order (bin/public_repo_scan.py SCANNED_REPOS): fix the cause and rerun one plain command; do not ask "
+            f"the user to say 'merge #{number}'.")
+
+
 def own_repo_merge(command: str, window: list, where) -> tuple:
     """(allowed, cause) for a PR on one of Simon's own personal tooling repos (bin/public_repo_scan.py
     SCANNED_REPOS), which merge at their bar with no per-PR word, like his config repairs (Simon, 2026-12-07:
@@ -3133,6 +3205,7 @@ def own_repo_merge(command: str, window: list, where) -> tuple:
     hold label, its head equal to the pinned sha, and that head's public-repo scan (its secret, identity and
     private-string checks plus the repo's own tests) recorded as passed. (False, "") for any other repo, so the
     other paths decide; a listed repo below its bar gets the named cause."""
+    command = OWN_REPO_OUTPUT_TAIL.sub("", command)
     number, slug, pinned, why_not = monitoring_shape(command)
     mod = _scan_module()
     repo = slug
@@ -3312,7 +3385,7 @@ def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     if own_ok:
         return ""
     if own_cause:
-        mline += f"\nCause (own-repo merge at its bar): {own_cause}."
+        return own_repo_denial(number, own_cause)
     if _delegated(payload):
         return (f"Blocked `gh pr merge {number}`: a delegated worker reads a task brief, not the user's messages, "
                 f"so it never merges. Hand #{number} back to the parent session: a remote worker sends it a queue "
@@ -3447,13 +3520,16 @@ def main() -> int:
     return 0
 
 
-# Under the 30 s hook timeout set in settings.json; the environment can only shorten it (the tests do).
+# Under the 90 s hook timeout set in settings.json; the environment can only shorten it (the tests do).
+WATCHDOG_MAX_S = 86.0
+
+
 def _watchdog_limit() -> float:
     try:
-        value = float(os.environ.get("GIT_COMMIT_GUARD_WATCHDOG_S") or 26.0)
+        value = float(os.environ.get("GIT_COMMIT_GUARD_WATCHDOG_S") or WATCHDOG_MAX_S)
     except ValueError:
-        return 26.0
-    return min(26.0, value) if value == value and value > 0 else 26.0
+        return WATCHDOG_MAX_S
+    return min(WATCHDOG_MAX_S, value) if value == value and value > 0 else WATCHDOG_MAX_S
 
 
 WATCHDOG_S = _watchdog_limit()

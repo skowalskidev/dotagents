@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Offline tests for bin/config_land_queue.py: the single config landing marshal.
+
+Each case builds a throwaway config repo with a bare origin and a fake land command (a script that pushes HEAD to
+origin main, or exits with a set code), so no contract suite runs. Covers: enqueue marks the branch queued, so the
+Stop gate and the landable list let the owner go; the marshal lands entries oldest finished first, records each
+landed sha and lag, and removes the merged worktree and branch; a branch another lander landed is recorded
+as landed, never blocked; a head that moved after review is blocked, never
+landed; a land-check failure blocks that branch and the marshal goes on to the next; exit 75 retries, then blocks;
+a second marshal exits at once; `waiting` lists branches past the window with their state; `lag` reports p90.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import config_branches as cb  # noqa: E402
+import config_land_queue as q  # noqa: E402
+
+FAILS = []
+HASH = "a" * 64
+
+
+def check(ok, msg):
+    if not ok:
+        FAILS.append(msg)
+
+
+def git(cwd, *args, env=None):
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=env)
+    if r.returncode:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr}")
+    return r.stdout.strip()
+
+
+def make_repo(tmp):
+    origin, config = Path(tmp) / "origin.git", Path(tmp) / "config"
+    config.mkdir()
+    git(tmp, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(config, "init", "-q", "-b", "main")
+    for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        git(config, "config", k, v)
+    (config / "a.txt").write_text("seed\n")
+    git(config, "add", "-A")
+    git(config, "commit", "-q", "-m", "chore: seed")
+    git(config, "remote", "add", "origin", str(origin))
+    git(config, "push", "-q", "origin", "main")
+    git(config, "fetch", "-q", "origin")
+    return config
+
+
+def draft(config, slug, minutes_ago=0):
+    git(config, "branch", f"config-update/{slug}", "origin/main")
+    wt = config.parent / slug
+    git(config, "worktree", "add", "-q", str(wt), f"config-update/{slug}")
+    (wt / f"{slug}.txt").write_text(slug)
+    git(wt, "add", "-A")
+    when = f"{int(time.time() - minutes_ago * 60)} +0000"
+    env = dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", f"fix({slug}): draft"], env=env, check=True)
+    return wt
+
+
+def fake_lander(tmp, codes=None):
+    """A land command: exits with codes[<branch dir name>] when set, else merges origin/main and pushes HEAD."""
+    script = Path(tmp) / "fake_land.py"
+    script.write_text(
+        "import json, subprocess, sys\n"
+        "root, reviewed = sys.argv[1], sys.argv[2]\n"
+        f"codes = json.loads({json.dumps(json.dumps(codes or {}))})\n"
+        "name = root.rstrip('/').split('/')[-1]\n"
+        "if name in codes: print('fake failure for', name); sys.exit(codes[name])\n"
+        "g = lambda *a: subprocess.run(['git', '-C', root, *a], check=True, capture_output=True)\n"
+        "g('fetch', '-q', 'origin'); g('merge', '-q', '--no-edit', 'origin/main'); g('push', '-q', 'origin', 'HEAD:main')\n"
+        "print('landed')\n")
+    return f"{sys.executable} {script}"
+
+
+def run_case(fn):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = str(Path(tmp).resolve())
+        os.environ["AGENT_MARSHAL_FOREGROUND"] = "0"
+        os.environ["AGENT_MARSHAL_RETRY_AFTER_S"] = "0"
+        try:
+            fn(tmp)
+        except Exception as error:  # noqa: BLE001 - one failing case must not hide the rest
+            FAILS.append(f"{fn.__name__}: {type(error).__name__}: {error}")
+
+
+def test_enqueue_hands_off_and_marshal_lands_oldest_first(tmp):
+    config = make_repo(tmp)
+    newer = draft(config, "newer", minutes_ago=20)
+    older = draft(config, "older", minutes_ago=90)
+    cb.claim(config, "config-update/newer", "s1")
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp)
+    os.environ["AGENT_MARSHAL_FOREGROUND"] = "0"
+    # enqueue without starting a detached marshal: hold the marshal lock so start_marshal sees one running
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    q.enqueue(newer, HASH, "s1")
+    q.enqueue(older, HASH, "s2")
+    check(cb.load(config, "config-update/newer").get("status") == "queued", "enqueue did not mark the branch queued")
+    check(cb.stop_gate(config, "s1") == [], "the Stop gate still holds the owner of a queued branch")
+    check(not [r for r in cb.landable(config, live=lambda p: False, minutes=0) if r[0] == "config-update/newer"],
+          "a queued branch is still listed as landable for an agent to land")
+    check([e["branch"] for e in q.entries(config)] == ["config-update/older", "config-update/newer"],
+          "the queue is not ordered oldest finished first")
+    check(q.marshal(config) == 0 and q.entries(config), "a second marshal did not exit at once while one holds the lock")
+    os.close(lock)
+    q.marshal(config)
+    hist = q.history(config)
+    check([h["branch"] for h in hist] == ["config-update/older", "config-update/newer"],
+          f"landing order or history wrong: {hist}")
+    check(all(h["result"] == "landed" and len(h["sha"]) == 40 for h in hist), "a landing has no recorded sha")
+    git(config, "fetch", "-q", "origin")
+    check(cb.unlanded(config) == [], "origin/main does not contain both landed branches")
+    check(not older.exists() and not newer.exists(), "the marshal did not remove the merged worktrees")
+    check(not git(config, "branch", "--list", "config-update/*"), "the marshal did not delete the merged branches")
+    stats = q.lag(config)
+    check(stats["landed"] == 2 and stats["p90_min"] >= 80, f"lag stats wrong: {stats}")
+
+
+def test_moved_head_failure_and_retry_block_but_queue_continues(tmp):
+    config = make_repo(tmp)
+    moved = draft(config, "moved", minutes_ago=50)
+    broken = draft(config, "broken", minutes_ago=40)
+    flaky = draft(config, "flaky", minutes_ago=30)
+    good = draft(config, "good", minutes_ago=20)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp, {"broken": 1, "flaky": 75})
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    for wt in (moved, broken, flaky, good):
+        q.enqueue(wt, HASH, "s1")
+    os.close(lock)
+    (moved / "later.txt").write_text("after review")
+    git(moved, "add", "-A")
+    git(moved, "commit", "-q", "-m", "fix(moved): later")
+    q.marshal(config)
+    results = {h["branch"].split("/")[-1]: h["result"] for h in q.history(config)}
+    check(results.get("good") == "landed", f"the queue stopped at a failure instead of landing the next: {results}")
+    for slug in ("moved", "broken", "flaky"):
+        check(results.get(slug) == "blocked", f"{slug} was not blocked: {results}")
+        check(cb.load(config, f"config-update/{slug}").get("status") == "blocked", f"{slug} has no blocker record")
+    check(q.entries(config) == [], "the queue is not empty after the marshal exits")
+    rows = {b.split("/")[-1]: s for b, _, s in q.waiting(config, minutes=10)}
+    check(set(rows) == {"broken", "flaky"} and all(s.startswith("blocked") for s in rows.values()),
+          f"waiting does not list exactly the blocked branches past the window (moved has a fresh commit): {rows}")
+
+
+def test_branch_landed_by_another_lander_is_recorded_not_blocked(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "elsewhere", minutes_ago=30)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp, {"elsewhere": 1})
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    q.enqueue(wt, HASH, "s1")
+    os.close(lock)
+    git(wt, "push", "-q", "origin", "HEAD:main")  # a direct lander got there first
+    q.marshal(config)
+    hist = q.history(config)
+    check(len(hist) == 1 and hist[0]["result"] == "landed" and hist[0]["how"] == "landed by another lander",
+          f"a branch another lander landed was not recorded as landed: {hist}")
+    check(cb.load(config, "config-update/elsewhere").get("status") != "blocked", "a landed branch got a blocker")
+
+
+def test_enqueue_refuses_bad_input(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "dirty")
+    (wt / "a.txt").write_text("changed\n")
+    for root, reviewed, what in ((wt, HASH, "a dirty worktree"), (config, HASH, "the main branch"),
+                                 (wt, "short", "a hash that is not a sha256")):
+        try:
+            q.enqueue(root, reviewed)
+            FAILS.append(f"enqueue accepted {what}")
+        except ValueError:
+            pass
+
+
+if __name__ == "__main__":
+    for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
+                 test_moved_head_failure_and_retry_block_but_queue_continues,
+                 test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input):
+        run_case(case)
+    for f in FAILS:
+        print("FAIL", f)
+    print("ok" if not FAILS else f"{len(FAILS)} failure(s)")
+    sys.exit(1 if FAILS else 0)

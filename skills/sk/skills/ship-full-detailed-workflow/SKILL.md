@@ -204,6 +204,9 @@ verified the user + system journey, then handed back with it never posted to the
   PR: the table from `references/tldr-report-formats.md` § Part verdicts, re-derived on the final head.
 - Design match, on every PR built from a supplied design, any tier: one PASS row per board and state,
   measured on the final head (`references/workflow-loops.md` § Build from a supplied design source).
+- Parity, on every PR whose title, ticket or brief names a port, counterpart or "same as X", any tier:
+  the `## Parity` table and `### Can't match, why` list from `references/planning-and-tracking.md` § Port
+  parity; pass the ticket or brief text to the gate with `--brief <file>`.
 - Tier (stage 0), on every PR: the tier and trigger in the Test matrix section, and a Standard PR's
   `Skipped (tier standard): <trigger>` line under each matrix, prod-data and deploy-safety heading it
   skipped; a Light PR posts only the sections `references/testing-strategy.md` § Size the checks to

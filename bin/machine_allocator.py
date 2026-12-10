@@ -11,6 +11,9 @@ identity.local.json, default ~/.config/agents/machines.json (mode 600). Each mac
 Commands (all read-only on the machines; only the registry and the timing log are written):
   register --name N [--local | --ssh ALIAS] [--herdr NAME] --boundary work|personal|shared
            [--sub claude:work ...] [--runs work,personal] [--cpu-budget 0.5]
+  set-state --name N --state setup|ready [--pass-table FILE]
+                              a registered machine starts in setup and takes only place --setup jobs; ready needs
+                              the verify pass table with every row PASS
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
@@ -37,13 +40,22 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
+  set-priority --worker ADDR --machine M [--priority P | --label L] [--cwd PATH] [--clear]
+                              a running worker's priority (Simon's word, a merge order, the dispatch class)
+  hold-sync [--dry-run]       on each capped machine (over its CPU budget, overloaded or thrashing) write a hold:
+                              heavy steps below the top priority in flight wait; lift it under the line; print
+                              offload lines for top-priority workers there (fill runs it every turn boundary)
+  hold-wait [--priority P] [--what W] [--max-min 60]
+                              local-capacity.py run calls it before each heavy step: wait with a wait beacon while
+                              the hold applies; exit 0 to go, 75 after --max-min
+  profile --name N --dedicated on|off   a dedicated agent/build box: heavy slots min(cores, RAM / 2.5 GiB), no CPU-idle gate
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
    android-emulator); boundary (a personal task runs only on personal or shared machines, a work task
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
-2. Busy: load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
+2. Busy (a `dedicated` machine skips the CPU lines: memory, steal and its budget only): load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
    available RAM under SLOT_RAM_GIB. A busy machine takes no new task. A machine with a provider CPU budget
    (`cpu_budget`) takes nothing once its 15-minute load per core reaches the budget (budget_reason).
 3. Score = the smaller of the CPU free share (1 - load_per_core / busy line) and the RAM free share
@@ -94,6 +106,27 @@ BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund t
 # core reaches it, or once steal shows a throttle in force. Evidence (2026-12-07): ~85% for 5 h, then steal ~60% and
 # usable CPU ~28% from 22:30 to 03:30. This overrides "max out the server" for a budgeted machine only.
 CPU_BUDGET_SLICE = 'user-%d.slice'
+# A DEDICATED machine (`dedicated: true` on its registry entry) is an agent/build box nobody works at: it runs flat
+# out the way CI runners and build farms do, sized by CPU AND memory. Gradle defaults workers to the CPU count
+# (https://docs.gradle.org/current/userguide/build_environment.html) and Bazel limits concurrent actions by the
+# CPU and RAM each needs against --local_resources (https://bazel.build/reference/command-line-reference), so the
+# slot count is min(cores, (RAM - reserve) / DEDICATED_HEAVY_JOB_GIB): jobs = cores only while RAM covers them.
+# Evidence (2026-12-11): asus, 4 cores and 7.1 GiB, ran three heavy suites at once and the kernel OOM-killed npm ci
+# (swap-out 26 MB/s, 106 MB free, load 16); PSI and free RAM read at admission missed it because each job's memory
+# grows after it starts. Measured on asus the same day (Pss + SwapPss per job): next build 1.5-2.0 GiB, site/web
+# vitest 1.1 GiB, a deno test matrix 4.4 GiB; npm ci about 2-2.5 GiB. So 2.5 GiB per heavy job: asus gets 2.
+# The back-off signal stays memory, not CPU: Linux PSI memory stall (https://docs.kernel.org/accounting/psi.html;
+# systemd-oomd acts at 60% for 30 s, https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html), swap
+# paging and available RAM, as a second guard behind the slot count. So a dedicated machine is never busy for CPU
+# idle or load: it takes work up to its slots while memory holds, and its floor is thrash_reason (swap paging, PSI memory some avg10 at busy_psi_memory, available RAM under
+# DEDICATED_MIN_AVAILABLE_GIB or DEDICATED_MIN_AVAILABLE_SHARE of RAM), plus overload_reason (run queue 1.5x cores
+# with no idle CPU). A provider cpu_budget still binds first (credits are the provider's throttle, not ours).
+# Simon 2026-12-11: "this is a laptop in my house that I have dedicated to doing this ... just max it out"; evidence:
+# asus (4 cores, 7 GiB) read slots=1 and deferred every heavy step at CPU idle under 20% while PSI memory was 0.
+# Simon's daily Mac stays on the conservative profile (no `dedicated`).
+DEDICATED_MIN_AVAILABLE_GIB = 1.0
+DEDICATED_MIN_AVAILABLE_SHARE = 0.10
+DEDICATED_HEAVY_JOB_GIB = 2.5
 # The orchestrator takes Linux-capable work only while its load is under its core count (Simon 2026-12-08: "my
 # MacBook is getting tapped out ... push as much as you can to the remote server"; evidence: the Mac at load 524 on
 # 8 cores while web stacks and merge-prep runs sat on it). Past it, such work waits for a worker; work only the Mac
@@ -164,13 +197,23 @@ LOW_WORDS = ('sre', 'upkeep', 'maintenance', 'bot', 'cleanup', 'backlog', 'confi
              'nightly', 'reaper', 'green pr', 'already green', 'verify green', 'recheck', 'housekeeping')
 
 
-def classify_priority(label):
-    """(priority, reason) from a task label when the caller passed no --priority: high words win, then low words,
+def classify_priority(label, merge_prs=()):
+    """(priority, reason) from a task label when the caller passed no --priority: live words, then a PR number with
+    a live merge order of Simon's (merge_order_prs: "#123", "PR 123", "pull/123"), then high words, then low words,
     else normal. A word matches on whole-word boundaries, so 'bot' never matches 'robot'."""
     import re
     text = (label or '').lower()
-    for level, words in (('live', LIVE_WORDS), ('high', HIGH_WORDS), ('low', LOW_WORDS)):
-        hit = next((w for w in words if re.search(r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(w), text)), None)
+
+    def word(words):
+        return next((w for w in words if re.search(r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(w), text)), None)
+    hit = word(LIVE_WORDS)
+    if hit:
+        return 'live', 'label names "%s"' % hit
+    pr = next((n for n in sorted(merge_prs) if re.search(r'(?:#|pr ?|pull/)%s(?![0-9])' % re.escape(n), text)), None)
+    if pr:
+        return 'high', 'live merge order on #%s' % pr
+    for level, words in (('high', HIGH_WORDS), ('low', LOW_WORDS)):
+        hit = word(words)
         if hit:
             return level, 'label names "%s"' % hit
     return 'normal', 'no priority word in the label' if text else 'no label and no --priority'
@@ -417,8 +460,63 @@ def audit(machine):
 
 # ---------- the placement engine (pure functions over machine dicts) ----------
 
-def slots(hw):
+def slots(hw, machine=None):
+    """Agent sessions a machine takes at once: one per SLOT_CORES and per SLOT_RAM_GIB; a dedicated machine
+    dedicated_slots (cores, capped by RAM per heavy job)."""
+    if is_dedicated(machine):
+        return dedicated_slots(hw['cores'], hw.get('ram_gib'))
     return max(1, min(int(hw['cores'] // SLOT_CORES), int((hw['ram_gib'] or SLOT_RAM_GIB) // SLOT_RAM_GIB)))
+
+
+def dedicated_reserve_gib(ram_gib):
+    """RAM a dedicated box keeps free: the larger of DEDICATED_MIN_AVAILABLE_GIB and DEDICATED_MIN_AVAILABLE_SHARE."""
+    return max(DEDICATED_MIN_AVAILABLE_GIB, round(DEDICATED_MIN_AVAILABLE_SHARE * (ram_gib or 0), 1))
+
+
+def dedicated_slots(cores, ram_gib):
+    """Heavy jobs a dedicated box runs at once: min(cores, floor((RAM - reserve) / DEDICATED_HEAVY_JOB_GIB)), at
+    least 1. 4 cores and 7.1 GiB -> 2; 8 cores and 32 GiB -> 8."""
+    by_ram = int(max(0.0, (ram_gib or 0) - dedicated_reserve_gib(ram_gib)) // DEDICATED_HEAVY_JOB_GIB)
+    return max(1, min(int(cores // SLOT_CORES), by_ram))
+
+
+JOB_SWAP_MAX_GIB = 1.0
+JOB_HIGH_SHARE = 0.85
+
+
+def job_memory_limits(ram_gib, cap):
+    """cgroup v2 memory limits for ONE admitted heavy job on a Linux box of ram_gib running up to cap heavy jobs:
+    MemoryMax = what is left after the reserve and the other cap-1 jobs' DEDICATED_HEAVY_JOB_GIB each (at least one
+    job's worth), MemoryHigh = JOB_HIGH_SHARE of it, MemorySwapMax = JOB_SWAP_MAX_GIB. systemd: "use MemoryHigh= as
+    the main control mechanism and use MemoryMax= as the last line of defense"
+    (https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html). A runaway job is
+    throttled, then OOM-killed inside its own scope, never a neighbour. 7.1 GiB, cap 2 -> max 3.6, high 3.0 GiB."""
+    budget = (ram_gib or 0) - dedicated_reserve_gib(ram_gib) - (max(1, cap) - 1) * DEDICATED_HEAVY_JOB_GIB
+    most = round(max(DEDICATED_HEAVY_JOB_GIB, budget), 1)
+    return {'MemoryMax': most, 'MemoryHigh': round(JOB_HIGH_SHARE * most, 1), 'MemorySwapMax': JOB_SWAP_MAX_GIB}
+
+
+def is_dedicated(machine):
+    """True for a registry entry marked `dedicated: true` (an agent/build box nobody works at)."""
+    return bool((machine or {}).get('dedicated'))
+
+
+def this_dedicated(data=None):
+    """This machine's own profile: its `local` registry entry's `dedicated`, False when unregistered or unreadable."""
+    try:
+        data = data or read_registry()
+    except (OSError, ValueError, SystemExit):
+        return False
+    return any(m.get('local') and is_dedicated(m) for m in data.get('machines', []))
+
+
+def memory_floor_gib(machine, load):
+    """Available RAM under which a machine takes no new work: SLOT_RAM_GIB, or on a dedicated machine the larger of
+    DEDICATED_MIN_AVAILABLE_GIB and DEDICATED_MIN_AVAILABLE_SHARE of its RAM (kept free so it never OOMs)."""
+    if not is_dedicated(machine):
+        return SLOT_RAM_GIB
+    ram = load.get('ram_gib') or ((machine.get('audit') or {}).get('hardware') or {}).get('ram_gib') or 0
+    return dedicated_reserve_gib(ram)
 
 
 def allowed_boundaries(machine):
@@ -428,8 +526,41 @@ def allowed_boundaries(machine):
     return default & set(machine['runs']) if machine.get('runs') else default
 
 
+# A machine is either being set up or ready for regular work. Only `set-state --state ready --pass-table FILE`
+# makes it ready, and only when that verify pass table has no failing row (Simon, 2026-12-11: setup first, then
+# normal tasks). A registry entry with no state predates the field and is treated as setup until marked.
+MACHINE_STATES = ('setup', 'ready')
+FAILING_ROW_WORDS = ('FAIL', 'PARTIAL', 'BLOCKED', 'PENDING', 'TODO', 'NOT RUN', 'SKIPPED')
+
+
+def state_reason(machine, task):
+    """None when the machine's setup state lets it take the task: a ready machine takes any task, a machine in setup
+    takes only its own setup jobs (task setup: true)."""
+    state = machine.get('state') or 'setup'
+    if state == 'ready' or task.get('setup'):
+        return None
+    return ('machine in setup: regular work waits until every setup verify row passes '
+            '(machine_allocator.py set-state --name %s --state ready --pass-table FILE)' % machine['name'])
+
+
+def failing_rows(table_text):
+    """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines."""
+    bad = []
+    for line in table_text.splitlines():
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if len(cells) < 2 or set(cells[0]) <= set('-: ') or cells[1].lower() == 'verdict':
+            continue
+        verdict = cells[1].upper()
+        if not verdict.startswith('PASS') or any(w in verdict for w in FAILING_ROW_WORDS):
+            bad.append(line.strip())
+    return bad
+
+
 def hard_filter(machine, task):
     """Return None when the machine may run the task, else the refusal reason."""
+    reason = state_reason(machine, task)
+    if reason:
+        return reason
     audit_data = machine.get('audit')
     if not audit_data:
         return 'no capability audit; run machine_allocator.py audit --name %s' % machine['name']
@@ -508,6 +639,10 @@ def busy_reason(machine, load):
     budget = budget_reason(machine, load)
     if budget:
         return budget
+    if is_dedicated(machine):  # CPU at 100% is the point of a dedicated box; steal and memory still stop it
+        if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
+            return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+        return thrash_reason(load, machine)
     os_name = machine['audit'].get('os', 'linux')
     limit = BUSY_LOAD_PER_CORE.get(os_name, 1.0)
     if load.get('cpu_idle_percent') is None and load['load_per_core'] >= limit:
@@ -518,10 +653,10 @@ def busy_reason(machine, load):
     idle = load.get('cpu_idle_percent')
     if idle is not None and idle < t['busy_idle_percent']:
         return 'CPU idle %.0f%% under %d%%' % (idle, t['busy_idle_percent'])
-    return thrash_reason(load)
+    return thrash_reason(load, machine)
 
 
-def thrash_reason(load):
+def thrash_reason(load, machine=None):
     """Past the throughput peak: memory thrash (swap paging, Linux PSI memory, available RAM under a slot).
     CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
     thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
@@ -532,8 +667,9 @@ def thrash_reason(load):
     psi = load.get('psi_memory_some10')
     if psi is not None and psi >= t['busy_psi_memory']:
         return 'memory stall (PSI some) %.0f%% over %d%%' % (psi, t['busy_psi_memory'])
-    if load.get('mem_available_gib') is not None and load['mem_available_gib'] < SLOT_RAM_GIB:
-        return 'available RAM %.1f GiB under %d' % (load['mem_available_gib'], SLOT_RAM_GIB)
+    floor = memory_floor_gib(machine, load)
+    if load.get('mem_available_gib') is not None and load['mem_available_gib'] < floor:
+        return 'available RAM %.1f GiB under %g' % (load['mem_available_gib'], floor)
     return None
 
 
@@ -578,9 +714,9 @@ def worker_full_reason(machine, load):
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
         return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
     used = _cpu_used_share(machine, load)
-    if used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
+    if not is_dedicated(machine) and used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
         return 'worker full: CPU %.0f%% used, at or over %d%%' % (100 * used, 100 - t['worker_full_idle_percent'])
-    return thrash_reason(load)
+    return thrash_reason(load, machine)
 
 
 HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
@@ -837,8 +973,8 @@ def place(machines, loads, task, count=1, held=()):
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load) or budget_reason(machine, load):
-                busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load)
+            if thrash_reason(load, machine) or budget_reason(machine, load):
+                busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
             if lead and any_worker and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
@@ -1036,6 +1172,286 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
     return picks, notes, window
 
 
+# ---------- heavy-step holds: a capped machine runs the top priority's heavy steps first ----------
+# Simon 2026-12-10: the 3-slot server sat over its provider CPU budget with ~17 workers while his priority PRs waited
+# and the Mac idled; placement acts only at dispatch, so every in-flight worker kept its heavy steps there and the
+# orchestrator held them by hand. Mainstream schedulers rank waiting work by priority and let a higher class go
+# first: Kubernetes queues a pending higher PriorityClass pod ahead of lower ones (preemptionPolicy: Never waits for
+# free resources instead of evicting), Slurm's PreemptMode=SUSPEND pauses lower jobs and resumes them when the
+# preemptor ends, and a GitHub Actions concurrency group keeps new runs pending without cancel-in-progress. Here
+# nothing is stopped: a lower-priority worker's NEXT heavy step (build, e2e, screenshots, full matrix: every
+# `local-capacity.py run`) waits at admission behind a hold file the orchestrator writes on the capped machine,
+# shows a wait beacon (Herdr: "queued", not stale), and goes ahead the moment the hold lifts.
+HOLD_TTL_S = 900          # a hold the orchestrator stopped refreshing lifts itself (fail open)
+HOLD_REFRESH_S = 300      # rewrite an unchanged hold this long before it would lapse
+HOLD_RECHECK_S = 30       # a held step re-reads the hold and its own load this often
+HOLD_MAX_WAIT_S = 3600    # then exit BUSY (75) loudly: the worker parks and reports instead of waiting silently
+WORKER_PRIORITY_HOURS = 4
+
+
+def heavy_hold_file():
+    """The hold file on THIS machine: written by the orchestrator's hold-sync (locally or over ssh), read by
+    every heavy step's admission (local-capacity.py run -> hold_wait)."""
+    return Path(os.environ.get('AGENT_HEAVY_HOLD_FILE') or
+                os.path.expanduser('~/.local/state/agents/heavy-hold.json'))
+
+
+def worker_priorities_path():
+    return registry_path().with_name('worker-priority.json')
+
+
+def read_worker_priorities(now_ts):
+    try:
+        rows = json.loads(worker_priorities_path().read_text())
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if r.get('expires', 0) > now_ts and r.get('priority') in PRIORITIES]
+
+
+def set_worker_priority(rows, worker, machine, priority, now_ts, cwd=None, label=None, hours=WORKER_PRIORITY_HOURS,
+                        boundary=None):
+    """rows with this worker's priority set (or cleared with priority None). One row per worker address."""
+    rows = [r for r in rows if r.get('worker') != worker]
+    if priority:
+        rows.append({'worker': worker, 'machine': machine, 'priority': priority, 'cwd': cwd, 'label': label,
+                     'boundary': boundary, 'at': now_ts, 'expires': now_ts + hours * 3600})
+    return rows
+
+
+def merge_order_prs(root):
+    """PR numbers with a live merge order of Simon's in this repo's decision ledger (bin/decision_ledger.py), as
+    strings; empty when the ledger is missing or unreadable (a hint, never a gate)."""
+    try:
+        import decision_ledger
+        return {str(d['pr']) for d in decision_ledger.ready(Path(root)) if d.get('pr')}
+    except Exception:  # noqa: BLE001 - any ledger failure means no merge-order signal
+        return set()
+
+
+def cap_reason(machine, load):
+    """Why a machine is capped for heavy steps, or None: over its provider CPU budget, or past every line
+    (overload or thrash). Plain busy is not a cap: placement already stops sending it new work."""
+    if not load:
+        return None
+    return budget_reason(machine, load) or overload_reason(machine, load) or thrash_reason(load)
+
+
+def release_rule(machine, load):
+    """The load line under which a held step on the machine releases ITSELF, read with os.getloadavg there: the
+    15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line."""
+    if budget_reason(machine, load):
+        return {'metric': 'load15', 'per_core': machine['cpu_budget']}
+    return {'metric': 'load1', 'per_core': BUSY_LOAD_PER_CORE.get((machine.get('audit') or {}).get('os'), 1.0)}
+
+
+def top_level(workers, held, parked):
+    """The highest priority with work in flight or waiting anywhere: worker priorities, held placements and parked
+    queued or paused rows. None when nothing carries a priority."""
+    levels = [w['priority'] for w in workers]
+    levels += [(r.get('task') or {}).get('priority') for r in held]
+    levels += [r.get('priority') for r in parked if r.get('state', 'queued') in FILLABLE]
+    levels = [lv for lv in levels if lv in LEVEL_ORDER]
+    return min(levels, key=LEVEL_ORDER.get) if levels else None
+
+
+def hold_plan(machines, loads, workers, held, parked, now_ts):
+    """(plans, offloads). plans: {machine: hold record or None (no hold: release)}. A capped machine gets a hold
+    whose floor is the top priority in flight; heavy steps of any LOWER priority wait there. offloads: each top
+    priority (live or high) worker on a capped machine, with the first machine free with its reserve slot that may
+    run its boundary: place its next heavy stage there (that machine runs the stage from the pushed branch)."""
+    top = top_level(workers, held, parked)
+    free = [m for m in machines if fill_reason(m, loads.get(m['name']), machines) is None]
+    plans, offloads = {}, []
+    for m in machines:
+        load = loads.get(m['name'])
+        why = cap_reason(m, load)
+        if not why or top is None or top == 'low':
+            plans[m['name']] = None
+            continue
+        mine = [w for w in workers if w.get('machine') == m['name']]
+        plans[m['name']] = {'v': 1, 'machine': m['name'], 'floor': top, 'reason': why, 'since': int(now_ts),
+                            'until': int(now_ts + HOLD_TTL_S), 'release': release_rule(m, load),
+                            'workers': [{k: w.get(k) for k in ('worker', 'cwd', 'priority', 'label')} for w in mine]}
+        for w in mine:
+            if w['priority'] != top or not urgent(top):
+                continue
+            boundary = w.get('boundary') or (m.get('boundary') if m.get('boundary') in ('work', 'personal') else None)
+            target = next((f for f in free if f['name'] != m['name']
+                           and not queue_fits({'boundary': boundary}, f)), None)
+            if target:
+                offloads.append({'worker': w['worker'], 'label': w.get('label') or w['worker'], 'priority': top,
+                                 'from': m['name'], 'to': target['name'], 'boundary': boundary})
+    return plans, offloads
+
+
+def _terminal_short(address):
+    return (address or '').rsplit(':', 1)[-1].rsplit('/', 1)[-1]
+
+
+def step_priority(explicit, hold, cwd, terminal, env):
+    """(level, source) of the heavy step about to run: --priority, then AGENT_TASK_PRIORITY, then this worker's
+    row in the hold file (by Herdr terminal or checkout path), then AGENT_TASK_LABEL's words, else normal."""
+    if explicit in PRIORITIES:
+        return explicit, '--priority'
+    if env.get('AGENT_TASK_PRIORITY') in PRIORITIES:
+        return env['AGENT_TASK_PRIORITY'], 'AGENT_TASK_PRIORITY'
+    for w in (hold or {}).get('workers') or ():
+        if terminal and w.get('worker') and _terminal_short(w['worker']) == _terminal_short(terminal):
+            return w['priority'], 'worker %s' % w['worker']
+        if w.get('cwd') and cwd and (cwd == w['cwd'] or cwd.startswith(w['cwd'].rstrip('/') + '/')):
+            return w['priority'], 'worker %s' % (w.get('worker') or w['cwd'])
+    if env.get('AGENT_TASK_LABEL'):
+        return classify_priority(env['AGENT_TASK_LABEL'])[0], 'AGENT_TASK_LABEL'
+    return 'normal', 'default'
+
+
+def hold_reason(hold, level, now_ts, loadavg, cores):
+    """Why a heavy step of `level` waits now, or None. No hold, a lapsed hold, a step at or above the floor, or a
+    machine whose own load fell under the hold's release line all mean go."""
+    if not hold or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
+        return None
+    if LEVEL_ORDER.get(level, 1) <= LEVEL_ORDER[hold['floor']]:
+        return None
+    rule = hold.get('release') or {}
+    if rule and loadavg and cores:
+        value = loadavg[2] if rule.get('metric') == 'load15' else loadavg[0]
+        if value / cores < rule.get('per_core', 0):
+            return None
+    return '%s heavy step held: %s work goes first on %s (%s)' % (level, hold['floor'], hold.get('machine', 'here'),
+                                                                  hold.get('reason', 'capped'))
+
+
+def read_hold(path=None):
+    try:
+        return json.loads((path or heavy_hold_file()).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _beacon(what, until):
+    """A bin/wait_beacon.py beacon (Herdr shows the step "queued"), or None while that module is absent."""
+    try:
+        import wait_beacon
+    except ImportError:
+        return None
+    return wait_beacon.Beacon(what, every=HOLD_RECHECK_S, until=until)
+
+
+def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
+              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None):
+    """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
+    A cooperative wait at the step boundary: nothing running is signalled or stopped."""
+    import time
+    clock, sleep = clock or time.time, sleep or time.sleep
+    cores = cores or os.cpu_count() or 1
+    log = log or (lambda line: print(line, file=sys.stderr))
+    start = clock()
+    reason = hold_reason(read(), level, start, loadavg(), cores)
+    if not reason:
+        return 0, None
+    b = beacon(what or 'heavy step', start + max_wait_s)
+    if b is not None:
+        b.__enter__()
+    try:
+        while reason:
+            if b is not None:
+                b.beat(reason)
+            if clock() - start >= max_wait_s:
+                return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
+            log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))
+            sleep(recheck_s)
+            reason = hold_reason(read(), level, clock(), loadavg(), cores)
+        log('heavy-release: %s step goes ahead after %ds' % (level, int(clock() - start)))
+        return 0, None
+    finally:
+        if b is not None:
+            b.__exit__(None, None, None)
+
+
+def hold_pushed_path():
+    return registry_path().with_name('hold-pushed.json')
+
+
+def push_hold(machine, plan, run=subprocess.run):
+    """Write (plan) or remove (None) the machine's hold file: locally, or over the orchestrator's existing ssh
+    route. True when it landed. Only the one state file is touched. Under a probe fixture (tests) every machine is
+    fake: its hold goes to hold-<name>.json beside the registry, never to this machine or over ssh."""
+    fixture = bool(os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'))
+    if machine.get('local') or fixture:
+        path = registry_path().with_name('hold-%s.json' % machine['name']) if fixture else heavy_hold_file()
+        if plan is None:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_rows(path, plan)
+        return True
+    target = '~/.local/state/agents/heavy-hold.json'
+    script = ('rm -f %s' % target if plan is None else
+              'mkdir -p ~/.local/state/agents && cat > %s.tmp && mv %s.tmp %s' % (target, target, target))
+    try:
+        out = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'], script],
+                  input='' if plan is None else json.dumps(plan), capture_output=True, text=True, timeout=20,
+                  check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.returncode == 0
+
+
+def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
+    """Push each changed or soon-lapsing hold; returns (lines, pushed). A hold is re-pushed when its floor or
+    worker list changed, when it lifts, or HOLD_REFRESH_S before it would lapse."""
+    lines, pushed = [], dict(pushed)
+    by_name = {m['name']: m for m in machines}
+    for name, plan in plans.items():
+        last = pushed.get(name)
+        if plan is None and last is None:
+            continue
+        same = (plan and last and last.get('floor') == plan['floor'] and last.get('workers') == plan['workers']
+                and last.get('until', 0) - now_ts > HOLD_REFRESH_S)
+        if same:
+            continue
+        if not push(by_name[name], plan):
+            lines.append('heavy-hold %s: could not write the hold file (unreachable); its steps admit as before'
+                         % name)
+            continue
+        if plan is None:
+            pushed.pop(name, None)
+            lines.append('heavy-release %s: under its line again; held heavy steps go ahead' % name)
+        else:
+            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until')}
+            lines.append('heavy-hold %s: %s; heavy steps below %s wait (%d held worker(s) named)' % (
+                name, plan['reason'], plan['floor'],
+                sum(1 for w in plan['workers'] if LEVEL_ORDER.get(w['priority'], 1) > LEVEL_ORDER[plan['floor']])))
+    return lines, pushed
+
+
+def offload_line(o):
+    return ('offload: %s (%s) heavy stage %s -> %s: machine_allocator.py place --prefer %s --priority %s --label '
+            '"%s heavy stage"%s --json, then run the stage there from the pushed branch' % (
+                o['label'], o['priority'], o['from'], o['to'], o['to'], o['priority'], o['label'],
+                ' --boundary %s' % o['boundary'] if o.get('boundary') else ''))
+
+
+def run_hold_sync(data, loads, now_ts, dry_run=False, push=push_hold):
+    """One hold-sync pass over live loads (already charged with reservations): the lines to print."""
+    workers = read_worker_priorities(now_ts)
+    plans, offloads = hold_plan(data['machines'], loads, workers, _held(now_ts), read_parked(), now_ts)
+    try:
+        pushed = json.loads(hold_pushed_path().read_text())
+    except (OSError, ValueError):
+        pushed = {}
+    if dry_run:
+        lines = ['heavy-hold %s (dry run): %s; below %s waits' % (n, p['reason'], p['floor'])
+                 for n, p in sorted(plans.items()) if p]
+    else:
+        lines, pushed = sync_holds(data['machines'], plans, pushed, now_ts, push)
+        _write_rows(hold_pushed_path(), pushed)
+    return lines + [offload_line(o) for o in offloads]
+
+
 # ---------- live items: Simon is waiting on them now ----------
 # A live item never queues behind a long step (Simon 2026-12-09: a one-line UI fix sent to a remote worker in the
 # middle of a 9-minute build loop sat queued, `hc interrupt` could not break in, and it took 68 min). An agent's
@@ -1063,7 +1479,7 @@ def route_live(workers, machines=(), loads=None, holder=None):
             continue
         m, load = by_name.get(w.get('machine')), loads.get(w.get('machine'))
         if m and load and m.get('audit'):
-            why = thrash_reason(load) or overload_reason(m, load)
+            why = thrash_reason(load, m) or overload_reason(m, load)
             if why:
                 skipped[addr] = 'machine %s: %s' % (w.get('machine'), why)
                 continue
@@ -1114,7 +1530,7 @@ def capacity_rows(machines, loads, parked, now_iso=None):
             continue
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
                      'free': fill_reason(m, load, machines) is None,
-                     'over': bool(thrash_reason(load) or overload_reason(m, load)),
+                     'over': bool(thrash_reason(load, m) or overload_reason(m, load)),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])])})
     return rows
 
@@ -1218,9 +1634,12 @@ def cmd_register(args):
         subs.append({'agent': agent, 'boundary': boundary})
     machine = {'name': args.name, 'local': args.local, 'ssh': args.ssh, 'herdr': args.herdr,
                'boundary': args.boundary, 'subscriptions': subs,
-               'runs': args.runs.split(',') if args.runs else None, 'role': args.role}
+               'runs': args.runs.split(',') if args.runs else None, 'role': args.role,
+               'state': 'setup'}
     if args.cpu_budget:
         machine['cpu_budget'] = args.cpu_budget
+    if args.dedicated:
+        machine['dedicated'] = True
     name, problem = herdr_name(machine, herdr_machines())
     if problem and name == machine['herdr']:
         raise SystemExit('register: ' + problem)
@@ -1231,6 +1650,24 @@ def cmd_register(args):
     data['machines'].append(machine)
     write_registry(data)
     print('registered %s (%s)%s' % (args.name, args.boundary, '' if machine.get('audit') else '; audit failed'))
+    return 0
+
+
+def cmd_profile(args):
+    data = read_registry()
+    machine = find(data, args.name)
+    if args.dedicated == 'on':
+        machine['dedicated'] = True
+    else:
+        machine.pop('dedicated', None)
+    write_registry(data)
+    print('%s: %s' % (args.name, 'dedicated (heavy slots by cores and RAM, no CPU-idle gate)' if args.dedicated == 'on'
+                      else 'conservative (CPU idle and load lines)'))
+    if args.dedicated == 'on' and (machine.get('audit') or {}).get('hardware'):
+        hw = machine['audit']['hardware']
+        print('heavy slots: %d = min(%d cores, (%.1f GiB - %.1f reserve) / %.1f GiB per heavy job)' % (
+            slots(hw, machine), hw['cores'], hw.get('ram_gib') or 0, dedicated_reserve_gib(hw.get('ram_gib')),
+            DEDICATED_HEAVY_JOB_GIB))
     return 0
 
 
@@ -1315,6 +1752,31 @@ def cmd_set_role(args):
     return 0
 
 
+def cmd_set_state(args):
+    """Mark a machine setup or ready. ready needs the verify pass table (references/remote-machine-setup.md § Verify)
+    with at least one row and none failing, so a box half set up never takes regular work."""
+    data = read_registry()
+    machine = find(data, args.name)
+    if not machine:
+        raise SystemExit('no machine named %s; register it first' % args.name)
+    if args.state == 'ready':
+        if not args.pass_table:
+            raise SystemExit('set-state ready needs --pass-table FILE: the verify pass table with every row PASS')
+        text = Path(args.pass_table).read_text()
+        rows = [l for l in text.splitlines() if l.strip().startswith('|')]
+        bad = failing_rows(text)
+        if len(rows) < 3 or bad:
+            raise SystemExit('%s stays in setup; %s' % (args.name, ('failing rows:\n  ' + '\n  '.join(bad)) if bad
+                                                         else 'no pass table rows in %s' % args.pass_table))
+        if not machine.get('audit'):
+            raise SystemExit('%s stays in setup: no capability audit; run machine_allocator.py audit --name %s'
+                             % (args.name, args.name))
+    machine['state'] = args.state
+    write_registry(data)
+    print('%s is now %s' % (args.name, args.state))
+    return 0
+
+
 def cmd_status(args):
     data = read_registry()
     for line in sync_herdr_names(data):
@@ -1325,7 +1787,7 @@ def cmd_status(args):
         load = loads[machine['name']]
         hw = (machine.get('audit') or {}).get('hardware') or {}
         rows.append({'name': machine['name'], 'boundary': machine['boundary'], 'load': load,
-                     'slots': slots(hw) if hw else None,
+                     'slots': slots(hw, machine) if hw else None,
                      'busy': (busy_reason(machine, load) if load and machine.get('audit') else 'unreachable'),
                      'reaudited': machine['name'] in changed})
     log_rows(capacity_rows(data['machines'], loads, read_parked()))
@@ -1352,7 +1814,7 @@ def cmd_place(args):
     deadline = time.monotonic() + 60 * (getattr(args, 'wait_min', 0) or 0)
     priority, priority_why = getattr(args, 'priority', None), 'given'
     if not priority:
-        priority, priority_why = classify_priority(getattr(args, 'label', None))
+        priority, priority_why = classify_priority(getattr(args, 'label', None), merge_order_prs(os.getcwd()))
     first = True
     while True:
         data = read_registry()
@@ -1370,7 +1832,8 @@ def cmd_place(args):
             task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
                     'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
                     'prefer': getattr(args, 'prefer', None), 'priority': priority,
-                    'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False)}
+                    'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False),
+                    'setup': getattr(args, 'setup', False)}
             held = _held(now_ts)
             result = place(data['machines'], loads, task, args.count, held)
             result['priority'], result['priority_reason'] = priority, priority_why
@@ -1469,8 +1932,8 @@ def balance_audit(machines, loads, processes, reservations=()):
         lead = is_orchestrator(m, machines)
         if not load or not a:
             state = 'unreachable'
-        elif thrash_reason(load):
-            state = 'thrashing: ' + thrash_reason(load)
+        elif thrash_reason(load, m):
+            state = 'thrashing: ' + thrash_reason(load, m)
         else:
             full = busy_reason(m, load) if lead else worker_full_reason(m, load)
             state = ('full: ' + full) if full else 'has room'
@@ -1591,6 +2054,7 @@ def cmd_fill(args):
         parked = read_parked()
         picks, notes, window = fill_decision(data['machines'], loads, parked, _held(now_ts), window, now_ts)
         reroutes = [] if args.dry_run else live_reroute(now_ts)
+        hold_lines = run_hold_sync(data, loads, now_ts, dry_run=args.dry_run)
         if not args.dry_run:
             log_rows(capacity_rows(data['machines'], loads, parked))
             _write_rows(fill_window_path(), window)
@@ -1600,8 +2064,10 @@ def cmd_fill(args):
                 if p['state'] == 'paused':  # a queued pick is charged by its own `place`
                     reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
     if args.json:
-        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes}, indent=2))
+        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines}, indent=2))
     else:
+        for line in hold_lines:
+            print(line)
         for r in reroutes:
             print(reroute_line(r))
         for p in picks:
@@ -1707,6 +2173,54 @@ def cmd_live_check(args):
     return 1 if out else 0
 
 
+def cmd_set_priority(args):
+    """Give a running worker a priority (Simon's stated priority, a merge order, the dispatch class) so a capped
+    machine's hold lets its heavy steps go first; --clear drops it. Expires after --hours."""
+    import time
+    now_ts = time.time()
+    level = None if args.clear else (args.priority or classify_priority(args.label, merge_order_prs(os.getcwd()))[0])
+    rows = set_worker_priority(read_worker_priorities(now_ts), args.worker, args.machine, level, now_ts,
+                               cwd=args.cwd, label=args.label, hours=args.hours)
+    path = worker_priorities_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_rows(path, rows)
+    print('worker %s: %s' % (args.worker, 'priority cleared' if level is None else 'priority %s on %s' % (
+        level, args.machine)))
+    print('run machine_allocator.py hold-sync (or fill) to push it to the machine\'s hold')
+    return 0
+
+
+def cmd_hold_sync(args):
+    """Write or lift each machine's heavy-step hold from live load and the priorities in flight; print offload lines
+    for top-priority workers on a capped machine. fill runs it at every turn boundary; no daemon."""
+    import fcntl
+    import time
+    data = read_registry()
+    path = reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loads, _ = live_loads(data)
+        now_ts = time.time()
+        apply_reservations(data, loads, now_ts)
+        lines = run_hold_sync(data, loads, now_ts, dry_run=args.dry_run)
+    for line in lines or ['heavy-hold: no machine capped, or nothing with a priority in flight; no holds']:
+        print(line)
+    return 0
+
+
+def cmd_hold_wait(args):
+    """Run by local-capacity.py before each heavy step: wait while this machine's hold applies to the step's
+    priority, with a wait beacon; exit 0 to go, 75 after --max-min."""
+    hold = read_hold()
+    level, source = step_priority(args.priority, hold, args.cwd or os.getcwd(), os.environ.get('HC_TERMINAL_ID'),
+                                  os.environ)
+    code, reason = hold_wait(level, args.what, max_wait_s=int(args.max_min * 60))
+    if code:
+        print('heavy-hold: %s (priority %s from %s)' % (reason, level, source), file=sys.stderr)
+    return code
+
+
 def cmd_ab_plan(args):
     print(' '.join(ab_plan(args.runs, args.seed)))
     return 0
@@ -1767,7 +2281,13 @@ def main(argv=None):
     p.add_argument('--role', choices=ROLES, default='worker', help='orchestrator (one per fleet) or worker')
     p.add_argument('--cpu-budget', type=float, help='sustained share of vCPUs a burstable VPS may use (0..1), '
                    'e.g. 0.5 for Hostinger KVM 2-8; see references/remote-machine-setup.md § CPU budget')
+    p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: heavy slots min(cores, '
+                   '(RAM - reserve) / 2.5 GiB), no CPU-idle gate (references/dev-server-hygiene.md § Machine-wide capacity)')
     p.set_defaults(fn=cmd_register)
+    p = sub.add_parser('profile', help="set a registered machine's dedicated profile on or off")
+    p.add_argument('--name', required=True)
+    p.add_argument('--dedicated', required=True, choices=('on', 'off'))
+    p.set_defaults(fn=cmd_profile)
     p = sub.add_parser('cpu-slice', help="print, or with --apply set, this machine's user-slice CPUQuota from its cpu_budget")
     p.add_argument('--apply', action='store_true')
     p.set_defaults(fn=cmd_cpu_slice)
@@ -1782,6 +2302,12 @@ def main(argv=None):
     p.add_argument('--name', required=True)
     p.add_argument('--role', required=True, choices=ROLES)
     p.set_defaults(fn=cmd_set_role)
+    p = sub.add_parser('set-state', help='setup (only --setup jobs place there) or ready (regular work); ready needs '
+                       '--pass-table with every verify row PASS')
+    p.add_argument('--name', required=True)
+    p.add_argument('--state', required=True, choices=MACHINE_STATES)
+    p.add_argument('--pass-table', help='the machine\'s verify pass table (markdown); any FAIL or PARTIAL row refuses')
+    p.set_defaults(fn=cmd_set_state)
     p = sub.add_parser('status')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_status)
@@ -1796,6 +2322,8 @@ def main(argv=None):
                         'anywhere; native: the simulator/emulator step only')
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
+    p.add_argument('--setup', action='store_true',
+                   help='a setup or verify job for a machine still in setup; regular work never places there')
     p.add_argument('--needs', help='comma list: a capability (headless-browser, docker, ...), connector:<cap>, '
                    'login:<cli> or browser-session; connector:<cap>.read, login:<cli>:read and browser-session:read '
                    'are brokered to the orchestrator when a worker lacks them')
@@ -1866,6 +2394,25 @@ def main(argv=None):
                        'when it re-routed any' % LIVE_ACK_S)
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_live_check)
+    p = sub.add_parser('set-priority', help="give a running worker a priority so a capped machine's hold lets its "
+                       'heavy steps go first (or --clear)')
+    p.add_argument('--worker', required=True, help='its hc address, e.g. server:t12')
+    p.add_argument('--machine', required=True, help='the registry machine it runs on')
+    p.add_argument('--priority', choices=PRIORITIES, help='default: classified from --label (merge orders included)')
+    p.add_argument('--label', help='its task label, e.g. "Pip #2101 merge"')
+    p.add_argument('--cwd', help="its checkout path on that machine (matches steps run outside its terminal)")
+    p.add_argument('--hours', type=float, default=WORKER_PRIORITY_HOURS)
+    p.add_argument('--clear', action='store_true')
+    p.set_defaults(fn=cmd_set_priority)
+    p = sub.add_parser('hold-sync', help="write or lift each capped machine's heavy-step hold; print offload lines")
+    p.add_argument('--dry-run', action='store_true')
+    p.set_defaults(fn=cmd_hold_sync)
+    p = sub.add_parser('hold-wait', help='before a heavy step: wait while this machine holds steps of its priority')
+    p.add_argument('--priority', choices=PRIORITIES)
+    p.add_argument('--what', default='heavy step')
+    p.add_argument('--cwd')
+    p.add_argument('--max-min', type=float, default=HOLD_MAX_WAIT_S / 60)
+    p.set_defaults(fn=cmd_hold_wait)
     p = sub.add_parser('ab-plan', help='interleaved A/B run order (ABBA blocks) for a timing comparison')
     p.add_argument('--runs', type=int, required=True, help='runs per arm')
     p.add_argument('--seed', type=int, default=0)

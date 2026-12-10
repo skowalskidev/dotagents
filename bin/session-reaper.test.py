@@ -59,7 +59,7 @@ home = tmp / "home"
 shim = tmp / "shim"
 shim.mkdir()
 docker_log = tmp / "docker.log"
-ENV = {**os.environ, "AGENT_STATE_RETENTION": "off", "AGENT_SCRATCH_ROOTS": "", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+ENV = {**os.environ, "AGENT_SUPERVISOR": "off", "AGENT_STATE_RETENTION": "off", "AGENT_SCRATCH_ROOTS": "", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
        "CLAUDE_PROJECTS_DIR": str(home / ".claude" / "projects"),
        "AGENT_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),
@@ -200,6 +200,8 @@ merged_only_tip = commit_in(mo_src, "mo.txt")
 git(repo, "worktree", "remove", str(mo_src))
 git(repo, "branch", "-m", "mo-src", "merged-only")       # a branch-only ref at a merged PR head
 git(repo, "branch", "open-only", open_tip)
+status_read = add(".status-read", "status-read")
+status_read_tip = commit_in(status_read, "sr.txt")
 (tmp / "prs.json").write_text(json.dumps([
     {"number": 101, "state": "MERGED", "headRefName": "squashed", "headRefOid": squashed_tip},
     {"number": 102, "state": "CLOSED", "headRefName": "closed-pr", "headRefOid": closed_tip},
@@ -209,9 +211,18 @@ git(repo, "branch", "open-only", open_tip)
     {"number": 106, "state": "MERGED", "headRefName": "sq-unlearned", "headRefOid": sq_unlearned_tip},
     {"number": 107, "state": "MERGED", "headRefName": "handback", "headRefOid": handback_tip},
     {"number": 108, "state": "MERGED", "headRefName": "merged-only", "headRefOid": merged_only_tip},
+    {"number": 109, "state": "MERGED", "headRefName": "status-read", "headRefOid": status_read_tip},
 ]))
-for wt in (squashed, closed, openpr, walk_open, post_merge, sq_unlearned):
+# a days-old worktree: its files predate its index, so a status has no stat data left to refresh
+for f in git(status_read, "ls-files").splitlines():
+    os.utime(status_read / f, (OLD - 60, OLD - 60))
+sh("git", "-C", str(status_read), "update-index", "--refresh", env=ENV)
+for wt in (squashed, closed, openpr, walk_open, post_merge, sq_unlearned, status_read):
     age(wt)
+# 2026-12-10: an inventory (or a prompt showing git status) ran a plain `git status` in every worktree. That
+# creates and deletes index.lock in the worktree's git dir, so the git dir's mtime read "active" and no merged
+# worktree was ever idle enough to remove. A read must not restart the idle clock.
+sh("git", "-C", str(status_read), "status", "--porcelain", env=ENV)
 
 git(repo, "branch", "worktree-agent-abc", base)          # merged Agent-tool ref, no worktree
 git(repo, "branch", "worktree-agent-def", git(unmerged, "rev-parse", "HEAD"))  # unmerged
@@ -292,6 +303,8 @@ try:
     check("a PR-proven worktree is not held by the learning backlog; its ledger is archived first",
           gone(sq_unlearned) and any((home / ".agents" / "state" / "session-learning" / "ledgers").glob("*.md")),
           kept.get(str(sq_unlearned)))
+    check("a merged PR's idle worktree is removed although a read-only `git status` just ran in it (2026-12-10)",
+          gone(status_read), kept.get(str(status_read)))
     check("a fresh PR-proven worktree waits for the idle window", handback.exists()
           and "active" in kept.get(str(handback), ""), kept.get(str(handback)))
     heads = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/merged-only", "refs/heads/open-only")
@@ -348,6 +361,111 @@ try:
     sent = sshlog.read_text() if sshlog.exists() else ""
     check("the merging machine starts the same sweep on each remote machine holding worktrees",
           "box-a" in sent and "session-reaper.py\" run --event PostToolUse --repo" in sent, sent)
+
+    # ---- no event needed: `tick` (the nightly job on macOS, an hourly systemd timer on Linux) sweeps every repo,
+    # ends finished worker terminals and closes spaces whose folder is gone (2026-12-10: a days-long orchestrator
+    # session never reached its hand-back sweep; 21 finished workers sat on the server for days).
+    hclog, sessions = tmp / "hc.log", home / ".claude" / "sessions"
+    sessions.mkdir(parents=True)
+    tproj = home / ".claude" / "projects" / enc(repo)
+    tproj.mkdir(parents=True, exist_ok=True)
+    old_ms, new_ms = (time.time() - 5 * 3600) * 1000, (time.time() - 600) * 1000
+
+    def worker(addr, name, status, pid, cwds, branch, last="done", ms=old_ms):
+        sid = f"{pid:08d}-0000-4000-8000-000000000000"
+        (sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": sid}))
+        rows = [{"type": "user", "cwd": str(c), "gitBranch": branch, "message": {"content": "do it"}} for c in cwds]
+        rows.append({"type": "assistant", "cwd": str(cwds[-1]), "message": {"content": [{"type": "text", "text": last}]}})
+        (tproj / f"{sid}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        (tmp / f"get-{addr}.json").write_text(json.dumps({"address": addr, "status_ms": ms, "foreground": {"pid": pid}}))
+        return {"address": addr, "agent": "claude-code", "name": name, "state": "live", "status": status,
+                "cwd": str(repo)}
+
+    terms = [worker("t5", "pr-101-ship", "done", 9005, [repo, squashed], "squashed"),
+             worker("t6", "open-worker", "done", 9006, [repo], "open-pr"),
+             worker("t7", "busy-worker", "working", 9007, [repo, squashed], "squashed"),
+             worker("t8", "pr-102-ship", "done", 9008, [repo, unmerged], "ship-2"),
+             worker("t9", "pr-101-fresh", "done", 9009, [repo, squashed], "squashed", ms=new_ms),
+             worker("t10", "link-only", "done", 9010, [repo], "HEAD",
+                    last="done, preserved: https://github.com/acme/proj/pull/102")]
+    terms.append({**terms[0], "address": "box/t3"})          # another machine's: its own sweep ends it
+    (tmp / "hc-ls.json").write_text(json.dumps({"terminals": terms}))
+    (shim / "hc").write_text(f"""#!/bin/sh
+echo "hc $*" >> {hclog}
+case "$1" in
+  ls) cat {tmp / 'hc-ls.json'} ;;
+  get) cat {tmp}/get-$2.json ;;
+  kill) exit 0 ;;
+  exec) shift 3; "$@" ;;
+esac
+""")
+    (shim / "hc").chmod(0o755)
+    gone_folder, live_folder = tmp / "removed-wt", tmp / "conductor"
+    spaces = {"spaces": [
+        {"id": "spGONE", "name": "Finished task", "folder": str(gone_folder), "machine": None,
+         "tabs": [{"terminals": [{"terminal": "t5", "status": "done"}]}]},
+        {"id": "spBUSY", "name": "Still running", "folder": str(gone_folder), "machine": None,
+         "tabs": [{"terminals": [{"terminal": "t7", "status": "working"}]}]},
+        {"id": "spLIVE", "name": "Live folder", "folder": str(live_folder), "machine": None,
+         "tabs": [{"terminals": [{"terminal": "t11", "status": "done"}]}]},
+        {"id": "spREMOTE", "name": "Remote finished", "folder": str(gone_folder), "machine": "box",
+         "tabs": [{"terminals": [{"terminal": "t3", "status": "done"}]}]},
+        {"id": "spHOME", "name": "Orchestrator", "folder": str(home), "machine": None,
+         "tabs": [{"terminals": [{"terminal": "t1", "status": "done"}]}]}]}
+    (tmp / "spaces.json").write_text(json.dumps(spaces))
+    (shim / "herdr-app").write_text(f"""#!/bin/sh
+echo "herdr-app $*" >> {hclog}
+[ "$1" = ls ] && cat {tmp / 'spaces.json'}
+exit 0
+""")
+    (shim / "herdr-app").chmod(0o755)
+    git(repo, "remote", "set-url", "origin", "https://github.com/acme/proj.git")
+    tick_env = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off", "AGENT_SESSION_REAPER_REPOS": str(repo),
+                "AGENT_CLAUDE_SESSIONS_DIR": str(sessions)}
+    n0 = len(rlog.read_text().splitlines())
+    tk = sh(sys.executable, str(REAPER), "tick", env=tick_env)
+    git(repo, "remote", "set-url", "origin", str(origin))
+    entries = [json.loads(l) for l in rlog.read_text().splitlines()[n0:]]
+    tick_rep = next((e for e in entries if e.get("event") == "Timer"), {})
+    calls = hclog.read_text() if hclog.exists() else ""
+    killed = {l.split()[-1] for l in calls.splitlines() if l.startswith("hc kill")}
+    check("tick sweeps the machine's repos with no session event and logs it", tk.returncode == 0
+          and tick_rep.get("repo") == str(repo), (tk.stderr[-300:], entries[-1:] if entries else None))
+    check("a finished worker whose PR merged and whose worktree is gone is ended (hc kill)",
+          killed >= {"t5", "t10"}, (calls, tick_rep.get("workers")))
+    wk = (tick_rep.get("workers") or {}).get("kept", {})
+    check("a worker whose PR is still open is kept", "t6" not in killed and "open" in wk.get("t6 open-worker", ""), wk)
+    check("a working worker is kept", "t7" not in killed, wk)
+    check("a worker whose worktree is still there is kept", "t8" not in killed
+          and "still there" in wk.get("t8 pr-102-ship", ""), wk)
+    check("a worker that finished under 2 h ago is kept", "t9" not in killed, wk)
+    check("another machine's terminal is left to that machine's sweep", "box/t3" not in killed, calls)
+    closed = [l for l in calls.splitlines() if "space.close" in l]
+    check("a space whose folder is gone and whose agents are done is closed, on this machine and a remote one",
+          any("spGONE" in l for l in closed) and any("spREMOTE" in l for l in closed), closed)
+    check("a space with a working agent, a live folder, or the home folder stays open",
+          not any(x in l for l in closed for x in ("spBUSY", "spLIVE", "spHOME")), closed)
+
+    kk = sh(sys.executable, str(REAPER), "kick", "--repo", str(repo), "--pr", "101",
+            env={**tick_env, "AGENT_SESSION_REAPER_REMOTES": ""})
+    deadline = time.time() + 30
+    while time.time() < deadline and not any('"PRDone"' in l for l in rlog.read_text().splitlines()[n0:]):
+        time.sleep(0.3)
+    check("kick (decision_ledger.py on MERGED or CLOSED, obligations.py event merged) starts a sweep past the "
+          "debounce", kk.returncode == 0 and any('"PRDone"' in l and '"removed"' in l
+                                                  for l in rlog.read_text().splitlines()[n0:]))
+
+    units = sh(sys.executable, str(REAPER), "timer-units", env=ENV).stdout
+    check("the Linux timer runs the tick hourly and catches up missed runs", all(
+        x in units for x in ("OnUnitActiveSec=60min", "Persistent=true", "session-reaper.py tick",
+                             "WantedBy=timers.target", "Type=oneshot")), units)
+    (shim / "systemctl").write_text(f"#!/bin/sh\necho \"systemctl $*\" >> {hclog}\n")
+    (shim / "systemctl").chmod(0o755)
+    unit_dir = tmp / "systemd-user"
+    inst = sh(sys.executable, str(REAPER), "install-timer", env={**ENV, "AGENT_SYSTEMD_USER_DIR": str(unit_dir)})
+    check("install-timer writes both units and enables the timer", inst.returncode == 0
+          and (unit_dir / "agents-session-reaper.timer").is_file()
+          and "systemctl --user enable --now agents-session-reaper.timer" in hclog.read_text(), inst.stdout)
 
     # ---- docker: daemon up
     docker_log.write_text("")

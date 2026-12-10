@@ -66,13 +66,18 @@ For a validated repair within standing scope, commit with `-F` if needed, then l
 with no question to Simon and no `AGENT_ALLOW_MAIN_COMMIT` prefix:
 1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
    the whole diff it prints (the change since the branch left `origin/main`).
-2. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <path> --reviewed <diff-sha256>`, run in
-   the background. It takes the machine-wide landing lock, then fetches and merges `origin/main`, runs
-   the contract suite and the range secret scan on that exact head, records it and pushes it to main.
-   A second lander queues on the lock instead of racing: while it waits it prints the holder and since
-   when, and after 30 min (`--lock-wait SECONDS`) it exits 75 naming the holder; rerun step 2 then.
-   Exit 1 on a merge conflict or a hash mismatch (main changed the reviewed lines): resolve the
-   conflict within the owned change, then steps 1-2 again. A new commit needs steps 1-2 again.
+2. `python3 ~/.agents/bin/config_land_queue.py enqueue --root <path> --reviewed <diff-sha256>`, then hand off:
+   the session does not wait. ONE marshal per machine (bin/config_land_queue.py, the merge-queue owner, as
+   GitHub's merge queue, bors and Zuul run one) lands queued branches serially, oldest finished first: per
+   entry it runs that branch's `config-land-check.py --reviewed` (landing lock, merge of `origin/main`,
+   affected suite, range secret scan, push), records the landed sha, removes the merged worktree and branch,
+   and keeps going. A head that moved after review, or a failed check, becomes a `config_branches.py block`
+   record with the log path and the marshal moves on. The land check still takes the machine-wide landing
+   lock, so a direct lander and the marshal never race: a waiter exits 75 naming the holder after
+   `--lock-wait SECONDS`, and the marshal retries an exit 75 twice, 5 min apart. Fix a blocked
+   branch in its worktree, then steps 1-2 again. `config_land_queue.py status` shows the queue and landings;
+   `kick` restarts a marshal after a reboot. Run `config-land-check.py --reviewed` directly only to land
+   while the marshal is broken.
 A rejected push means something landed outside the lock: run steps 1-2 again; never force-push. Ask
 Simon only for an excluded decision under `rules/self-healing-config.md`. Verify
 `git rev-list --left-right --count origin/main...<branch>` returns `0 0`.

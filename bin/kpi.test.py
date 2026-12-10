@@ -67,6 +67,23 @@ with tempfile.TemporaryDirectory() as tmp:
           kpi.check_segments("cd pkg && CI=1 npx vitest run a.test.ts | tail -5") == [("pkg", "npx vitest run a.test.ts")],
           "reads are not checks; a check keeps its cd and drops the pipe")
 
+# A multi-day orchestrator transcript is measured, not skipped: the old 64 MB cap left out every orchestrator
+# (11 sessions in the 14-day window on 2026-12-10). Its usual re-ask wording ("I already told you") counts.
+with tempfile.TemporaryDirectory() as tmp:
+    big = Path(tmp) / "orch.jsonl"
+    pad = json.dumps({"type": "progress", "timestamp": "2026-12-08T10:00:01Z", "data": "x" * 1_000_000})
+    with open(big, "w") as fh:
+        fh.write(json.dumps(user("merge #12", "2026-12-08T10:00:00Z")) + "\n")
+        for _ in range(70):
+            fh.write(pad + "\n")
+        fh.write(json.dumps(user("I already told you to merge it", "2026-12-08T11:00:00Z")) + "\n")
+        fh.write(json.dumps(user("why is it idle? i told you to keep going", "2026-12-08T12:00:00Z")) + "\n")
+    check(big.stat().st_size > 64 * 1024 * 1024, "the fixture is over the old 64 MB cap")
+    reqs = kpi.session_metrics(big)
+    check(reqs is not None and len(reqs) == 3, f"a transcript over 64 MB is streamed and measured: {reqs and len(reqs)}")
+    check(reqs and [r["reask"] for r in reqs] == [False, True, True],
+          f"'I already told you' and 'i told you' mark re-asks: {reqs and [r['reask'] for r in reqs]}")
+
 # Transcripts are Claude Code's runtime data under ~/.claude/projects, never under the config root
 # (~/.agents). Every reader of them defaults there; the 2026-11-28 move left three pointing at the config.
 import os, re, subprocess

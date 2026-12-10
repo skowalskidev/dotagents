@@ -214,9 +214,11 @@ TEST: every published clip plays within the chosen description or comment; a cli
 is a failed inline-video check; a posted pair with an after but no before and no `new, no before`
 note broke the rule.
 
-DO keep one consolidated current evidence section in the description, or one fresh consolidated
-marker-tagged comment for a proven fallback. Apply existing posting authorization to replacement and
-cleanup. Keep all current point blocks and the ONE video together; an upload-only comment is temporary and
+DO keep ONE current evidence set (`references/screenshot-review.md` § One current evidence set): one
+consolidated section in the description, or one fresh consolidated marker-tagged comment for a proven
+fallback. A later push REPLACES the set in place with `pr-evidence.py one-set BODY.md --new SET.md`;
+never append a second Screenshots or Verification runs section. Apply existing posting authorization
+to replacement and cleanup. Keep all current point blocks and the ONE video together; an upload-only comment is temporary and
 must not remain as duplicate evidence after the description passes verification.
 
 1. **Inventory and assemble.** Fetch every page of `repos/$REPO/issues/$PR/comments` and confirm the
@@ -236,20 +238,20 @@ must not remain as duplicate evidence after the description passes verification.
    timeout or interrupted attachment upload; create only when absent. A later refresh gets a new ID.
    Use `--body-file` or `-F body=@<file>`; patch only this refresh's replacement while finishing uploads
    or correcting its saved layout. Never use `--edit-last` against an unrelated or obsolete comment.
-3. **Verify before deleting.** Apply the rendered-media and browser-playback checks below to the saved
+3. **Verify before retiring.** Apply the rendered-media and browser-playback checks below to the saved
    replacement. Retain the prior evidence on any incomplete check, report the verification gap and
    resume the same refresh. A successful create response alone never authorizes cleanup.
 4. **Retire and reconcile.** After the replacement passes, update workflow-owned PR-body, plan and
    report links to its URL. Re-fetch each obsolete candidate and confirm its author and body still
-   match the inventory before `gh api -X DELETE repos/$REPO/issues/comments/$ID`; preserve and report
-   concurrent edits. Include clearly owned unmarked legacy evidence in cleanup, without another
+   match the inventory, then minimize it as OUTDATED (`pr-evidence.py one-set --repo $REPO --pr $PR
+   --apply` does both; the comment stays readable, collapsed); preserve and report concurrent edits. Include clearly owned unmarked legacy evidence in cleanup, without another
    permission question. Re-list every page and verify exactly one current workflow-owned evidence
    section remains in the description with zero duplicate evidence comments, or exactly one fallback
-   comment remains; all intended obsolete IDs are absent and unrelated comments are intact.
-   On interrupted cleanup, locate the verified replacement and delete only the remaining candidates.
+   comment remains; all intended obsolete IDs are minimized and unrelated comments are intact.
+   On interrupted cleanup, locate the verified replacement and minimize only the remaining candidates.
 
 TEST: a completed refresh has one complete current description section or one verified fallback
-comment, and zero obsolete or upload-only workflow-owned evidence comments. A retry reuses its recorded refresh ID; failed verification deletes
+comment, and zero live obsolete or upload-only workflow-owned evidence comments. A retry reuses its recorded refresh ID; failed verification minimizes
 nothing; unrelated or other-author comments survive. Record the replacement URL and cleanup result.
 
 **GitHub-only — never an external host.** DO use a GitHub-native attachment route and verify the

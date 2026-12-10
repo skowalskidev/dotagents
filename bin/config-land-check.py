@@ -40,7 +40,9 @@ Checks, all on the exact HEAD that will be pushed:
     SUITE_PASS_MAX_AGE_S is reused instead of run a second time. The run's timeout scales with host
     load; a whole-suite timeout, or a suite that failed only on its children's load timeouts (exit 75),
     says "timed out under load" and gets ONE retry (the timed-out criteria only, for exit 75);
-  - a landing commit carries a `KPI:` line naming its effect on quality and speed (KPIS.md);
+  - a landing commit carries a `KPI:` line naming its effect on quality and speed (KPIS.md), an `Evidence:`
+    block from the local records and a `Practice:` line (references/session-performance.md § Local evidence
+    for a config change);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
 The push goes to <remote> main for that sha only and is verified on the remote. The guard still
@@ -71,6 +73,7 @@ LOCK = "agent-config-land.lock"
 KEEP = 20
 LOCK_WAIT_S = 1800
 LOCK_POLL_S = 0.5
+BEACON_EVERY_S = 30  # wait-beacon heartbeat while a lock wait blocks (bin/wait_beacon.py)
 LOCK_NOTE_EVERY_S = 60
 EXIT_LOCK_TIMEOUT = 75
 SUITE_PASS = "agent-config-suite-pass.json"
@@ -159,6 +162,8 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
     holds the landing lock goes ahead of every queued validation (SUITE_FIRST)."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     held = False
+    beacon = None  # a wait beacon while blocked, so a task list shows this landing "queued", never "stale"
+    last_beat = float("-inf")
     try:
         start = time.monotonic()
         next_note = start
@@ -175,6 +180,11 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
                 if waited >= wait_s:
                     raise LockTimeout(f"gave up after {int(waited)} s waiting for the {what} held by "
                                       f"{describe_holder(path)}; land again once it finishes")
+                if beacon is None:
+                    beacon = wait_beacon_for(what, wait_s)
+                if beacon is not None and time.monotonic() - last_beat >= BEACON_EVERY_S:
+                    beacon.beat(f"waiting for the {what}")
+                    last_beat = time.monotonic()
                 if time.monotonic() >= next_note:
                     ahead = " (a landing goes first)" if defer_to and contested(defer_to) else ""
                     note(f"waiting for the {what} held by {describe_holder(path)}{ahead} "
@@ -185,9 +195,23 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
         os.pwrite(fd, json.dumps({**owner, "pid": os.getpid(), "since": now_iso()}).encode(), 0)
         yield
     finally:
+        if beacon is not None:
+            beacon.__exit__(None, None, None)
         if held:
             os.ftruncate(fd, 0)
         os.close(fd)  # closing the descriptor releases the flock; process death does the same
+
+
+def wait_beacon_for(what, wait_s):
+    """A bin/wait_beacon.py beacon for a lock wait (re-beat every BEACON_EVERY_S), or None when the
+    module is missing: a beacon is a hint, never a gate. bin/supervisor.py and Herdr read it as queued, not stale."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import wait_beacon
+    except ImportError:
+        return None
+    return wait_beacon.Beacon(f"config land check: {what}", every=BEACON_EVERY_S,
+                              until=time.time() + wait_s).__enter__()
 
 
 def tree_of(root):
@@ -334,6 +358,11 @@ def run_suite(root, *extra, timeout):
     """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
     there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
     first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
+    if suite_host() is None:
+        # Wait for the machine BEFORE taking the suite lock, so a held wait never queues every other lander
+        # behind it (2026-12-10: a lander yielding on load held the suite lock and three landers queued behind
+        # it); local_suite's own check under the lock then passes at once.
+        yield_to_priority()
     with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
                       {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
         host = suite_host()
@@ -359,13 +388,16 @@ class Deferred(Exception):
     pass
 
 
-YIELD_MAX_MIN = 240  # longer than the longest priority grant (local-capacity.py PRIORITY_MAX_MIN, 180)
+YIELD_MAX_MIN = 240  # a priority hold only: longer than the longest grant (local-capacity.py PRIORITY_MAX_MIN, 180).
+# Any other hold (a held heavy lease, swap paging) ends after local-capacity.py BACKGROUND_SOFT_MAX_SECONDS (15 min).
 
 
 def yield_to_priority():
     """A config suite is background work: before it starts on this machine it waits, through
-    `local-capacity.py background-wait`, while Simon's priority is held or the host is loaded, re-checking every
-    few minutes and printing one status line (Simon, 2026-12-08: "priority is front of line so also fix config",
+    `local-capacity.py background-wait`, while Simon's priority is held, or for at most 15 min while another
+    session holds a heavy lease or the host pages swap, re-checking every few minutes, printing one status line
+    and publishing a wait beacon (bin/wait_beacon.py) that Herdr shows as "queued"; CPU load alone never holds it,
+    since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
     the wait, then Deferred (exit 75)."""
@@ -385,7 +417,7 @@ def yield_to_priority():
 def local_suite(root, *extra, timeout):
     """Run the suite in its own process group, so a timeout kills its child suites too and returns at
     once instead of waiting on a grandchild that still holds the output pipes. It first yields to Simon's
-    priority and a loaded host (yield_to_priority)."""
+    priority, a held heavy lease and swap paging (yield_to_priority)."""
     yield_to_priority()
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -503,18 +535,53 @@ def changed_files(root, a, b):
     return set(filter(None, git(root, "diff", "--name-only", f"{a}...{b}", check=False).splitlines()))
 
 
+EVIDENCE_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
+EVIDENCE_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
+NONE_FOUND = re.compile(r"none found:\s*\S+", re.I)
+PRACTICE = re.compile(r"^\s*Practice:\s*(.*\bhttps?://\S+|n/a:\s*\S+.*)", re.I | re.M)
+
+
+def evidence_missing(bodies):
+    """'' when some commit body has a usable `Evidence:` block and a `Practice:` line, else what is missing.
+    The block is the `Evidence:` line plus the lines under it up to a blank line; it needs a date (an occurrence)
+    or `none found: <queries>`, and a prior-fix SHA or `none found: <queries>` (local records, every time)."""
+    lines, blocks = bodies.splitlines(), []
+    for i, line in enumerate(lines):
+        if line.strip().startswith("Evidence:"):
+            block = [line]
+            for nxt in lines[i + 1:]:
+                if not nxt.strip() or nxt.strip().startswith(("Practice:", "KPI:")):
+                    break
+                block.append(nxt)
+            blocks.append("\n".join(block))
+    found = NONE_FOUND.search
+    good = [b for b in blocks if (EVIDENCE_DATE.search(b) or found(b))
+            and (EVIDENCE_SHA.search(EVIDENCE_DATE.sub("", b)) or found(b))]
+    wants = []
+    if not good:
+        wants.append("an `Evidence:` block (dated local occurrences and prior-fix SHAs, or `none found: <queries run>`)")
+    if not PRACTICE.search(bodies):
+        wants.append("a `Practice:` line (source URLs, or `n/a: <why>`)")
+    return " and ".join(wants)
+
+
 def validate(root, remote, reviewed, base):
-    """Every check, outside the lock: merge, review hash, KPI line, contract suite, secret scan.
+    """Every check, outside the lock: merge, review hash, KPI/Evidence/Practice lines, contract suite, secret scan.
     Returns (head, digest, the main sha it validated against)."""
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
     # The main this head contains, read now: refs/remotes/<remote>/main is shared by every worktree, so another
     # lander's post-push fetch can move it while this suite runs.
     validated_main = git(root, "merge-base", head, base)
-    kpi_lines = [line for line in git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}").splitlines()
-                 if line.strip().startswith("KPI:")]
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}")
+    kpi_lines = [line for line in bodies.splitlines() if line.strip().startswith("KPI:")]
     if not kpi_lines:
         fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
              "`KPI: speed +, quality = (one fewer Stop block per request)` (KPIS.md)")
+    missing = evidence_missing(bodies)
+    if missing:
+        fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
+             f"<phrase>` and the online check, then put its block in a commit body "
+             f"(references/session-performance.md § Local evidence for a config change)")
     contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head)))
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:

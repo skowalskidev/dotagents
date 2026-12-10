@@ -29,7 +29,10 @@ CONFIG = Path(os.environ.get("AGENT_HOME") or HOME / ".agents")
 CODE = Path(__file__).resolve().parents[1]
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or HOME / ".claude" / "projects")  # Claude Code's, not the config's
 HISTORY = Path(os.environ.get("AGENT_KPI_HISTORY") or CONFIG / "state" / "kpi-history.jsonl")
-MAX_TRANSCRIPT = 64 * 1024 * 1024
+# Transcripts are streamed line by line, so size costs time, not memory: a 171 MB orchestrator transcript
+# parses in about 2 s. The old 64 MB cap (whole-file read_text) left out every multi-day orchestrator, the
+# sessions with the most typed asks (11 of the 14-day window on 2026-12-10, a 648-message orchestrator among them).
+MAX_TRANSCRIPT = 4 * 1024 * 1024 * 1024
 DAY = 86400
 
 # A check: a test, type or lint run whose rerun on unchanged inputs only repeats its answer.
@@ -101,6 +104,7 @@ STOP_BLOCK = re.compile(r"Stop hook (feedback|blocking error)")
 # A reply that corrects delivered work: the rework signal of DORA's change-fail and rework rates.
 # A reply saying an ask was missed or has to be repeated: the ask-coverage SLI (KPIS.md).
 REASK = re.compile(r"still (missing|not there|hasn'?t)|you (missed|forgot|skipped)|i (already |did )?asked|as i (said|asked)"
+                   r"|(i )?already (told|said|asked)|i told you|like i (said|told)|what i (just )?told you|did you ignore"
                    r"|didn'?t (do|add|include|implement)|in case you missed|not done yet|where is the", re.I)
 CORRECTION = re.compile(r"^\s*(no\b|nope\b|wrong\b|that'?s (not|wrong)|you (didn'?t|did not|forgot|missed)"
                         r"|still (not|broken|doesn'?t|wrong)|why (did|didn'?t|is it|isn'?t)|fix (that|it|this)\b"
@@ -155,7 +159,7 @@ def session_metrics(path, own_text=None):
     try:
         if path.stat().st_size > MAX_TRANSCRIPT:
             return None
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = open(path, encoding="utf-8", errors="replace")
     except OSError:
         return None
     own_text = own_text or _typed_reader()
@@ -212,6 +216,7 @@ def session_metrics(path, own_text=None):
                         last_edit = step
         elif STOP_BLOCK.search(_text(message.get("content")) or str(e.get("content", ""))):
             cur["stops"] += 1
+    lines.close()
     out = []
     for r in requests:
         out.append({"turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
@@ -378,7 +383,7 @@ def trend(days, now=None):
     own_text = _typed_reader()
     windows = {"current": [], "previous": []}
     routed = {name: {"matched": 0, "honored": 0} for name in windows}
-    excluded = {"delegatedOrAutomated": 0, "unreadableOrOver64MB": 0}
+    excluded = {"delegatedOrAutomated": 0, "unreadableOrOverCap": 0}
     for path in PROJECTS.glob("*/*.jsonl"):
         started = first_stamp(path)
         if not started:
@@ -392,7 +397,7 @@ def trend(days, now=None):
             continue
         reqs = session_metrics(path, own_text)
         if reqs is None:
-            excluded["unreadableOrOver64MB"] += 1
+            excluded["unreadableOrOverCap"] += 1
         elif reqs:
             windows[window].extend(reqs)
             counts = skill_routing(path, own_text)

@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""One merge-queue owner for config landings: agents enqueue a reviewed branch and exit; one marshal lands.
+
+Before (2026-12-10): every session ran its own `config-land-check.py --reviewed` and waited on the suite and
+landing locks for hours; ten finished branches waited 2-3 h, each lander a live process holding a turn.
+After: the mainstream merge-queue shape (GitHub merge queue, bors/homu, Zuul gate pipeline): one serial
+owner of the queue takes each entry, oldest finished first, runs the land check, records the result and keeps
+going until the queue is empty, so an agent hands off in one command and its session can end.
+
+  enqueue --root <worktree> --reviewed <sha256>
+            the reviewed `config-land-check.py --diff` hash of a clean config-update/* worktree. Writes one entry
+            (branch, worktree, head, hash, finished and enqueued times) to <git-common-dir>/agent-config-land-queue/,
+            marks the branch `queued` in bin/config_branches.py (so the owner's Stop gate lets it go) and starts
+            the marshal, detached, when none runs. Prints the queue position and the marshal log.
+  marshal   the serial owner (one per machine: a non-blocking flock on agent-config-marshal.lock; a second start
+            exits 0). Per entry: refuse a head that moved since review (blocked: re-run --diff, enqueue again),
+            run the branch's own bin/config-land-check.py --reviewed with a long lock wait, then on exit 0 record
+            the landed sha and remove the merged worktree and branch; exit 75 (lock or load) goes back in the
+            queue up to MAX_ATTEMPTS; any other exit records `config_branches.py block` with the log path, and the
+            marshal moves on. Every outcome appends to agent-config-land-history.jsonl.
+  kick      start the marshal, detached, when entries wait and none runs (after a reboot); prints its pid.
+  status    the marshal pid, the queue in landing order and the last landings.
+  lag       the KPI (KPIS.md): finished (last commit) to landed, minutes, p50/p90 over --days, SLO p90 <= 30.
+  waiting   unlanded config-update/* branches whose last commit is over --minutes old (default 60), with their
+            queue state; hooks/config-status.sh prints them as a SessionStart warning.
+
+AGENT_MARSHAL_LAND_CMD replaces the land-check command (tests); AGENT_MARSHAL_FOREGROUND=1 makes enqueue run
+the marshal in-process instead of detached (tests).
+"""
+import argparse
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import config_branches as cb  # noqa: E402
+
+QUEUE = "agent-config-land-queue"
+HISTORY = "agent-config-land-history.jsonl"
+MARSHAL_LOCK = "agent-config-marshal.lock"
+MARSHAL_LOG = "agent-config-marshal.log"
+EXIT_RETRY = 75
+MAX_ATTEMPTS = 3
+RETRY_AFTER_S = 300
+LAND_TIMEOUT_S = 6 * 3600
+LOCK_WAIT_S = 4 * 3600
+LAG_SLO_MIN = 30
+WAIT_WARN_MIN = 60
+
+
+def git(root, *args):
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def common(root):
+    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+
+
+def live_root(root):
+    return common(root).parent
+
+
+def qdir(root):
+    return common(root) / QUEUE
+
+
+def entry_path(root, branch):
+    return qdir(root) / (branch.replace("/", "__") + ".json")
+
+
+def now_iso(t=None):
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t or time.time()))
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    os.replace(tmp, path)
+
+
+def entries(root):
+    rows = []
+    for p in sorted(qdir(root).glob("*.json")) if qdir(root).exists() else []:
+        try:
+            rows.append(json.loads(p.read_text()))
+        except (OSError, ValueError):
+            continue
+    return sorted(rows, key=lambda e: (e.get("not_before", 0), e.get("finished_at", 0), e.get("enqueued_at", 0)))
+
+
+def history(root):
+    path = common(root) / HISTORY
+    try:
+        return [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def append_history(root, row):
+    with open(common(root) / HISTORY, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def marshal_pid(root):
+    """The running marshal's pid, or 0. Reads the lock holder without taking the lock."""
+    path = common(root) / MARSHAL_LOCK
+    if not path.exists():
+        return 0
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return 0
+    except BlockingIOError:
+        try:
+            return int(path.read_text().strip() or 0) or -1
+        except (OSError, ValueError):
+            return -1
+    finally:
+        os.close(fd)
+
+
+def start_marshal(root):
+    if marshal_pid(root):
+        return marshal_pid(root)
+    repo = live_root(root)
+    if os.environ.get("AGENT_MARSHAL_FOREGROUND") == "1":
+        marshal(repo)
+        return os.getpid()
+    log = open(common(root) / MARSHAL_LOG, "a", encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--root", str(repo), "marshal"],
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=str(repo))
+    return proc.pid
+
+
+def enqueue(root, reviewed, by=""):
+    root = Path(root).resolve()
+    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    if not branch.startswith(cb.PREFIX):
+        raise ValueError(f"{root} is on {branch or 'no branch'}, not a {cb.PREFIX}* branch")
+    if git(root, "status", "--porcelain", "--untracked-files=no"):
+        raise ValueError(f"{root} has uncommitted tracked changes; commit them, run --diff again, then enqueue")
+    if len(reviewed) != 64 or any(c not in "0123456789abcdef" for c in reviewed):
+        raise ValueError("--reviewed takes the 64-hex sha256 that `config-land-check.py --diff` printed")
+    now = time.time()
+    head = git(root, "rev-parse", "HEAD")
+    write_json(entry_path(root, branch), {
+        "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
+        "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
+        "attempts": 0, "not_before": 0})
+    data = cb.load(root, branch)
+    cb.save(root, branch, dict(data, session=data.get("session") or by, heartbeat=now, status="queued",
+                               note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
+    pid = start_marshal(root)
+    order = [e["branch"] for e in entries(root)]
+    pos = order.index(branch) + 1 if branch in order else 0
+    return branch, pos, len(order), pid
+
+
+def land_cmd(entry):
+    override = os.environ.get("AGENT_MARSHAL_LAND_CMD", "")
+    if override:
+        return [*shlex.split(override), entry["root"], entry["reviewed"]]
+    own = Path(entry["root"]) / "bin" / "config-land-check.py"
+    script = own if own.exists() else HERE / "config-land-check.py"
+    return ["/usr/bin/python3", str(script), "--root", entry["root"], "--reviewed", entry["reviewed"],
+            "--lock-wait", str(LOCK_WAIT_S)]
+
+
+def note(msg):
+    print(f"{now_iso()} marshal: {msg}", flush=True)
+
+
+def on_main(repo, sha):
+    git(repo, "fetch", "--quiet", "origin", "main")
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, "origin/main"]).returncode == 0
+
+
+def finish_landed(repo, entry, out_log, how="landed"):
+    root, branch = entry["root"], entry["branch"]
+    landed = git(root, "rev-parse", "HEAD") or entry["head"]
+    if not on_main(repo, landed):
+        return None
+    now = time.time()
+    append_history(repo, {"branch": branch, "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
+                          "enqueued_at": entry["enqueued_at"], "landed_at": now,
+                          "lag_min": round((now - entry["finished_at"]) / 60, 1), "log": str(out_log)})
+    removed = subprocess.run(["git", "-C", str(repo), "worktree", "remove", root], capture_output=True).returncode == 0
+    if removed:
+        subprocess.run(["git", "-C", str(repo), "branch", "-d", branch], capture_output=True)
+    note(f"{how}: {branch} as {landed[:12]}" + ("" if removed else f"; worktree {root} kept (untracked files)"))
+    return landed
+
+
+def block(repo, entry, reason, out_log):
+    append_history(repo, {"branch": entry["branch"], "result": "blocked", "sha": entry["head"],
+                          "finished_at": entry["finished_at"], "enqueued_at": entry["enqueued_at"],
+                          "at": time.time(), "reason": reason, "log": str(out_log)})
+    cb.block(repo, entry["branch"], entry.get("by") or "marshal",
+             f"{reason}; fix it in {entry['root']}, run --diff, then config_land_queue.py enqueue again")
+    note(f"blocked {entry['branch']}: {reason}")
+
+
+def land_one(repo, entry):
+    branch = entry["branch"]
+    path = entry_path(repo, branch)
+    logs = qdir(repo) / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    out_log = logs / (branch.replace("/", "__") + ".log")
+    if on_main(repo, entry["head"]):  # another lander (a direct run, an older process) already landed it
+        path.unlink(missing_ok=True)
+        return finish_landed(repo, entry, out_log, how="landed by another lander")
+    if git(entry["root"], "rev-parse", "HEAD") != entry["head"]:
+        path.unlink(missing_ok=True)
+        return block(repo, entry, "new commits after the review", out_log)
+    note(f"landing {branch} at {entry['head'][:12]} (attempt {entry['attempts'] + 1})")
+    with open(out_log, "a", encoding="utf-8") as log:
+        log.write(f"\n=== {now_iso()} attempt {entry['attempts'] + 1}\n")
+        log.flush()
+        try:
+            rc = subprocess.run(land_cmd(entry), cwd=entry["root"], stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, timeout=LAND_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            rc = EXIT_RETRY
+    if rc == 0:
+        path.unlink(missing_ok=True)
+        if finish_landed(repo, entry, out_log) is None:
+            block(repo, entry, "the land check exited 0 but origin/main does not contain the head", out_log)
+        return
+    if rc == EXIT_RETRY and entry["attempts"] + 1 < MAX_ATTEMPTS:
+        write_json(path, dict(entry, attempts=entry["attempts"] + 1, not_before=time.time()))
+        note(f"{branch} deferred (exit 75); back of the queue")
+        return
+    path.unlink(missing_ok=True)
+    if on_main(repo, entry["head"]):
+        return finish_landed(repo, entry, out_log, how="landed by another lander")
+    tail = [ln for ln in out_log.read_text(errors="replace").splitlines() if ln.strip()][-1:]
+    block(repo, entry, f"land check exit {rc}: {(tail or ['no output'])[0][:200]} (log {out_log})", out_log)
+
+
+def marshal(root):
+    repo = live_root(root)
+    path = common(repo) / MARSHAL_LOCK
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return 0
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        note(f"started, pid {os.getpid()}")
+        while True:
+            queue = entries(repo)
+            if not queue:
+                break
+            wait = queue[0].get("not_before", 0) + float(os.environ.get("AGENT_MARSHAL_RETRY_AFTER_S", RETRY_AFTER_S)) - time.time()
+            if queue[0].get("attempts") and wait > 0:
+                time.sleep(wait)  # only deferred entries are left: back off before retrying the oldest
+            land_one(repo, queue[0])
+        note("queue empty; exiting")
+        return 0
+    finally:
+        os.ftruncate(fd, 0)
+        os.close(fd)
+
+
+def pct(values, q):
+    values = sorted(values)
+    return values[min(len(values) - 1, int(round(q * (len(values) - 1))))] if values else 0.0
+
+
+def lag(root, days=7, now=None):
+    now = now or time.time()
+    rows = [r for r in history(root) if r.get("result") == "landed" and now - r.get("landed_at", 0) <= days * 86400]
+    lags = [float(r["lag_min"]) for r in rows]
+    return {"landed": len(rows), "p50_min": pct(lags, 0.5), "p90_min": pct(lags, 0.9), "slo_min": LAG_SLO_MIN,
+            "met": bool(lags) and pct(lags, 0.9) <= LAG_SLO_MIN}
+
+
+def waiting(root, minutes=WAIT_WARN_MIN, now=None):
+    """(branch, minutes since its last commit, state) for each unlanded branch past the window."""
+    now = now or time.time()
+    queued = {e["branch"]: i + 1 for i, e in enumerate(entries(root))}
+    rows = []
+    for branch in cb.unlanded(root):
+        data = cb.load(root, branch)
+        if data.get("status") == "superseded":
+            continue
+        age = (now - float(git(root, "log", "-1", "--format=%ct", branch) or now)) / 60
+        if age < minutes:
+            continue
+        if branch in queued:
+            state = f"queued #{queued[branch]}"
+        elif data.get("status") == "blocked":
+            state = "blocked: " + data.get("note", "")[:160]
+        else:
+            state = "not queued"
+        rows.append((branch, age, state))
+    return sorted(rows, key=lambda r: -r[1])
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--root", default=str(Path.home() / ".agents"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("enqueue")
+    p.add_argument("--reviewed", required=True)
+    p.add_argument("--session", default="")
+    sub.add_parser("marshal")
+    sub.add_parser("kick")
+    sub.add_parser("status")
+    p = sub.add_parser("lag")
+    p.add_argument("--days", type=float, default=7)
+    p = sub.add_parser("waiting")
+    p.add_argument("--minutes", type=float, default=WAIT_WARN_MIN)
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "enqueue":
+            branch, pos, total, pid = enqueue(a.root, a.reviewed, a.session or cb.session_from_env())
+            print(f"queued {branch}: position {pos} of {total}; marshal pid {pid}; "
+                  f"log {common(a.root) / MARSHAL_LOG}. Hand off and end the turn: the marshal lands it, removes "
+                  f"the worktree, and records a blocker in config_branches.py if it cannot.")
+        elif a.cmd == "marshal":
+            return marshal(a.root)
+        elif a.cmd == "kick":
+            print(f"marshal pid {start_marshal(a.root)}" if entries(a.root) else "queue empty; no marshal needed")
+        elif a.cmd == "status":
+            pid = marshal_pid(a.root)
+            print(f"marshal: {'pid ' + str(pid) if pid else 'not running'}")
+            for i, e in enumerate(entries(a.root), 1):
+                print(f"{i}. {e['branch']} {e['head'][:12]} attempts {e['attempts']} enqueued {now_iso(e['enqueued_at'])}")
+            for r in history(a.root)[-10:]:
+                print(f"- {r['result']} {r['branch']} {r.get('sha', '')[:12]} lag {r.get('lag_min', '-')} min")
+        elif a.cmd == "lag":
+            print(json.dumps(lag(a.root, a.days)))
+        else:
+            for branch, age, state in waiting(a.root, a.minutes):
+                print(f"{branch}\twaiting {age:.0f} min\t{state}")
+    except ValueError as error:
+        print(f"config_land_queue: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

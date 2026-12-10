@@ -36,10 +36,32 @@ MUST_PASS = [
     ("text naming nohup", "grep -n nohup bin/test-browser.sh"),
     ("plain command", "flutter test --timeout 60s 2>&1 | tee /tmp/t.log"),
 ]
+# run_in_background: true calls. The incidents first (2026-12-10, still sleeping 48 h after their agents ended).
+LOOP_FIRE = [
+    ("the incident: a self-matching pgrep -f wait",
+     'until ! pgrep -f "local-capacity.py run --owner poi-2379" >/dev/null; do sleep 3; done; tail -5 /tmp/v.txt'),
+    ("the incident: a done-file that never came", 'S=/tmp/s; until [ -f $S/run.out ] && grep -q finished $S/run.out; '
+     'do sleep 5; done; tail -3 $S/run.out'),
+    ("a while loop on a log", "while ! grep -q passed /tmp/t.log; do sleep 10; done"),
+    ("a loop inside bash -c", "bash -c 'until curl -sf localhost:3000; do sleep 2; done'"),
+    ("pgrep -f even under timeout", 'timeout 600 bash -c \'while pgrep -f "vitest run" >/dev/null; do sleep 5; done\''),
+]
+LOOP_PASS = [
+    ("wrapped in timeout", "timeout 30m bash -c 'until grep -q passed /tmp/t.log; do sleep 10; done' || echo TIMEOUT"),
+    ("a SECONDS deadline", "until grep -q passed /tmp/t.log || [ $SECONDS -gt 1800 ]; do sleep 10; done"),
+    ("a counter", "i=0; until curl -sf localhost:3000 || [ $i -ge 60 ]; do i=$((i+1)); sleep 2; done"),
+    ("a kill -0 wait on an owned pid, bounded", "end=$(( $(date +%s) + 900 )); while kill -0 4242 && "
+     "[ $(date +%s) -lt $end ]; do sleep 5; done"),
+    ("no loop", "npx vitest run 2>&1 | tee /tmp/t.log"),
+    ("a loop in a heredoc python reads", "python3 - <<'EOF'\nwhile True:\n    time.sleep(1)\nEOF"),
+]
 
 
-def run(command, tool="Bash"):
-    payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}})
+def run(command, tool="Bash", background=False):
+    tool_input = {"command": command}
+    if background:
+        tool_input["run_in_background"] = True
+    payload = json.dumps({"tool_name": tool, "tool_input": tool_input})
     out = subprocess.run([sys.executable, str(GUARD)], input=payload, capture_output=True, text=True).stdout
     return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else None
 
@@ -54,6 +76,16 @@ def main() -> int:
         why = run(command)
         if why:
             failures.append(f"MUST PASS: {label}: {command!r} -> {why}")
+    for label, command in LOOP_FIRE:
+        why = run(command, background=True)
+        if not why or "Waiting on a background job" not in why:
+            failures.append(f"LOOP MUST FIRE: {label}: {command!r} -> {why!r}")
+    for label, command in LOOP_PASS:
+        why = run(command, background=True)
+        if why:
+            failures.append(f"LOOP MUST PASS: {label}: {command!r} -> {why}")
+    if run(LOOP_FIRE[0][1]):
+        failures.append("a foreground loop (the harness timeout bounds it) was judged")
     if run("sleep 5 &", tool="Read"):
         failures.append("a non-Bash tool was judged")
     bad = subprocess.run([sys.executable, str(GUARD)], input="not json", capture_output=True, text=True)
@@ -61,7 +93,7 @@ def main() -> int:
         failures.append("malformed payload must fail open")
     for line in failures:
         print(line)
-    total = len(MUST_FIRE) + len(MUST_PASS) + 2
+    total = len(MUST_FIRE) + len(MUST_PASS) + len(LOOP_FIRE) + len(LOOP_PASS) + 3
     print(f"detached-job-guard: {total - len(failures)} passed, {len(failures)} failed")
     return 1 if failures else 0
 

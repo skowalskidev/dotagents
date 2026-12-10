@@ -14,6 +14,14 @@
                       "let me test": "reviewer", "test it myself": "reviewer", "try it myself": "reviewer",
                       "want to see": "reviewer", "let me see": "reviewer", "show me #": "reviewer",
                       "let me try": "reviewer", "greenlight": "reviewer", "in test chrome": "reviewer"},
+      "routes_down_intent": [
+        {"to": "reviewer",
+         "_doc": "A first-person ask to test, verify, walk or try something himself goes down even when no routes_down phrase matches: a self cue AND an act stem, typos fixed per word (bin/agent_roles.py intent), unless an agent-directed cue matches.",
+         "self": ["i want", "i wanna", "i'd like", "i would like", "i need to", "i'll", "i will", "can i", "let me", "lemme",
+                  "myself", "walk me", "guide me", "take me", "show me", "me through", "my phone", "quickly", "quick"],
+         "acts": ["test", "verif", "walk", "try", "check", "preview", "click", "experienc", "poke"],
+         "unless": ["you need me", "you want me", "need me to", "want me to", "tests", "test suite", "ci", "logs", "flaky", "typecheck", "lint"]}
+      ],
       "escalates_to": null,
       "talks_to_simon": true
     },
@@ -38,7 +46,7 @@
   ],
   "forwarding": {
     "up": "Hand the escalation target ALL the context you hold plus Simon's words verbatim: write a file (his words verbatim, the asks, the evidence with links, the cause if known, owning sources to check), send its path with hc send <escalation target>, then tell him in one line where it went; start none of that work yourself.",
-    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic. For a role agent such as the Reviewer (what to test, review, see or preview, or an item ready for his testing): hand it the item and his words with python3 ~/.agents/bin/agent_roles.py send <role> --cwd <repo root> \"<message>\" (it starts the role top-level in its own tab when none is live, shows its space, and types nothing into a blocked one), never hc run, and reply one line; never walk him through tests yourself. A walk, preview or test-copilot ask on an open PR goes to the Reviewer with his words verbatim: it owns setup, the window, pacing and teardown, and the Orchestrator spawns nothing for that walk unless the Reviewer asks.",
+    "down": "Forward Simon's words verbatim to the owning role with hc send; that role answers the sender on that topic. For a role agent such as the Reviewer (what to test, review, see or preview, or an item ready for his testing): hand it the item and his words with python3 ~/.agents/bin/agent_roles.py send <role> --cwd <repo root> \"<message>\" (it starts the role top-level in its own tab when none is live, shows its space, and types nothing into a blocked one), never hc run, and reply one line; never walk him through tests yourself. A walk, preview or test-copilot ask on an open PR goes to the Reviewer with his words verbatim: it owns setup, the window, pacing and teardown, and the Orchestrator spawns nothing for that walk unless the Reviewer asks. hooks/orchestrator-walk-guard.py denies such a spawn and flags such a prompt.",
     "worker": "Report to the parent with the hc send named in the task's reach (hc send $HC_TERMINAL_ID as the parent wrote it); never address Simon."
   }
 }

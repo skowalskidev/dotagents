@@ -24,6 +24,41 @@ machine that already holds the routes (`rules/connectors.md`). A task needing th
 TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every step Simon ran is in
 the one block.
 
+## Run order: three scripts, one Simon block of two lines
+
+DO derive the box's full capability profile before Simon's block, and cover all of it in that block:
+every task kind the platform can run (on Linux: the browser stack, launchers, never-sleep and screen-off,
+console password, performance mode, Docker with its memory cap, Android libraries and `/dev/kvm`, the
+`docker` and `kvm` groups, the user manager restart). `dotfiles/remote-box-sudo.sh` is the ONE root
+script for all of it, one `# cap: <id>` section per row; a capability found missing later is a defect
+in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
+"the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
+sudo and login steps over one night.)
+DO run the setup in this order, so Simon's block is two lines and he types one sudo password and three
+device codes in one terminal:
+1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). Each `FIX (Simon):` line
+   it prints goes first in his block; it also prints the box's `hostname -s`, the machine's name (§ 2).
+2. `dotfiles/cloud-setup.sh` on the box (§ 5): no sudo needed, and it puts the scripts below on the box.
+3. `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` on the box, in the background
+   (`run_in_background`, or `hc run --bg`; `hc exec` stops at about 60 s): Node and Deno from the
+   repo's pins, Codex, Claude Code, Bun, Playwright Chromium and the PATH block (§§ 4, 6).
+4. Simon's block, both lines run in a Mac terminal (the first needs a tty):
+   ```
+   ssh -t <host> 'cd ~/.agents && echo "<sha256>  dotfiles/remote-box-sudo.sh" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'
+   ```
+   Copy it from the preflight's `Simon's line` output, which pins the home copy's checksum; a box whose
+   clone differs stops before any sudo.
+   Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
+   opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
+   `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
+   `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
+   (work or personal), for the allocator's `--sub` (§ 2).
+5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
+   clone the repos, then § 7 with every job placed `--setup`; once every row passes, mark it ready
+   yourself: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
+TEST: Simon's block for a fresh box has at most the preflight FIX lines plus these two lines; a rerun
+of `remote-box-login.sh` on a set-up box prints `already logged in` three times and asks nothing.
+
 ## 1 · Reach it: SSH key login over the tailnet
 
 - **DO log in with an SSH key over the tailnet address** (`ssh <alias>` with an `~/.ssh/config`
@@ -32,18 +67,82 @@ the one block.
   --ssh=false`, so plain OpenSSH key login runs over the tailnet. Tailscale's check mode re-asks for
   authentication "for the next 12 hours or for a specified check period"
   ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)); an agent cannot answer that prompt.
+- **DO run `bin/remote-box-preflight.sh <user@host> [key]` before anything else.** It checks the key
+  is in the agent (a passphrase key that is not fails BatchMode), logs in with BatchMode, and names a
+  changed host key (a reinstalled box or a reused IP) with the exact `ssh-keygen -R` line. Agents may
+  not edit `~/.ssh`, so each fix is a line in Simon's block, never an agent step.
 - **DO refresh `known_hosts` after any SSH server change** (`ssh-keygen -R <host>` then one
   `ssh -o StrictHostKeyChecking=accept-new <alias> true`). A "Host key verification failed" from a
   tool on top (Herdr) is this.
 TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no prompt.
 
+## 1b · Keep it awake: a dedicated box never sleeps
+
+- **DO stop every sleep path on a dedicated agent box** (`dotfiles/remote-box-sudo.sh` does all three):
+  a logind drop-in `/etc/systemd/logind.conf.d/90-agent-box.conf` setting `HandleSuspendKey`,
+  `HandleSuspendKeyLongPress`, `HandleHibernateKey`, `HandleLidSwitch`, `HandleLidSwitchExternalPower`,
+  `HandleLidSwitchDocked` and `IdleAction` to `ignore`
+  ([logind.conf](https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html)); `systemctl
+  mask sleep.target suspend.target hibernate.target hybrid-sleep.target`, so nothing else can start them
+  ([systemd.special](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)); and
+  the screen off with the box awake: kernel `consoleblank=60` in `GRUB_CMDLINE_LINUX_DEFAULT`, then
+  `update-grub` (seconds of inactivity before the console blanks:
+  [kernel parameters](https://docs.kernel.org/admin-guide/kernel-parameters.html), `consoleblank=`).
+  The last one fits a box with no desktop, console on tty1 only. Apply the drop-in with `systemctl
+  reload systemd-logind` (`CanReload=yes` on systemd 259); no restart is needed. (The fix for a laptop box suspended by a stray press of its
+  suspend key, 2026-12-11.)
+TEST: `systemctl is-enabled suspend.target` prints `masked`; `systemd-analyze cat-config
+systemd/logind.conf` shows the seven `ignore` lines; `cat /proc/cmdline` holds `consoleblank=60` after
+the next reboot.
+- **DO make a woken console ask for a password** (`dotfiles/remote-box-sudo.sh`): `readonly TMOUT=60`
+  in `/etc/profile.d/99-console-tmout.sh`, set only when `tty` matches `/dev/tty[0-9]*`, so a console
+  login shell exits after 60 s idle and getty shows the login prompt. This is the CIS "default user
+  shell timeout" control and [DISA STIG V-270680](https://www.stigviewer.com/stigs/canonical_ubuntu_2404_lts/2026-02-06/finding/V-270680)
+  (`TMOUT` in `/etc/profile.d`), scoped to the console: ssh, tmux and Herdr shells run on `/dev/pts`
+  and agent processes never wait at a prompt, so no agent work ends. The script then ends any console
+  login already open (`loginctl terminate-session`), which never read the file. `vlock -a` locks only
+  when someone runs it, so it does not cover an idle console. (Simon, 2026-12-11: "i think password
+  protection is better than no protection".)
+TEST: `loginctl list-sessions` shows no `tty1` session and `ps -t tty1` shows `agetty`; a test login
+shell on tty1 (`systemd-run --user bash -c 'bash --login -i <>/dev/tty1 >&0 2>&0'`, while tty1 is
+yours) exits after about 61 s; an ssh shell shows `TMOUT` empty.
+- **DO keep the screen off across logouts** (`dotfiles/remote-box-sudo.sh`): a getty restart (a logout or
+  a `TMOUT` exit) leaves the console blank timer unarmed, so the panel stays lit. A `getty@tty1` drop-in
+  `/etc/systemd/system/getty@tty1.service.d/90-blank.conf` runs `ExecStartPre=-/usr/bin/setterm --term
+  linux --blank 1 --powerdown 1` each time the prompt starts, and `kernel.printk = 3 4 1 3` in
+  `/etc/sysctl.d/90-quiet-console.conf` keeps kernel messages (OOM kills) from waking it
+  ([setterm(1)](https://man7.org/linux/man-pages/man1/setterm.1.html),
+  [sysctl kernel.printk](https://docs.kernel.org/admin-guide/sysctl/kernel.html#printk)). On a box with
+  power-profiles-daemon the script also sets `powerprofilesctl set performance`. (The fix for asus's
+  panel staying lit after its tty1 login ended, 2026-12-11.)
+TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/dpms` prints `Off`;
+`cut -f1 /proc/sys/kernel/printk` prints `3`.
+
 ## 2 · Register it with Herdr
 
+- **DO name the machine after its own short hostname** (`ssh <host> hostname -s`) in Herdr (`--name`),
+  the allocator (`--name`, `--herdr`) and any `~/.ssh/config` alias, unless Simon names it otherwise.
+  A made-up name means three names for one box. Rename a misnamed one with `hc machine rename <old>
+  <hostname>`, then `hc machine update <hostname>`: the rename is local, and the box keeps the old name
+  in its `~/.local/state/herdr-core/default/peers.json` (`calls_me`) and labels its exit notices with it
+  until its hc restarts (its terminals keep running). Then `register` the new name on both registries
+  and drop the old entry. Check: `ssh <host> 'grep -c <old> ~/.local/state/herdr-core/default/peers.json'`
+  prints `0` and `grep -l <old> ~/.config/agents/machines.json` on both sides prints nothing (the fix for
+  a box registered as `simon-lan` while its hostname was `asus`, whose notices still said
+  `simon-lan/t8` after the rename, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
-  `hc machine ls`.
-- **DO create each task's space with the machine set and an absolute folder:**
-  `herdr-app do space.new '{"name":"<task> (server)","folder":"/home/<user>/...","machine":"<name>","argv":["/home/<user>/.local/bin/claude"],"focus":false}'`.
-  A `~/...` folder fails with "cannot start sh".
+  `hc machine ls`. With no alias, `--via` takes the whole ssh command
+  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<ip>'`), so no
+  `~/.ssh/config` edit is needed. `hc exec --on <name>` stops at about 60 s: run longer steps with
+  `hc run --on <name> --bg` or over ssh in the background.
+- **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
+  runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
+  /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
+  `hc run --bg --on`, whose parent defaults to the launching terminal, so the row nests under that agent
+  in Herdr's Agents sidebar. An absolute folder is required: `~/...` fails with "cannot start sh".
+  DON'T start an agent with `herdr-app do space.new`: a space's terminal has `parent: null`, so it lands
+  as a top-level row (the fix for "verify asus (server)", 2026-12-11, which sat under Working, then
+  Done, instead of under the Orchestrator; `hooks/headless-agent-guard.py` denies it).
 - **DO read the new terminal's screen before sending the task** (`hc read <name>/t<N>`): a new
   folder shows the folder-trust prompt and a repo with project MCP servers shows the MCP prompt.
   Answer both, then `hc send` the task; resend it when the prompts swallowed it.
@@ -53,9 +152,17 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   boundary, each login and the role (a new remote machine is a `worker` unless he names it the
   orchestrator), on both the home machine's registry and the machine's own (`--local` there)
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
+- **DO mark a machine nobody works at `dedicated`** (an agent/build box, a home laptop given to agents):
+  `machine_allocator.py profile --name <name> --dedicated on` on both registries (or `register
+  --dedicated`). It runs flat out the way CI runners and build farms do: heavy slots min(cores, (RAM -
+  reserve) / 2.5 GiB), every core shared across them (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
+  § Machine-wide capacity). Leave Simon's daily laptop off it. On a laptop on mains power, also set
+  `powerprofilesctl set performance` when `power-profiles-daemon` runs; thermald and the firmware keep
+  their own thermal limits either way. Simon, 2026-12-11: "this is a laptop in my house that I have
+  dedicated to doing this ... just max it out".
 - **DO give a burstable VPS its provider CPU budget at registration** (`--cpu-budget`, § CPU budget on a
   burstable VPS below), then cap the box to the same number.
-TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
+TEST: `hc machine ls` and `machine_allocator.py status` both list the machine under its `hostname -s`; `hc ls` shows the `<name>/t<N>` terminal with `parent` set to the launching agent, at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
 
 ## CPU budget on a burstable VPS
@@ -96,7 +203,9 @@ for the box while its 15-minute load per core is at or over the budget.
 - **DO copy the git identity from the local machine** (`git config --global user.name` and
   `user.email` read locally, written on the box). Never print the email into chat.
 - **DO install `gh` from GitHub's own apt repository** ([gh Linux install](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
-  and hand Simon `gh auth login` (or `gh auth login --with-token` from a fine-grained token he mints).
+  through `dotfiles/remote-box-sudo.sh`, and sign it in through `dotfiles/remote-box-login.sh` (device
+  flow: the box has no browser, so it prints https://github.com/login/device and a code), or
+  `gh auth login --with-token` from a fine-grained token he mints.
   Verify `gh auth status` names the expected account.
 TEST: `gh api user --jq .login` returns the account; `git config user.email` matches the local one.
 
@@ -111,13 +220,16 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   launcher with the real binary pinned, so a bare `codex` gets the hooks (stage receipts, guards) as on the
   Mac, whose `codex` shell function does the same:
   `printf '#!/bin/sh\nexport AGENT_CODEX_BIN="<the version manager's codex binary>"\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' | sudo tee /usr/local/bin/codex && sudo chmod 755 /usr/local/bin/codex`.
-  Link `claude` too: `sudo ln -sf ~/.local/bin/claude /usr/local/bin/claude`. Verify from your machine with a
+  Link `claude` too: `sudo ln -sf ~/.local/bin/claude /usr/local/bin/claude`. `dotfiles/remote-box-sudo.sh`
+  does both, finding the native codex binary under the npm root. The PATH block of
+  `remote-box-userspace.sh` puts `/usr/local/bin` back in front after `fnm env`, whose multishell dir would
+  otherwise shadow the launcher in every ssh shell. Verify from your machine with a
   non-login shell: `ssh <host> 'command -v codex claude'`, which prints both `/usr/local/bin` paths.
   `agent_runtime.py subscriptions` on the box flags a missing one. Evidence (2026-12-03): hc-spawned server
   workers could not start codex; then a bare `codex` launcher skipped the hooks, so four Codex-prepped PRs had
   no stage receipts.
-- **DO sign both in on the subscription, never an API key:** hand Simon `claude auth login` and
-  `codex login --device-auth` (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
+- **DO sign both in on the subscription, never an API key:** hand Simon `dotfiles/remote-box-login.sh`
+  (`claude auth login` and `codex login --device-auth`, each skipped when already done) (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
   documents for headless machines: [Codex auth](https://developers.openai.com/codex/auth)).
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
   prints nothing when both are on the subscription and one fix line per CLI when not. The
@@ -158,14 +270,23 @@ ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `g
 - **DO run `dotfiles/cloud-setup.sh` on the box** (copy it over, or `curl` it from the public repo):
   it clones `~/.agents` and runs `bin/agents-link.sh install`, which links `~/.claude/CLAUDE.md`,
   `settings.json`, `rules/` and the `sk` plugin, moving a real file aside first.
+- **DO confirm the hourly cleanup timer is on:** `dotfiles/cloud-setup.sh` runs `python3
+  ~/.agents/bin/session-reaper.py install-timer` (systemd user timer `agents-session-reaper.timer`, the
+  gated sweep of merged worktrees, refs and finished worker terminals; macOS runs it from the nightly job).
+  It needs `loginctl enable-linger <user>` to run with no one logged in. TEST: `systemctl --user
+  list-timers agents-session-reaper.timer` shows a next run, and `~/.agents/state/session-reaper/log.jsonl`
+  gains a `"Timer"` line within the hour.
 - **DO set `git -C ~/.agents config core.fileMode false`.** Tools that chmod files make every file
   read as modified with zero content change, and `git pull --ff-only` then refuses.
 - **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the
   untracked overlay naming the work/personal boundary; the guard hooks need it.
-- **DO run `bin/install-third-party-skills.sh`**, then gstack's own `./setup` in
-  `~/.claude/skills/gstack`. gstack needs Bun; its installer is `curl -fsSL https://bun.sh/install |
-  bash` ([Bun install](https://bun.com/docs/installation)), which the permission classifier blocks,
-  so it goes in Simon's block.
+- **DO run `bin/install-third-party-skills.sh --setup-gstack` after the sudo script** (gstack's
+  Chromium bootstrap needs Playwright's system libraries). It clones the packs, runs gstack's `./setup
+  --pack full --no-destructive-guard`, then restores the tracked `~/.agents/settings.json`: setup writes
+  its own Claude Code hooks into `~/.claude/settings.json`, which is linked to the config repo, and
+  `--no-destructive-guard` stops only one of the two (the fix for a box whose config went dirty after
+  gstack setup, 2026-12-11). gstack needs Bun; `remote-box-userspace.sh` installs it from npm
+  ([Bun install](https://bun.com/docs/installation) lists npm), so no `curl | bash` installer is needed.
 TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C ~/.agents status
 --porcelain` is empty; `bin/agents-link.sh check` exits 0; `ls ~/.claude/skills` lists `sk`,
 `gstack`, `impeccable`, `agency-agents` and the gstack skill folders.
@@ -175,6 +296,12 @@ TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C 
 - **DO read each runtime's version from the repo** (`.nvmrc`, `.node-version`, `.dvmrc`,
   `.tool-versions`, `package.json` `engines`) and install that version: Node through `fnm`, Deno
   through its installer with the pinned version.
+- **DO link `node`, `npm` and `npx` into `~/.local/bin` from fnm's default alias**
+  (`~/.local/share/fnm/aliases/default/bin/<name>`; `remote-box-userspace.sh` does it). fnm puts Node on
+  `PATH` only through `fnm env` in a shell's startup files, which Herdr terminals and `hc exec` never read,
+  so helpers there hit `npm: command not found` and fell back to `bash -lc` (asus, 2026-12-11). Verify
+  with a non-login shell, one name at a time (dash's `command -v` reports only its first argument):
+  `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'` prints five paths.
 - **DO put every `PATH` line in `~/.bashrc` ABOVE its interactive guard** (`case $- in *i*) ;; *)
   return;; esac`). A non-interactive `ssh <alias> cmd` stops at the guard, so a line below it is
   invisible to every agent command.
@@ -212,15 +339,38 @@ Linux simulator work and still probes simulator state on a capable Mac.
   `test-browser-tabs-stay-labelled-and-swept`), `ffmpeg` (videos), `uv` (the Python Playwright tests).
 TEST: on the box, `python3 ~/.agents/hooks/config-contract.test.py` ends with 0 fail and each SKIP
 line names a capability above.
+- **DO give a Linux box every capability Linux has: Docker and Android.** iOS alone stays on a Mac.
+  `remote-box-sudo.sh` installs Docker Engine from Docker's apt repository
+  ([docs.docker.com/engine/install/ubuntu](https://docs.docker.com/engine/install/ubuntu/)), puts every
+  container in `docker-cap.slice` (`MemoryHigh=40%`, `MemoryMax=55%` of RAM, through `cgroup-parent` in
+  `/etc/docker/daemon.json`) so a local Supabase stack cannot starve the suites beside it, and adds the
+  user to `docker` and `kvm`. `remote-box-userspace.sh` installs Temurin at the app's `jvmToolchain`,
+  Google's cmdline-tools, platform-tools, the emulator and an x86_64 image at `compileSdk`, plus an AVD
+  named `agent`, whenever the repo has `android/gradlew` (or `REMOTE_BOX_ANDROID=1` for an Android
+  branch). Docker's daemon is the one persistent service Simon's box ask covers; he runs the sudo.
+  Stage any script for the box as base64 through `hc exec` and compare `sha256sum` both ends: stdin
+  piped over `hc exec` writes an empty file. (Simon, 2026-12-11: "make it fully capable remote machine".)
+- **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
+  ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
+  user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
+  does not help). `remote-box-sudo.sh` ends with `systemctl restart user@$(id -u).service` when it
+  added a group and no claude or codex process runs on the box; otherwise it prints the reboot line
+  for an idle moment. (The fix for asus, where `docker run` worked over
+  ssh and failed with `permission denied` in `hc exec`, 2026-12-11.)
+TEST: § 7 rows 7b and 7c pass.
 
 ## 7 · Verify before calling it ready
 
 Run each, and hand back one pass table, one row per check:
 1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
-2. **An agent end-to-end check**, in a Herdr space: `gh` reads a PR, a throwaway commit passes the
+2. **An agent end-to-end check**, in a child terminal on the box (`worker_launch.py --on`, § 2): `gh` reads a PR, a throwaway commit passes the
    repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
-   Chromium saves a screenshot. Drop the throwaway commit after.
-3. **Online research proof**, in an interactive Herdr session: one WebSearch result URL and one
+   Chromium saves a screenshot. Drop the throwaway commit after. A first Claude start on the box shows
+   the theme and security screens before the trust and MCP prompts: answer them all, then send the
+   brief. Start the brief with "no product work, no plan, no PR": the Stop hooks offer the open PR
+   queue. `codex exec` from that session needs `AGENT_DELEGATED_WORKER=1` (the launcher's guard), and
+   the screenshot uses the global Playwright install.
+3. **Online research proof**, in that interactive child terminal: one WebSearch result URL and one
    WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
 4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
@@ -231,6 +381,30 @@ Run each, and hand back one pass table, one row per check:
    burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
    (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
+6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
+   `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).
+   70 s idle, `cat /sys/class/drm/card*-eDP-1/dpms` prints `Off` on a laptop box (§ 1b).
+6d. **Console asks for a password:** `loginctl list-sessions` has no `tty1` row and `ps -t tty1` shows
+   `agetty`; `grep TMOUT /etc/profile.d/99-console-tmout.sh` prints the scoped line (§ 1b).
+6e. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
+   prints five paths, `codex` as `/usr/local/bin/codex` (the launcher; §§ 4, 6).
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
+7b. **Docker and the local stack** (§ Host platform), from a new ssh login: `docker run --rm hello-world`
+   prints `Hello from Docker!` without sudo, and `hc exec --on <name> 'id -nG'` lists `docker` and
+   `kvm` right after Simon's line, with no reboot (the user manager restart ran); `systemctl show docker-cap.slice -p MemoryMax` is set; the
+   repo's local stack starts (e.g. `npm run local:up`) and its status command lists the API URL;
+   stop it after (e.g. `npm run local:down`).
+7c. **Android** when the repo has an Android app: `./gradlew testDebugUnitTest` in `android/` ends
+   `BUILD SUCCESSFUL` under a heavy lease; with `/dev/kvm`, `emulator -avd agent -no-window -no-audio
+   -no-snapshot` boots until `adb shell getprop sys.boot_completed` prints `1`, then `adb emu kill`.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
+
+**DO keep a new machine in `setup` until every row above passes, and give it no regular work before.**
+`register` sets `state: setup`; `place` refuses a setup machine for every task but a `--setup` job
+(this verify run, a re-run of a row). Mark it ready only from the saved pass table:
+`machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`, which refuses
+any FAIL, PARTIAL or missing row and a machine with no capability audit. A row fixed later (a RAM cap,
+Docker, Android) is re-run and the table saved again before `ready`. TEST: `place` without `--setup`
+exits 3 with `machine in setup` until `set-state ready` succeeds (the fix for a box that took four
+PRs' heavy checks mid-verify, before its RAM cap landed, and OOM-killed its own CI gate row, 2026-12-11).

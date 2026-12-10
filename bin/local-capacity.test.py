@@ -23,6 +23,10 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("local-capacity.py")
+os.environ["AGENT_HEAVY_HOLD_FILE"] = os.path.join(tempfile.mkdtemp(), "heavy-hold.json")  # never this machine's hold
+# Every test reads the conservative profile unless it pins one: no registry, so never this box's own `dedicated`
+# (a run on a dedicated machine would otherwise waive the CPU lines the tests below check).
+os.environ["AGENT_MACHINE_REGISTRY"] = os.path.join(tempfile.mkdtemp(), "no-machines.json")
 spec = importlib.util.spec_from_file_location("local_capacity", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
@@ -44,7 +48,8 @@ def setUpModule():
     unittest.addModuleCleanup(lambda: shutil.rmtree(samples, ignore_errors=True))
     environment = mock.patch.dict(os.environ, dict({
         key: value for key, value in os.environ.items() if not key.startswith("LOCAL_CAPACITY_")
-    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json"), LOCAL_CAPACITY_OFFLINE="1"), clear=True)
+    }, AGENT_CPU_SAMPLES=os.path.join(samples, "cpu.json"), LOCAL_CAPACITY_OFFLINE="1",
+       HERDR_WAITS_DIR=os.path.join(samples, "waits")), clear=True)
     environment.start()
     unittest.addModuleCleanup(environment.stop)
     # Offline: the host's real swap paging never decides a fixture test (a thrashing test host would defer it).
@@ -233,6 +238,18 @@ class GateTests(unittest.TestCase):
                 gate.acquire(self.root, "build", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
 
+    def test_a_dedicated_4_core_7_gib_box_refuses_a_third_heavy_lease(self):
+        # 2026-12-11: three heavy suites on asus OOM-killed npm ci; the cap is fixed before memory grows
+        calm = (True, {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.3})
+        with mock.patch.object(gate, "dedicated_profile", return_value=calm), \
+                mock.patch.object(gate.os, "cpu_count", return_value=4):
+            first = gate.acquire(self.root, "alpha", os.getpid(), None)
+            gate.acquire(self.root, "beta", os.getpid(), None)
+            with self.assertRaisesRegex(gate.Busy, "dedicated box: 2 of 2 heavy jobs running"):
+                gate.acquire(self.root, "gamma", os.getpid(), None)
+            gate.release(self.root, first)
+            gate.acquire(self.root, "gamma", os.getpid(), None)
+
     def test_three_owners_are_admitted_and_a_fourth_is_refused_naming_all(self):
         first = gate.acquire(self.root, "alpha", os.getpid(), None)
         second = gate.acquire(self.root, "beta", os.getpid(), None)
@@ -384,6 +401,43 @@ class GateTests(unittest.TestCase):
         self.assertTrue(line.startswith("GO "))
         self.assertFalse([cmd for cmd in calls if cmd[0] == "/usr/sbin/sysctl"])
         self.assertFalse(hasattr(gate, "memory_pressure_level"))
+
+    def test_a_dedicated_box_runs_flat_out_and_defers_on_memory(self):
+        # asus 2026-12-11: 4 cores at 0.7% idle, load 5.8, PSI memory 0, 5 GiB of 7.1 available
+        saturated = (0.7, 5.8, 4, 0.0)
+        calm = {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.1}
+        before = gate.host_reading(sample=saturated, profile=(False, None))
+        self.assertTrue(before[0].startswith("DEFER"))
+        self.assertIn("CPU idle", before[1])
+        line, reason = gate.host_reading(sample=saturated, profile=(True, calm))
+        self.assertTrue(line.startswith("GO dedicated"), line)
+        self.assertIsNone(reason)
+        self.assertIn("memory stall", gate.host_reading(sample=saturated, profile=(True, dict(calm, psi_memory_some10=30.0)))[1])
+        self.assertIn("available RAM 0.5 GiB under 1", gate.host_reading(sample=saturated, profile=(True, dict(calm, mem_available_gib=0.5)))[1])
+        self.assertIn("memory thrash", gate.host_reading(sample=(0.7, 5.8, 4, 20.0), profile=(True, calm))[1])
+        self.assertEqual(gate.dedicated_profile(), (False, None))  # no registry entry: conservative
+
+    def test_a_linux_heavy_job_runs_in_its_own_memory_scope(self):
+        # 2026-12-11: three suites on asus (7.1 GiB, 2 heavy slots) OOM-killed npm ci; each job gets its own cgroup
+        with mock.patch.object(gate, "SCOPE_PROBE", True):
+            wrapped = gate.memory_scope(["npm", "ci"], ram_gib=7.1, cap=2)
+        self.assertEqual(wrapped[:5], ["systemd-run", "--user", "--scope", "-q", "--collect"])
+        self.assertIn("MemoryMax=3686M", wrapped)    # 7.1 - 1.0 reserve - 2.5 for the other job
+        self.assertIn("MemoryHigh=3174M", wrapped)   # 85% of it (3.1 GiB): throttle first, kill last
+        self.assertIn("MemorySwapMax=1024M", wrapped)
+        self.assertEqual(wrapped[-3:], ["--", "npm", "ci"])
+        with mock.patch.object(gate, "SCOPE_PROBE", False):  # macOS, or no user manager: unchanged
+            self.assertEqual(gate.memory_scope(["npm", "ci"], ram_gib=7.1, cap=2), ["npm", "ci"])
+
+    def test_a_dedicated_small_box_caps_heavy_leases_by_ram(self):
+        # 2026-12-11: asus (4 cores, 7.3 GB) OOM-killed npm ci with three heavy suites at once
+        with mock.patch.object(gate, "dedicated_profile", return_value=(True, {"ram_gib": 7.3})), \
+                mock.patch.object(gate.os, "cpu_count", return_value=4):
+            cap, why = gate.dedicated_heavy_cap()
+        self.assertEqual(cap, 2)
+        self.assertIn("4 cores", why)
+        with mock.patch.object(gate, "dedicated_profile", return_value=(False, None)):
+            self.assertIsNone(gate.dedicated_heavy_cap())
 
     def test_swap_paging_defers_a_heavy_lease_until_it_clears(self):
         # measured 2026-12-03: a thrashing Mac paged 7-17 MiB/s with CPU idle still 5-20%
@@ -1542,11 +1596,61 @@ class PriorityTests(unittest.TestCase):
         self.assertIn("config suite waits as background work: Simon's priority", err.getvalue())
         self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(90, 0, 8, None)))
 
-    def test_background_work_waits_on_a_loaded_host_and_gives_up_with_exit_75(self):
-        self.assertIn("CPU idle 5%", gate.background_defer_reason(self.root, sample=(5, 0, 8, None)))
-        with self.assertRaisesRegex(gate.Busy, "config suite deferred: .*gave up after 0 min"):
-            gate.background_wait(self.root, "config suite", 0, sleep=lambda _: None, sample=(5, 0, 8, None))
-        gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+    def test_background_work_never_waits_on_cpu_load_alone(self):
+        """CPU idle 5% at load 40 on 8 cores, no lease, no priority: the suite runs now at low QoS (2026-12-10:
+        nine config branches queued 2+ h on load alone)."""
+        self.assertIsNone(gate.background_defer_reason(self.root, sample=(5, 40, 8, None)))
+        self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(5, 40, 8, None)))
+        self.assertEqual(self.cli("background-wait", "--max-min", "0", load=40).returncode, 0)
+
+    def test_state_lock_contention_is_retried_not_a_hold(self):
+        """Two config landers check at the same moment: the state lock is busy for milliseconds, so background_hold
+        retries it and runs, never a 3-minute "unreadable" hold (2026-12-11: parallel landers stalled 90 s+)."""
+        import fcntl
+        gate.secure_root(Path(self.root))
+        fd = os.open(str(Path(self.root) / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        import threading
+        threading.Timer(0.3, lambda: (fcntl.flock(fd, fcntl.LOCK_UN), os.close(fd))).start()
+        self.assertEqual(gate.background_hold(self.root, sample=(90, 0, 8, None)), (None, False))
+        calls = []
+        def always_busy():
+            calls.append(1)
+            raise gate.StateLockBusy("busy")
+        with self.assertRaises(gate.StateLockBusy):
+            gate._past_busy(always_busy, budget_s=0.2, sleep=lambda s: None)
+        self.assertGreater(len(calls), 1, "contention is retried before it is reported")
+
+    def test_a_held_lease_holds_background_work_for_at_most_15_min_then_it_runs(self):
+        gate.acquire(self.root, "walker", os.getpid(), None)
+        reason, priority = gate.background_hold(self.root, sample=(90, 0, 8, None))
+        self.assertIn("heavy slot 1 held by walker", reason)
+        self.assertFalse(priority)
+        self.assertIn("memory thrash", gate.background_defer_reason(self.root, sample=(90, 0, 8, 99.0)))
+        waits = Path(self.tmp.name) / "waits"
+        clock = [0.0]
+        beacons = []
+
+        def tick(seconds):
+            beacons.append(json.loads(next(waits.glob("*.json")).read_text()))
+            clock[0] += seconds
+
+        with mock.patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertTrue(gate.background_wait(self.root, "config suite", 240 * 60, recheck=180, sleep=tick,
+                                                 sample=(90, 0, 8, None), waits_dir=waits))
+        self.assertEqual(clock[0], 15 * 60, "a lease hold ends at the 15 min cap, not at --max-min")
+        self.assertIn("runs at low priority", err.getvalue())
+        self.assertEqual(beacons[0]["what"], "config suite")
+        self.assertEqual(beacons[0]["state"], "queued")
+        self.assertIn("heavy slot 1 held by walker", beacons[0]["reason"])
+        self.assertEqual(beacons[0]["pid"], os.getpid())
+        self.assertEqual(list(waits.glob("*.json")), [], "the beacon is removed when the wait ends")
+
+    def test_a_priority_hold_still_gives_up_with_exit_75(self):
+        with self.assertRaisesRegex(gate.Busy, "config suite deferred: Simon's priority .*gave up after 0 min"):
+            gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
+            gate.background_wait(self.root, "config suite", 0, sleep=lambda _: None, sample=(90, 0, 8, None))
         result = self.cli("background-wait", "--what", "config suite", "--max-min", "0")
         self.assertEqual(result.returncode, gate.BUSY, result.stderr)
         self.assertIn("config suite deferred: Simon's priority 914113e1", result.stderr)
@@ -3526,6 +3630,37 @@ esac
                               env=env, capture_output=True, text=True, check=True, timeout=10)
         self.assertIn(str(self.nested), rows.stdout)
         self.assertIn("ownership unknown", rows.stderr)
+
+
+class HeavyHoldTests(unittest.TestCase):
+    """A capped machine's hold (machine_allocator.py hold-sync) makes a lower-priority run wait before admission and
+    lets a priority run through; no hold file admits as before (2026-12-10: server over its CPU budget, priority
+    PRs waiting behind ~17 workers' heavy steps)."""
+
+    def hold_file(self, floor, workers=()):
+        path = Path(tempfile.mkdtemp()) / "heavy-hold.json"
+        path.write_text(json.dumps({"v": 1, "machine": "box", "floor": floor, "reason": "provider CPU budget",
+                                    "until": time.time() + 600, "release": {"metric": "load15", "per_core": 0.0},
+                                    "workers": list(workers)}))
+        return path
+
+    def test_no_hold_file_admits_as_before(self):
+        with mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(Path(tempfile.mkdtemp()) / "none.json")}):
+            self.assertEqual(gate.heavy_hold_wait(None, ["npm", "test"]), 0)
+
+    def test_a_priority_step_goes_and_a_lower_one_is_held_then_busy(self):
+        import machine_allocator
+        path = self.hold_file("high", [{"worker": "t5", "cwd": os.getcwd(), "priority": "high"}])
+        with mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(path)}):
+            self.assertEqual(gate.heavy_hold_wait(None, ["--", "npm", "run", "e2e"]), 0)  # this checkout is high
+            seen = []
+            with mock.patch.object(machine_allocator, "hold_wait",
+                                   side_effect=lambda level, what: (seen.append((level, what)),
+                                                                    (gate.BUSY, "held"))[1]), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gate.heavy_hold_wait("normal", ["--", "npm", "run", "e2e"]), gate.BUSY)
+            self.assertEqual(seen, [("normal", "heavy step: npm")])
+            self.assertIn("capacity held", err.getvalue())
 
 
 if __name__ == "__main__":

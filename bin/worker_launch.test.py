@@ -144,6 +144,15 @@ check(rc == 0 and launched[launched.index('--on') + 1] == 'box-vps',
 check(any(c[0] == 'ssh' and 'box-ssh' in c for c in state['probes']), f'herdr name: ssh must use the alias: {state["probes"]}')
 registry.unlink()
 
+# priority at launch: a capped machine's heavy-step hold matches the worker by its checkout (2026-12-10)
+pri = argparse.Namespace(name='pip-2101', cwd='/w/pip', on=None, priority='high', label='Pip #2101')
+check(worker_launch.record_priority(pri, 'work', now_ts=1000) == 'high', 'priority: --priority high is recorded')
+rows = worker_launch.machine_allocator.read_worker_priorities(1001)
+check([(r['worker'], r['priority'], r['cwd'], r['boundary']) for r in rows] == [('pip-2101', 'high', '/w/pip', 'work')],
+      f'priority: worker row {rows}')
+check(worker_launch.record_priority(argparse.Namespace(name='x', cwd='/w/x', on=None), 'work') is None,
+      'priority: no --priority and no --label records nothing')
+
 ident.write_text('{}')
 os.environ['CLAUDECODE'] = '1'
 check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inherit claude: {worker_launch.order()}')
