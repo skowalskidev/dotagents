@@ -47,6 +47,7 @@ which is why benchmarking tools prefer counted work to timers.
 | Speed | Output tokens per request, median | down | `bin/kpi.py` (reported; load-independent effort) |
 | Speed | Stop-hook blocks per request | ≤ 0.3 | `hooks/intent-ledger.sh` skips paused turns |
 | Speed | Polls of a background task's output | = 0 | `hooks/check-cache-guard.py` |
+| Speed | Stale items older than 1 h: background tasks with no output and no live wait beacon, stalled queue workers | = 0 | `bin/supervisor.py` (one reconcile pass per turn, reaper tick and Linux timer) proposes each stop or re-queue to its owning session, which applies it with a visible command; its `kpi.json` feeds the SessionStart line `hooks/config-status.sh` prints when missed |
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `hooks/check-cache-guard.py` (input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
 | Speed | Config landing lag: a `config-update/*` branch's last commit to landed on origin/main, p90 minutes over 7 days | ≤ 30 | the one marshal (`bin/config_land_queue.py`) lands enqueued branches serially and records each lag; `config_land_queue.py lag` reports it; `hooks/config-status.sh` warns at SessionStart when a finished branch waits over 1 h |
 | Speed | Subagents per small request (≤ 5 edits) | ≤ 0.1 | quick-path routing in `hooks/task-intake.sh` |

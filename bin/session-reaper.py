@@ -54,6 +54,8 @@ A sweep removes ONLY:
      the links in its last reply) is MERGED or CLOSED: `hc kill`, which keeps it in `hc ls --all`;
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
 Never a remote, never `--force`, never a Conductor workspace (that is the app's archive flow).
+Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
+background tasks, reports orphans and refreshes the stale-items KPI.
 `sweep --dry-run` prints the verdict for every candidate and changes nothing.
 """
 import argparse
@@ -1096,7 +1098,20 @@ def tick(event: str = "Timer") -> list:
     for report in reports or [{"event": event, "repo": ""}]:
         report.setdefault("spaces", spaces)
         log(report)
+    supervise(event)
     return reports
+
+
+def supervise(event: str) -> None:
+    """The sessionless supervisor pass (bin/supervisor.py) on every tick: it signals nothing and proposes nothing;
+    it logs stale tasks, reports orphans and refreshes the KPI record. It never fails the tick."""
+    if os.environ.get("AGENT_SUPERVISOR") == "off":
+        return
+    try:
+        import supervisor
+        supervisor.run_pass(event=f"tick:{event}")
+    except Exception as e:  # noqa: BLE001 - the supervisor is a pass of its own; the sweep already logged
+        log({"event": event, "supervisor": f"failed: {type(e).__name__}"})
 
 
 def kick(repo: str, pr: str) -> None:

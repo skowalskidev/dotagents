@@ -923,6 +923,24 @@ heartbeat with a 60 s expiry. TEST: a background wait row older than 30 min in H
 "stale" because it truly made no progress, never because it was silent by design (the fix for five
 healthy config landings and six helper waits shown "stale 32 min to 2 h", 2026-12-10).
 
+**DO act on the supervisor's proposals in the turn they appear; Herdr's Stop button is a manual
+override, never the plan.** `bin/supervisor.py` runs one reconcile pass (a Kubernetes-style control
+loop) on each turn (`hook` on UserPromptSubmit and Stop, at most every 5 min per session) and on every
+reaper `tick` (nightly LaunchAgent on macOS, hourly systemd timer on Linux). It never signals anything
+itself. For this session's own work it proposes: stopping a background shell with no output for 30 min
+and no live wait beacon (its group leader a direct child of this session's `claude`, holding the task's
+output file), stopping a config lander whose branch is also in the marshal queue (a duplicate) or that
+holds the suite lock with under 2 CPU s in 15 min while others wait, and re-queueing a stalled queue worker
+of this terminal. The next prompt lists each as `python3 ~/.agents/bin/supervisor.py apply <id>`: run each
+as its own visible command; it re-checks ownership, then sends SIGTERM, 10 s grace, SIGKILL. Another live
+session's item is logged `due` for its own turn; an ended session's orphan is reported only. Never a
+heavy-lease holder, a leased stack workspace or a terminal's foreground group. A stop with no per-kill
+review is a permission rule Simon adds himself; never wire one. `supervisor.py summary` is the day line
+under `obligations.py status`. NUMBER: TTL 30 min, grace 10 s, queued at most 6 h past its beacon's start.
+TEST: `supervisor.py kpi` reads 0 stale items older than 1 h (KPIS.md); every listed proposal is applied
+or answered in the turn it appears (the fix for Herdr rows reading "stale 49m / Stop" that Simon had to
+click, and ten stuck config landers whose kills waited on him, 2026-12-10).
+
 **DO research a faster method at 3x a step's expected time, and reuse what a sibling platform
 proved.** An orchestrator session never waits in the foreground at all (`rules/process.md` § Never go
 silent on a long wait; `hooks/foreground-wait-guard.py`).

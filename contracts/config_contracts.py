@@ -551,13 +551,28 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library plus the system ruby for YAML; keep bin/ci-gate-list.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/supervisor.py": {
+        "mission": "Simon never hunts for a stale task or a stuck worker: the config finds each one, names its owner and hands that owner's agent the exact visible command, and Herdr only shows the state.",
+        "purpose": "One reconcile pass on each turn (hook on UserPromptSubmit and Stop) and every session-reaper tick that detects stale background tasks, stuck config landers and stalled queue workers, writes stop or re-queue proposals for the owning session, starts the reaper's cleanup and records the stale-items KPI.",
+        "criteria": [
+            "A pass never signals a process and never ends a terminal: it writes proposals (reason and ownership proof) to state/supervisor/proposed.json; only `apply <id>`, run by the owning session's agent as a visible command the permission system reviews, acts, after re-checking the proof on a fresh process table (bin/supervisor.test.py RealProcesses test_a_pass_signals_nothing_and_proposes_only_its_own_task_then_apply_stops_it, test_apply_refuses_when_the_task_wrote_output_since).",
+            "A background shell task is stale after 30 min with no output and no live wait beacon (pid running, beat within 2 x every + 60 s); a live beacon makes it queued until its until, at most 6 h after it began (Classify).",
+            "A task stop is proposed only for the pass's own session and only for a group that is a direct child of that session's claude leading its own group outside claude's group and holding the task's output file; another live session's task is logged due, an ended session's orphan is reported and never proposed; a heavy-lease holder, a leased stack workspace and a terminal's foreground group are kept (Ownership, Decide).",
+            "apply stops with SIGTERM, 10 s grace, then SIGKILL, and never signals a leader that changed since the proposal (Stop).",
+            "A worker re-queue is proposed only for a running queue row whose Herdr parent is this session's terminal (HC_TERMINAL_ID), agent working, no transcript line for 30 min, no live beacon and an open PR named; apply ends it with hc kill and re-queues the row; past 3 re-queues per label in 6 h the pass moves the row to the dead set, a queue-state change only (Workers).",
+            "Config landers (processes with agent-config-suite.lock or agent-config-land.lock open): for the own session's landers a stop is proposed for a duplicate of a marshal-queued branch and for the suite-lock holder that used under 2 CPU s in 15 min while another lander or the marshal's queue waits; the marshal, its own lander, a lander making progress and a quiet holder nobody waits for are not named; another live session's lander is due; an ended session's lander is reported only (Landers).",
+            "Every proposal, apply, due, orphan and dead entry is a line in state/supervisor/actions.jsonl; the owner's next prompt lists its proposals with the apply command; summary is printed under obligations.py status; kpi.json holds stale items older than 1 h and hooks/config-status.sh prints session-line when it is above 0 or no pass ran for 3 h (HookAndReadouts).",
+            "AGENT_SUPERVISOR=off makes a pass propose nothing and apply refuse; only pid, ppid, pgid, tpgid and the executable name of a process are read, never its arguments.",
+            "Python 3.9+, standard library only; keep bin/supervisor.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/wait_beacon.py": {
         "mission": "Simon's task list tells a wait that is queued for a reason apart from a task that is stuck, so he never kills a healthy queued landing or trusts a dead one.",
         "purpose": "Publishes a heartbeat file per waiting process (<pid>.json under $HERDR_WAITS_DIR or ~/.local/state/herdr/waits) that Herdr's Agents list reads to show queued with the reason.",
         "criteria": [
             "publish writes one single-line JSON record (v, pid, what, state queued or waiting, reason, since, beat, every, optional until) atomically; what and reason are one line of at most 120 characters, never a command line; an unwritable directory returns None, never raises.",
             "Beacon removes its file on exit and prunes beacons whose pid is gone; run publishes a waiting beacon every --every seconds (at least 5) while its command runs, removes it at the end and exits with the command's code (128 + signal for a signal).",
-            "local-capacity.py background-wait publishes a queued beacon refreshed on each re-check while it holds; hooks/foreground-wait-guard.py treats wait_beacon.py run as a wait.",
+            "local-capacity.py background-wait publishes a queued beacon refreshed on each re-check while it holds, and bin/config-land-check.py publishes one while a lock wait blocks (bin/supervisor.test.py LandCheckBeacon); hooks/foreground-wait-guard.py treats wait_beacon.py run as a wait.",
             "Python 3.9+, standard library only; keep bin/wait_beacon.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -3920,6 +3935,7 @@ CONTRACTS: dict[str, dict] = {
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
             "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
+            "Each tick then runs the sessionless bin/supervisor.py pass; a supervisor failure is logged and never fails the tick; AGENT_SUPERVISOR=off skips it.",
         ],
     },
     "bin/transcript_index.py": {

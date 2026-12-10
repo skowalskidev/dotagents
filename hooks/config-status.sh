@@ -101,6 +101,12 @@ nightly="$(/usr/bin/python3 "$REPO/bin/nightly_learning.py" session-line 2>/dev/
 
 ${nightly}
 (Give Simon this as one line in your first reply.)"
+# The supervisor's KPI (KPIS.md: stale items older than 1 h = 0): one line when its last pass missed it or no pass
+# ran for 3 h. Reads its kpi.json only; no ps or lsof at session start.
+supervisor="$(/usr/bin/python3 "$REPO/bin/supervisor.py" session-line 2>/dev/null)"
+[ -n "$supervisor" ] && msg="${msg}
+
+${supervisor}"
 [ -n "$linkfix" ] && msg="${msg}
 
 LINKS REPAIRED (bin/agents-link.sh):
