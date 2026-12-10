@@ -118,8 +118,8 @@ DO run these, in order, and no other stage:
 7. The PR body: TLDR; Deploy TLDR whose steps each carry `Check:`, `Smoke:` and `Rollback:`; both
    journeys; `## Test matrix` with `Tier: hotfix (<trigger>)`, the `Fails without the change` column
    and the lines `Root cause:`, `Mainstream practice:` (a primary-source link, or `departs: <why>`) and
-   `Judge:` (provider, verdict, head sha); `## Regression check` with its per-file table and the lines
-   `Happy paths:` and `Paid paths:` (each path and its test, or `none: <why>`); `## Screenshots` (the
+   `Judge:` (provider, verdict, head sha); `## Regression check` with its per-file table and the
+   No-regression block (§ Regression check); `## Screenshots` (the
    pair, or the no-surface line with `Checked outputs:`).
 8. Green CI; `intent-ledger.sh gate <branch> HEAD PASS hotfix "<trigger>; skipped: <stages>"`; merge
    on Simon's word; then `references/git-pr-deploy.md` § Prod check after every production deploy.
@@ -1142,10 +1142,53 @@ touching code that produces results (search, ranking, answers, supply, fares) re
 production cases on base and head through § Production compatibility gates and compares result count,
 best value and time to first result per case. NUMBER: at least 20 recent cases, or all when fewer;
 fewer results, a worse best value or a slower p50 or p95 than base is a regression unless stated
-INTENDED with its ask. Record one `Speed and results:` line under `## Regression check`.
+INTENDED with its ask. Record it as the `Speed and results:` line of the No-regression block below.
 TEST: every added awaited step names its off-path proof or production latency read, and every
 result-producing diff names its replay count and base-vs-head figures (the fix for a 2026-12-09 finish
 line where Simon had to ask, per PR, whether happy and paid paths, load times and results held).
+
+**DO prove no new error stops a person on a path the diff reaches, at every tier.** List every throw,
+reject, error state, error screen and refusal the diff adds or newly reaches on a user path (`git diff`
+for `throw`, `reject`, `Error(`, error copy keys and error components). Each one has a test driving the
+path into that error and showing the person can still go on (a retry, a fallback, the next step
+renders), or is stated INTENDED with the ask that wants the stop. A refusal on a pay path follows
+`rules/engineering-standards.md` § Payment paths. DON'T count a caught error as safe until a test shows
+the screen after it. Record it as the `Errors:` line.
+
+**DO time every loading screen and first paint the diff can slow, base against head, at every tier.**
+Code that runs before first paint or while a loading screen shows counts: app or route boot, layouts,
+providers, middleware, route loaders, a splash or loader screen, and the first request a screen waits
+on. Measure it, never argue it: an e2e trace (Playwright trace or the Performance API's
+first-contentful-paint and the time the loading screen leaves) at least 5 runs each on base and head
+with the same data, or the production p50 and p95 of that step through `/sk:ship-verify-with-prod-data`.
+NUMBER: a head median or p95 slower than base by more than 5% or 50 ms, whichever is larger, is a
+regression unless stated INTENDED. DON'T count "not awaited" or "runs in parallel" as the timing.
+Record it as the `Loading screens:` line with both figures.
+
+**DO run the onboarding steps through the pay-path pass above**, every onboarding screen from first
+open to the first result, sign-up or paywall, for each account state that reaches it: each step has a
+test on base and head showing the person reaches the next step. Record pay and onboarding steps on the
+`Blocked steps:` line.
+
+**DO post one No-regression block under `## Regression check` on every PR at every tier:**
+
+```
+No-regression:
+- Happy paths: <each path and its test on base and head, or none: <why>>
+- Paid paths: <each pay path and its test on base and head, or none: <why>>
+- Speed and results: PASS|INTENDED|N/A <evidence: latency read, replay counts, off-path proof>
+- Errors: PASS|INTENDED|N/A <evidence: each new error and its continue test>
+- Loading screens: PASS|INTENDED|N/A <evidence: base and head median and p95, method>
+- Blocked steps: PASS|INTENDED|N/A <evidence: each onboarding and pay step and its test>
+```
+
+N/A carries the reason the diff reaches no such path; INTENDED names the ask. `bin/pr-landing-gate.py`
+fails a body with no `No-regression:` line, a missing line, a verdict other than PASS, INTENDED or N/A,
+fewer than 3 words of evidence after the verdict, or fewer than 3 words after `Happy paths:` or
+`Paid paths:`. An open PR picks the block up at its next gate run, since the gate reads the live body.
+TEST: every PR body's `## Regression check` holds all six lines with evidence (the fix for Simon
+asking, 2026-12-10, whether anything slows a path or a loading screen, blocks a pay or onboarding step,
+or throws an error that stops a person, on every PR the full ship runs).
 
 **DO check browser support for every web platform API a diff newly reaches on a user path, at every
 tier, before ready.** Newly reached means a new call (a global, static method, DOM or CSS feature) OR a

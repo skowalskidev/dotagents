@@ -23,6 +23,9 @@ the change).
 The Regression check section holds one row per pre-existing file the PR modifies, renames or removes
 (the PR's file list, `gh api .../pulls/<n>/files`), each with PASS or INTENDED and a filled cell in the
 table's Base-vs-head evidence column: the method is references/testing-strategy.md § Regression check.
+At every tier the same section holds the No-regression block: a `No-regression:` line, then `Happy
+paths:` and `Paid paths:` (three or more words each) and `Speed and results:`, `Errors:`, `Loading
+screens:` and `Blocked steps:`, each PASS, INTENDED or N/A followed by three or more words of evidence.
 A PR whose Test matrix names the deep tier holds a Value safety section: its six labelled lines, or a
 reasoned does-not-apply (references/testing-strategy.md § Value safety). Unless its Provider lifecycle
 line is a reasoned does-not-apply, the section holds a Provider lifecycle sub-heading whose table has
@@ -63,8 +66,8 @@ A Hotfix PR (the Test matrix's first named tier is hotfix and it names no deep t
 references/testing-strategy.md § Hotfix tier: it fails when its changed files hold more than
 HOTFIX_MAX_FILES product file (tests, docs and CI excluded) or any migration, schema or SQL file. Its
 Test matrix holds the Root cause, Mainstream practice (a link, or departs: <why>) and Judge lines and
-the Fails without the change column; its Regression check holds the Base-vs-head column and the Happy
-paths and Paid paths lines; its Deploy TLDR holds Check:, Smoke: and Rollback:. It needs no Prod data
+the Fails without the change column; its Regression check holds the Base-vs-head column and the
+No-regression block; its Deploy TLDR holds Check:, Smoke: and Rollback:. It needs no Prod data
 heading, no merge-train or rollback row and no Part verdicts. The safety rows stay when the diff touches
 them: a payment, entitlement or auth file (VALUE_PATH) needs Value safety, native app code or a payment
 path needs the Real-environment walk, and a file installed builds load needs the installed-build lines.
@@ -149,7 +152,9 @@ NEEDS = {
                     "a 'Fails without the change' column filled on every COVERED row, no mutant surviving; "
                     "on a hotfix PR, the Root cause:, Mainstream practice: and Judge: lines"),
     "Regression check": ("a table with a Base-vs-head evidence column; a row per modified pre-existing file, "
-                         "each with evidence and PASS or INTENDED"),
+                         "each with evidence and PASS or INTENDED; a No-regression: block with Happy paths:, "
+                         "Paid paths:, and Speed and results:, Errors:, Loading screens:, Blocked steps: each "
+                         "PASS, INTENDED or N/A with evidence"),
     "Prod data": "a PASS or FAIL verdict and a cohort table, or a reasoned does-not-apply; not on a Light PR",
     "Value safety": ("on a deep-tier PR, the lines Happy path:, Failure re-enacted:, Wrong recipient:, "
                      "Incident replay: (with N/N), Provider lifecycle: and Residual risk:, or a reasoned "
@@ -201,7 +206,6 @@ HOTFIX_MAX_FILES = 1
 MIGRATION_PATH = re.compile(r"(^|/)(migrations?|db|schemas?)/|\.sql$|(^|/)schema\.[a-z]+$|\.prisma$", re.I)
 # The lines a Hotfix PR states in place of the stages it skips, each with three or more words after it.
 HOTFIX_MATRIX_LINES = ("Root cause", "Mainstream practice", "Judge")
-HOTFIX_REGRESSION_LINES = ("Happy paths", "Paid paths")
 HOTFIX_DEPLOY_LINES = ("Check", "Smoke", "Rollback")
 # A hotfix touching auth or access keeps Value safety beside the payment paths.
 AUTH_PATH = re.compile(r"auth|login|sign-?in|permission|polic(?:y|ies)", re.I)
@@ -381,6 +385,36 @@ def check_regression(text, modified, light=False):
         out.append("Regression check: no PASS or INTENDED result for " + ", ".join(unresolved[:5]))
     if unevidenced:
         out.append("Regression check: no base-vs-head evidence for " + ", ".join(unevidenced[:5]))
+    return out
+
+
+# references/testing-strategy.md § Regression check: the No-regression block every PR posts at every tier.
+NO_REGRESSION = re.compile(r"(?:^|\n)[\s*_>#-]*No-regression\W{0,3}:", re.I)
+NO_REGRESSION_PATHS = ("Happy paths", "Paid paths")
+NO_REGRESSION_VERDICTS = ("Speed and results", "Errors", "Loading screens", "Blocked steps")
+NO_REGRESSION_VERDICT = re.compile(r"^\**\s*(PASS|INTENDED|N/A)\b\**\W*((?:\S+\s*){3,})", re.I)
+
+
+def check_no_regression(text):
+    """Missing-row strings for the No-regression block in the Regression check section."""
+    if text is None:
+        return []
+    found = NO_REGRESSION.search(text)
+    if not found:
+        return ["Regression check: no 'No-regression:' block (Happy paths, Paid paths, Speed and results, "
+                "Errors, Loading screens, Blocked steps; references/testing-strategy.md § Regression check)"]
+    block, out = text[found.end():], []
+    absent = [label for label in NO_REGRESSION_PATHS if not labelled(block, label)]
+    if absent:
+        out.append("Regression check: the No-regression block has no " + ", ".join(f"'{a}:'" for a in absent)
+                   + " line (each path with its test on base and head, or 'none: <why>')")
+    for label in NO_REGRESSION_VERDICTS:
+        line = re.search(r"(?:^|\n)[\s*_>-]*" + re.escape(label) + r"\W{0,3}:\**[ \t]*([^\n]*)", block, re.I)
+        if not line:
+            out.append(f"Regression check: the No-regression block has no '{label}:' line")
+        elif not NO_REGRESSION_VERDICT.match(line.group(1).strip()):
+            out.append(f"Regression check: the No-regression '{label}:' line needs PASS, INTENDED or N/A "
+                       "followed by 3 or more words of evidence")
     return out
 
 
@@ -830,7 +864,7 @@ def check_hotfix(found, changed):
     if moved:
         out.append("Test matrix: the hotfix tier holds no migration, schema or SQL file; this PR changes "
                    + ", ".join(moved[:5]) + "; size it at its Deep trigger")
-    matrix, regression, deploy = found.get("Test matrix"), found.get("Regression check"), found.get("Deploy TLDR")
+    matrix, deploy = found.get("Test matrix"), found.get("Deploy TLDR")
     absent = [label for label in HOTFIX_MATRIX_LINES if not labelled(matrix, label)]
     if absent:
         out.append("Test matrix: a hotfix PR has no " + ", ".join(f"'{a}:'" for a in absent) + " line")
@@ -838,11 +872,6 @@ def check_hotfix(found, changed):
     if mainstream and not LINK.search(mainstream.group(1)) and not re.search(r"\bdeparts?\b", mainstream.group(1), re.I):
         out.append("Test matrix: the hotfix 'Mainstream practice:' line has no primary-source link and no "
                    "'departs: <why>'")
-    if regression is not None:
-        absent = [label for label in HOTFIX_REGRESSION_LINES if not labelled(regression, label)]
-        if absent:
-            out.append("Regression check: a hotfix PR has no " + ", ".join(f"'{a}:'" for a in absent)
-                       + " line (each path with its test on base and head, or 'none: <why>')")
     if deploy is not None:
         absent = [label for label in HOTFIX_DEPLOY_LINES if not re.search(re.escape(label) + r"\W{0,3}:", deploy, re.I)]
         if absent:
@@ -1010,6 +1039,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing += check_matrix_head(order, head, carry)
 
     missing += check_regression(found.get("Regression check"), list(modified or ()), light)
+    missing += check_no_regression(found.get("Regression check"))
 
     prod = found.get("Prod data")
     if prod is None:
