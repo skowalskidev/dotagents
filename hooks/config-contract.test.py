@@ -493,6 +493,11 @@ CRITERIA: list[tuple[str, str]] = [
      "docker and kvm; remote-box-userspace.sh installs the JDK, Android SDK and an agent AVD for a repo "
      "with an Android app; § 7 verifies hello-world, the local stack, a Gradle unit run and an emulator "
      "boot (the fix for asus handed back with no Docker or Android, 2026-12-11)."),
+    ("walk-preflight-resolves-providers-before-setup",
+     "The production-equivalent stack preflight in references/testing-strategy.md starts by resolving every "
+     "external provider the journey reaches with connector_registry.py resolve, before any setup, and puts a "
+     "provider with no route or no sandbox key in the front-loaded block (the fix for a walk set up and then "
+     "blocked on a provider with no key route, 2026-12-11)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -4317,6 +4322,17 @@ def check_remote_machine_named_after_its_hostname() -> None:
     skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
     check("hostname -s" in skill,
           "setup-remote-machine-copilot must name the hostname default when it registers the machine.")
+
+
+def check_walk_preflight_resolves_providers_before_setup() -> None:
+    ref = read("references/testing-strategy.md")
+    sec = ref.split("**DO hand him a production-equivalent stack", 1)[-1].split("\n**DON'T blank", 1)[0]
+    first = sec.split("\n1. ", 1)[0]
+    check("connector_registry.py resolve" in first and "Before building or seeding" in first,
+          "testing-strategy.md's stack preflight must open with a connector_registry.py resolve per provider, "
+          "before any setup (step 0), not after the stack is built.")
+    check("front-loaded block" in first and re.search(r"TEST:.*resolve", first, re.S) is not None,
+          "step 0 must send a provider with no route or sandbox key to the front-loaded block and carry a TEST.")
 
 
 def check_host_platform_gates_native_only_work() -> None:
