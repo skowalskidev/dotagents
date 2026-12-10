@@ -635,6 +635,7 @@ CONTRACTS: dict[str, dict] = {
             "In a repo with a top-level ios/ or android/ directory, fail every Standard or Deep PR, native-only and web-only ones included, and every Light PR whose diff reaches an installed build, whose Deploy TLDR section holds no 'No app build needed: <why>' or 'Needs an app build: <which parts wait>' line with a reason of at least three words on the same line.",
             "Exit 0 with one PASS line, 1 with one FAIL line per missing row, 2 on bad arguments, a gh failure or a body under 200 characters.",
             "Fail a Deploy TLDR whose text holds a second-approval phrase (SECOND_APPROVAL: 'only on/after/with <someone>\'s word/yes/go-ahead', 'not part of this merge', 'separate approval'); a stated trigger condition and Simon's quoted keep-it-off pass.",
+            "At any tier, fail a PR changing a backfill, replay, reprocess, resync, reindex or bulk-import route (LONG_RUN_PATH, tests excluded) whose body holds no 'Platform limit:' line with two durations (run time at production volume and the platform limit), chunking with a concurrency number, or a reasoned does-not-apply (Deploy safety check 5).",
             "With Simon's logged merge order for the PR (merge_ordered) and a 'Walked by Simon: <where, when, what>' line (SIMON_WALK) or a Screenshots no-visible-surface line with no image, evidence_waiver prints each Verification runs and Screenshots row as WAIVED and drops it from the failures; every other row still fails, and with no order or no walk nothing is waived (bin/pr-landing-gate.test.py merge-order waiver).",
             "Python 3.9+, standard library only; keep bin/pr-landing-gate.test.py passing under /usr/bin/python3.",
         ],
@@ -3131,6 +3132,17 @@ CONTRACTS: dict[str, dict] = {
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
+    "hooks/foreground-wait-guard.py": {
+        "mission": "The orchestrator never holds the turn on a wait, so Simon's next message is answered at once instead of sitting queued.",
+        "purpose": "PreToolUse Bash: in an orchestrator session, denies a foreground long wait unless run_in_background is true; UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role.",
+        "criteria": [
+            "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
+            "Denies gh run watch, gh pr checks --watch, hc wait, pr-ci-wait.py without --once, a capacity-queued run, config-land-check.py, a full config suite, a test suite, a build, a --watch flag, a sleep over 10 s, a loop that sleeps and a timeout over 60000 ms, matched only at a command start so a command named in data passes.",
+            "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",
+            "A delegated worker (AGENT_DELEGATED_WORKER=1), an Agent-tool subagent (agent_id or agent_type) and an unmarked session pass; fails open on a malformed payload.",
+            "hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
     "hooks/detached-job-guard.py": {
         "mission": "Every background job Claude starts wakes the session when it ends, so Simon is never left waiting on a promised report that nothing will trigger.",
         "purpose": "PreToolUse: denies a Bash call that detaches a job with `&`, nohup, disown, setsid or a backgrounded subshell.",
@@ -3613,6 +3625,23 @@ CONTRACTS: dict[str, dict] = {
             "path, scripts under this config's bin/, and text that only mentions the words.",
             "Fails open on a malformed payload.",
             "Denies hc run of a role agent (a --name or role= label naming a role with a space, a template named for it, or a brief naming its skill) and points to agent_roles.py send; passes task workers and the helper itself.",
+        ],
+    },
+    "hooks/ready-claim-guard.py": {
+        "mission": "Simon hears a PR is ready to merge only when its gate PASS at that head and tier exists, so no merge word of his is spent on a PR the merge guard then refuses.",
+        "purpose": "PreToolUse Bash guard: a `hc send` merge hand-back (`ready: merge #N at <sha>`, `queue #N at <sha>`) "
+                   "passes only when this session's ledger holds a newest gate PASS at that exact head, at or above the "
+                   "highest tier the branch's records name; `verify <sha> --ledger <file|->` gives the orchestrator the "
+                   "same verdict on a worker's ledger before it relays a ready.",
+        "criteria": [
+            "Denies a hand-back whose head has no gate record, a newest record that is BLOCKED or N/A, a PASS below "
+            "the tier the branch's records set, or no sha, naming the head, the record and its reason.",
+            "Passes a hand-back with a PASS at the branch's tier on that head, a ready line naming no PR, merge, gate "
+            "or PASS, and any command that is not hc send.",
+            "Reads gate records only through hooks/git-commit-guard.py (_session_gates, _gate_records, TIER_RANK), "
+            "the merge guard's own reader, so the two verdicts cannot drift.",
+            "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) in "
+            "hooks/ready-claim-guard.test.py.",
         ],
     },
     "bin/agents-link.sh": {

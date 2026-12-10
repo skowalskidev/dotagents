@@ -68,6 +68,16 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/detached-job-guard.py",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/ready-claim-guard.py",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -199,6 +209,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -239,6 +258,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/intent-ledger.sh skill",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -270,6 +294,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/scenario-handoff-guard.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/ready-claim-guard.py stop",
+            "timeout": 15
           },
           {
             "type": "command",

@@ -594,7 +594,7 @@ HOOK_ROUTING: list[dict] = [
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "repo_freshness.py"]},
     # Stop is the one event where a wrong matcher is unrecoverable from inside the session it hits,
     # so it is pinned: reconciliation, links, scenario handoff proof and branch/decision gates.
-    {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "config-branch-gate.py", "decision_ledger.py", "obligations.py", "worker_liveness.py", "work_queue.py"]},
+    {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py", "decision_ledger.py", "obligations.py", "worker_liveness.py", "work_queue.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.
     {"event": "SessionStart", "tool": None,
@@ -602,6 +602,42 @@ HOOK_ROUTING: list[dict] = [
                 "port-registry-sweep.sh", "session-identity.sh", "repo_freshness.py", "worktree-freshness.sh", "session-reaper.py",
                 "scheduled_tasks.py"]},
 ]
+
+# The ready-claim guard reads every Bash call: a worker's `hc send` merge hand-back passes only with a gate PASS
+# at that head and tier in its ledger (hooks/ready-claim-guard.py); with no ledger here, a claim is denied.
+for case in HOOK_ROUTING:
+    if case['event'] == 'PreToolUse' and case['tool'] == 'Bash':
+        case['expect'].append('ready-claim-guard.py')
+HOOK_ROUTING += [
+    {"event": "PreToolUse", "tool": "Bash",
+     "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py", "detached-job-guard.py",
+                "ready-claim-guard.py"],
+     "tool_input": {"command": command}, "decides": {"ready-claim-guard.py": decision}}
+    for command, decision in (
+        ('hc send t1 "ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"', "deny"),
+        ('hc send mac/t1 "queue #2076 at 566ec260b"', "deny"),
+        ('hc send t1 "ready: merge #2076"', "deny"),
+        ('hc send t1 "ready for the next task"', "allow"),
+        ('echo "ready: merge #2076 at 566ec260b"', "allow"),
+    )
+]
+# The foreground-wait guard: in an orchestrator session a foreground long wait (gh run watch, hc wait,
+# a build) is denied and the background form passes; outside one (no session mark, as here) it passes
+# (hooks/foreground-wait-guard.test.py drives the orchestrator side). UserPromptSubmit and PostToolUse
+# Skill mark the session when it takes the orchestrator role.
+HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
+                     "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                                "detached-job-guard.py", "ready-claim-guard.py"],
+                     "tool_input": {"command": "gh run watch 1 --exit-status"},
+                     "decides": {"foreground-wait-guard.py": "allow"}})
+for case in HOOK_ROUTING:
+    if ((case['event'], case['tool']) in {('PreToolUse', 'Bash'), ('PostToolUse', 'Skill')}
+            or case['event'] == 'UserPromptSubmit'):
+        case['expect'].append('foreground-wait-guard.py')
 
 # Connector-first is orthogonal to the existing Bash and navigation checks above.
 for case in HOOK_ROUTING:

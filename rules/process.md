@@ -82,8 +82,10 @@ turn: `references/parallelization.md` § Verify a worker is alive before you cal
 
 ### Never go silent on a long wait
 DO post one line (what waits, on what, ETA) once a wait passes 5 min; never queue behind a lease or
-simulator this session holds; at 3x a step's expected time, research a faster method and reuse what a
-sibling platform proved. TEST: no stretch over 5 min without a status line.
+simulator this session holds; at 3x its ETA: `references/dev-server-hygiene.md` § Waiting on a
+background job. **DO give every orchestrator wait `run_in_background: true` or a worker, then end the
+turn; foreground calls stay under 30 s** (`hooks/foreground-wait-guard.py`).
+TEST: no 5 min without a status line; no orchestrator message queued behind a wait.
 
 ### A message that arrives mid-run is a QUEUED task, not an interrupt
 When a new request lands mid-work, add it to the checklist and keep going — never drop the current task
@@ -143,8 +145,7 @@ TEST: a hand-back naming an open PR from this run cites that PR's landing-gate r
 
 ### Commit when a task is finished (durable authorization)
 **When a task is complete and verified, commit it — you do NOT need to ask first.** This is standing
-authorization overriding the default ask-first behavior. Use the batch's final verification evidence
-before the completion commit; an intermediate checkpoint commit does not trigger extra checks.
+authorization overriding the default ask-first behavior (`references/git-pr-deploy.md` § Git, PRs, integration).
 If on the default branch (`main`), create a branch first. Never commit or
 disturb my uncommitted WIP in the main checkout when working in a worktree.
 
@@ -192,7 +193,6 @@ failure fix and re-run the WHOLE check until every row passes; hand off with the
 screenshots path. Thresholds and tool: `references/screenshot-review.md` § Hand-off check. DO apply § Refresh after the follow-up batch
 by default for UI ticket work.
 **DO view a phone-width screenshot of every changed section from this build before handing over a preview link, and name its path;** `references/screenshot-review.md` § Hand-off check.
-**DON'T count another file's render, one state, a DOM string or non-white pixels as the check.**
 **DO measure a supplied-design build** (`references/workflow-loops.md` § Build from a supplied design
 source); hand off its report, never an eye comparison.
 TEST: a visual hand-off with no pass table over every switchable state of the file actually opened, a

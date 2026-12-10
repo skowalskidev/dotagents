@@ -595,6 +595,13 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   inside a long-running step; every hand-off has a running head watch (the fix for a one-line spacing
   fix that sat queued behind a worker's 9-minute build wait, took 68 minutes, and never reached the
   walk stack after the push).
+- **DO keep the orchestrator's turn free: every wait (CI watch, `hc wait`, build, test, long query,
+  sleep) runs with `run_in_background: true` or in a worker, and the turn ends.** The harness re-invokes
+  the session when the background call exits; a foreground wait holds the turn and Simon's messages
+  queue behind it. Foreground calls stay under 30 s (`timeout` at most 30000). `hooks/foreground-wait-guard.py`
+  denies a foreground long wait in a session marked orchestrator (its slash command or Skill load, or
+  `AGENT_ROLE=orchestrator`). TEST: no orchestrator foreground Bash call runs over 30 s (the fix for a
+  `gh run watch` with a 600000 ms timeout that queued two of Simon's messages for 10 minutes).
 - **DO place each new task with `machine_allocator.py place ... --json`** (§ Place tasks across
   machines) and start it in a space on the machine it names. That is the top level. Each worker keeps
   its own `local-capacity.py` leases and waits on exit 75 (`references/dev-server-hygiene.md`
@@ -850,6 +857,27 @@ DON'T wait on an agent with `--output "<marker>"`: Herdr's own help says `--outp
 agents"; the agent's screen redraws its brief, which names the marker, so the wait ends at once (2026-12-03:
 `--output "DONE"` ended at turn 0 on a Codex worker told to reply DONE). TEST: every remote dispatch row has
 a background status wait, ended with the task.
+
+### Worker ready claims
+
+**DO send `ready: merge #N at <full sha>` (or `queue #N at <full sha>`), by `hc send` or a
+`REPORT TO ORCHESTRATOR:` line, only after `intent-ledger.sh gate` has recorded a PASS at that exact head,
+at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
+that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
+`blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
+`hooks/ready-claim-guard.py` enforces it on both channels (PreToolUse on `hc send`, Stop on the report line)
+and prints what is missing.
+**DO verify a worker's ready before relaying it to Simon,** on the worker's own ledger:
+
+```bash
+hc file read --on <machine> <worker checkout>/.context/intent-ledger.md | python3 ~/.agents/hooks/ready-claim-guard.py verify <sha> --ledger -
+```
+
+Expect `PASS <tier> at <head> on <branch>` (exit 0); `NOT READY: <cause>` (exit 1) goes back to the worker,
+never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
+TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
+"ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
+was required, each a merge round trip).
 
 ### Split or whole: the self-learning default
 

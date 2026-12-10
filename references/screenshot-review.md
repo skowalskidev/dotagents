@@ -797,6 +797,8 @@ for a restore compared to the prior change's screenshots twice, 2026-12-08).
 
 ## Hand-off check: every state of the artifact you hand over
 
+DON'T count another file's render, one state, a DOM string or non-white pixels as the check.
+
 DO run `python3 ~/.agents/bin/visual-check.py <artifact.html|URL> --out <dir>` on the exact file or URL
 Simon will open, before any hand-off of a visual artifact (design board, mockup, dashboard, report,
 HTML artifact, stitched image wrapped in an HTML page). Pass one `--state NAME=JS` per state he can

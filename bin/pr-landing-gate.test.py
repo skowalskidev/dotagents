@@ -1438,6 +1438,29 @@ check(not any(r.startswith("Test matrix: the heading names head") for r in gate.
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
 
+# Deploy safety check 5 (references/git-pr-deploy.md): the #2043 backfill route hit Supabase's 150 s request
+# idle timeout on its first production run (10 Dec 2026); a long-running route states how it fits the limit.
+BACKFILL = ["supabase/functions/stripe-webhook/backfill.ts", "supabase/functions/stripe-webhook/backfill_test.ts"]
+
+
+def limit_rows(body, changed=BACKFILL):
+    return [r for r in gate.check_body(body, HTML, 0, changed=changed) if "Platform limit" in r]
+
+
+check(limit_rows(PASSING) and "backfill.ts" in limit_rows(PASSING)[0],
+      "#2043 replay: a backfill route with no Platform limit line passed")
+check(limit_rows(PASSING.replace("## Deploy safety\n", "## Deploy safety\n\nPlatform limit: fine.\n", 1)),
+      "a bare Platform limit line passed")
+check(limit_rows(PASSING.replace("## Deploy safety\n", "## Deploy safety\n\nPlatform limit: chunked by since/until.\n", 1)),
+      "chunking with no concurrency bound passed")
+for line in ("Platform limit: 31 s of Supabase's 150 s idle timeout at 4,200 production sales (measured on a copy)",
+             "Platform limit: runs in 7-day since/until windows, Stripe reads at concurrency 8",
+             "Platform limit: does not apply, the route reads one row per request and walks no provider data"):
+    check(not limit_rows(PASSING.replace("## Deploy safety\n", "## Deploy safety\n\n" + line + "\n", 1)),
+          f"a stated fit failed: {line}")
+check(not limit_rows(PASSING, ["site/web/app/menu.tsx", "e2e/replay.spec.ts"]),
+      "a PR with no long-running route (or only a replay test) was held to check 5")
+
 # Merge-order waiver (references/testing-strategy.md § A merge order waives evidence-only rows): with Simon's logged
 # order and his own walk, the comparison video and screenshot rows print WAIVED; every other row still fails; with no
 # order, or a visible PR he did not walk, nothing is waived.

@@ -81,9 +81,12 @@ answering a test or review question holds no test steps and issues the hand-off 
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
    queued, the functional one lands first.
-4. **Wait on events, never by re-reading:** `hc wait --children any|all` or `hc wait <t>` (status) for
-   a worker, `gh run watch` or `gh pr checks --watch` for CI, `gh pr merge --auto` for a merge; no sleep loop
-   and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py` refuses the loops).
+4. **Wait on events, never by re-reading, and never in the foreground:** `hc wait --children any|all` or
+   `hc wait <t>` (status) for a worker, `gh run watch` or `gh pr checks --watch` for CI, each with
+   `run_in_background: true`, then end the turn so Simon's next message is answered at once; `gh pr merge
+   --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py`
+   refuses the loops, `hooks/foreground-wait-guard.py` a foreground wait). Simon, 2026-12-10: "the whole
+   puprose of the orchestrator agent is to delegate to agnetss not be blocked".
 5. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>`
    in the background and `hc read` it for a `DATA REQUEST:` or `REPORT TO ORCHESTRATOR:` line when it ends (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
@@ -92,7 +95,9 @@ answering a test or review question holds no test steps and issues the hand-off 
 6. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
-   - an item is finished and READY for him to look at: its link, what to look at, how to try it;
+   - an item is finished and READY for him to look at: its link, what to look at, how to try it; a
+     worker's merge ready only after `ready-claim-guard.py verify` printed PASS on its ledger
+     (`references/parallelization.md` § Worker ready claims);
    - or it needs his decision or a human-only step.
 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
