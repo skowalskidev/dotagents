@@ -110,8 +110,14 @@ check(lb["liveQueuedSMax"] == 4080 and lb["liveOverAck"] == 1 and lb["liveItems"
 check(not lb["slo"]["liveQueuedSMax"]["met"] and not lb["slo"]["idleWhileParkedMin"]["met"]
       and not lb["slo"]["overloadMin"]["met"], f"every miss fails its SLO {lb['slo']}")
 window = olog.lb_metrics(rows, "2026-12-09T14:30:00Z", "2026-12-09T23:00:00Z")
-check(window["liveQueuedSMax"] == 0 and window["idleWhileParkedMin"] == 0.0 and all(v["met"] for v in window["slo"].values()),
+check(window["liveQueuedSMax"] == 0 and window["idleWhileParkedMin"] == 0.0 and window["slo"]["liveQueuedSMax"]["met"],
       f"a session window counts only its own rows {window}")
+check(window["capReads"] == 0 and window["slo"]["idleWhileParkedMin"]["met"] is None
+      and window["slo"]["overloadMin"]["met"] is None,
+      f"a window with no capacity reads reports no data, never a met SLO {window['slo']}")
+empty = olog.lb_metrics([])
+check(all(empty["slo"][k]["met"] is None for k in ("idleWhileParkedMin", "overloadMin")),
+      f"an absent log is no data (2026-12-10: 80 launches, no log, every SLO read met) {empty['slo']}")
 
 for f in failures:
     print("FAIL", f)

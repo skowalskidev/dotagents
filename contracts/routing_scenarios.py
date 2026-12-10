@@ -525,6 +525,19 @@ HOOK_ROUTING: list[dict] = [
           ("./a.sh & ./b.sh & wait", "allow"),
           ("npm test 2>&1 | tee /tmp/t.log", "allow"),
       )),
+    # ... and, on a run_in_background call, a sleep loop with no bound or one waiting on pgrep -f.
+    *({"event": "PreToolUse", "tool": "Bash",
+       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                  "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                  "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                  "detached-job-guard.py"],
+       "tool_input": {"command": command, "run_in_background": True},
+       "decides": {"detached-job-guard.py": decision}}
+      for command, decision in (
+          ('until ! pgrep -f "local-capacity.py run --owner x" >/dev/null; do sleep 3; done', "deny"),
+          ("until grep -q passed /tmp/t.log; do sleep 10; done", "deny"),
+          ("timeout 30m bash -c 'until grep -q passed /tmp/t.log; do sleep 10; done'", "allow"),
+      )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
      "expect": ["work-resource-guard.sh"]},
     # chrome-devtools tools fire the mcp__.* work guard (navigate_page and emulate also their own guards, below);
