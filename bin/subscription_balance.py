@@ -28,7 +28,9 @@ POLICY (one decision, recomputed on every reading):
 Commands:
   status [--json] [--refresh]  (--refresh reads both meters first)
                        every sub: used%, source of the figure, floor, reset, urgency; then the decided order
-  apply [--dry-run]    write workerProviderOrder when the decided order differs; print the switch line
+  apply [--dry-run] [--local]
+                       write workerProviderOrder when the decided order differs; when the LEADING provider changes
+                       on the Mac hub, flip every machine's overlay and queue the agent migration for the orchestrator
   stop-pct <provider>  the soft-stop percent quota_resume.py uses for that provider (100 - floor)
 
 Standard library only; Python 3.9+. QUOTA_NOW, AGENT_HOME, AGENT_IDENTITY_FILE, AGENT_SUBSCRIPTIONS_FILE are seams.
@@ -39,6 +41,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -168,7 +171,22 @@ def cmd_apply(args) -> int:
             fh.write(json.dumps({'at': int(quota_resume.now()), 'from': current, 'to': order,
                                  'rows': decision['rows']}) + '\n')
     print(line + (' (dry run)' if args.dry_run else ''))
+    if not args.dry_run and not getattr(args, 'local', False) and current[:1] != order[:1]:
+        announce_switch(order[0])
     return 0
+
+
+def announce_switch(provider: str) -> None:
+    """The leading provider changed: flip every machine's overlay now and hand the agent migration to the
+    orchestrator as a queued switch it runs with `subscription_switch.py migrate` (state/quota/switch-pending.json,
+    shown at its next prompt). The migration closes terminals, so an agent starts it, never a meter by itself."""
+    if quota_resume.no_scheduler() or quota_resume.machine() != 'mac':
+        return
+    quota_resume.write_json(quota_resume.state() / 'switch-pending.json',
+                            {'to': provider, 'at': int(quota_resume.now())})
+    script = str(Path(__file__).resolve().parent / 'subscription_switch.py')
+    subprocess.run([sys.executable, script, 'overlays'], capture_output=True, timeout=600,
+                   env=quota_resume.child_env())
 
 
 def main(argv=None) -> int:
@@ -180,6 +198,7 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_status)
     p = sub.add_parser('apply')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--local', action='store_true', help='this machine only: no overlay fan-out, no switch notice')
     p.set_defaults(fn=cmd_apply)
     p = sub.add_parser('stop-pct')
     p.add_argument('provider')

@@ -50,9 +50,19 @@ The engine decides; never hand-edit the order:
 - A sub at its floor leaves the worker order and keeps its reserve role (Codex: reviews only). Claude
   sessions soft-stop at 95% and Codex sessions at 100 - floor, checkpoint, and resume after the reset.
 - `apply` writes `workerProviderOrder` in `identity.local.json` when the decision changes. Hooks re-run it
-  on every reading, prompt, session start and resume, so it flips as subs cross floors or reset.
-DO run `python3 ~/.agents/bin/subscription_balance.py apply` on every Herdr machine after step 1
-(`hc exec --on <machine>`), then hand back `status` in one line per sub.
+  on every reading, prompt, session start and resume, so it flips as subs cross floors or reset. Meters
+  refresh at prompts, session starts and tool results when older than 30 minutes, and at each resume.
+- When the LEADING provider changes, the Mac hub flips every machine's overlay
+  (`subscription_switch.py overlays`) and queues the move: the orchestrator's next prompt says to run it.
+DO move every machine on a switch: run, in the background,
+`python3 ~/.agents/bin/subscription_switch.py migrate --to <provider> --include-orchestrator`. It
+checkpoints every running agent at once (commit, push, resume note, ack), relaunches each on the new
+provider from its note one at a time, and closes the old terminal only after the successor confirms;
+the orchestrator moves last through its role launcher. Hand Simon one line per machine.
+DO run `python3 ~/.agents/bin/subscription_switch.py overlays` after step 1, then hand back `status`
+in one line per sub.
+- Every sub low: each session soft-stops, checkpoints and resumes at its machine's first reset
+  (`references/usage-limits.md` § Resume after the reset).
 DON'T buy credits, turn on usage credits or move to API billing to keep going.
 
 ## 5 · Hand back

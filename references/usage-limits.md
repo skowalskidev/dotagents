@@ -7,7 +7,8 @@ researched 2026-11-24). Goal (Simon, 2026-12-11): leave the orchestrator and eve
 machine running, spend the plan on purpose up to the limit, and have everything pick up on its own
 after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring holds the detail).
 Which subscription the workers spend, floors and reserve roles: `/sk:meta-subscription-load-balance`
-(`bin/subscription_balance.py`); its floors set the per-provider soft-stop percent.
+(`bin/subscription_balance.py`); its floors set the per-provider soft-stop percent, and a switch moves
+every running agent on every machine (`bin/subscription_switch.py`).
 
 ## Read the meter
 

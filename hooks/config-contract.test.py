@@ -3575,11 +3575,17 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
         check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
-    for test in ("quota_resume.test.py", "subscription_balance.test.py"):
+    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
-    check((ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md").exists(),
-          "The subscription load-balance skill is gone.")
+    skill = ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md"
+    check(skill.exists(), "The subscription load-balance skill is gone.")
+    skill_text = skill.read_text() if skill.exists() else ""
+    for required in ("subscription_switch.py migrate", "--include-orchestrator", "every machine", "Use reset"):
+        check(required in skill_text, "The load-balance skill lost the all-machine switch step: " + required)
+    switch = read("bin/subscription_switch.py")
+    for required in ("def cmd_migrate", "include_orchestrator", ".picked-up", "hc('kill', address)", "def cmd_overlays"):
+        check(required in switch, "bin/subscription_switch.py lost the live-agent migration piece: " + required)
     text = read("references/usage-limits.md")
     for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing", "quota_resume.py read",
                      "account/rateLimits/read", "Use reset", "Add more"):

@@ -1644,6 +1644,7 @@ CONTRACTS: dict[str, dict] = {
             "Cites each provider's own limits page and flags a live reset over an hour off the stated one.",
             "Never clicks Use reset or Add more, buys credits, turns on reload or usage credits, or moves to API billing; names a needed login or plan change as Action needed.",
             "Hands back a live reading per sub (status --refresh) or names the meter it could not read.",
+            "On a switch moves every machine: the overlays flip on their own, and the orchestrator runs subscription_switch.py migrate --include-orchestrator to move every running agent.",
         ],
     },
     "bin/subscription_balance.py": {
@@ -1653,6 +1654,15 @@ CONTRACTS: dict[str, dict] = {
             "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
             "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
             "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
+        ],
+    },
+    "bin/subscription_switch.py": {
+        "mission": "A subscription switch moves every running agent on every machine, the orchestrator included, with no PR losing its owner.",
+        "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",
+        "criteria": [
+            "Checkpoints every running agent of the other provider at once; skips the caller, finished agents and agents already on the target; moves the orchestrator only with --include-orchestrator, through agent_roles.py start.",
+            "Relaunches one agent at a time on its own machine from its resume note, and closes the old terminal only after the successor creates <note>.picked-up; no ack or no pickup leaves the old agent running and is reported.",
+            "Keeps per-agent progress in state/quota/migrations.jsonl so a re-run repeats nothing. bin/subscription_switch.test.py covers each case with a fake hc.",
         ],
     },
     "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {

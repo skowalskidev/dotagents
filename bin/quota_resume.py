@@ -115,7 +115,7 @@ def rebalance() -> None:
         if subscription_balance.load_subs():
             import contextlib, io  # noqa: E401, PLC0415
             with contextlib.redirect_stdout(io.StringIO()):
-                subscription_balance.cmd_apply(argparse.Namespace(dry_run=False))
+                subscription_balance.cmd_apply(argparse.Namespace(dry_run=False, local=False))
     except Exception:  # noqa: BLE001
         pass
 
@@ -711,6 +711,26 @@ def context(event: str, text: str) -> dict:
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
 
 
+def is_orchestrator(payload: dict) -> bool:
+    """The orchestrator mark hooks/foreground-wait-guard.py keeps (one owner of that rule)."""
+    try:
+        import importlib.util  # noqa: PLC0415
+        spec = importlib.util.spec_from_file_location('_fwg', str(HERE.parent.parent / 'hooks' / 'foreground-wait-guard.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return bool(mod.is_orchestrator(payload))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def switch_text(provider: str) -> str:
+    return ('SUBSCRIPTION SWITCH PENDING to %s (bin/subscription_balance.py flipped every machine\'s worker order). '
+            'Run it now in the background: `python3 ~/.agents/bin/subscription_switch.py migrate --to %s '
+            '--include-orchestrator`. It checkpoints every running agent on every machine at once, relaunches them '
+            'one at a time on %s from their resume notes, and closes each old one only after its successor confirms. '
+            'Hand Simon one line per machine when it finishes.' % (provider, provider, provider))
+
+
 def stop_text(hit) -> str:
     return ('QUOTA SOFT STOP: %s at %d%% (threshold %d%%), resets %s. Finish the current atomic step, commit and push '
             'it, write the return point into the living plan, run `python3 ~/.agents/bin/quota_resume.py checkpoint '
@@ -758,9 +778,14 @@ def cmd_hook(_args) -> int:
         if text:
             print(json.dumps(context(event, text)))
         return 0
-    if event in ('UserPromptSubmit', 'SessionStart'):
+    if event in ('UserPromptSubmit', 'SessionStart', 'PostToolUse'):
         refresh_meters_in_background()
+    if event in ('UserPromptSubmit', 'SessionStart'):
         rebalance()
+        pending = read_json(state() / 'switch-pending.json')
+        if pending and is_orchestrator(payload):
+            print(json.dumps(context(event, switch_text(pending['to']))))
+            return 0
     if event == 'PreToolUse' and payload.get('tool_name') == 'Bash':
         command = (payload.get('tool_input') or {}).get('command') or ''
         codex = [w['pct'] for w in codex_windows().values() if w.get('resets_at', 0) > now()]
