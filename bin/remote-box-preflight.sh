@@ -52,4 +52,8 @@ if [ $fail -eq 0 ]; then
     echo "Simon's block: sudo needs his password; dotfiles/remote-box-sudo.sh goes in the one ssh -t line"
   fi
 fi
+# 4. Simon's one line, pinned to the home copy of the root script: the box runs it only when its clone holds
+#    the same bytes (sha256sum -c), so he never runs a stale or empty copy.
+sum="$(shasum -a 256 "$(dirname "$0")/../dotfiles/remote-box-sudo.sh" 2>/dev/null | awk '{print $1}')"
+[ -n "$sum" ] && echo "Simon's line (after cloud-setup.sh): ssh -t $target 'cd ~/.agents && echo \"$sum  dotfiles/remote-box-sudo.sh\" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'"
 exit $fail
