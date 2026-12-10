@@ -189,7 +189,7 @@ MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 
 
 def parse_reset_text(text: str):
     """Epoch of a Claude Code reset phrase: '3:45pm', 'Mon 12:00am', 'Dec 12 at 6pm (Asia/Bangkok)'."""
-    match = re.search(r'(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2})(?:\s+at)?\s+)?(?:(?P<wd>Mon|Tue|Wed|Thu|Fri|Sat|Sun)'
+    match = re.search(r'(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),?(?:\s+at)?\s+)?(?:(?P<wd>Mon|Tue|Wed|Thu|Fri|Sat|Sun)'
                       r'\w*\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)(?:\s*\((?P<tz>[^)]+)\))?', text or '')
     if not match:
         return None

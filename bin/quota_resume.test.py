@@ -175,6 +175,9 @@ def test_reset_message_codex_and_no_paid_env():
     check(wins.get('seven_day') == {'pct': 85.0, 'resets_at': 1797073200},
           'the /usage weekly line parses to 85%% and Sat 12 Dec 18:00 Bangkok: %r' % (wins,))
     check(wins.get('five_hour', {}).get('pct') == 40.0, 'the /usage session line parses')
+    utc = qr.parse_usage_text('Current week (all models): 93% used · resets Dec 12, 11am (UTC)')
+    check(utc.get('seven_day', {}).get('resets_at') == 1797073200,
+          'the UTC machine form "Dec 12, 11am (UTC)" is the same Sat 12 Dec 11:00 UTC: %r' % (utc,))
     os.environ['QUOTA_NOW'] = str(T0)
     os.environ['ANTHROPIC_API_KEY'] = 'x'
     os.environ['OPENAI_API_KEY'] = 'x'
