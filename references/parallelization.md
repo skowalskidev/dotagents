@@ -783,11 +783,15 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   any machine reports only to its parent and never addresses Simon. TEST: `bin/agent_roles.test.py`:
   a config ask typed in the Reviewer routes up to the Orchestrator, a review ask typed in the
   Orchestrator routes down to the Reviewer, and a worker never talks to Simon.
-- **DO send every walk, preview or test-copilot ask on an open PR to the Reviewer** (`agent_roles.py send
-  reviewer`, his words verbatim): the Reviewer owns its setup, the test window, pacing and teardown.
-  DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that walk only when the Reviewer
-  asks. TEST: `bin/agent_roles.test.py` routes "bring up the test when ready for me to walk" down to the
-  Reviewer (the fix for an Orchestrator that spawned its own setup agent for Simon's PR walk, 2026-12-08).
+- **DO send every walk, preview, test-copilot or first-person test, verify or try ask on an open PR to the
+  Reviewer** (`agent_roles.py send reviewer`, his words verbatim): the Reviewer owns its setup, the test
+  window, pacing and teardown. DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that
+  walk only when the Reviewer asks. Routing matches intent (`routes_down_intent`: a self cue plus an act
+  stem, typos snapped per word), not a phrase list, and `hooks/orchestrator-walk-guard.py` adds the routing
+  to such a prompt and denies an Orchestrator spawn whose brief sets up a walk for Simon. TEST:
+  `bin/agent_roles.test.py` routes "i wqant to test it quickly to verify the happy path" and "bring up the
+  test when ready for me to walk" down, and keeps "do you need me to test?" (the fix for an Orchestrator
+  that spawned its own setup agent for Simon's PR walk, 2026-12-08 and again 2026-12-10).
 
 DO read the role list from `contracts/agent_roles.json`
 (role, space name, skill), the one machine-readable source; a new role is a row there and in this table.

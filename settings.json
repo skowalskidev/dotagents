@@ -78,6 +78,21 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -215,6 +230,15 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
             "timeout": 5
           }
         ]

@@ -667,3 +667,17 @@ HOOK_ROUTING += [
      'decides': {'connector-first-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
 ]
+
+# The orchestrator walk guard reads every prompt, every Bash call (an hc run brief) and every Agent/Task spawn.
+# Outside an orchestrator session (no mark, as here) it passes; hooks/orchestrator-walk-guard.test.py drives
+# the orchestrator side: a spawn that sets up a walk for Simon is denied and the prompt gets Reviewer context.
+for case in HOOK_ROUTING:
+    if ((case['event'] == 'PreToolUse' and case['tool'] in {'Bash', 'Agent', 'Task'})
+            or case['event'] == 'UserPromptSubmit'):
+        case['expect'].append('orchestrator-walk-guard.py')
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py', 'orchestrator-walk-guard.py'],
+     'tool_input': {'prompt': 'Set up the local stack for PR #2038 so Simon can test the happy path'},
+     'decides': {'orchestrator-walk-guard.py': 'allow'}}
+    for tool in ('Agent', 'Task')
+]

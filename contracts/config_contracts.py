@@ -1690,6 +1690,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
         "criteria": [
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
+            "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one.",
         ],
@@ -3152,6 +3153,16 @@ CONTRACTS: dict[str, dict] = {
             "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",
             "A delegated worker (AGENT_DELEGATED_WORKER=1), an Agent-tool subagent (agent_id or agent_type) and an unmarked session pass; fails open on a malformed payload.",
             "hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
+    "hooks/orchestrator-walk-guard.py": {
+        "mission": "A test, walk or preview Simon asks for in the Orchestrator reaches the Reviewer, which guides him through it, whatever words he types.",
+        "purpose": "UserPromptSubmit: in an orchestrator session, adds Reviewer routing context when bin/agent_roles.py routes the prompt down; PreToolUse Agent|Task|Bash: denies a spawn (Agent or Task prompt, hc run, worker_launch.py, claude-launch.py) whose brief sets up a walk, preview or copilot test for Simon.",
+        "criteria": [
+            "Reuses hooks/foreground-wait-guard.py is_orchestrator for the session mark; a delegated worker, an Agent-tool subagent and an unmarked session pass.",
+            "The deny reason says \"send it to the Reviewer: agent_roles.py send reviewer\"; a brief stating the Reviewer asked for the setup passes, and so do build, fix and test-suite briefs and the agent_roles.py send call itself.",
+            "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
+            "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },
     "hooks/detached-job-guard.py": {
