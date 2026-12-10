@@ -2907,6 +2907,46 @@ class StackTests(unittest.TestCase):
         self.host["sessions"] = ["/elsewhere/other-session"]
         return gate.stack_sweep(True, leases={"/w/held": lease} if lease else {})
 
+    def test_at_the_cap_a_kept_preview_of_an_ended_owner_gives_its_slot_back(self):
+        """2026-12-09: 2 of 2 stacks, one a preview kept for hours by an owner that had ended; a new preview was
+        refused. At the cap the keep marker protects only a live owner: an owner ended for STACK_HELD_QUIET_MIN with
+        a quiet workspace is stopped (volumes kept) and the new stack starts. Below the cap, or with a live owner,
+        the kept stack stays."""
+        quiet = time.time() - (gate.STACK_HELD_QUIET_MIN + 1) * 60
+        self.running("/w/preview", "/w/live")
+        self.host["activity"] = {"/w/preview": quiet, "/w/live": time.time()}
+        self.host["sessions"] = ["/w/live", "/w/new"]
+        gate.secure_root(self.root)
+        gate.write_stack_leases(self.root, {"/w/preview": {"owner": "gone0001", "created": quiet,
+                                                            "keep_until": time.time() + 6 * 3600}})
+        def docker(args):
+            if args[:2] == ["container", "prune"]:
+                project = args[-1].split("=")[-1]
+                self.host["stacks"] = [st for st in self.host["stacks"] if st["project"] != project]
+            return ""
+        self.calls.side_effect = docker
+        self.host["transcripts"] = {"gone0001": 30}  # owner still live: the kept preview holds, the cap refuses
+        with self.assertRaises(gate.Busy):
+            gate.stack_acquire(self.root, "new-owner", "/w/new")
+        self.assertEqual(len(self.host["stacks"]), 2)
+        self.host["transcripts"] = {"gone0001": (gate.STACK_HELD_QUIET_MIN + 1) * 60}  # ended
+        lines = gate.stack_acquire(self.root, "new-owner", "/w/new")
+        self.assertTrue(any("stopped idle stack preview" in line for line in lines), lines)
+        self.assertEqual([st["project"] for st in self.host["stacks"]], ["live"])
+        self.assertIn("/w/new", gate.read_stack_leases(self.root))
+
+    def test_below_the_cap_a_kept_stack_of_an_ended_owner_stays(self):
+        quiet = time.time() - (gate.STACK_HELD_QUIET_MIN + 1) * 60
+        self.running("/w/preview")
+        self.host["activity"] = {"/w/preview": quiet}
+        self.host["sessions"] = ["/w/new"]
+        self.host["transcripts"] = {"gone0001": (gate.STACK_HELD_QUIET_MIN + 1) * 60}
+        gate.secure_root(self.root)
+        gate.write_stack_leases(self.root, {"/w/preview": {"owner": "gone0001", "created": quiet,
+                                                            "keep_until": time.time() + 6 * 3600}})
+        gate.stack_acquire(self.root, "new-owner", "/w/new")
+        self.calls.assert_not_called()
+
     def test_watchdog_names_a_quiet_stack_a_live_session_still_holds(self):
         """The sweep keeps a live owner's stack; the watchdog still names it once its workspace is quiet past
         STACK_HELD_QUIET_MIN, with the owner and stop command, and stops nothing (a done session's stack)."""
