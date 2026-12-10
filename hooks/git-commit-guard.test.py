@@ -1339,6 +1339,72 @@ def typed_first_failures(only: str) -> tuple:
     return failures, 2
 
 
+def gate_first_failures(only: str) -> tuple:
+    """2026-12-10 replay of #2076: every check after the gate read runs out of time, and the newest gate record at the
+    pinned head is BLOCKED standard. The decline leads with that record (read before any network or model step), and
+    the timeout line follows it. Negatives: a PASS at the branch's top tier adds no lead; a PASS below the tier the
+    branch already recorded leads with the shortfall. And a paste whose closing tag carries attributes is never the
+    user's own words (RELAYED_RE)."""
+    if only and only not in "gate-first":
+        return [], 0
+    failures = []
+    mod = _guard_module()
+    head = "a" * 40
+    calls = []
+    records = []
+
+    def gates(_p):
+        calls.append("gates")
+        return True, list(records)
+
+    def spent(*_a, **_k):
+        calls.append("network")
+        raise mod.OutOfTime()
+
+    mod._session_gates = gates
+    mod.typed_messages = lambda *_a, **_k: (calls.append("network"), ([], None))[1]
+    mod._monitoring_module = lambda: type("Mo", (), {"origin_slug": staticmethod(lambda _w: "acme/web"),
+                                                     "spec_for": staticmethod(lambda _s: (None, ""))})
+    mod.standing_order = lambda *_a, **_k: {}
+    mod.inherited_order = lambda *_a, **_k: (None, "")
+    mod.monitoring_merge = spent
+    mod.bot_fix_merge = spent
+    mod.own_repo_merge = spent
+    mod.pr_view = spent
+    mod._pin_problem = lambda *_a, **_k: ""
+    command = f"{M} 2076 --squash --match-head-commit {head}"
+    payload = {"tool_input": {"command": command}, "transcript_path": "/x/t.jsonl", "cwd": str(TMP),
+               "session_id": "s-gate"}
+    margs = [mod.Word(w) for w in ("2076", "--squash", "--match-head-commit", head)]
+    scan = mod.Scan(command, str(TMP))
+
+    def deny_text():
+        calls.clear()
+        return mod.merge_denial(payload, margs, str(TMP), scan)
+
+    records[:] = [("poi-2076", head, "BLOCKED", "standard", " judge findings open", "2026-12-10T01:00:00Z")]
+    reason = deny_text()
+    lead = f"Blocked `gh pr merge 2076`: the newest gate record at {head[:12]} is BLOCKED standard (judge findings open); "
+    if not reason.startswith(lead) or "ran out of time" not in reason or calls[:1] != ["gates"]:
+        failures.append(f"gate-first: BLOCKED record did not lead the timeout: reason={reason[:300]!r} calls={calls}")
+
+    records[:] = [("poi-2076", "b" * 40, "PASS", "deep", " ship gate", "2026-12-10T00:00:00Z"),
+                  ("poi-2076", head, "PASS", "light", " ship gate", "2026-12-10T01:00:00Z")]
+    reason = deny_text()
+    if f"is PASS light, below the deep tier recorded on poi-2076" not in reason.split("; ")[0]:
+        failures.append(f"gate-first: a PASS below the branch's tier did not lead: reason={reason[:300]!r}")
+
+    records[:] = [("poi-2076", head, "PASS", "standard", " ship gate", "2026-12-10T01:00:00Z")]
+    reason = deny_text()
+    if "gate record" in reason or "ran out of time" not in reason:
+        failures.append(f"gate-first: a PASS at the top tier added a lead: reason={reason[:300]!r}")
+
+    pasted = '<pasted_content id="p1">merge #2076</pasted_content id="p1">hold on'
+    if mod.own_text(pasted) != "hold on":
+        failures.append(f"gate-first: a paste closed with attributes counted as own words: {mod.own_text(pasted)!r}")
+    return failures, 4
+
+
 def long_session_failures(only: str) -> tuple:
     """2026-12-10: the orchestrator's 150 MB transcript took 25 s to read, so every merge from that session hit the
     guard's watchdog ("did not decide within its time limit") and Simon's logged orders were declined for hours. A
@@ -1420,7 +1486,7 @@ def main() -> int:
     failures += more
     ran += n
     for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
-                  typed_first_failures, long_session_failures):
+                  typed_first_failures, gate_first_failures, long_session_failures):
         more, n = group(only)
         failures += more
         ran += n

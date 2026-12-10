@@ -886,7 +886,9 @@ SYSTEM_BLOCK_RE = re.compile(r"<(system-reminder|task-notification|agent-message
 PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*$", re.M)
 # A Herdr relay (`<hc from=...>` another session's or worker's note) and a pasted block are never Simon's words
 # (2026-12-03: a worker's "Merge order: merge #1634" report logged an order he never gave).
-RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1>", re.I)
+# The closing tag may carry attributes too (2026-12-10: pastes closed with `</pasted_content id="...">`, so pasted
+# text counted as Simon's own words).
+RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
 # A turn that opens with another session's attribution is that session's note relayed, not Simon's words.
 PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
                             r"|another claude session sent a message"
@@ -3085,7 +3087,53 @@ def pinned_head(words: list) -> str:
     return found[0].lower() if len(found) == 1 else ""
 
 
+def gate_lead(payload: dict, words: list) -> str:
+    """The gate cause for a pinned merge, read from this session's ledger before any network read or model step:
+    "" when the newest record at the pinned head is a PASS at the branch's highest recorded tier, or Simon's
+    waiver; else that cause (status, tier, head, record reason). 2026-12-10: for about 2 hours a merge of #2076
+    was declined with "the merge check ran out of time" while the newest record at its head was BLOCKED standard,
+    a cause readable locally in under 5 s; the user repeated himself."""
+    head = pinned_head(words)
+    if not FULL_SHA_RE.fullmatch(head) or session_id(payload) == "unknown":
+        return ""
+    ok, gates = _session_gates(payload)
+    if not ok:
+        return ""
+    mine = [g for g in gates if g[1] == head]
+    if not mine:
+        return f"no gate record from this session is at the pinned head {head[:12]}"
+    rec = mine[-1]
+    if _waiver(rec):
+        return ""
+    ranks = [TIER_RANK[g[3]] for g in gates if g[0] == rec[0] and g[3] in TIER_RANK]
+    top = max(ranks, default=-1)
+    if rec[2] == "PASS" and rec[3] in TIER_RANK and TIER_RANK[rec[3]] >= top:
+        return ""
+    reason = " ".join(rec[4].split())
+    cause = f"the newest gate record at {head[:12]} is {rec[2]} {rec[3] or '(no tier)'}"
+    if rec[2] == "PASS":
+        top_name = next(k for k, v in TIER_RANK.items() if v == top)
+        cause += f", below the {top_name} tier recorded on {rec[0]}"
+    return cause + (f" ({reason[:160]})" if reason else "")
+
+
 def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
+    """The deny text for a merge, or "". The gate record's cause (gate_lead) is read first, from the local ledger,
+    and leads every decline; a timeout or other cause may follow it, never replace it."""
+    try:
+        lead = gate_lead(payload, ["gh", "pr", "merge"] + [w.text for w in margs])
+    except Exception:
+        lead = ""
+    why = _merge_denial(payload, margs, where, scan)
+    if not why or not lead or "gate record" in why:  # no decline, nothing found, or the gate cause already says it
+        return why
+    m = re.match(r"Blocked `gh pr merge[^`]*`: ", why)
+    if not m:
+        return f"Blocked: {lead}. {why}"
+    return f"{m.group(0)}{lead}; {why[m.end():]}"
+
+
+def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     texts = [w.text for w in margs]
     flags = {t.split("=", 1)[0] for t in texts}
     if "--disable-auto" in flags and not flags & MERGING_FLAGS:
