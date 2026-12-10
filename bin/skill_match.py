@@ -10,7 +10,8 @@ A match comes from three cheap sources, no model call:
 2. a trigger phrase quoted in a skill's own description ("Use for ...") found in the prompt, 3 words or more;
 3. SIGNALS below: a prompt shape whose owning skill or rule has been skipped before, with the evidence that
    honours it (the fix for a Slack read that stopped on the first denied route and for two PRs whose mobile
-   screenshots and recordings were never taken, 3 Dec 2026).
+   screenshots and recordings were never taken, 3 Dec 2026), e.g. a "port to <platform>" ask routes to
+   references/planning-and-tracking.md § Port parity.
 A match is honoured by a Skill call naming it, a worker brief naming it (Agent, Task, or a launcher in Bash),
 its signal's evidence command, or a one-line decline in the reply: `Not using /sk:<name>: <reason>`.
 A question-only request (no edit, shell, worker or skill call after it) is never flagged.
@@ -29,6 +30,7 @@ WORKER = re.compile(r"worker_launch\.py|codex-launch\.py|claude-launch\.py|\bhc 
 STOPWORDS = {"a", "an", "the", "my", "this", "that", "it", "to", "of", "for", "in", "on", "and", "or", "x", "is"}
 MIN_WORDS = 3
 
+PLATFORMS = r"(?:ios|iphone|ipad|android|google play|web|mac|macos|windows|desktop|mobile)"
 # A prompt shape whose owner has been skipped, and the tool input that shows the owner ran.
 SIGNALS = (
     {"id": "connector-ladder", "skill": "sk:setup-connectors",
@@ -41,6 +43,15 @@ SIGNALS = (
      "prompt": re.compile(r"(?=[\s\S]*\b(screen ?shots?|recordings?|videos?|images?|before[ /-]?(and[ -])?after|mobile|"
                           r"viewport|too (wide|narrow|small|big))\b)(?=[\s\S]*(\bPR\b|#\d{3,}|/pull/\d+))", re.I),
      "evidence": re.compile(r"pr-evidence\.py|screenshot-review|ship-screenshot-changes")},
+    # A port, counterpart or "same as the X app" ask: the source's states are the spec (the fix for an Android
+    # port that shipped a pay sheet unlike the iPhone app's and a fix brief that invented a new fallback, 10 Dec 2026).
+    {"id": "port-parity", "skill": "sk:work-full-detailed-workflow",
+     "rule": ("references/planning-and-tracking.md § Port parity: inventory every source state with file:line, "
+              "accept on a ## Parity table, list each deviation with a policy link, brief fixes as 'mirror the source'"),
+     "prompt": re.compile(r"\bport(?:s|ed|ing)?\b[^.\n]{0,40}\b(?:to|from|of)\b[^.\n]{0,20}\b" + PLATFORMS + r"\b|"
+                          r"\bcounterparts?\b|\b(?:same|just|exactly) as (?:the |our )?" + PLATFORMS + r"\b|"
+                          r"\blike the " + PLATFORMS + r" app\b|\bparity with\b", re.I),
+     "evidence": re.compile(r"-parity\.md\b|Port parity")},
 )
 CONTINUED = re.compile(r"\s*This session is being continued from a previous conversation", re.I)
 AUTH_ASK = re.compile(r"/mcp\b|/login\b|\b(sign|log) ?in\b|\breconnect\b|\bre-?auth", re.I)
@@ -219,7 +230,9 @@ def _honored(m, later):
                 return True
             if name == "Bash" and WORKER.search(str(tin.get("command", ""))) and short in blob:
                 return True
-            if m.get("signal") and name == "Bash" and m["signal"]["evidence"].search(str(tin.get("command", ""))):
+            # A signal's evidence is a command it ran or a file it read or wrote (a parity inventory).
+            if m.get("signal") and name in ("Bash", "Read", "Write", "Edit") and m["signal"]["evidence"].search(
+                    str(tin.get("command") or tin.get("file_path") or "")):
                 return True
     return False
 

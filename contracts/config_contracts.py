@@ -671,6 +671,7 @@ CONTRACTS: dict[str, dict] = {
             "Fail a Deploy TLDR whose text holds a second-approval phrase (SECOND_APPROVAL: 'only on/after/with <someone>\'s word/yes/go-ahead', 'not part of this merge', 'separate approval'); a stated trigger condition and Simon's quoted keep-it-off pass.",
             "At any tier, fail a PR changing a backfill, replay, reprocess, resync, reindex or bulk-import route (LONG_RUN_PATH, tests excluded) whose body holds no 'Platform limit:' line with two durations (run time at production volume and the platform limit), chunking with a concurrency number, or a reasoned does-not-apply (Deploy safety check 5).",
             "With Simon's logged merge order for the PR (merge_ordered) and a 'Walked by Simon: <where, when, what>' line (SIMON_WALK) or a Screenshots no-visible-surface line with no image, evidence_waiver prints each Verification runs and Screenshots row as WAIVED and drops it from the failures; every other row still fails, and with no order or no walk nothing is waived (bin/pr-landing-gate.test.py merge-order waiver).",
+            "Owe a Parity section when the PR title or a --brief file (ticket or brief text) names a port, counterpart or 'same as' another app, platform or flow (PORT_CLAIM; a port number, 'same as before' or 'Ported the fix' never match); fail a missing section, a table lacking State, Source, Port, Test and Verdict columns or rows, a row with no test or no Source or Port file:line, a verdict other than MATCH or CANT, and a CANT row with no '### Can't match, why' line naming it with a link (references/planning-and-tracking.md § Port parity; bin/pr-landing-gate.test.py port parity cases).",
             "Python 3.9+, standard library only; keep bin/pr-landing-gate.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -1288,6 +1289,7 @@ CONTRACTS: dict[str, dict] = {
             "required, not what it looks like.",
             "Every ticket the plan names is a full clickable Linear link, never a bare id.",
             "Before the first push of a build, adopt or rebuild, every ticket criterion and raw-ask clause gets MET or GAP against the diff and each in-scope GAP is built; the end ship report proves, it does not discover.",
+            "Owns port parity: a port, counterpart, clone or 'same as X' build starts from a source-behaviour inventory with file:line per state, is accepted on a ## Parity table with a test per row and MATCH or a policy-linked CANT, and every fix brief mirrors a named source row instead of proposing new behaviour.",
             "Owns the parts x targets grid: each named part sits in every named target's cell, never a default substitute, and each cell is ticked from Claude's own walk to that target's last stage before any step, link or ready reaches Simon.",
             "Owns runtime asks: a deployed system's runtime clause is Met only by evidence from a production run that started after its deploy, tracked on a live acceptance list re-checked event-driven after each deploy and scheduled run, never a cron or tight poll; it stops early only on 2 identical failures, a Simon-only step or a flake, and an open row blocks the archive line.",
             "§ Close the session puts the end-of-session learning before the archive line: a finished session whose newest reconcile holds no open or blocked verdict and nothing for Simon runs references/session-performance.md § End-of-session learning unasked over N from intent-ledger.sh learning-count, records note learning with 'needs Simon: none' and closes its Herdr space; an item for Simon holds the learning and ends on 'Action needed: <it>'; a go or skip still runs or records it, and a message after the learning re-arms it.",
@@ -1757,6 +1759,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a Skill call, a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
+            "A port, counterpart or 'just as the iOS app' ask raises the port-parity signal naming references/planning-and-tracking.md § Port parity; a Read, Write or Edit of a *-parity.md inventory or a command naming Port parity honours it; a port number ask never matches (bin/skill_match.test.py test_d).",
         ],
     },
     "bin/obligations.py": {

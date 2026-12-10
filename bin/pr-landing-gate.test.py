@@ -1562,6 +1562,45 @@ check(gate.check_evidence_comments(COMMENTS[2:5], "simon", PASSING) == [], "mini
 NO_MEDIA = section(NO_SURFACE_BODY, "Verification runs (head abc1234)", "")
 check(gate.check_evidence_comments(COMMENTS[:1], "simon", NO_MEDIA) == [],
       "the one fallback evidence comment failed while the body posts no evidence media")
+# Port parity (references/planning-and-tracking.md § Port parity): a PR whose title or brief names a port owes a
+# ## Parity table, one row per source state with a test and MATCH or a policy-linked CANT. The port-shaped fixture
+# mirrors a real Android-port PR body: a before/after ladder table, but no Parity section (10 Dec 2026).
+PORT_TITLE = "Android app: WebView host, store billing with a web pay page in the US, the iPhone port (one PR)"
+LADDER = ("## The pay ladder, iPhone and Android, step by step\n\n| Step | iPhone | Android before | Android after |\n"
+          "| --- | --- | --- | --- |\n| Outside the US | App Store plans | Play plans | Unchanged |\n"
+          "| Error copy | Could not load App Store plans | Could not load Google Play plans | Same line |\n\n")
+PORT_BODY = PASSING.replace("## Verification runs", LADDER + "## Verification runs", 1)
+check("Parity" in rows(gate.check_body(PORT_BODY, HTML, 0, title=PORT_TITLE)),
+      "a port PR with no ## Parity section passed the gate")
+check("Parity" not in rows(gate.check_body(PORT_BODY, HTML, 0, title="Fix the port lane registry")),
+      "a non-port title was held to the Parity section")
+check("Parity" in rows(gate.check_body(PASSING, HTML, 0, title="POI-1 Billing", brief="Build the Android counterpart "
+                                                                                      "of the iPhone app.")),
+      "a port named only in the ticket or brief did not owe the Parity section")
+PARITY = ("## Parity\n\n| State | Source (iPhone) | Port (Android) | Test | Verdict |\n| --- | --- | --- | --- | --- |\n"
+          "| Plans load | `ios/Pay.swift:40` | `android/Pay.kt:31` | `PayTest.plansLoad` | MATCH |\n"
+          "| Store returns no plans | `ios/Pay.swift:88` | `android/Pay.kt:77` | `PayTest.noPlansRetries` | MATCH |\n"
+          "| Alternative billing notice | `ios/Pay.swift:120` | `android/Notice.kt:12` | `NoticeTest.shows` | CANT |\n\n"
+          "### Can't match, why\n\n- Alternative billing notice: the store requires its own dialog before an outside "
+          "payment, https://support.google.com/googleplay/android-developer/answer/15582165\n\n")
+FULL = PORT_BODY.replace("## Verification runs", PARITY + "## Verification runs", 1)
+check(gate.check_body(FULL, HTML, 0, title=PORT_TITLE) == [],
+      f"a port PR with a full parity table failed: {gate.check_body(FULL, HTML, 0, title=PORT_TITLE)}")
+gap = FULL.replace("`PayTest.noPlansRetries` | MATCH", "`PayTest.noPlansRetries` | GAP", 1)
+check(any("unexplained gap" in m for m in gate.check_body(gap, HTML, 0, title=PORT_TITLE)), "a GAP parity row passed")
+untested = FULL.replace("`PayTest.noPlansRetries`", "none", 1)
+check(any("no test" in m for m in gate.check_body(untested, HTML, 0, title=PORT_TITLE)), "a parity row with no test passed")
+unlinked = FULL.replace(", https://support.google.com/googleplay/android-developer/answer/15582165", "", 1)
+check(any("policy link" in m for m in gate.check_body(unlinked, HTML, 0, title=PORT_TITLE)),
+      "a CANT parity row with no policy link passed")
+check(any("no state rows" in m for m in gate.check_body(
+    FULL.replace(PARITY, PARITY.split("| Plans load")[0] + "\n", 1), HTML, 0, title=PORT_TITLE)),
+      "an empty parity table passed")
+check(all(gate.PORT_CLAIM.search(t) for t in ("Port iOS to Android", "porting the iPhone app", "Checkout: same as the "
+      "iOS app", "Make it like the iPhone app", "the Android counterpart"))
+      and not any(gate.PORT_CLAIM.search(t) for t in ("Retry: same as before", "Bump dev port to 3001",
+                                                      "Airport codes", "Ported the fix to main")),
+      "PORT_CLAIM matched a non-port title or missed a port one")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
