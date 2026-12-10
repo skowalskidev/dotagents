@@ -2976,8 +2976,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Imports its measure from bin/outbound_message.py and holds no cap or line rule of its own; a failed import fails open.",
             "Fires only on a send-shaped Slack or Gmail action (send, reply, post, schedule, forward, draft); reads, searches, canvases, labels, deletes and a draft-id-only send pass. Plain text, forwardText and htmlBody are measured.",
-            "The deny reason names each problem, the bullet-shape Fix with an example, the one-shot override and references/tldr-report-formats.md § Message for someone else.",
-            "A non-empty .context/long-message-ok under the call's cwd, holding Simon's own words asking for length, allows exactly one over-cap send and is deleted; an empty file allows nothing.",
+            "The deny reason names each problem, the bullet-shape Fix with an example, that only Simon's own typed ask allows more, and references/tldr-report-formats.md § Message for someone else.",
+            "One of Simon's last 3 typed prompts (hooks/git-commit-guard.py typed_messages, with pasted blocks removed) that bin/outbound_message.py asks_for_length matches allows one over-cap message per prompt, recorded in state/outbound-long-sends.json; the same text again passes, a different one is denied. His short typed send word after a draft shown in the session allows that exact text. Agent text, a peer relay, a pasted block, a file the agent writes and an older prompt allow nothing.",
             "Called with arguments, it exits 2 naming bin/outbound_message.py check. Fails open on a malformed payload.",
             "hooks/outbound-message-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
@@ -2989,6 +2989,7 @@ CONTRACTS: dict[str, dict] = {
             "MAX_LINES (5, matching rules/communication.md § Answer first), MAX_WORDS (100), MAX_LINE_WORDS (25, the rule's 20 plus slack) and BULLETS_FROM_LINES (3) are the one source of the shape; a leading greeting, a trailing sign-off, quoted reply lines and every line of a closed fenced code block (a paste-ready agent prompt) are not counted, so the caps measure the human-read part only; an unclosed fence counts.",
             "A line's bullet marker is not a word and a URL-only line is exempt from the per-line cap; a message of 3+ counted lines with no bullet or numbered step after line 1 fails.",
             "check prints ok and exits 0 when the draft fits; otherwise prints each problem plus the Fix shape and exits 1; a bad call exits 2.",
+            "asks_for_length needs a content word (plan, prompt, script, full, detailed, all, paste-ready and kin) and a message word in Simon's typed text after pasted blocks are removed; send_approval matches a short send word only. A Slack-style fence (text on the open or close line, or one line) is a block.",
             "hooks/outbound-message-guard.test.py pins it: the 24 Nov dense 3-line DM (generalized) fails, its bulleted version, a one-line verdict and a short ask with a long fenced agent prompt pass, and an over-cap human part beside a block fails.",
         ],
     },

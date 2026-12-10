@@ -201,8 +201,7 @@ ticket or doc instead;** the recipient copies it straight into their agent.
 NUMBER: the 5-line, 100-word and per-line caps count the human part only; `bin/outbound_message.py`
 skips every line inside a fenced block. One block per message.
 TEST: a DM asking for agent-doable setup carries the prompt inline in one fence and passes the check
-with no `.context/long-message-ok` (the fix for a credential ask whose agent prompt was moved to a
-ticket, then needed a one-send override inline).
+with no override (the fix for a credential ask whose agent prompt was moved to a ticket).
 
 ````
 Can you create a read-only API key for the reporting service? Prompt for your agent below.
@@ -246,24 +245,26 @@ to anyone else. Simon, 2026-12-03: "if you need to test you can use my simon dm 
 Expect `ok` and exit 0; exit 1 prints each problem and the bullet shape. Cut the draft; DON'T split it
 into several messages. `hooks/outbound-message-guard.py` denies a Slack or Gmail send, reply, forward or
 draft that fails it.
-When Simon's own message asked for the length ("send the team the full write-up"), write his words
-into `.context/long-message-ok` in the working directory; the guard allows the next send only and
-deletes the file.
+When Simon's own typed prompt asked for the length ("send the team the full write-up", "add my plan
+and give him a prompt to paste"), send it: the guard reads his last 3 typed prompts from the
+transcript and allows one longer message per such prompt (the same text may be retried or drafted then
+sent). Nothing the agent writes unlocks it; there is no file or flag to write.
 Simon's own ask to send or reply is the approval: send it after the check and report the exact text
 with its link; show a draft first only when he asks to see it or did not name the recipient
 (`references/connectors-setup.md` § Official account connectors and completion messages).
 DO run the check in the same turn as drafting, before any draft is shown: show Simon only a draft that
 already prints `ok`, so the text he approves is exactly the text that can be sent. An Orchestrator relaying
 a worker's draft checks it before relaying it. If a draft over the cap was shown and he answers "send"
-anyway, his word approves that exact text: write his words into `.context/long-message-ok` and send it
-unchanged. DON'T shorten an approved draft after his word; the changed text is one he never saw.
+anyway, his word approves that exact text: send it unchanged; the guard allows a shown draft after his
+typed "send". DON'T shorten an approved draft after his word; the changed text is one he never saw.
 Evidence (2026-12-03): a 9-line Slack draft was shown unchecked; after "send" the guard refused it, the
 shortened version was refused as unapproved, and Simon posted it himself.
 TEST: a 9-line draft is cut to at most 5 lines before it is shown; an approved draft goes out unchanged.
 WHY: a teammate reads the notification preview and the first lines; a long message from Simon reads
 as a long instruction from him.
-TEST: every message to someone else has at most 5 lines and 100 words outside a fenced block, with an ask or verdict on line 1, or traces to a
-`.context/long-message-ok` quoting Simon's request for length.
+TEST: every message to someone else has at most 5 lines and 100 words outside a fenced block, with an ask or verdict on line 1, or traces to
+a prompt Simon typed asking for the length (2026-12-10: "add my plan ... give him a prompt to paste" was
+denied until he acted again; the guard now reads his typed prompt itself).
 
 ## Feature and PR answer
 
