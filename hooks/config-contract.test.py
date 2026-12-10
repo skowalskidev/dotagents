@@ -468,6 +468,13 @@ CRITERIA: list[tuple[str, str]] = [
      "dedicated box from ever sleeping (logind ignores, masked sleep targets, consoleblank) with a "
      "verify row on suspend.target (the fix for the asus setup's seven separate human steps and its "
      "accidental suspend, 2026-12-11)."),
+    ("remote-box-one-root-script-covers-every-capability",
+     "dotfiles/remote-box-sudo.sh is the one root script of a Linux box: one `# cap:` section per capability "
+     "row (browser deps, launchers, never-sleep, console password, screen-off, performance, Docker and its "
+     "memory cap, groups, Android libraries, user manager), every root command under sudo, ending with the "
+     "user manager restart when it added a group; the preflight prints Simon's one checksum-pinned line; "
+     "§ Run order says a missing capability is fixed in that script, never a new Simon step; § 7 checks "
+     "the groups through hc exec (the fix for asus taking six separate Simon steps in one night, 2026-12-11)."),
     ("remote-machine-named-after-its-hostname",
      "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
      "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
@@ -4163,6 +4170,33 @@ def host_platform():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_remote_box_one_root_script_covers_every_capability() -> None:
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    caps = re.findall(r"^# cap: ([\w-]+)$", sudo, re.M)
+    want = ["apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
+            "performance", "docker", "docker-memory-cap", "groups", "android-libs", "user-manager"]
+    check(caps == want, f"remote-box-sudo.sh must carry one `# cap:` section per capability, in order: {want}; got {caps}")
+    check(caps and caps[-1] == "user-manager" and 'systemctl restart "user@$(id -u).service"' in sudo,
+          "remote-box-sudo.sh must end by restarting the user manager after a group change.")
+    for cmd in ("powerprofilesctl set", "usermod", "systemctl restart docker", "apt-get install"):
+        bare = [l for l in sudo.splitlines() if cmd in l and not l.lstrip().startswith("#") and "sudo" not in l]
+        check(not bare, f"remote-box-sudo.sh runs `{cmd}` without sudo: {bare}")
+    pre = read("bin/remote-box-preflight.sh")
+    check("sha256sum -c" in pre and "Simon's line" in pre,
+          "remote-box-preflight.sh must print Simon's one checksum-pinned ssh -t line.")
+    ref = read("references/remote-machine-setup.md")
+    order = ref.split("## Run order", 1)[-1].split("\n## ", 1)[0]
+    check("ONE root" in order and "never a new sudo step for Simon" in order and "sha256sum -c" in order,
+          "§ Run order must derive the whole capability profile into the one root script, pinned by checksum.")
+    check("set-state --name <name> --state ready" in order,
+          "§ Run order must end with the agent marking the box ready itself after § 7.")
+    check(re.search(r"hc exec --on <name> 'id -nG'", ref) is not None,
+          "§ 7 must check the new groups through hc exec.")
+    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
+    check("ONE root" in skill and "Simon's line" in skill,
+          "setup-remote-machine-copilot must hand Simon the one root-script line the preflight prints.")
 
 
 def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:

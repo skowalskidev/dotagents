@@ -3545,6 +3545,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, Docker Engine with its memory cap, the docker and kvm groups, the emulator libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
         "criteria": [
             "/usr/local/bin/codex execs bin/codex-launch.py with the native binary found under the npm root pinned in AGENT_CODEX_BIN.",
+            "One `# cap:` section per capability row of a Linux box (browser deps through Android libraries), every root command under sudo, ending with a user manager restart when the run added a group and no agent runs on the box, else a reboot line (hooks/config-contract.test.py remote-box-one-root-script-covers-every-capability).",
             "Keeps a dedicated box awake: a logind drop-in ignoring suspend, hibernate, lid and idle, masked sleep targets, consoleblank=60, and a logind reload to apply it.",
             "A woken console asks for a password: readonly TMOUT=60 in /etc/profile.d/99-console-tmout.sh, scoped to /dev/tty[0-9]* so ssh, tmux and Herdr shells keep running, and an open console login is ended.",
             "The screen stays off across logouts: a getty@tty1 drop-in re-applies setterm --blank 1 --powerdown 1, and kernel.printk 3 keeps kernel messages from waking the console.",

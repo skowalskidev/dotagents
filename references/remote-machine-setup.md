@@ -26,6 +26,14 @@ the one block.
 
 ## Run order: three scripts, one Simon block of two lines
 
+DO derive the box's full capability profile before Simon's block, and cover all of it in that block:
+every task kind the platform can run (on Linux: the browser stack, launchers, never-sleep and screen-off,
+console password, performance mode, Docker with its memory cap, Android libraries and `/dev/kvm`, the
+`docker` and `kvm` groups, the user manager restart). `dotfiles/remote-box-sudo.sh` is the ONE root
+script for all of it, one `# cap: <id>` section per row; a capability found missing later is a defect
+in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
+"the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
+sudo and login steps over one night.)
 DO run the setup in this order, so Simon's block is two lines and he types one sudo password and three
 device codes in one terminal:
 1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). Each `FIX (Simon):` line
@@ -36,15 +44,18 @@ device codes in one terminal:
    repo's pins, Codex, Claude Code, Bun, Playwright Chromium and the PATH block (§§ 4, 6).
 4. Simon's block, both lines run in a Mac terminal (the first needs a tty):
    ```
-   ssh -t <host> 'bash ~/.agents/dotfiles/remote-box-sudo.sh && bash ~/.agents/dotfiles/remote-box-login.sh'
+   ssh -t <host> 'cd ~/.agents && echo "<sha256>  dotfiles/remote-box-sudo.sh" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'
    ```
+   Copy it from the preflight's `Simon's line` output, which pins the home copy's checksum; a box whose
+   clone differs stops before any sudo.
    Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
    opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
    `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
    `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
    (work or personal), for the allocator's `--sub` (§ 2).
 5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
-   clone the repos, then § 7.
+   clone the repos, then § 7 with every job placed `--setup`; once every row passes, mark it ready
+   yourself: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
 TEST: Simon's block for a fresh box has at most the preflight FIX lines plus these two lines; a rerun
 of `remote-box-login.sh` on a set-up box prints `already logged in` three times and asks nothing.
 
@@ -320,12 +331,12 @@ line names a capability above.
   branch). Docker's daemon is the one persistent service Simon's box ask covers; he runs the sudo.
   Stage any script for the box as base64 through `hc exec` and compare `sha256sum` both ends: stdin
   piped over `hc exec` writes an empty file. (Simon, 2026-12-11: "make it fully capable remote machine".)
-- **DO restart the box's systemd user manager after a group change, in the same sudo block:** a new
+- **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
   user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
-  does not help). Add `sudo systemctl restart user@$(id -u).service` to Simon's `ssh -t` line when
-  `hc ls` shows no live terminal on the box; it ends every hc terminal there, so with live terminals
-  hand it over as a separate step for an idle moment. (The fix for asus, where `docker run` worked over
+  does not help). `remote-box-sudo.sh` ends with `systemctl restart user@$(id -u).service` when it
+  added a group and no claude or codex process runs on the box; otherwise it prints the reboot line
+  for an idle moment. (The fix for asus, where `docker run` worked over
   ssh and failed with `permission denied` in `hc exec`, 2026-12-11.)
 TEST: § 7 rows 7b and 7c pass.
 
@@ -362,7 +373,7 @@ Run each, and hand back one pass table, one row per check:
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 7b. **Docker and the local stack** (§ Host platform), from a new ssh login: `docker run --rm hello-world`
    prints `Hello from Docker!` without sudo, and `hc exec --on <name> 'id -nG'` lists `docker` and
-   `kvm` (else the user manager restart above is due); `systemctl show docker-cap.slice -p MemoryMax` is set; the
+   `kvm` right after Simon's line, with no reboot (the user manager restart ran); `systemctl show docker-cap.slice -p MemoryMax` is set; the
    repo's local stack starts (e.g. `npm run local:up`) and its status command lists the API URL;
    stop it after (e.g. `npm run local:down`).
 7c. **Android** when the repo has an Android app: `./gradlew testDebugUnitTest` in `android/` ends
