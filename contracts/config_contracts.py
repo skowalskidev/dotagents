@@ -852,6 +852,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A change lands on current, mainstream, single-sourced foundations, so the next change is cheap rather than archaeological.",
         "purpose": "Versioning, mainstream tool choice, SSOT, payment paths, legacy policy, soft-archive.",
         "criteria": [
+            "Before a new utility, dependency or heavy run the agent names the mainstream option and its adoption signal, pointing to code-best-practices.md Mainstream first; hooks/mainstream-first-guard.py asks at that moment.",
             "Owns the adoption bar that gates any new tool or pack.",
             "Harden-fully: never trade protection for a working app; narrow the guard instead.",
             "Variant indecision never ships: locking in an A/B removes the loser and its toggle in the same change.",
@@ -1000,6 +1001,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A second copy of any behaviour never gets written, so a fix in one place is a fix everywhere.",
         "purpose": "DRY/SRP, reuse before building, observability, UX standards, scope discipline.",
         "criteria": [
+            "Owns the mainstream-first check: OS or runtime facility, then official CLI, then the most-adopted package, then own code; one line names option, adoption signal, link and verdict, as a mainstream: comment in a new config-repo script or in the PR body elsewhere; stdlib-only config Python cites a pip package instead of importing it.",
             "Owns the single-source-of-truth guidance the other catalogs point at.",
             "Owns the shared-boundary method: governed rules apply in a view, policy, scope, middleware, trigger or base class, new members are captured at the source event, and a drift-guard test fails any consumer reading around the owner.",
             "Stop every watcher, poll, monitor or scheduled wake when its target finishes or its owner hands back; none wakes a finished agent.",
@@ -1080,6 +1082,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Several sessions run their stacks at once, and none leaves a process or a held port behind.",
         "purpose": "Starting, identifying and tearing down dev servers without leaking processes.",
         "criteria": [
+            "A heavy step is sized by testing-strategy.md Resource preflight before its lease admits it; admission and sizing stay separate.",
             "Apply the shared verification timing policy; resource admission never creates a per-file or per-worker test obligation.",
             "Classify one bounded browser inspection or focused smoke check separately from heavy batches; run it through ordinary supervised admission, which reads CPU idle and swap paging. Keep full builds, suites, stacks, ownership, connector and spend boundaries on their existing paths.",
             "Stops processes from the agent's shell with the sandbox off, verifies with ps -p or pgrep never kill -0, and splits zsh pid lists with ${=pids}; code-best-practices.md points here.",
@@ -1339,6 +1342,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The suite proves the thing works and spends nothing doing it.",
         "purpose": "Test structure, the edge-case hunt before every walkthrough, the pre-merge end-to-end walk on a local stack, the old app build walk against the new backend, production compatibility gates, local time-driven simulations, production-data preview fidelity and the no-billable-calls guarantee.",
         "criteria": [
+            "Owns the resource preflight: before a session's first heavy run, the worker cap comes from the tool's documented default, available memory and measured per-worker peak, keeping 25% free; an oversubscription OOM or timeout is a missed preflight.",
             "Local load tests prove process-wide egress isolation before startup; native transports and persisted settings are covered, and unguarded arms stay blocked.",
             "Benchmark arms record declared host-contention ceilings and samples; contaminated or incomparable arms are INVALID, excluded from verdicts and rerun under matched clean conditions.",
             "A red CI run on a head is diagnosed by rerunning only its failed specs on that head first; the base is built only when the head fails, and CI-passed gates are not rerun.",
@@ -1842,6 +1846,32 @@ CONTRACTS: dict[str, dict] = {
             "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
             "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
             "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
+        ],
+    },
+    "hooks/mainstream-first-guard.py": {
+        "mission": "A tool's adoption and limits are checked when it is chosen, not discovered when it fails.",
+        "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: denies creating a config-repo script under bin/, hooks/ "
+                   "or scripts/ until it holds a mainstream: line with a link; notes added dependencies, new utilities "
+                   "in other repos and a session's first uncapped heavy test or build run.",
+        "criteria": [
+            "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents is denied "
+            "unless a line starting with mainstream: carries an http link; an existing file, a test or a non-code file passes.",
+            "The same new file in another repo, a dependency added to package.json, deno.json, Brewfile, requirements*.txt "
+            "or pyproject.toml, and an install command naming a package get additionalContext, never a deny; "
+            "a version bump, npm ci and pip install -r stay silent.",
+            "The first playwright test, jest, vitest, pytest, xcodebuild test or cargo test of a session with no worker "
+            "cap gets one resource-preflight note; a capped or repeated run stays silent.",
+            "Fails open on a malformed payload; hooks/mainstream-first-guard.test.py covers every case above and "
+            "contracts/routing_scenarios.py fails when settings.json stops wiring it.",
+        ],
+    },
+    "references/mainstream-audit.md": {
+        "mission": "Before a script is written or extended, the mainstream package or OS facility for its job is already known.",
+        "purpose": "The audit of bin/ and hooks/ against mainstream packages and OS facilities, with adoption signals, "
+                   "primary links, verdicts and follow-ups.",
+        "criteria": [
+            "Every row names our script, its job, the mainstream option, an adoption signal and a verdict of replace, wrap or keep with its reason.",
+            "Every cited option has a primary link in the Evidence list; follow-ups name what they need before landing.",
         ],
     },
     "hooks/memory-durability-guard.py": {

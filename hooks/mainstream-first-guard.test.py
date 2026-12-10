@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Both directions for hooks/mainstream-first-guard.py, driven the way the harness drives it (JSON on stdin).
+
+Denies: a new config-repo utility with no `mainstream:` line. Notes: a new utility elsewhere, an added
+dependency (manifest edit or install command), the first uncapped heavy run of a session. Silent: the
+marked utility, tests, an edit to an existing script, unchanged manifests, a capped run, the second run,
+`npm ci`, `pip install -r`, and a malformed payload.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+GUARD = Path(__file__).parent / "mainstream-first-guard.py"
+FAILS = []
+
+
+def run(payload) -> dict:
+    raw = payload if isinstance(payload, str) else json.dumps(payload)
+    p = subprocess.run([sys.executable, str(GUARD)], input=raw, text=True, capture_output=True, timeout=20)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+
+
+def expect(label, out, kind, fragment=""):
+    got = ("deny" if out.get("permissionDecision") == "deny"
+           else "note" if out.get("additionalContext") else "silent")
+    text = out.get("permissionDecisionReason") or out.get("additionalContext") or ""
+    if got != kind or fragment not in text:
+        FAILS.append(f"{label}: expected {kind} {fragment!r}, got {got}: {text[:120]}")
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        cfg = Path(td) / ".agents" / "bin"
+        cfg.mkdir(parents=True)
+        (cfg / "old.py").write_text("print(1)\n")
+        proj = Path(td) / "proj"
+        (proj / "scripts").mkdir(parents=True)
+        (proj / "package.json").write_text(json.dumps({"dependencies": {"react": "19"}}))
+        (proj / "Brewfile").write_text('brew "jq"\n')
+        w = lambda path, content: {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": content}}
+
+        expect("new config utility, no marker", run(w(cfg / "retry.py", "import time\n")), "deny", "mainstream:")
+        expect("new config hook, no marker", run(w(Path(td) / ".agents/hooks/x-guard.py", "x")), "deny")
+        expect("marker with link", run(w(cfg / "retry.py",
+               "# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity; stdlib-only here\n")), "silent")
+        expect("marker without link", run(w(cfg / "retry.py", "# mainstream: none\n")), "deny")
+        expect("test file", run(w(cfg / "retry.test.py", "x")), "silent")
+        expect("existing script rewrite", run(w(cfg / "old.py", "print(2)\n")), "silent")
+        expect("non-code file", run(w(cfg / "notes.md", "x")), "silent")
+        expect("project script", run(w(proj / "scripts" / "wait.mjs", "x")), "note", "mainstream option")
+
+        expect("package.json dep added", run({"tool_name": "Edit", "tool_input": {
+            "file_path": str(proj / "package.json"), "old_string": '"react": "19"',
+            "new_string": '"react": "19", "left-pad": "1"'}}), "note", "left-pad")
+        expect("package.json version bump", run({"tool_name": "Edit", "tool_input": {
+            "file_path": str(proj / "package.json"), "old_string": '"19"', "new_string": '"19.1"'}}), "silent")
+        expect("Brewfile MultiEdit", run({"tool_name": "MultiEdit", "tool_input": {
+            "file_path": str(proj / "Brewfile"), "edits": [
+                {"old_string": 'brew "jq"', "new_string": 'brew "jq"\nbrew "watchexec"'}]}}), "note", "watchexec")
+        expect("requirements Write", run(w(proj / "requirements.txt", "tenacity>=9\n")), "note", "tenacity")
+
+        b = lambda cmd, sid="s-test": {"tool_name": "Bash", "session_id": sid, "tool_input": {"command": cmd}}
+        expect("npm add", run(b("cd x && pnpm add -D get-port")), "note", "get-port")
+        expect("brew install", run(b("brew install watchexec")), "note", "watchexec")
+        expect("npm ci", run(b("npm ci")), "silent")
+        expect("pip -r", run(b("pip install -r requirements.txt")), "silent")
+        sid = f"mf-test-{os.getpid()}"
+        expect("first uncapped playwright", run(b("npx playwright test", sid)), "note", "Resource preflight")
+        expect("second playwright", run(b("npx playwright test e2e/a.spec.ts", sid)), "silent")
+        expect("capped jest", run(b("npx jest --maxWorkers=2", sid)), "silent")
+        expect("plain git", run(b("git status", sid)), "silent")
+        expect("malformed payload", run("not json"), "silent")
+        for f in (Path(tempfile.gettempdir()) / "agent-mainstream-first").glob(f"{sid}.*"):
+            f.unlink()
+
+    for line in FAILS:
+        print("FAIL", line)
+    print("ok" if not FAILS else f"{len(FAILS)} failed")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -83,6 +83,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
+            "timeout": 5
           }
         ]
       },
@@ -147,6 +152,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/memory-durability-guard.py",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
+            "timeout": 5
           }
         ]
       },
