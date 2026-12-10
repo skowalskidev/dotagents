@@ -218,8 +218,8 @@ A repo with no CI workflow has no CI to start: its recorded local gate list on t
 
 **DO run merge prep for independent PRs, stacked ones included, in parallel: one worktree and one
 capacity owner per PR** (`--owner <session-id>-pr<n>`, `references/dev-server-hygiene.md`
-§ Machine-wide capacity), so each PR's heavy rows take a free heavy slot. A stacked child waits only
-for its parent's base-merge commit: merge that into the child and start the child's prep then.
+§ Machine-wide capacity), so each PR's heavy rows take a free heavy slot. A stacked child never waits
+for its parent: retarget it to the default branch and start its prep at once (§ Stacked PRs verify in parallel).
 **DON'T run two PRs' gate lists under one owner, or hold a PR's prep until a sibling's gate list ends.**
 **DO push each PR, and flip or enqueue it where merge prep does, the moment its own local pass is
 green.** A sibling PR's pass, push or CI never holds it.
@@ -262,6 +262,26 @@ directly carries every default-branch commit its base PR's branch lacks in its o
 TEST: after a default-branch merge in a stack, `git diff <base-branch>...<child>` lists only the
 child's own files (the fix for a stacked child whose PR diff grew from 8 files to 51 after a direct
 default-branch merge).
+This applies while a child still targets its parent's branch; once retargeted to the default branch
+(below), merge the default branch into it directly.
+
+### Stacked PRs verify in parallel
+
+**DO point every finished PR in a stack at the default branch the moment its own work is done**
+(`gh pr edit <n> --base main`), so its diff carries the commits below it, then mark it ready
+(`gh pr ready <n>`) so CI runs on its head. Run every PR's stages at once across idle workers and
+machines (`references/parallelization.md`), one owner per PR, and record each gate at its own head.
+Merge in stack order. After a lower PR merges, an upper PR merges main and runs only the delta check:
+the scoped pass on a base-merge-only head (`references/testing-strategy.md` § Defects first) and the
+carry of § Follow-up pushes and waivers in that file.
+**DON'T hold a stacked PR's CI, stages, ready flip or gate for the PR below it to merge**, and DON'T
+record "stacked under unmerged #N", "no CI because stacked" or "full checks after #N lands" as a
+blocker: `intent-ledger.sh gate` refuses it and prints the fix. A lower PR that changes the same
+lines still verifies in parallel; only the merge order is serial.
+NUMBER: every finished PR in a stack is retargeted and ready within 10 minutes of its own work ending.
+TEST: no gate record names an unmerged lower PR as its blocker, and no finished stacked PR sits draft
+or CI-less while the PR below it is open (the fix for a 10-PR stack held BLOCKED for hours on its
+unmerged bottom PR, freed in one minute by retargeting all nine to main and marking them ready).
 
 ## After a push, and after merging the base in
 

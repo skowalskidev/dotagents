@@ -2230,12 +2230,22 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # A standard or deep PASS or BLOCKED names its unrun stages, so none hides behind the status.
         check(gate("feature/x", "HEAD", "PASS", "deep").returncode == 2,
               "A deep PASS with no stage statement was accepted.")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "base PR not merged").returncode == 2,
+        # An unmerged lower PR in a stack is never a blocker: retarget to main and mark ready instead
+        # (the fix for 9 stacked PRs held "stacked under unmerged #1975 = no CI" for hours).
+        for why in ("stacked under unmerged #1975 = no CI; Not run: x", "base PR not merged; Not run: x",
+                    "stacked PRs wait on #1975 merging; Not run: x", "no CI because stacked; Not run: x",
+                    "full deep stages to run once #1975 lands (stacked); Not run: x"):
+            r = gate("feature/x", "HEAD", "BLOCKED", "deep", why)
+            check(r.returncode == 2 and "gh pr edit <n> --base main" in r.stderr and "gh pr ready" in r.stderr,
+                  "A BLOCKED waiting on a lower stacked PR was accepted or gave no fix: " + why + " / " + r.stderr)
+        check(gate("feature/x", "HEAD", "N/A", "deep", "stacked on unmerged #12, no CI").returncode == 2,
+              "An N/A waiting on a lower stacked PR was accepted.")
+        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down").returncode == 2,
               "A deep BLOCKED naming only its external blocker was accepted (the unrun-stage hole).")
         check(gate("feature/x", "HEAD", "PASS", "standard", "copy change; skipped: matrix").returncode == 2,
               "A standard PASS without 'Not run:' or 'All stages ran' was accepted.")
         # A BLOCKED names every stage with no receipt, and "All stages ran" needs the receipts behind it.
-        r = gate("feature/x", "HEAD", "BLOCKED", "deep", "base PR not merged; Not run: x")
+        r = gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down; Not run: x")
         check(r.returncode == 2 and "omits: sk:plan-stable-persistent-dynamic-complete-full-plan" in r.stderr,
               "A deep BLOCKED omitting unrun stages was accepted: " + r.stderr)
         r = gate("feature/x", "HEAD", "BLOCKED", "deep", "CI red; All stages ran")
@@ -2245,7 +2255,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         unrun = ("sk:plan-stable-persistent-dynamic-complete-full-plan, sk:ship-check-merge-readiness, sk:ship-review, "
                  "sk:ship-report-and-ensure-correct-user-system-journey, sk:test-automated-full-matrix, "
                  "sk:ship-verify-with-prod-data")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "base PR not merged; Not run: " + unrun).returncode == 0,
+        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down; Not run: " + unrun).returncode == 0,
               "A deep BLOCKED naming every unrun stage was not recorded.")
         check(gate("feature/x", "HEAD", "N/A", "deep", "docs-only push").returncode == 0,
               "A deep N/A was held to the stage statement.")
@@ -2274,7 +2284,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
               "A deep BLOCKED with a Not run list was not recorded.")
         tiered = (repo / ".context" / "intent-ledger.md").read_text()
         check("PASS light one-cell style; skipped: matrix, prod data" in tiered
-              and " PASS deep All stages ran\n" in tiered and "BLOCKED deep base PR not merged; Not run: sk:plan-stable" in tiered,
+              and " PASS deep All stages ran\n" in tiered and "BLOCKED deep provider sandbox down; Not run: sk:plan-stable" in tiered,
               "A tiered gate entry did not carry its tier and reason.")
 
         # A newer head re-opens the gate: a record for the older sha no longer counts.
