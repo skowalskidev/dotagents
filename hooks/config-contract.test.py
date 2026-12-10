@@ -459,7 +459,14 @@ CRITERIA: list[tuple[str, str]] = [
      "overdue (bin/obligations.test.py replays the Reviewer not started after its skill landed), and a "
      "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
-     "addresses Simon (bin/agent_roles.test.py)."),    ("remote-machine-named-after-its-hostname",
+     "addresses Simon (bin/agent_roles.test.py)."),    ("remote-box-setup-is-three-scripts-and-two-lines",
+     "A remote box is set up by bin/remote-box-preflight.sh, dotfiles/remote-box-userspace.sh, "
+     "remote-box-sudo.sh and remote-box-login.sh, so Simon's block is one ssh -t line plus the "
+     "additionalDirectories line: the preflight names a changed host key with its ssh-keygen -R fix "
+     "and never edits ~/.ssh, the PATH block puts /usr/local/bin after fnm env, the login script skips "
+     "a done login, and gstack setup restores the tracked settings.json (the fix for the asus setup's "
+     "seven separate human steps, 2026-12-11)."),
+    ("remote-machine-named-after-its-hostname",
      "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
      "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
      "TEST over both listings, and the setup skill names the default (the fix for a box registered as "
@@ -4147,6 +4154,39 @@ def host_platform():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
+    import tempfile
+    scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
+               "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
+    for rel in scripts:
+        check((ROOT / rel).exists(), f"{rel} is missing.")
+        if (ROOT / rel).exists():
+            check(run(["bash", "-n", str(ROOT / rel)]).returncode == 0, f"{rel} fails bash -n.")
+    ref = read("references/remote-machine-setup.md")
+    check("## Run order" in ref and all(Path(r).name in ref for r in scripts),
+          "references/remote-machine-setup.md § Run order must name the four setup scripts.")
+    pre = read("bin/remote-box-preflight.sh")
+    check("ssh-keygen -R $host" in pre and re.search(r">>?\s*\S*\.ssh", pre) is None,
+          "remote-box-preflight.sh must print the ssh-keygen -R fix and never write ~/.ssh.")
+    with tempfile.TemporaryDirectory() as d:
+        stub = Path(d) / "ssh"
+        stub.write_text("#!/bin/sh\necho '@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@' >&2\nexit 255\n")
+        stub.chmod(0o755)
+        r = run(["bash", str(ROOT / "bin/remote-box-preflight.sh"), "u@10.9.9.9"],
+                env={**os.environ, "REMOTE_BOX_SSH": str(stub)})
+        check(r.returncode == 1 and "ssh-keygen -R 10.9.9.9" in r.stdout,
+              f"a changed host key must print the ssh-keygen -R fix and exit 1; got {r.returncode}: {r.stdout!r}")
+    user = read("dotfiles/remote-box-userspace.sh")
+    fnm_at = user.find("fnm env --shell bash)\"'")
+    usr_at = user.find("export PATH=\"/usr/local/bin:$PATH\"")
+    check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
+    login = read("dotfiles/remote-box-login.sh")
+    check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
+    tps = read("bin/install-third-party-skills.sh")
+    check("--setup-gstack" in tps and "checkout -- \"$settings\"" in tps,
+          "install-third-party-skills.sh --setup-gstack must restore the tracked settings.json.")
 
 
 def check_remote_machine_named_after_its_hostname() -> None:

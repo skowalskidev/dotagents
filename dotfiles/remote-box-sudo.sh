@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# remote-box-sudo.sh — every sudo step of a remote agent box in one pass, one password prompt
+# (references/remote-machine-setup.md §§ 3, 4, Host platform). Run AFTER remote-box-userspace.sh:
+#
+#   bash ~/.agents/dotfiles/remote-box-sudo.sh
+#
+# Installs gh from GitHub's apt repository, dotfiles/apt-packages.txt, Playwright's Chromium
+# libraries, and puts claude, codex (the config launcher with the native binary pinned) and any
+# user-installed gitleaks on the non-login PATH in /usr/local/bin. Idempotent.
+set -euo pipefail
+DOT="${AGENT_HOME:-$HOME/.agents}"
+sudo -v
+
+if ! command -v gh >/dev/null; then
+  sudo mkdir -p -m 755 /etc/apt/keyrings
+  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
+  sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+    | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+fi
+sudo apt-get update -q
+# shellcheck disable=SC2046
+sudo apt-get install -y -q gh $(sed 's/#.*//' "$DOT/dotfiles/apt-packages.txt")
+
+export PATH="$HOME/.local/share/fnm:$PATH"
+eval "$(fnm env --shell bash)"
+node_bin="$(dirname "$(command -v node)")"
+sudo env PATH="$node_bin:$PATH" "$node_bin/npx" -y playwright install-deps chromium
+
+sudo ln -sf "$HOME/.local/bin/claude" /usr/local/bin/claude
+codex_bin="$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -1)"
+[ -x "$codex_bin" ] || { echo "remote-box-sudo: no native codex binary under npm root; run remote-box-userspace.sh first" >&2; exit 1; }
+printf '#!/bin/sh\nexport AGENT_CODEX_BIN="%s"\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' "$codex_bin" \
+  | sudo tee /usr/local/bin/codex >/dev/null
+sudo chmod 755 /usr/local/bin/codex
+[ -x "$HOME/.local/bin/gitleaks" ] && sudo install -m 755 "$HOME/.local/bin/gitleaks" /usr/local/bin/gitleaks
+
+echo "remote-box-sudo: done: gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"

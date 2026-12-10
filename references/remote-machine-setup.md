@@ -24,6 +24,30 @@ machine that already holds the routes (`rules/connectors.md`). A task needing th
 TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every step Simon ran is in
 the one block.
 
+## Run order: three scripts, one Simon block of two lines
+
+DO run the setup in this order, so Simon's block is two lines and he types one sudo password and three
+device codes in one terminal:
+1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). Each `FIX (Simon):` line
+   it prints goes first in his block; it also prints the box's `hostname -s`, the machine's name (§ 2).
+2. `dotfiles/cloud-setup.sh` on the box (§ 5): no sudo needed, and it puts the scripts below on the box.
+3. `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` on the box, in the background
+   (`run_in_background`, or `hc run --bg`; `hc exec` stops at about 60 s): Node and Deno from the
+   repo's pins, Codex, Claude Code, Bun, Playwright Chromium and the PATH block (§§ 4, 6).
+4. Simon's block, both lines run in a Mac terminal (the first needs a tty):
+   ```
+   ssh -t <host> 'bash ~/.agents/dotfiles/remote-box-sudo.sh && bash ~/.agents/dotfiles/remote-box-login.sh'
+   ```
+   Expect `remote-box-sudo: done: ...`, then three logins, each printing a URL and a one-time code he
+   opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
+   `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
+   `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
+   (work or personal), for the allocator's `--sub` (§ 2).
+5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
+   clone the repos, then § 7.
+TEST: Simon's block for a fresh box has at most the preflight FIX lines plus these two lines; a rerun
+of `remote-box-login.sh` on a set-up box prints `already logged in` three times and asks nothing.
+
 ## 1 · Reach it: SSH key login over the tailnet
 
 - **DO log in with an SSH key over the tailnet address** (`ssh <alias>` with an `~/.ssh/config`
@@ -32,6 +56,10 @@ the one block.
   --ssh=false`, so plain OpenSSH key login runs over the tailnet. Tailscale's check mode re-asks for
   authentication "for the next 12 hours or for a specified check period"
   ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)); an agent cannot answer that prompt.
+- **DO run `bin/remote-box-preflight.sh <user@host> [key]` before anything else.** It checks the key
+  is in the agent (a passphrase key that is not fails BatchMode), logs in with BatchMode, and names a
+  changed host key (a reinstalled box or a reused IP) with the exact `ssh-keygen -R` line. Agents may
+  not edit `~/.ssh`, so each fix is a line in Simon's block, never an agent step.
 - **DO refresh `known_hosts` after any SSH server change** (`ssh-keygen -R <host>` then one
   `ssh -o StrictHostKeyChecking=accept-new <alias> true`). A "Host key verification failed" from a
   tool on top (Herdr) is this.
@@ -45,7 +73,10 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   <hostname>`, then `register` the new name on both registries and drop the old entry (the fix for a box
   registered as `simon-lan` while its hostname was `asus`, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
-  `hc machine ls`.
+  `hc machine ls`. With no alias, `--via` takes the whole ssh command
+  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<ip>'`), so no
+  `~/.ssh/config` edit is needed. `hc exec --on <name>` stops at about 60 s: run longer steps with
+  `hc run --on <name> --bg` or over ssh in the background.
 - **DO create each task's space with the machine set and an absolute folder:**
   `herdr-app do space.new '{"name":"<task> (server)","folder":"/home/<user>/...","machine":"<name>","argv":["/home/<user>/.local/bin/claude"],"focus":false}'`.
   A `~/...` folder fails with "cannot start sh".
@@ -101,7 +132,9 @@ for the box while its 15-minute load per core is at or over the budget.
 - **DO copy the git identity from the local machine** (`git config --global user.name` and
   `user.email` read locally, written on the box). Never print the email into chat.
 - **DO install `gh` from GitHub's own apt repository** ([gh Linux install](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
-  and hand Simon `gh auth login` (or `gh auth login --with-token` from a fine-grained token he mints).
+  through `dotfiles/remote-box-sudo.sh`, and sign it in through `dotfiles/remote-box-login.sh` (device
+  flow: the box has no browser, so it prints https://github.com/login/device and a code), or
+  `gh auth login --with-token` from a fine-grained token he mints.
   Verify `gh auth status` names the expected account.
 TEST: `gh api user --jq .login` returns the account; `git config user.email` matches the local one.
 
@@ -116,13 +149,16 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   launcher with the real binary pinned, so a bare `codex` gets the hooks (stage receipts, guards) as on the
   Mac, whose `codex` shell function does the same:
   `printf '#!/bin/sh\nexport AGENT_CODEX_BIN="<the version manager's codex binary>"\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' | sudo tee /usr/local/bin/codex && sudo chmod 755 /usr/local/bin/codex`.
-  Link `claude` too: `sudo ln -sf ~/.local/bin/claude /usr/local/bin/claude`. Verify from your machine with a
+  Link `claude` too: `sudo ln -sf ~/.local/bin/claude /usr/local/bin/claude`. `dotfiles/remote-box-sudo.sh`
+  does both, finding the native codex binary under the npm root. The PATH block of
+  `remote-box-userspace.sh` puts `/usr/local/bin` back in front after `fnm env`, whose multishell dir would
+  otherwise shadow the launcher in every ssh shell. Verify from your machine with a
   non-login shell: `ssh <host> 'command -v codex claude'`, which prints both `/usr/local/bin` paths.
   `agent_runtime.py subscriptions` on the box flags a missing one. Evidence (2026-12-03): hc-spawned server
   workers could not start codex; then a bare `codex` launcher skipped the hooks, so four Codex-prepped PRs had
   no stage receipts.
-- **DO sign both in on the subscription, never an API key:** hand Simon `claude auth login` and
-  `codex login --device-auth` (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
+- **DO sign both in on the subscription, never an API key:** hand Simon `dotfiles/remote-box-login.sh`
+  (`claude auth login` and `codex login --device-auth`, each skipped when already done) (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
   documents for headless machines: [Codex auth](https://developers.openai.com/codex/auth)).
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
   prints nothing when both are on the subscription and one fix line per CLI when not. The
@@ -167,10 +203,13 @@ ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `g
   read as modified with zero content change, and `git pull --ff-only` then refuses.
 - **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the
   untracked overlay naming the work/personal boundary; the guard hooks need it.
-- **DO run `bin/install-third-party-skills.sh`**, then gstack's own `./setup` in
-  `~/.claude/skills/gstack`. gstack needs Bun; its installer is `curl -fsSL https://bun.sh/install |
-  bash` ([Bun install](https://bun.com/docs/installation)), which the permission classifier blocks,
-  so it goes in Simon's block.
+- **DO run `bin/install-third-party-skills.sh --setup-gstack` after the sudo script** (gstack's
+  Chromium bootstrap needs Playwright's system libraries). It clones the packs, runs gstack's `./setup
+  --pack full --no-destructive-guard`, then restores the tracked `~/.agents/settings.json`: setup writes
+  its own Claude Code hooks into `~/.claude/settings.json`, which is linked to the config repo, and
+  `--no-destructive-guard` stops only one of the two (the fix for a box whose config went dirty after
+  gstack setup, 2026-12-11). gstack needs Bun; `remote-box-userspace.sh` installs it from npm
+  ([Bun install](https://bun.com/docs/installation) lists npm), so no `curl | bash` installer is needed.
 TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C ~/.agents status
 --porcelain` is empty; `bin/agents-link.sh check` exits 0; `ls ~/.claude/skills` lists `sk`,
 `gstack`, `impeccable`, `agency-agents` and the gstack skill folders.
@@ -224,7 +263,11 @@ Run each, and hand back one pass table, one row per check:
 1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
 2. **An agent end-to-end check**, in a Herdr space: `gh` reads a PR, a throwaway commit passes the
    repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
-   Chromium saves a screenshot. Drop the throwaway commit after.
+   Chromium saves a screenshot. Drop the throwaway commit after. A first Claude start on the box shows
+   the theme and security screens before the trust and MCP prompts: answer them all, then send the
+   brief. Start the brief with "no product work, no plan, no PR": the Stop hooks offer the open PR
+   queue. `codex exec` from that session needs `AGENT_DELEGATED_WORKER=1` (the launcher's guard), and
+   the screenshot uses the global Playwright install.
 3. **Online research proof**, in an interactive Herdr session: one WebSearch result URL and one
    WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.

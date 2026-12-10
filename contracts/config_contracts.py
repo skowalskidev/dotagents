@@ -3520,6 +3520,37 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A failed update reports WHY and exits non-zero; it never prints a generic SKIPPED.",
             "Sets core.fileMode=false on clone, or mode bits block the next update.",
+            "--setup-gstack runs gstack's setup with the full pack and restores the tracked settings.json it writes hooks into, so the config repo stays clean.",
+        ],
+    },
+    "bin/remote-box-preflight.sh": {
+        "mission": "Simon learns every reach problem of a new remote box in one pass, each with the exact line he runs.",
+        "purpose": "Read-only reach checks before a remote box setup: key in the agent, BatchMode login, a changed host key, passwordless sudo, and the box's hostname -s.",
+        "criteria": [
+            "Never edits ~/.ssh; each human-only fix is one `FIX (Simon):` line with the exact command, and the exit is 1 when any printed.",
+            "A changed host key prints the ssh-keygen -R line for that host (REMOTE_BOX_SSH stubs ssh in the contract test).",
+        ],
+    },
+    "dotfiles/remote-box-userspace.sh": {
+        "mission": "A remote box gets every runtime and agent CLI that needs no sudo without Simon doing anything.",
+        "purpose": "No-sudo installs for a remote agent box: Node and Deno from a repo's pins, Codex, Claude Code, Bun, Playwright Chromium, and the .bashrc PATH block.",
+        "criteria": [
+            "The PATH block sits above the interactive guard and its last line puts /usr/local/bin first again after fnm env, so a bare codex runs the config launcher.",
+            "Deno is sha256-checked against the release's checksum file; idempotent on rerun.",
+        ],
+    },
+    "dotfiles/remote-box-sudo.sh": {
+        "mission": "Simon types one sudo password for a remote box, once.",
+        "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
+        "criteria": [
+            "/usr/local/bin/codex execs bin/codex-launch.py with the native binary found under the npm root pinned in AGENT_CODEX_BIN.",
+        ],
+    },
+    "dotfiles/remote-box-login.sh": {
+        "mission": "Simon signs a remote box into GitHub, Claude and Codex in one terminal run, and a rerun asks nothing.",
+        "purpose": "The three subscription logins of a remote box over ssh -t, device-code flows, each skipped when already done.",
+        "criteria": [
+            "Skips each login whose status already passes and ends with one result line per service.",
         ],
     },
     "bin/host_platform.py": {
