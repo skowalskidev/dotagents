@@ -1045,6 +1045,11 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   TEST: every dispatched worker appears in `hc ls` with `parent` set to its dispatcher (2026-12-03: the
   Orchestrator's `space.new` workers had no parent, so none nested under it, while the Reviewer's `hc run`
   workers did).
+- **DO move a file to another machine with `hc file write --on <machine> <absolute path>`, or pipe it
+  into `hc exec -i`**: without `-i`/`--stdin` hc exec hands the program an empty stdin, so a piped or
+  redirected file lands empty with exit 0. `hooks/headless-agent-guard.py` denies the pipe without `-i`.
+  TEST: a staged file's byte count on the remote matches the local one (the fix for a base64 stage
+  through `hc exec` that left an empty file, 2026-12-11).
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
   merged or closed, its post-deploy observation done (`references/git-pr-deploy.md` § Shipping is not
   done until the deploy is verified), no agent working, no question to Simon open, and its learning
