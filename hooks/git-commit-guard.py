@@ -1322,7 +1322,11 @@ MONITORING_FLAGS = {"--squash", "-s"}
 # gets only the time left, and the path declines once too little remains.
 HOOK_STARTED = time.monotonic()
 
-MONITORING_BUDGET_S = 22.0  # 8 s under the 30 s hook timeout: the scans after the last read and the deny fit
+# 80 s, 10 s under the 90 s hook timeout (the scans after the last read and the deny fit). It was 22 s under 30 s
+# until 2026-12-10, when the Mac at load 27 on 8 cores ran every read ~4x slower and the guard declined two valid
+# bot-PR merges (#2089, #2042) with "did not decide within its time limit". Each read keeps its own cap (min(8,
+# time_left())), so a stalled read still ends; only a loaded machine gets the room to finish.
+MONITORING_BUDGET_S = 80.0
 
 class OutOfTime(Exception):
     pass
@@ -3474,13 +3478,16 @@ def main() -> int:
     return 0
 
 
-# Under the 30 s hook timeout set in settings.json; the environment can only shorten it (the tests do).
+# Under the 90 s hook timeout set in settings.json; the environment can only shorten it (the tests do).
+WATCHDOG_MAX_S = 86.0
+
+
 def _watchdog_limit() -> float:
     try:
-        value = float(os.environ.get("GIT_COMMIT_GUARD_WATCHDOG_S") or 26.0)
+        value = float(os.environ.get("GIT_COMMIT_GUARD_WATCHDOG_S") or WATCHDOG_MAX_S)
     except ValueError:
-        return 26.0
-    return min(26.0, value) if value == value and value > 0 else 26.0
+        return WATCHDOG_MAX_S
+    return min(WATCHDOG_MAX_S, value) if value == value and value > 0 else WATCHDOG_MAX_S
 
 
 WATCHDOG_S = _watchdog_limit()

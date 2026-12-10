@@ -28,7 +28,7 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/git-commit-guard.py",
-            "timeout": 30
+            "timeout": 90
           },
           {
             "type": "command",

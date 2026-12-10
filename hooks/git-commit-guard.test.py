@@ -515,6 +515,8 @@ CASES = [
                                          env={"GIT_COMMIT_GUARD_TEST_STALL": "8", "GIT_COMMIT_GUARD_WATCHDOG_S": "3"}),
      True, "time limit"),
     ("HOLD no transcript denies", dict(command=f"{M} 1186"), True, "no message the user typed"),
+    ("LOAD a decision slowed to 30 s by a loaded machine still decides (2026-12-10: #2089, #2042 timed out at load 27)",
+     dict(command=f"{M} 1186", env={"GIT_COMMIT_GUARD_TEST_STALL": "30"}), True, "no message the user typed"),
     ("HOLD a merge enqueue (--auto) with no words denies", dict(command=f"{M} 1186 --auto", turn=[("open", "hi")]),
      True, "Say 'merge #1186'"),
 
@@ -1520,7 +1522,7 @@ def long_session_failures(only: str) -> tuple:
     msgs, _ = g.typed_messages(str(path))
     took = time.monotonic() - started
     if took > 5:
-        failures.append(f"long-session: typed_messages took {took:.1f} s on 4,000 replies (the watchdog is 26 s)")
+        failures.append(f"long-session: typed_messages took {took:.1f} s on 4,000 replies (the per-read budget is 5 s)")
     if len(msgs) != 800 or msgs[-1][0] != "typed message 3995 merge #3995":
         failures.append(f"long-session: {len(msgs)} typed messages read, last {msgs[-1][0] if msgs else None!r}")
     # The 300-file compare cap: renames on the base come from the local checkout.
@@ -1588,8 +1590,13 @@ def large_transcript_failures(only: str) -> tuple:
         took = time.monotonic() - started
         if bool(small) != deny or bool(big) != bool(small):
             failures.append(f"large-transcript: #{number} short denied={bool(small)} long denied={bool(big)}, want {deny}")
-        if took > g.MONITORING_BUDGET_S / 2:
+        if took > 11.0:  # the old 22 s budget's half: the room added for a loaded machine is not room to slow down
             failures.append(f"large-transcript: #{number} took {took:.1f} s on {len(bulk)} entries")
+    hook = next(h for e in json.loads((Path(__file__).resolve().parents[1] / "settings.json").read_text())["hooks"]
+                ["PreToolUse"] for h in e["hooks"] if h["command"].endswith("git-commit-guard.py"))
+    if not g.MONITORING_BUDGET_S + 4 <= g.WATCHDOG_MAX_S <= hook["timeout"] - 4:
+        failures.append(f"budget: read budget {g.MONITORING_BUDGET_S} s, watchdog {g.WATCHDOG_MAX_S} s and hook timeout "
+                        f"{hook['timeout']} s must each leave 4 s: a hook past its timeout lets the merge run")
     path = TMP / "transcripts" / "large-big-4242.jsonl"
     first = g.typed_messages(str(path))
     first[0].append(("mutated", set(), 0))
