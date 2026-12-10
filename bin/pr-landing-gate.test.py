@@ -582,6 +582,19 @@ check(not any("Verification runs" in m for m in gate.check_body(ordered, HTML, 0
 check(any("order scenarios" in m for m in gate.check_body(ordered.replace("| AFFECTED |", "| UNCHANGED |").replace("| Happy path | UNCHANGED |", "| Happy path | AFFECTED |"), HTML, 0)),
       "unordered comparison passed")
 
+# A lock-in PR (a shipped switch removed) has no changed surface: a reasoned "Not covered: CHANGED: <why>"
+# excuses the missing CHANGED row; a missing or bare exclusion still blocks.
+lockin = PASSING.replace("| Phone settings | CHANGED |", "| Phone settings | AFFECTED |")
+lockin_ok = lockin.replace("Not covered: AFFECTED: isolated static fixture only.",
+                           "Not covered: CHANGED: lock-in removes the switch, no screen changes.")
+check(not any("Verification runs" in m for m in gate.check_body(lockin_ok, HTML, 0)),
+      f"lock-in with a reasoned CHANGED exclusion failed: {gate.check_body(lockin_ok, HTML, 0)}")
+check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin, HTML, 0)),
+      "no CHANGED row and no CHANGED exclusion passed")
+lockin_bare = lockin_ok.replace("CHANGED: lock-in removes the switch, no screen changes.", "CHANGED")
+check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin_bare, HTML, 0)),
+      "a bare Not covered: CHANGED with no reason passed")
+
 # Regression check: one row per modified pre-existing file, each PASS or INTENDED, none FAIL.
 MODIFIED = ["src/settings/Limit.tsx", "src/auth/Gate.tsx"]
 check(gate.check_body(PASSING, HTML, 0, MODIFIED) == [],
@@ -1424,6 +1437,27 @@ check(not any(r.startswith("Test matrix: the heading names head") for r in gate.
     STALE, HTML, 0, head=CARRY_HEAD, carry=lambda named: named.startswith("26744a15c"))),
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
+
+# Merge-order waiver (references/testing-strategy.md § A merge order waives evidence-only rows): with Simon's logged
+# order and his own walk, the comparison video and screenshot rows print WAIVED; every other row still fails; with no
+# order, or a visible PR he did not walk, nothing is waived.
+EVIDENCE_MISSING = ["Verification runs: no posted video", "Verification runs: scenario needs a chapter timestamp (mm:ss)",
+                    "Screenshots: no image and no stated no-visible-surface reason",
+                    "Test matrix: no Real-environment walk line", "Review threads: 1 unresolved"]
+WALKED = PASSING + "\n**Walked by Simon:** iPhone preview, 9 Dec, every onboarding scenario\n"
+kept, waived = gate.evidence_waiver(EVIDENCE_MISSING, WALKED, True)
+check(waived == EVIDENCE_MISSING[:3] and kept == EVIDENCE_MISSING[3:],
+      f"merge-order waiver, walked: waived {waived}, kept {kept}")
+check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING, []),
+      "merge-order waiver: a PR with no logged order waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING, []),
+      "merge-order waiver: a visible PR Simon did not walk waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
+      == (EVIDENCE_MISSING, []), "merge-order waiver: a walk line inside a code fence counted")
+NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "
+                                                     "and the admin page on base and head.\n")
+check(gate.evidence_waiver(EVIDENCE_MISSING, NO_SURFACE_BODY, True)[1] == EVIDENCE_MISSING[:3],
+      "merge-order waiver: a no-surface PR with a logged order did not waive its evidence rows")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))

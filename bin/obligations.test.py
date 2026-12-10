@@ -111,6 +111,21 @@ check("gh pr merge 1924" in ob.overdue_text(rows), "its next action is the queue
 decision_ledger.append(root, {"t": "queued", "pr": "1924"})
 rows, _ = ob.collect(root, "", "s1", now=T)
 check(status(rows, "o-f2eb2a49") == ["waiting"], f"once queued it waits on the queue, not overdue: {rows}")
+# 2026-12-09, #2043: refused runs marked his order queued and it sat for 5 hours; his approved backfill was never
+# flagged. A queued order with no progress for OVERDUE_MIN is OVERDUE, and so is an approve order.
+decision_ledger.append(root, {"t": "decision", "id": "q2043", "session": "s1", "action": "merge", "kind": "explicit",
+                              "target": "2043", "target_text": "", "exclude": [], "condition": "now",
+                              "quote": "ok so do that ie automerge", "supersedes": [], "open_before": ["2043"],
+                              "head": "", "ts": local(50)})
+decision_ledger.append(root, {"t": "queued", "pr": "2043", "ts": local(40)})
+decision_ledger.append(root, {"t": "decision", "id": "b2043", "session": "s1", "action": "approve", "target": "2043",
+                              "target_text": "backfill 2043 to Meta", "exclude": [], "condition": "after the merge",
+                              "quote": "and backfill 2043", "supersedes": [], "open_before": ["2043"], "head": "",
+                              "ts": local(45)})
+rows, _ = ob.collect(root, "", "s1", now=T)
+check(status(rows, "o-q2043") == ["overdue"], f"a merge queued 40 min ago with no progress is OVERDUE: {rows}")
+check(status(rows, "o-b2043") == ["overdue"], f"an approved order 45 min old is OVERDUE: {rows}")
+check("every other allowed route" in ob.overdue_text(rows), "the approve order's next action names the other routes")
 
 # A worker's hand-back arrives as an hc message; the reply skips it.
 made = ob.record_handoffs(root, '<hc from="server/t4b">#1940 PASS standard at 0fddb7db0, CI 18/18, ready to queue</hc>', "s1")
@@ -250,6 +265,28 @@ ar = ob.ask_rows(vs, json.loads(os.environ["OBLIGATIONS_LIVE"]), T)
 check([r["status"] for r in ar] == ["overdue", "overdue"], f"every open ask names a live owner, else OVERDUE: {ar}")
 os.environ["OBLIGATIONS_LIVE"] = ""
 check(ob.owner_alive("server/t4b", ob.live_terminals()) is None, "hc unavailable: no owner is judged dead")
+
+# Replay 2026-12-10: a #1923 walk link ready at 00:10 reached Simon ~40 min later, a #2032 timing verdict ~2 h later.
+# A READY or BLOCKED worker report is relayed in the very next reply; the Stop hook blocks once when it is not.
+rr = Path(tempfile.mkdtemp())
+(rr / ".context").mkdir()
+os.environ["CLAUDE_PROJECT_DIR"] = str(rr)
+ob.hook({"hook_event_name": "UserPromptSubmit", "session_id": "r1", "cwd": str(rr),
+         "prompt": '<hc from="box/t9">REPORT TO ORCHESTRATOR: #1923 READY: walk link https://walk.test/1923 for Simon</hc>'
+                   '<hc from="box/t4">done, preserved: 0fddb7db0</hc>'})
+check([r.get("relay") for r in ob.store_rows(rr)] == [True, False],
+      f"a READY report is marked for relay, a plain done is not: {ob.store_rows(rr)}")
+trr = rr / "t.jsonl"
+trr.write_text("\n".join(json.dumps(e) for e in [
+    {"type": "user", "timestamp": utc(1), "message": {"role": "user", "content": "<hc from=\"box/t9\">...</hc>"}},
+    {"type": "assistant", "timestamp": utc(0), "message": {"content": [{"type": "text", "text": "Queued the SRE recheck."}]}}]) + "\n")
+out = ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)})
+check('"block"' in out and "#1923" in out and "not relayed" in out, f"an unrelayed READY blocks the Stop: {out}")
+check(ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)}) == "",
+      "the relay block fires once per result set")
+check(ob.unrelayed(rr, "r1", "#1923 is ready: walk it at https://walk.test/1923", T - 120) == [],
+      "a reply naming the PR or link relays it")
+check(ob.unrelayed(rr, "r1", "Queued the SRE recheck.", T + 60) == [], "a report from before the last reply's turn is not re-flagged")
 
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

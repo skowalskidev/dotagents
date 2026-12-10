@@ -110,6 +110,20 @@ answering a test or review question holds no test steps and issues the hand-off 
    priority item needs your action. Simon, 2026-12-09: "i think you're not prioritising the priorities
    since we're still waiting to get those merged".
 
+## Keep every machine working from the queue
+
+DO keep every pending task in the one work queue and hand out the next item the moment a worker finishes
+(`references/parallelization.md` § Keep every machine fed from one queue): `machine_allocator.py park --state
+queued --where mac|any --brief "<brief>"` for each task you cannot start now; act in the same turn on every
+`QUEUE NEXT` line the `work_queue.py hook` injects when a worker reports done, ready or blocked; relay each
+READY or BLOCKED report to Simon in that same reply; run `work_queue.py check --apply` at every turn boundary
+beside `fill`; an empty queue is refilled from open PRs with agent work and open obligations not owned by
+Simon, never read as "all done". The queue goes empty only when every item is done or waits on a named step
+only Simon can do.
+Simon, 2026-12-10: "so it doesnt go silent when it's done but there's more work it could be doing".
+TEST: no worker slot sits idle 10 minutes beside a fitting queued item, and no READY report waits past the
+next reply.
+
 ## When Simon steps away
 
 Run `/sk:work-checkpoint-wrap-up-safe-to-reboot-resume` § Stepping away: brief every worker, record
@@ -122,6 +136,14 @@ DO relay Simon's merge or hold to the worker that owns the PR as a signed token,
 Its merge guard accepts the verified token and still honours a hold typed there. Relay a later hold the same
 way. Run `decision_ledger.py relay-key-sync` once per new machine. Evidence (2026-12-03): Simon repeated a
 merge order 4 times because a server worker's guard refused the relayed quote.
+DO record Simon's merge order as the waiver of evidence-only rows when he walked the PR himself or it has no
+visible surface, unasked, and merge with one plain `gh pr merge <N> ... --match-head-commit <sha>` in its own
+Bash call (`references/testing-strategy.md` § A merge order waives evidence-only rows). DON'T ask him to type a
+waiver (2026-12-09: "if i told you to merge then you should have waived").
+DO carry out every order of his by each other allowed route, in the same turn, when a guard or tool blocks it,
+and ask him again only after all failed, naming each (`references/git-pr-deploy.md` § Simon's merge order
+stands until the PR merges). DON'T hand him the command to run (2026-12-09: "if i told you to do something then
+you cannot ignore me like with this merge and backfill").
 
 DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
 tell Simon in one line the prompt text and `hc attach <machine/tN>`; never answer it yourself. Launch workers

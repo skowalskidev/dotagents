@@ -191,6 +191,15 @@
         "hooks": [
           {
             "type": "command",
+            "command": "$HOME/.agents/bin/work_queue.py hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "$HOME/.agents/bin/repo_freshness.py hook",
             "timeout": 5
           }
@@ -300,6 +309,11 @@
             "type": "command",
             "command": "$HOME/.agents/bin/worker_liveness.py hook",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/work_queue.py hook",
+            "timeout": 60
           }
         ]
       }

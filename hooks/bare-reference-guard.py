@@ -77,6 +77,15 @@ def final_message(payload: dict) -> str:
     return text if isinstance(text, str) else ""
 
 
+def _transcript_index():
+    """bin/transcript_index.py: reads a multi-day transcript from its end or from the last byte read."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_transcript_index", Path(__file__).resolve().parent.parent / "bin" / "transcript_index.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 # Shared transcript reader used by other hooks. The advisory uses final_message instead.
 def last_message(payload: dict) -> str:
     text = payload.get("last_assistant_message")
@@ -85,25 +94,10 @@ def last_message(payload: dict) -> str:
     path = payload.get("transcript_path")
     if not path:
         return ""
-    last = ""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if entry.get("type") != "assistant" or entry.get("isSidechain"):
-                    continue
-                content = (entry.get("message") or {}).get("content")
-                parts = [content] if isinstance(content, str) else [
-                    c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
-                joined = "\n".join(p for p in parts if p)
-                if joined.strip():
-                    last = joined
-    except OSError:
+    try:  # read from the file's end: a multi-day transcript costs only its last entries
+        return _transcript_index().last_assistant_text(str(path), "\n")
+    except Exception:
         return ""
-    return last
 
 
 def advice(refs: list[str]) -> str:
