@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Pins bin/quota_resume.py: past the threshold every session is told once to checkpoint and is refused new heavy
+work, a checkpoint needs a committed tree and arms one timer, and after the reset each checkpoint resumes exactly
+once (or is left to Claude Code's own auto-continue), with no paid fallback.
+
+Replays Simon's 2026-12-11 weekend ask: sessions burn the plan on purpose, stop at 95 percent before the hard wall,
+and pick up after the reset. Runs with AGENT_QUOTA_NO_SCHEDULER=1, so no launchd, systemd or hc call is made."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parent / 'quota_resume.py'
+FAILURES: list = []
+T0 = 1797000000            # a fixed "now"
+RESET = T0 + 3600          # the 5h window resets an hour later
+
+
+def check(ok, msg):
+    if not ok:
+        FAILURES.append(msg)
+        print('FAIL:', msg)
+
+
+class Env:
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='quota-test-'))
+        self.home = self.tmp / 'agents'
+        self.repo = self.tmp / 'repo'
+        self.repo.mkdir()
+        for cmd in (['init', '-q'], ['config', 'user.email', 't@t'], ['config', 'user.name', 't']):
+            subprocess.run(['git', '-C', str(self.repo), *cmd], check=True)
+        (self.repo / 'a.txt').write_text('a')
+        (self.repo / '.context').mkdir()
+        (self.repo / '.context' / 'weekend-plan.md').write_text('# plan')
+        subprocess.run(['git', '-C', str(self.repo), 'add', 'a.txt'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-qm', 'a'], check=True)
+
+    def run(self, *args, stdin=None, now=T0, extra=None):
+        env = {k: v for k, v in os.environ.items() if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID')}
+        env.update(AGENT_HOME=str(self.home), QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1',
+                   QUOTA_CODEX_SESSIONS=str(self.tmp / 'codex'), QUOTA_CLAUDE_PROJECTS=str(self.tmp / 'projects'),
+                   CLAUDE_CODE_SESSION_ID='sess-orchestrator', **(extra or {}))
+        r = subprocess.run([sys.executable, str(ENGINE), *args], input=stdin, capture_output=True, text=True,
+                           env=env, cwd=str(self.repo), timeout=60)
+        return r
+
+    def statusline(self, pct5, pct7=10.0, now=T0):
+        payload = {'session_id': 'sess-orchestrator', 'rate_limits': {
+            'five_hour': {'used_percentage': pct5, 'resets_at': RESET},
+            'seven_day': {'used_percentage': pct7, 'resets_at': T0 + 5 * 86400}}}
+        return self.run('statusline', stdin=json.dumps(payload), now=now)
+
+    def hook(self, payload, now=T0):
+        r = self.run('hook', stdin=json.dumps({'session_id': 'sess-orchestrator', 'cwd': str(self.repo), **payload}),
+                     now=now)
+        check(r.returncode == 0, 'hook exits 0: ' + r.stderr[-300:])
+        return json.loads(r.stdout) if r.stdout.strip() else {}
+
+    def checkpoints(self):
+        folder = self.home / 'state' / 'quota' / 'checkpoints'
+        return [json.loads(p.read_text()) for p in sorted(folder.glob('*.json'))] if folder.exists() else []
+
+
+def decision(out):
+    return (out.get('hookSpecificOutput') or {}).get('permissionDecision', 'allow')
+
+
+def test_soft_stop_then_resume_once():
+    e = Env()
+    r = e.statusline(80.0)
+    check(r.stdout.strip() == '5h 80% · 7d 10%', 'status line prints both windows: ' + r.stdout)
+    check(e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}) == {}, 'below threshold: no notice')
+    check(decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Agent'})) == 'allow',
+          'below threshold: agents launch')
+
+    r = e.statusline(96.0)
+    check('soft stop' in r.stdout, 'status line names the soft stop at 96%')
+    note = e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'})
+    text = (note.get('hookSpecificOutput') or {}).get('additionalContext', '')
+    check('QUOTA SOFT STOP' in text and 'checkpoint' in text and 'commit and push' in text,
+          'first tool result past the threshold carries the soft-stop instruction')
+    check(e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Read'}) == {}, 'the notice comes once per window')
+    for tool, command, want in (('Agent', None, 'deny'), ('Task', None, 'deny'),
+                                ('Bash', 'python3 ~/.agents/bin/worker_launch.py --name x --cwd . brief', 'deny'),
+                                ('Bash', 'claude -p "review"', 'deny'), ('Bash', 'codex exec "x"', 'deny'),
+                                ('Bash', 'hc run --bg claude', 'deny'), ('Bash', 'git push', 'allow'),
+                                ('Bash', 'python3 ~/.agents/bin/quota_resume.py checkpoint --next x', 'allow')):
+        got = decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': tool,
+                               'tool_input': {'command': command} if command else {}}))
+        check(got == want, 'PreToolUse %s %r: want %s, got %s' % (tool, command, want, got))
+
+    (e.repo / 'a.txt').write_text('half-written')
+    r = e.run('checkpoint', '--next', 'merge PR 12 after CI')
+    check(r.returncode == 2 and 'commit the finished step first' in r.stdout, 'a dirty tracked tree is refused')
+    subprocess.run(['git', '-C', str(e.repo), 'commit', '-qam', 'wip'], check=True)
+    r = e.run('checkpoint', '--next', 'merge PR 12 after CI')
+    check(r.returncode == 0 and 'resume armed' in r.stdout, 'checkpoint succeeds on a committed tree: ' + r.stdout)
+    rows = e.checkpoints()
+    check(len(rows) == 1 and rows[0]['status'] == 'pending' and rows[0]['resets_at'] == RESET
+          and rows[0]['git']['plan'].endswith('weekend-plan.md') and rows[0]['next'] == 'merge PR 12 after CI',
+          'checkpoint records reset, plan and return point')
+    timer = json.loads((e.home / 'state/quota/timer.json').read_text())
+    check(timer['due'] == RESET + 120, 'the one timer fires two minutes after the reset')
+    check(e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}) == {},
+          'a checkpointed session gets no further notice')
+
+    r = e.run('resume', '--timer', now=RESET - 600)
+    check('timer started early' in r.stdout, 'an early RunAtLoad start waits: ' + r.stdout)
+    r = e.run('resume', now=RESET + 200)
+    check('restarted' in r.stdout and 'merge PR 12 after CI' in r.stdout, 'due checkpoint resumes: ' + r.stdout)
+    check(e.checkpoints()[0]['status'] == 'resumed', 'checkpoint marked resumed')
+    r = e.run('resume', now=RESET + 400)
+    check('nothing due' in r.stdout, 'a second waker resumes nothing (fires once): ' + r.stdout)
+    check(not (e.home / 'state/quota/timer.json').exists(), 'the timer removes itself after the last resume')
+    start = e.hook({'hook_event_name': 'SessionStart', 'source': 'resume'}, now=RESET + 500)
+    ctx = (start.get('hookSpecificOutput') or {}).get('additionalContext', '')
+    check('one line per machine' in ctx and 'Re-read the checkpoint' in ctx and 're-check each PR head and CI' in ctx,
+          'the resumed session is told to re-read state and re-check PRs, and hands back per machine')
+    again = e.hook({'hook_event_name': 'SessionStart', 'source': 'startup'}, now=RESET + 4000)
+    check('one line per machine' not in json.dumps(again), 'the hand-back report shows once')
+
+
+def test_hard_limit_mid_turn_and_native_continue():
+    e = Env()
+    e.statusline(100.0)
+    e.hook({'hook_event_name': 'StopFailure', 'error': 'rate_limit',
+            'last_assistant_message': "You've hit your session limit"})
+    rows = e.checkpoints()
+    check(len(rows) == 1 and rows[0]['reason'] == 'hard-limit' and rows[0]['resets_at'] == RESET,
+          'a mid-turn hard limit checkpoints the session at the reading reset')
+    check((e.home / 'state/quota/timer.json').exists(), 'the hard-limit stop arms the timer')
+    e.hook({'hook_event_name': 'StopFailure', 'error': 'server_error'})
+    check(len(e.checkpoints()) == 1, 'a non-quota failure is not checkpointed')
+    transcript = e.tmp / 'projects' / 'p' / 'sess-orchestrator.jsonl'
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text('{}')
+    os.utime(transcript, (RESET + 60, RESET + 60))
+    row = e.checkpoints()[0]
+    row['transcript'] = str(transcript)
+    (e.home / 'state/quota/checkpoints/sess-orchestrator.json').write_text(json.dumps(row))
+    r = e.run('resume', now=RESET + 200)
+    check('continued natively' in r.stdout, 'a session Claude Code already continued is not resumed twice')
+
+
+def test_weekly_still_limited_reschedules():
+    e = Env()
+    e.statusline(97.0, pct7=98.0)
+    e.run('checkpoint', '--next', 'x')
+    r = e.run('resume', now=RESET + 200)
+    check('waiting for' in r.stdout and e.checkpoints()[0]['status'] == 'pending',
+          'with the weekly window still full the checkpoint waits for the weekly reset: ' + r.stdout)
+    check(e.checkpoints()[0]['resets_at'] == T0 + 5 * 86400, 'rescheduled to the weekly reset')
+
+
+def test_reset_message_codex_and_no_paid_env():
+    spec = importlib.util.spec_from_file_location('qr', ENGINE)
+    qr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qr)
+    os.environ['QUOTA_NOW'] = str(T0)
+    got = qr.parse_reset("You've hit your session limit · resets 3:45pm")
+    check(got and got > T0 and got - T0 <= 86400, 'a "resets 3:45pm" message parses to the next 3:45pm')
+    os.environ['ANTHROPIC_API_KEY'] = 'x'
+    os.environ['OPENAI_API_KEY'] = 'x'
+    env = qr.child_env()
+    check('ANTHROPIC_API_KEY' not in env and 'OPENAI_API_KEY' not in env, 'resumed children never get an API key')
+    plist = qr.plist_text(T0)
+    check(all(s in plist for s in (qr.LABEL, 'StartCalendarInterval', 'RunAtLoad', 'resume', '--timer')),
+          'the macOS one-shot timer runs resume at the calendar time and at load')
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / '2026').mkdir()
+    (tmp / '2026' / 'rollout.jsonl').write_text(json.dumps({'payload': {'rate_limits': {
+        'limit_id': 'codex', 'primary': {'used_percent': 96.0, 'window_minutes': 300, 'resets_at': RESET},
+        'secondary': None, 'plan_type': 'pro', 'rate_limit_reached_type': None}}}, separators=(',', ':')) + '\n')
+    os.environ['QUOTA_CODEX_SESSIONS'] = str(tmp)
+    hit = qr.soft_stop('codex')
+    check(hit and hit[1] == 96.0 and hit[2] == RESET, 'Codex workers soft-stop on their own reading: %r' % (hit,))
+
+
+if __name__ == '__main__':
+    for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
+               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env):
+        fn()
+    print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
+    sys.exit(1 if FAILURES else 0)

@@ -144,6 +144,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/quota_resume.py hook",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -218,6 +228,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/quota_resume.py hook",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -272,6 +291,15 @@
           {
             "type": "command",
             "command": "$HOME/.agents/bin/scheduled_tasks.py hook",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/quota_resume.py hook",
             "timeout": 5
           }
         ]
@@ -423,6 +451,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/quota_resume.py hook",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -453,6 +490,18 @@
           }
         ]
       }
+    ],
+    "StopFailure": [
+      {
+        "matcher": "rate_limit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/quota_resume.py hook",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   },
   "worktree": {
@@ -461,5 +510,9 @@
   "skipWorkflowUsageWarning": true,
   "agentPushNotifEnabled": true,
   "cleanupPeriodDays": 90,
-  "effortLevel": "high"
+  "effortLevel": "high",
+  "statusLine": {
+    "type": "command",
+    "command": "$HOME/.agents/bin/quota_resume.py statusline"
+  }
 }

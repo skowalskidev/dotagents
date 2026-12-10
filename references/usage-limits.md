@@ -1,33 +1,69 @@
-# Usage limits: read the plan meter and pace the work
+# Usage limits: soft stop before the wall, resume once after the reset
 
 Claude plans carry a rolling session limit and a weekly limit, shared across claude.ai, Claude Code
 and mobile ([limit resets](https://support.claude.com/en/articles/17007452-about-limit-resets),
 [usage and length limits](https://support.claude.com/en/articles/11647753-usage-and-length-limits),
-researched 2026-11-24). Settings > Usage shows both as progress bars with their reset times. This
-page replaces an hourly watchdog: the agent reads the meter itself and stops before the limit.
+researched 2026-11-24). Goal (Simon, 2026-12-11): leave the orchestrator and every worker on every
+machine running, spend the plan on purpose up to the limit, and have everything pick up on its own
+after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring holds the detail).
 
 ## Read the meter
 
-DO read it through the Claude in Chrome tools on Simon's personal Chrome profile: `navigate` to
-`https://claude.ai/settings/usage`, then `find` or `read_page` on the Usage dialog. Capture "Current
-session" percent and its "Resets at" time, "This week" percent and its reset day, and any "Heads up"
-pace warning. Take a screenshot only when Simon asks to see it.
-DON'T click "Reset for free", "Buy usage credits" or turn on usage credits: a reset is a scarce
-allowance and buying is spend (`rules/spend-approval.md`).
+DO read the CLI's own signal first: Claude Code hands every status-line command
+`rate_limits.five_hour` / `seven_day` `used_percentage` and `resets_at`
+([status line § rate-limit usage](https://code.claude.com/docs/en/statusline)). `settings.json`
+`statusLine` runs `quota_resume.py statusline`, which stores the newest reading per machine in
+`state/quota/reading.json` and shows `5h 23% · 7d 41%`. Codex workers read their own
+`rate_limits.primary` / `secondary` from the Codex session log. `quota_resume.py status` prints both.
+DO fall back to the meter page when no reading exists (a machine with no interactive session yet):
+Claude in Chrome on Simon's personal profile, `navigate` to `https://claude.ai/settings/usage`,
+`find` or `read_page` the "Current session" and "This week" percents and reset times.
+DON'T click "Reset for free", "Buy usage credits" or turn on usage credits, in the page or with
+`/usage-credits`: a reset is a scarce allowance and buying is spend (`rules/spend-approval.md`).
+DON'T switch a session or worker to API billing or another paid route to keep going.
 
-## When to check, and what to do
+## Soft stop at the threshold
 
-DEFAULT: check at every task boundary, before launching any heavy agent or walk, and every 30 to 60
-minutes of agent work.
-NUMBER: at 90 to 95 percent of the current session, stop launching work, send each running agent
-"PAUSE" with `SendMessage`, and wait until the shown reset time, then tell each to resume. Wait with
-one background wait to that time, never a poll loop.
-Treat the weekly meter the same way, and narrow scope as it climbs; the "Heads up" warning counts as
-90 percent.
-TEST: every long run records its last reading (percent, reset time, UTC time of the read); no agent
-is launched at 90 percent or more; no click on a reset or credits control.
+NUMBER: 95 percent of either window (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
+until that window's reset. The weekly window and a "Heads up" pace warning count the same.
+The hooks enforce it, so no session polls the meter:
+- The first tool result past the threshold tells the session once: finish the current atomic step,
+  commit and push it, write the return point into the living plan, run
+  `python3 ~/.agents/bin/quota_resume.py checkpoint --next "<first action after the reset>"`, end the
+  turn. `checkpoint` refuses a dirty tracked tree (no half-written commits) and records session,
+  machine, Herdr terminal, branch, head, unpushed count, plan path and reset time.
+- PreToolUse denies new heavy work: Agent/Task, `worker_launch.py`, `claude -p`, `codex exec`,
+  `hc run`, leased builds. Finishing, committing and pushing stay allowed.
+- An orchestrator sends `PAUSE` with `SendMessage` to any worker that runs outside this config's hooks.
+DEFAULT: still check at every task boundary and before a heavy agent or walk; with no status-line
+reading, read the meter page every 30 to 60 minutes of agent work.
 
-## No longer automatic
+## Resume after the reset
 
-A session stopped by a crash or a network error is no longer resumed hourly. Simon resumes it, or
-restarts the session by hand. Nothing in this config replaces that.
+`checkpoint` (and the StopFailure `rate_limit` hook, for a turn that dies on the hard limit anyway;
+[hooks § StopFailure](https://code.claude.com/docs/en/hooks)) arms ONE timer per machine at the
+earliest pending reset plus 2 minutes:
+- macOS: a one-shot LaunchAgent `com.agents.quota-resume` (calendar time plus RunAtLoad, so a sleep
+  or power-off is caught at wake or login). It removes itself after the last resume. It runs
+  `resume --fanout`, which also runs `resume` on every connected Herdr machine.
+- Linux: a `systemd-run --user --on-calendar` transient timer, gone once fired; user linger keeps it
+  running logged out. The Mac fan-out covers a reboot in between.
+`resume` takes a lock and resumes each due checkpoint exactly once: skipped when Claude Code's own
+in-session auto-continue already took it (transcript written after the reset;
+[wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode.md)), `hc send
+--if idle` to a live terminal, else a new Herdr terminal running the launcher with `--resume`. A
+window still full (the session reset, the weekly did not) moves the checkpoint to that reset.
+Child environments drop every API-key variable. The resume prompt makes the session re-read its
+checkpoint, plan and `obligations.py status` and re-check PR heads and CI with `gh` before continuing.
+Codex workers resume with `codex-launch.py resume <id>`.
+DO hand back after a resume with one line per machine: the SessionStart hook shows the last
+`resume` report once; `quota_resume.py report` reprints it.
+TEST: every long run's sessions show a reading or a meter read; no agent launches at the threshold;
+each checkpoint resumes once (`bin/quota_resume.test.py`); no click on a reset or credits control.
+
+## What stays manual
+
+Nothing runs hourly: a session stopped by a crash or a network error is no longer resumed hourly,
+and the hourly watchdog removed on 2026-11-24 stays gone. The only waker is the one-shot timer a
+checkpoint or a rate-limit stop arms. Before leaving a weekend run, Simon needs no step: the
+timers arm themselves. A permission prompt inside a resumed task still waits for a person.

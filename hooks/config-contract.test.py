@@ -185,6 +185,8 @@ CRITERIA: list[tuple[str, str]] = [
      "The local CI gate list is derived from the workflow files: every pull-request run step counted, container needs marked, an empty list never passes."),
     ("usage-limits-pacing-reads-meter-and-never-spends",
      "Long runs read the plan usage meter at task boundaries and every 30-60 minutes, stop launching and pause agents at 90-95 percent until the shown reset, and never click a reset or buy credits."),
+    ("quota-soft-stop-and-resume-stay-wired",
+     "The status line records the plan reading, the hooks soft-stop every session at the threshold and checkpoint a hard-limit stop, and each checkpoint resumes once after the reset through a one-shot timer."),
     ("daemon-guard-refuses-inline-self-approval",
      "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed AGENT_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
     ("main-commit-guard-refuses-inline-self-approval",
@@ -3562,6 +3564,23 @@ def check_usage_limits_pacing_reads_meter_and_never_spends() -> None:
           "rules/process.md must point at references/usage-limits.md as the pacing method.")
     for gone in ("bin/%s.py", "dotfiles/%s.plist", "references/%s.md"):
         check(not (ROOT / (gone % "session-auto-resume")).exists(), (gone % "session-auto-resume") + " is back.")
+
+def check_quota_soft_stop_and_resume_stay_wired() -> None:
+    cfg = settings()
+    check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
+          "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
+    hooks_cfg = cfg.get("hooks", {})
+    for event, matcher in (("PreToolUse", "Agent|Task|Bash"), ("PostToolUse", None), ("UserPromptSubmit", None),
+                           ("SessionStart", None), ("StopFailure", "rate_limit")):
+        wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
+                 and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
+        check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "quota_resume.test.py")])
+    check(result.returncode == 0, "Quota soft stop / resume regression: " + result.stdout[-1500:] + result.stderr[-500:])
+    text = read("references/usage-limits.md")
+    for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing"):
+        check(required in text, "references/usage-limits.md lost: " + required)
+
 
 def check_monitoring_only_class_holds() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "monitoring_only.test.py")])

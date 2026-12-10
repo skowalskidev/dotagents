@@ -67,7 +67,8 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/config_home.py` (+ `bin/config_home.test.py`) | The one config writer: `is-home` (identity `configHomeHost`, else the Mac), `lockdown` disables pushing `~/.agents` on a remote machine, `pull --host` copies a remote session's learning evidence read-only over SSH for the home machine's end-of-session learning |
 | `bin/config-land-check.py` (+ `bin/config-land-check.test.py`) | Lands a config head: holding a machine-wide `fcntl.flock` landing lock (`agent-config-land.lock` in the shared Git directory), merges the fresh `origin/main`, verifies the head (contract suite, range secret scan, hash-bound diff review, fast-forward), records it for the guard and pushes it, so concurrent landers queue instead of racing. A waiter prints the holder and exits 75 after `--lock-wait` (30 min). Reuses a contract-suite pass recorded for the same `HEAD^{tree}` (`agent-config-suite-pass.json`); a timeout under load gets one retry. Python standard library |
 | `hooks/background-process-guard.py` | PreToolUse Bash guard — blocks installing a persistent process (crontab install, `launchctl load`, `systemctl enable`, LaunchAgents/Daemons writes). Override: `AGENT_ALLOW_DAEMON=1` in the session's starting environment only; an inline prefix in the command is denied, so an agent cannot approve its own install |
-| `references/usage-limits.md` | Usage pacing: read the claude.ai usage meter through Claude in Chrome, check at task boundaries and every 30-60 minutes, pause agents at 90-95 percent and wait for the reset; never click a reset or buy credits. Replaced the hourly resume watchdog |
+| `references/usage-limits.md` | Usage pacing: the soft stop at 95 percent and the one-shot resume after the reset; meter page as fallback; never click a reset, buy credits or switch to API billing |
+| `bin/quota_resume.py` (+ `bin/quota_resume.test.py`) | Quota soft stop and resume. `statusline` stores Claude Code's `rate_limits` reading; `hook` (PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, StopFailure `rate_limit`) tells a session once to checkpoint, denies new heavy work past the threshold and checkpoints a hard-limit stop; `checkpoint` refuses a dirty tree and arms one self-removing timer per machine (macOS LaunchAgent `com.agents.quota-resume`, Linux `systemd-run --user`); `resume` resumes each checkpoint once and fans out over `hc exec --on`. Python standard library |
 | `hooks/emulate-viewport-guard.py` | PreToolUse `mcp__chrome-devtools__emulate` guard — denies an emulated viewport taller than the test window (height, or width when landscape) above its `MAX_VIEWPORT_H` cap. Override for a taller window: `AGENT_TEST_VIEWPORT_MAX_H` |
 | `hooks/test-browser-label-guard.py` | PreToolUse `mcp__chrome-devtools__navigate_page` guard — denies a navigation whose `initScript` is not the `bin/test-browser-tabs.py` label keeper, so every test-browser tab keeps its `▶ task · persona · title · @owner` label; records the owner's heartbeat on each labelled one |
 | `hooks/outbound-message-guard.py` | PreToolUse Slack/Gmail guard — denies a send, reply, forward or draft to someone else that fails `bin/outbound_message.py` (over 5 lines or 100 words, a line over 25 words, or 3+ lines with no bullet). Simon's own typed ask for a plan, prompt or full text allows one longer message, read from the transcript; nothing the agent writes unlocks it |
@@ -409,8 +410,9 @@ Native adapter details and verified upstream references live in `references/agen
    ```
    Global rather than per-repo on purpose: one line covers every repo, personal and work, with no
    per-repo setup and nothing in anyone's committed `.gitignore`.
-7. **Nothing to install for usage pacing.** Agents read the plan meter through Claude in Chrome
-   (`references/usage-limits.md`); sign in to claude.ai in the personal Chrome profile.
+7. **Nothing to install for usage pacing.** The `statusLine` in `settings.json` records the plan reading and a
+   checkpoint arms its own one-shot resume timer (`references/usage-limits.md`). On Linux, user linger must be on
+   (`loginctl enable-linger $USER`) so the `systemd-run --user` timer fires while logged out.
 8. **Secrets — see the next section. Stop and ask the user; do not fabricate.**
 9. **Verify (idempotent checks — all should pass):**
    ```bash

@@ -189,12 +189,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "references/usage-limits.md": {
         "mission": "Long and unattended runs stop before the plan's usage limit and continue at its reset, with Simon never finding a run dead on a limit or a reset spent.",
-        "purpose": "Reads the claude.ai usage meter through Claude in Chrome and paces agents against it.",
+        "purpose": "The quota soft stop and resume method: the status line's rate_limits reading (claude.ai/settings/usage through Claude in Chrome as fallback), checkpoint at the threshold, one-shot resume after the reset.",
         "criteria": [
-            "Check at task boundaries, before a heavy agent or walk, and every 30 to 60 minutes of agent work.",
-            "At 90 to 95 percent of the session, stop launching, send each agent PAUSE, wait once to the shown reset, then resume.",
-            "Treat the weekly meter and the Heads up warning the same way, and narrow scope as they climb.",
-            "Never click Reset for free or Buy usage credits, and never turn on usage credits.",
+            "Check at task boundaries, before a heavy agent or walk, and every 30 to 60 minutes of agent work when no status-line reading exists.",
+            "At 95 percent of either window (guidance 90 to 95 percent) every session finishes its atomic step, commits and pushes, checkpoints and launches nothing new; an orchestrator sends PAUSE to a worker outside the hooks.",
+            "A checkpoint or a StopFailure rate_limit arms one self-removing timer per machine that resumes each checkpoint once after the reset, with one hand-back line per machine.",
+            "Never click Reset for free or Buy usage credits, never turn on usage credits and never fall back to API billing.",
             "Name that a crashed or network-stopped session is no longer resumed hourly.",
         ],
     },
@@ -3779,6 +3779,17 @@ CONTRACTS: dict[str, dict] = {
             "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "
             "is never logged, bound or read as an order.",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
+        ],
+    },
+    "bin/quota_resume.py": {
+        "mission": "Simon can leave every session on every machine spending the plan to its limit and find all of it resumed after the reset, with no lost work and nothing billed.",
+        "purpose": "Event-driven quota soft stop (status-line reading, Codex session log, hooks) plus a one-shot self-removing resume timer per machine (launchd on macOS, systemd-run on Linux) and a Herdr fan-out.",
+        "criteria": [
+            "Past the threshold (default 95) the first PostToolUse per session and window says to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes.",
+            "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
+            "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",
+            "resume resumes each due checkpoint exactly once under a lock, skips one Claude Code already continued, defers one whose window is still full to that reset, strips API-key variables from every child and removes the timer after the last.",
+            "SessionStart shows the last resume report once, one line per machine, and tells a resumed session to re-read its checkpoint, plan and obligations and re-check PRs and CI. bin/quota_resume.test.py covers each of these with no scheduler or hc call.",
         ],
     },
     "bin/scheduled_tasks.py": {

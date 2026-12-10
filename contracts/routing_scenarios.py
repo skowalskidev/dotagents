@@ -667,3 +667,16 @@ HOOK_ROUTING += [
      'decides': {'connector-first-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
 ]
+
+# The quota soft stop and resume (bin/quota_resume.py): every prompt, session start and tool result reads the
+# stored usage reading; PreToolUse on Agent, Task and Bash denies new heavy work past the threshold; StopFailure
+# on rate_limit checkpoints a session that hit the hard limit mid-turn.
+for case in HOOK_ROUTING:
+    if (case['event'] in ('UserPromptSubmit', 'SessionStart', 'PostToolUse')
+            or (case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task', 'Bash'))):
+        case['expect'].append('quota_resume.py')
+HOOK_ROUTING += [
+    {"event": "StopFailure", "tool": "rate_limit", "expect": ["quota_resume.py"]},
+    {"event": "StopFailure", "tool": "server_error", "expect": []},
+    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py"]},
+]

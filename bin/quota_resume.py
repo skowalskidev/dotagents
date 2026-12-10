@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""Soft stop before the plan usage limit, checkpoint, and resume every session once after the reset.
+
+WHY: Simon, 2026-12-11: "ensure that the config is setup to recover gracefully from claude quota ends and all
+of its workers too so that i can leave it over the weekend to deliberatly use up all quota till the reset but
+then be able to pick up gracefully after the reset, so maybe it monitors and stops before it ends". The hourly
+watchdog that resumed stopped sessions was removed on 2026-11-24 (8c90e814) because it was an always-on job
+polling every hour; this replaces it with an event-driven soft stop and ONE one-shot timer per reset.
+
+SIGNALS (no polling, zero model calls):
+  - Claude Code hands every status-line command `rate_limits.five_hour|seven_day.used_percentage|resets_at`
+    (code.claude.com/docs/en/statusline § rate-limit usage). `statusline` stores the newest reading per machine.
+  - Codex writes `rate_limits.primary|secondary.used_percent|resets_at` into its session JSONL; read on demand.
+  - Claude Code's StopFailure hook fires with error=rate_limit when a turn dies on the limit anyway
+    (code.claude.com/docs/en/hooks § StopFailure); `hook` checkpoints that session too.
+
+SOFT STOP at THRESHOLD percent (default 95, AGENT_QUOTA_SOFT_STOP_PCT) of either window, until its reset:
+  PostToolUse        once per session and window: finish the atomic step, commit and push WIP, run `checkpoint`,
+                     end the turn.
+  PreToolUse         denies new heavy work: Agent/Task launches and worker, `claude -p`, `codex exec`, `hc run`
+                     and leased-build commands.
+  UserPromptSubmit   one line naming the stop, so a prompt from Simon still runs knowingly.
+
+RESUME (one-shot, self-removing, survives reboot):
+  macOS   a LaunchAgent (LABEL) with one StartCalendarInterval at the reset plus RunAtLoad; launchd runs a calendar
+          job missed during sleep at wake and RunAtLoad covers a powered-off reset. `resume` removes the plist
+          and unloads it after the last pending checkpoint. With --fanout it also runs `resume` on every
+          connected Herdr machine (`hc exec --on`), so the Mac is a second waker for the Linux boxes.
+  Linux   `systemd-run --user --on-calendar` transient timer (removed after it fires; user linger keeps it
+          running logged out). The Mac fan-out covers a reboot in between; `resume` is idempotent.
+  Each due checkpoint resumes exactly once (fcntl lock + status): skipped when its transcript moved after the
+  reset (Claude Code's own in-session auto-continue already took it), `hc send --if idle` to a live idle Herdr
+  terminal, else a new Herdr terminal running the launcher with --resume <session> and the resume prompt.
+  Child environments drop API-key variables, so a resume never falls back to API billing.
+
+Commands:
+  statusline                       status-line command: store the reading, print "5h 23% · 7d 41%"
+  hook                             PreToolUse | PostToolUse | UserPromptSubmit | StopFailure | SessionStart
+  checkpoint [--next TEXT] [--session ID] [--runtime claude|codex] [--resets-at EPOCH] [--cwd DIR]
+                                   record the return point and arm the timer (refuses a dirty tracked tree)
+  arm | disarm                     (re)write or remove this machine's one-shot timer
+  resume [--dry-run] [--fanout] [--timer]   (AGENT_QUOTA_DRY_RUN=1 in the arming env makes the timer a rehearsal)
+  status | report                  readings, checkpoints, timer; one line per machine from the last resume
+
+Standard library only; Python 3.9+. AGENT_HOME, QUOTA_NOW (epoch), QUOTA_CODEX_SESSIONS, QUOTA_CLAUDE_PROJECTS
+and AGENT_QUOTA_NO_SCHEDULER=1 (record the timer, touch no scheduler and run no hc) are test seams.
+Fails open: any error in `hook` or `statusline` prints nothing and exits 0.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import glob
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+LABEL = 'com.agents.quota-resume'
+UNIT = 'agents-quota-resume'
+GRACE = 120                     # seconds after a stated reset before resuming
+THROTTLE_RETRY = 15 * 60        # a rate_limit stop with no known reset (server throttle) retries once after 15 min
+DIRTY_OK = ('.context/',)       # workspace state, never committed
+PAID_ENV = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CLAUDE_CODE_USE_BEDROCK',
+            'CLAUDE_CODE_USE_VERTEX')
+HEAVY = re.compile(r'(worker_launch\.py|superspeed-dispatch|local-capacity\.py\s+run|\bclaude(-launch\.py)?\s+(.*\s)?'
+                   r'(-p|--print)\b|\bcodex(-launch\.py)?\s+exec\b|\bhc\s+run\b)')
+WINDOW_NAMES = {'five_hour': '5h', 'seven_day': '7d', 'primary': 'codex', 'secondary': 'codex-2'}
+
+
+def home() -> Path:
+    return Path(os.environ.get('AGENT_HOME') or Path.home() / '.agents')
+
+
+def state() -> Path:
+    path = home() / 'state' / 'quota'
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def now() -> float:
+    return float(os.environ.get('QUOTA_NOW') or time.time())
+
+
+def threshold() -> float:
+    try:
+        return float(os.environ.get('AGENT_QUOTA_SOFT_STOP_PCT') or 95)
+    except ValueError:
+        return 95.0
+
+
+def machine() -> str:
+    return 'mac' if sys.platform == 'darwin' else platform.node().split('.')[0]
+
+
+def clock(epoch: float) -> str:
+    return dt.datetime.fromtimestamp(epoch).strftime('%a %H:%M')
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+    os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------ readings
+
+def claude_windows() -> dict:
+    reading = read_json(state() / 'reading.json', {}) or {}
+    return {k: v for k, v in (reading.get('windows') or {}).items() if isinstance(v, dict)}
+
+
+def codex_windows() -> dict:
+    root = Path(os.environ.get('QUOTA_CODEX_SESSIONS') or Path.home() / '.codex' / 'sessions')
+    files = sorted(glob.glob(str(root / '**' / '*.jsonl'), recursive=True), key=os.path.getmtime, reverse=True)[:3]
+    for name in files:
+        try:
+            with open(name, 'rb') as fh:
+                fh.seek(max(0, os.path.getsize(name) - 256 * 1024))
+                lines = fh.read().decode('utf-8', 'replace').splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"rate_limits"' not in line:
+                continue
+            match = re.search(r'"rate_limits":(\{.*?"plan_type"[^}]*\})', line)
+            try:
+                limits = json.loads(match.group(1)) if match else {}
+            except ValueError:
+                continue
+            out = {}
+            for key in ('primary', 'secondary'):
+                win = limits.get(key) or {}
+                if isinstance(win.get('used_percent'), (int, float)) and win.get('resets_at'):
+                    out[key] = {'pct': float(win['used_percent']), 'resets_at': int(win['resets_at'])}
+            return out
+    return {}
+
+
+def runtime_of(explicit: str | None = None) -> str:
+    if explicit:
+        return explicit
+    return 'codex' if os.environ.get('AGENT_CODEX_BOUNDARY') is not None else 'claude'
+
+
+def soft_stop(runtime: str):
+    """(window, pct, resets_at) of the fullest window at or over the threshold that has not reset, else None."""
+    windows = codex_windows() if runtime == 'codex' else claude_windows()
+    hits = [(name, w['pct'], w['resets_at']) for name, w in windows.items()
+            if w.get('pct', 0) >= threshold() and w.get('resets_at', 0) > now()]
+    return max(hits, key=lambda h: h[2]) if hits else None
+
+
+# ------------------------------------------------------------------ status line
+
+def cmd_statusline(_args) -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    limits = payload.get('rate_limits') or {}
+    windows = {}
+    for key in ('five_hour', 'seven_day'):
+        win = limits.get(key) or {}
+        if isinstance(win.get('used_percentage'), (int, float)) and win.get('resets_at'):
+            windows[key] = {'pct': float(win['used_percentage']), 'resets_at': int(win['resets_at'])}
+    if windows:
+        old = read_json(state() / 'reading.json', {}) or {}
+        if old.get('windows') != windows:
+            write_json(state() / 'reading.json', {'windows': windows, 'read_at': int(now()),
+                                                  'session': payload.get('session_id')})
+    parts = ['%s %d%%' % (WINDOW_NAMES[k], round(v['pct'])) for k, v in windows.items()]
+    if parts and soft_stop('claude'):
+        parts.append('soft stop')
+    print(' · '.join(parts))
+    return 0
+
+
+# ------------------------------------------------------------------ checkpoints
+
+def checkpoints() -> list:
+    rows = []
+    for path in sorted((state() / 'checkpoints').glob('*.json')):
+        row = read_json(path)
+        if isinstance(row, dict):
+            row['_path'] = str(path)
+            rows.append(row)
+    return rows
+
+
+def save_checkpoint(row: dict) -> Path:
+    folder = state() / 'checkpoints'
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / ('%s.json' % re.sub(r'[^A-Za-z0-9_.-]', '_', row['id']))
+    write_json(path, {k: v for k, v in row.items() if not k.startswith('_')})
+    return path
+
+
+def git(cwd: str, *args) -> str:
+    out = subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, timeout=20)
+    return out.stdout.strip() if out.returncode == 0 else ''
+
+
+def git_facts(cwd: str) -> dict:
+    top = git(cwd, 'rev-parse', '--show-toplevel')
+    if not top:
+        return {}
+    dirty = [line[3:] for line in git(cwd, 'status', '--porcelain', '--untracked-files=no').splitlines()
+             if not line[3:].startswith(DIRTY_OK)]
+    plans = sorted(glob.glob(os.path.join(top, '.context', '*-plan.md')), key=os.path.getmtime, reverse=True)
+    return {'root': top, 'branch': git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD'), 'head': git(cwd, 'rev-parse', 'HEAD'),
+            'unpushed': git(cwd, 'rev-list', '--count', '@{u}..HEAD') or 'no upstream', 'dirty': dirty,
+            'plan': plans[0] if plans else None}
+
+
+def transcript_for(session: str | None):
+    if not session:
+        return None
+    root = Path(os.environ.get('QUOTA_CLAUDE_PROJECTS') or Path.home() / '.claude' / 'projects')
+    found = glob.glob(str(root / '*' / (session + '.jsonl')))
+    return found[0] if found else None
+
+
+def make_checkpoint(*, session, runtime, cwd, resets_at, window, reason, next_step, terminal) -> dict:
+    facts = git_facts(cwd)
+    return {'id': session or 'cwd-' + re.sub(r'[^A-Za-z0-9]', '-', cwd)[-60:], 'session': session, 'runtime': runtime,
+            'cwd': cwd, 'machine': machine(), 'terminal': terminal, 'reason': reason, 'window': window,
+            'resets_at': int(resets_at), 'created_at': int(now()), 'next': next_step, 'status': 'pending',
+            'transcript': transcript_for(session) if runtime == 'claude' else None, **{'git': facts}}
+
+
+def cmd_checkpoint(args) -> int:
+    runtime = runtime_of(args.runtime)
+    session = args.session or (os.environ.get('CLAUDE_CODE_SESSION_ID') if runtime == 'claude' else None)
+    cwd = os.path.abspath(args.cwd or os.getcwd())
+    hit = soft_stop(runtime)
+    resets = args.resets_at or (hit[2] if hit else None)
+    if not resets:
+        print('checkpoint: no reading at or over %d%% and no --resets-at; nothing to wait for' % threshold())
+        return 2
+    facts = git_facts(cwd)
+    if facts.get('dirty') and not args.allow_dirty:
+        print('checkpoint refused: commit the finished step first (no half-written commits). Uncommitted: '
+              + ', '.join(facts['dirty'][:8]))
+        return 2
+    row = make_checkpoint(session=session, runtime=runtime, cwd=cwd, resets_at=resets,
+                          window=hit[0] if hit else 'given', reason='soft-stop', next_step=args.next,
+                          terminal=os.environ.get('HC_TERMINAL_ID'))
+    path = save_checkpoint(row)
+    due = arm()
+    print('checkpointed %s -> %s; resume armed for %s (%s)' % (row['id'][:8], path, clock(due), machine()))
+    if facts.get('unpushed') not in ('0', 'no upstream', None):
+        print('warning: %s commit(s) not pushed on %s; push them before ending the turn' % (facts['unpushed'],
+                                                                                         facts.get('branch')))
+    return 0
+
+
+def parse_reset(message: str):
+    """Epoch of 'resets 3:45pm' / 'resets Mon 12:00am' in a limit message, else None (local time)."""
+    match = re.search(r'resets\s+(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)',
+                      message or '', re.I)
+    if not match:
+        return None
+    day, hour, minute, half = match.groups()
+    hour = int(hour) % 12 + (12 if half.lower() == 'pm' else 0)
+    base = dt.datetime.fromtimestamp(now())
+    when = base.replace(hour=hour, minute=int(minute or 0), second=0, microsecond=0)
+    if day:
+        target = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].index(day.lower()[:3])
+        when += dt.timedelta(days=(target - when.weekday()) % 7)
+    if when.timestamp() <= now():
+        when += dt.timedelta(days=7 if day else 1)
+    return when.timestamp()
+
+
+def on_stop_failure(payload: dict) -> None:
+    if payload.get('error') != 'rate_limit':
+        return
+    hit = soft_stop('claude')
+    windows = claude_windows()
+    full = [w['resets_at'] for w in windows.values() if w.get('pct', 0) >= 99 and w['resets_at'] > now()]
+    resets = (parse_reset(payload.get('last_assistant_message') or '') or (max(full) if full else None)
+              or (hit[2] if hit else None))
+    reason = 'hard-limit'
+    if not resets:
+        resets, reason = now() + THROTTLE_RETRY, 'throttle'
+    cwd = payload.get('cwd') or os.getcwd()
+    row = make_checkpoint(session=payload.get('session_id'), runtime='claude', cwd=cwd, resets_at=resets,
+                          window=hit[0] if hit else reason, reason=reason, next_step='the interrupted turn',
+                          terminal=os.environ.get('HC_TERMINAL_ID'))
+    row['transcript'] = payload.get('transcript_path') or row['transcript']
+    save_checkpoint(row)
+    arm()
+
+
+# ------------------------------------------------------------------ one-shot timer
+
+def python_bin() -> str:
+    return '/usr/bin/env'
+
+
+def plist_text(due: float) -> str:
+    when = dt.datetime.fromtimestamp(due + 59 - (due + 59) % 60)   # launchd fires on whole minutes: round up
+    log = state() / 'resume.log'
+    extra = ''.join('<key>%s</key><string>%s</string>' % (k, os.environ[k]) for k in ('AGENT_QUOTA_DRY_RUN',)
+                    if os.environ.get(k))
+    keys = ''.join('<key>%s</key><integer>%d</integer>' % (k, v) for k, v in
+                   (('Month', when.month), ('Day', when.day), ('Hour', when.hour), ('Minute', when.minute)))
+    path = ':'.join([str(Path.home() / '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
+                     '/usr/sbin', '/sbin'])
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key>
+  <array><string>{python_bin()}</string><string>python3</string><string>{HERE}</string><string>resume</string><string>--fanout</string><string>--timer</string></array>
+  <key>StartCalendarInterval</key>
+  <dict>{keys}</dict>
+  <key>RunAtLoad</key><true/>
+  <key>AbandonProcessGroup</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>{path}</string><key>AGENT_HOME</key><string>{home()}</string>{extra}</dict>
+  <key>WorkingDirectory</key><string>{home()}</string>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"""
+
+
+def plist_path() -> Path:
+    return Path.home() / 'Library' / 'LaunchAgents' / (LABEL + '.plist')
+
+
+def no_scheduler() -> bool:
+    return os.environ.get('AGENT_QUOTA_NO_SCHEDULER') == '1'
+
+
+def arm() -> float:
+    """Point this machine's one timer at the earliest pending reset (+GRACE). Returns that epoch, or 0."""
+    pending = [c['resets_at'] for c in checkpoints() if c.get('status') == 'pending' and c.get('machine') == machine()]
+    if not pending:
+        disarm()
+        return 0
+    due = max(min(pending) + GRACE, now() + 60)
+    timer = {'due': int(due), 'machine': machine(), 'armed_at': int(now()),
+             'mechanism': 'launchd one-shot ' + LABEL if sys.platform == 'darwin' else 'systemd-run --user ' + UNIT}
+    write_json(state() / 'timer.json', timer)
+    if no_scheduler():
+        return due
+    if sys.platform == 'darwin':
+        plist_path().parent.mkdir(parents=True, exist_ok=True)
+        plist_path().write_text(plist_text(due))
+        dom = 'gui/%d' % os.getuid()
+        if os.environ.get('XPC_SERVICE_NAME') == LABEL:   # re-arming from inside the job: reload after it exits
+            subprocess.Popen(['/bin/sh', '-c', 'sleep 3; launchctl bootout %s/%s; launchctl bootstrap %s %s'
+                              % (dom, LABEL, dom, shlex.quote(str(plist_path())))], start_new_session=True)
+        else:
+            subprocess.run(['launchctl', 'bootout', '%s/%s' % (dom, LABEL)], capture_output=True)
+            subprocess.run(['launchctl', 'bootstrap', dom, str(plist_path())], capture_output=True)
+    elif shutil.which('systemd-run'):
+        subprocess.run(['systemctl', '--user', 'stop', UNIT + '.timer'], capture_output=True)
+        subprocess.run(['systemctl', '--user', 'reset-failed', UNIT + '.service', UNIT + '.timer'], capture_output=True)
+        stamp = dt.datetime.fromtimestamp(due, dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+        subprocess.run(['systemd-run', '--user', '--unit', UNIT, '--on-calendar', stamp,
+                        '--timer-property=AccuracySec=30s', '--collect', sys.executable, str(HERE), 'resume', '--timer'],
+                       capture_output=True)
+    return due
+
+
+def disarm() -> None:
+    (state() / 'timer.json').unlink(missing_ok=True)
+    if no_scheduler():
+        return
+    if sys.platform == 'darwin':
+        plist_path().unlink(missing_ok=True)
+        target = 'gui/%d/%s' % (os.getuid(), LABEL)
+        if os.environ.get('XPC_SERVICE_NAME') == LABEL:
+            subprocess.Popen(['/bin/sh', '-c', 'sleep 3; launchctl bootout ' + target], start_new_session=True)
+        else:
+            subprocess.run(['launchctl', 'bootout', target], capture_output=True)
+    elif shutil.which('systemctl'):
+        subprocess.run(['systemctl', '--user', 'stop', UNIT + '.timer'], capture_output=True)
+
+
+# ------------------------------------------------------------------ resume
+
+def resume_prompt(row: dict) -> str:
+    git_info = row.get('git') or {}
+    return ('Resumed after the %s usage limit reset (quota checkpoint %s). Re-read the checkpoint, your living plan%s '
+            'and `python3 ~/.agents/bin/obligations.py status`; re-check each PR head and CI with gh instead of '
+            'trusting the checkpoint; then continue from the return point: %s. No paid fallback: never buy or turn '
+            'on usage credits.' % (row.get('window'), row.get('_path') or row['id'],
+                                   ' (%s)' % git_info['plan'] if git_info.get('plan') else '',
+                                   row.get('next') or 'the next unfinished plan item'))
+
+
+def child_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in PAID_ENV}
+    env.pop('XPC_SERVICE_NAME', None)
+    return env
+
+
+def hc(*args, timeout=30):
+    return subprocess.run(['hc', *args], capture_output=True, text=True, timeout=timeout, env=child_env())
+
+
+def live_terminal(row: dict) -> bool:
+    if not row.get('terminal') or not shutil.which('hc'):
+        return False
+    out = hc('get', row['terminal'], '--json')
+    try:
+        term = json.loads(out.stdout) if out.returncode == 0 else {}
+    except ValueError:
+        return False
+    argv = ' '.join((term.get('foreground') or {}).get('argv') or [])
+    return term.get('state') == 'live' and ('claude' in argv or 'codex' in argv)
+
+
+def resume_command(row: dict) -> list:
+    launcher = home() / 'bin' / ('codex-launch.py' if row.get('runtime') == 'codex' else 'claude-launch.py')
+    prompt = resume_prompt(row)
+    if row.get('runtime') == 'codex':
+        return [str(launcher), 'resume', *( [row['session']] if row.get('session') else ['--last']), prompt]
+    return [str(launcher), *(['--resume', row['session']] if row.get('session') else ['--continue']), prompt]
+
+
+def resume_one(row: dict, dry: bool) -> str:
+    transcript = row.get('transcript')
+    if transcript and os.path.exists(transcript) and os.path.getmtime(transcript) > row['resets_at']:
+        return 'continued natively'
+    if live_terminal(row):
+        action = 'sent resume prompt to %s' % row['terminal']
+        if not dry and hc('send', '--if', 'idle', row['terminal'], resume_prompt(row)).returncode != 0:
+            return 'terminal %s busy; left to its own auto-continue' % row['terminal']
+        return action
+    command = resume_command(row)
+    if shutil.which('hc') and not no_scheduler():
+        if not dry:
+            hc('run', '--bg', '--keep', '--outlive-parent', '--no-parent', '--cwd', row['cwd'],
+               '--name', 'resume-' + row['id'][:8].lower(), '--', *command, timeout=60)
+        return 'restarted in a new Herdr terminal'
+    if not dry and not no_scheduler():
+        log = open(state() / 'resume.log', 'a')
+        subprocess.Popen(command, cwd=row['cwd'], stdout=log, stderr=log, start_new_session=True, env=child_env())
+    return 'restarted detached'
+
+
+def fanout(dry: bool) -> list:
+    if no_scheduler() or not shutil.which('hc'):
+        return []
+    out = hc('machine', 'ls', '--json')
+    try:
+        machines = [m['name'] for m in json.loads(out.stdout).get('machines', []) if m.get('state') == 'connected']
+    except (ValueError, AttributeError):
+        return ['fan-out: hc machine ls unreadable']
+    lines = []
+    for name in machines:
+        cmd = 'python3 ~/.agents/bin/quota_resume.py resume --summary' + (' --dry-run' if dry else '')
+        try:
+            res = hc('exec', '--on', name, cmd, timeout=120)
+            lines.append('%s: %s' % (name, (res.stdout.strip().splitlines() or ['no output'])[-1]))
+        except subprocess.TimeoutExpired:
+            lines.append('%s: unreachable (timeout)' % name)
+    return lines
+
+
+def cmd_resume(args) -> int:
+    args.dry_run = args.dry_run or os.environ.get('AGENT_QUOTA_DRY_RUN') == '1'
+    lock = open(state() / 'resume.lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    timer = read_json(state() / 'timer.json', {}) or {}
+    if args.timer and timer.get('due') and now() < timer['due'] - 60:
+        print('%s: timer started early (login); waiting for %s' % (machine(), clock(timer['due'])))
+        return 0
+    done, waiting = [], []
+    for row in checkpoints():
+        if row.get('status') != 'pending' or row.get('machine') != machine():
+            continue
+        if row['resets_at'] + GRACE > now():
+            waiting.append(row)
+            continue
+        still = soft_stop(row.get('runtime') or 'claude')
+        if still and still[2] > row['resets_at']:       # e.g. the 5h window reset but the weekly one did not
+            row['resets_at'], row['window'] = still[2], still[0]
+            if not args.dry_run:
+                save_checkpoint(row)
+            waiting.append(row)
+            continue
+        outcome = resume_one(row, args.dry_run)
+        where = (row.get('git') or {}).get('branch') or row['cwd']
+        done.append('%s %s from %s (%s)' % (row['id'][:8], outcome, where, row.get('next') or 'plan'))
+        if not args.dry_run:
+            row.update(status='resumed', resumed_at=int(now()), outcome=outcome)
+            save_checkpoint(row)
+    line = '%s: %s' % (machine(), '; '.join(done) if done else 'nothing due')
+    if waiting:
+        line += '; %d waiting for %s' % (len(waiting), clock(min(r['resets_at'] for r in waiting)))
+    lines = [line] + (fanout(args.dry_run) if args.fanout else [])
+    if args.dry_run:
+        lines[0] += ' (dry run)'
+        if args.timer:              # a dry-run timer still removes itself, so a rehearsal leaves nothing behind
+            disarm()
+    else:
+        arm()
+    with open(state() / 'resume-log.jsonl', 'a') as fh:
+        fh.write(json.dumps({'at': int(now()), 'lines': lines, 'seen': args.dry_run and not args.timer}) + '\n')
+    print('\n'.join(lines[-1:] if args.summary else lines))
+    return 0
+
+
+# ------------------------------------------------------------------ hooks
+
+def deny(reason: str) -> dict:
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                   'permissionDecisionReason': reason}}
+
+
+def context(event: str, text: str) -> dict:
+    return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
+
+
+def stop_text(hit) -> str:
+    return ('QUOTA SOFT STOP: %s at %d%% (threshold %d%%), resets %s. Finish the current atomic step, commit and push '
+            'it, write the return point into the living plan, run `python3 ~/.agents/bin/quota_resume.py checkpoint '
+            '--next "<first action after the reset>"`, then end the turn. Launch no new agents, workers or builds. '
+            'The one-shot timer resumes this session after the reset (references/usage-limits.md).'
+            % (WINDOW_NAMES.get(hit[0], hit[0]), round(hit[1]), threshold(), clock(hit[2])))
+
+
+def has_checkpoint(session, resets_at) -> bool:
+    return any(c.get('session') == session and c.get('status') == 'pending' and c.get('resets_at', 0) >= resets_at
+               for c in checkpoints())
+
+
+def unseen_report() -> str:
+    path = state() / 'resume-log.jsonl'
+    try:
+        rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    except (OSError, ValueError):
+        return ''
+    fresh = [r for r in rows if not r.get('seen') and any('nothing due' not in line for line in r['lines'])]
+    if not fresh:
+        return ''
+    for r in rows:
+        r['seen'] = True
+    path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    return 'Quota resume (hand back one line per machine):\n' + '\n'.join(fresh[-1]['lines'])
+
+
+def cmd_hook(_args) -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    event = payload.get('hook_event_name')
+    if event == 'StopFailure':
+        on_stop_failure(payload)
+        return 0
+    if event == 'SessionStart':
+        notes = [unseen_report()]
+        mine = [c for c in checkpoints() if c.get('session') == payload.get('session_id') and c.get('status') == 'resumed'
+                and now() - c.get('resumed_at', 0) < 3600]
+        if mine:
+            notes.append(resume_prompt(mine[-1]))
+        text = '\n'.join(n for n in notes if n)
+        if text:
+            print(json.dumps(context(event, text)))
+        return 0
+    runtime = runtime_of()
+    hit = soft_stop(runtime)
+    if not hit:
+        return 0
+    session = payload.get('session_id') or ''
+    if event == 'PreToolUse':
+        tool = payload.get('tool_name') or ''
+        command = (payload.get('tool_input') or {}).get('command') or ''
+        if tool in ('Agent', 'Task') or (tool == 'Bash' and HEAVY.search(command) and 'quota_resume.py' not in command):
+            print(json.dumps(deny(stop_text(hit) + ' Denied: this launches new heavy work.')))
+        return 0
+    if event == 'UserPromptSubmit':
+        print(json.dumps(context(event, stop_text(hit))))
+        return 0
+    if event == 'PostToolUse' and not has_checkpoint(session, hit[2]):
+        marker = state() / 'noticed' / ('%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), hit[2]))
+        if not marker.exists():
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(str(int(now())))
+            print(json.dumps(context(event, stop_text(hit))))
+    return 0
+
+
+# ------------------------------------------------------------------ status
+
+def cmd_status(_args) -> int:
+    for runtime in ('claude', 'codex'):
+        wins = claude_windows() if runtime == 'claude' else codex_windows()
+        shown = ', '.join('%s %d%% resets %s' % (WINDOW_NAMES.get(k, k), round(v['pct']), clock(v['resets_at']))
+                          for k, v in wins.items()) or 'no reading'
+        print('%s: %s%s' % (runtime, shown, ' [SOFT STOP]' if soft_stop(runtime) else ''))
+    timer = read_json(state() / 'timer.json')
+    print('timer: %s' % ('%s at %s' % (timer['mechanism'], clock(timer['due'])) if timer else 'not armed'))
+    for row in checkpoints():
+        print('checkpoint %s %s %s %s resets %s next: %s' % (row['id'][:8], row.get('status'), row.get('machine'),
+              row.get('runtime'), clock(row['resets_at']), row.get('next') or '-'))
+    return 0
+
+
+def cmd_report(_args) -> int:
+    path = state() / 'resume-log.jsonl'
+    rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()] if path.exists() else []
+    print('\n'.join(rows[-1]['lines']) if rows else 'no resume yet')
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('statusline').set_defaults(fn=cmd_statusline)
+    sub.add_parser('hook').set_defaults(fn=cmd_hook)
+    p = sub.add_parser('checkpoint')
+    p.add_argument('--next')
+    p.add_argument('--session')
+    p.add_argument('--runtime', choices=('claude', 'codex'))
+    p.add_argument('--resets-at', type=float)
+    p.add_argument('--cwd')
+    p.add_argument('--allow-dirty', action='store_true')
+    p.set_defaults(fn=cmd_checkpoint)
+    sub.add_parser('arm').set_defaults(fn=lambda a: print('armed for %s' % clock(arm())) or 0)
+    sub.add_parser('disarm').set_defaults(fn=lambda a: disarm() or 0)
+    p = sub.add_parser('resume')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--fanout', action='store_true')
+    p.add_argument('--timer', action='store_true')
+    p.add_argument('--summary', action='store_true')
+    p.set_defaults(fn=cmd_resume)
+    sub.add_parser('status').set_defaults(fn=cmd_status)
+    sub.add_parser('report').set_defaults(fn=cmd_report)
+    args = parser.parse_args(argv)
+    if args.cmd in ('hook', 'statusline'):
+        try:
+            return args.fn(args)
+        except Exception:  # noqa: BLE001 - a hook must never break the session
+            return 0
+    return args.fn(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
