@@ -1396,7 +1396,18 @@ def long_session_failures(only: str) -> tuple:
     rows = getattr(g, "_local_base_moves", lambda *a: None)(str(repo_dir), head, "main") or []
     if not any(r.get("previous_filename") == "ops/bot.py" for r in rows):
         failures.append(f"long-session: a base rename of the PR's own file was missed: {rows}")
-    return failures, 3
+    # 2026-12-10, #2065: a bot-only PR at its bar (gate PASS, CI green) declined twice with "did not decide within
+    # its time limit" when merged from the long orchestrator session. Through the real hook and its watchdog it now
+    # merges at the bar.
+    turn = []
+    for k in range(6000):
+        turn.append(("handback", f"{reply} step {k}"))
+        if k % 4 == 0:
+            turn.append(("open", f"status of the workers {k}?"))
+    reason = run(BOT_MERGE, cwd=BOTREPO, turn=turn, session="long-bot", gates=[PASS_C])
+    if reason:
+        failures.append(f"long-session: a bot-only PR at its bar declined from a long session: {reason[:200]}")
+    return failures, 4
 
 
 def main() -> int:
