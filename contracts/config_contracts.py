@@ -3294,8 +3294,20 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/session-connectors.sh": {
         "mission": "An expired connector surfaces at session start, before a task depends on it.",
-        "purpose": "SessionStart: flags a connector needing re-auth or not set up.",
-        "criteria": ["Read-only. Never provisions."],
+        "purpose": "SessionStart: flags a connector needing re-auth, not set up, or whose stdio command path is missing.",
+        "criteria": [
+            "Read-only. Never provisions.",
+            "Names every stdio MCP server in ~/.claude.json (user scope plus this project's scope) whose absolute command is not executable, with bin/mcp-venv-repair.sh as the fix for a venv python.",
+        ],
+    },
+    "bin/mcp-venv-repair.sh": {
+        "mission": "A stdio MCP server whose venv lost its Homebrew interpreter is rebuilt in one command, on the versions that last worked.",
+        "purpose": "Rebuilds a venv with the current Homebrew python3 and installs requirements.txt pinned to the old venv's package versions; --check reports a dangling interpreter.",
+        "criteria": [
+            "Moves the old venv aside, never deletes it.",
+            "Pins every package to the version found in the old venv's dist-info, so an unpinned requirement cannot pull a breaking major.",
+            "Reads no key files and never edits ~/.claude.json.",
+        ],
     },
     "hooks/session-identity.sh": {
         "mission": "The work/personal boundary values stay in context every session, so genericising the tracked files never costs adherence.",
