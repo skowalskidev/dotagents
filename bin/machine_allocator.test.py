@@ -965,6 +965,11 @@ class DedicatedProfile(unittest.TestCase):
         self.assertEqual(alloc.dedicated_slots(8, 32), 8)
         self.assertEqual(alloc.dedicated_slots(4, 2), 1)
 
+    def test_job_memory_limits_leave_room_for_the_other_jobs(self):
+        self.assertEqual(alloc.job_memory_limits(7.1, 2), {'MemoryMax': 3.6, 'MemoryHigh': 3.1, 'MemorySwapMax': 1.0})
+        self.assertEqual(alloc.job_memory_limits(4, 3)['MemoryMax'], 2.5)  # never under one heavy job
+        self.assertEqual(alloc.job_memory_limits(15.6, 3)['MemoryMax'], 9.0)
+
     def test_dedicated_is_not_busy_at_full_cpu(self):
         self.assertIsNone(alloc.busy_reason(self.BOX, dict(self.SATURATED)))
         self.assertIsNone(alloc.worker_full_reason(self.BOX, dict(self.SATURATED)))

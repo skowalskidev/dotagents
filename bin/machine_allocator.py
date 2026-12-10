@@ -459,6 +459,22 @@ def dedicated_slots(cores, ram_gib):
     return max(1, min(int(cores // SLOT_CORES), by_ram))
 
 
+JOB_SWAP_MAX_GIB = 1.0
+JOB_HIGH_SHARE = 0.85
+
+
+def job_memory_limits(ram_gib, cap):
+    """cgroup v2 memory limits for ONE admitted heavy job on a Linux box of ram_gib running up to cap heavy jobs:
+    MemoryMax = what is left after the reserve and the other cap-1 jobs' DEDICATED_HEAVY_JOB_GIB each (at least one
+    job's worth), MemoryHigh = JOB_HIGH_SHARE of it, MemorySwapMax = JOB_SWAP_MAX_GIB. systemd: "use MemoryHigh= as
+    the main control mechanism and use MemoryMax= as the last line of defense"
+    (https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html). A runaway job is
+    throttled, then OOM-killed inside its own scope, never a neighbour. 7.1 GiB, cap 2 -> max 3.6, high 3.0 GiB."""
+    budget = (ram_gib or 0) - dedicated_reserve_gib(ram_gib) - (max(1, cap) - 1) * DEDICATED_HEAVY_JOB_GIB
+    most = round(max(DEDICATED_HEAVY_JOB_GIB, budget), 1)
+    return {'MemoryMax': most, 'MemoryHigh': round(JOB_HIGH_SHARE * most, 1), 'MemorySwapMax': JOB_SWAP_MAX_GIB}
+
+
 def is_dedicated(machine):
     """True for a registry entry marked `dedicated: true` (an agent/build box nobody works at)."""
     return bool((machine or {}).get('dedicated'))

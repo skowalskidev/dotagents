@@ -32,6 +32,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import shlex
 import signal
 import stat
@@ -2436,10 +2437,50 @@ def terminate_group(child):
 HEAVY_NICE = 10  # leased heavy commands run below interactive work (the Orchestrator, Simon's apps): nice(1)
 
 
+SCOPE_PROBE = None  # tests: True/False instead of probing systemd-run --user
+
+
+def user_scope_works():
+    """True when `systemd-run --user --scope` can start a transient scope here (Linux, a user manager with the
+    memory controller delegated: cgroup v2). Probed once per run; any failure means run without a scope."""
+    if SCOPE_PROBE is not None:
+        return SCOPE_PROBE
+    if not sys.platform.startswith("linux") or not shutil.which("systemd-run"):
+        return False
+    try:
+        return subprocess.run(["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=infinity", "--", "true"],
+                              capture_output=True, timeout=10, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def memory_scope(command, ram_gib=None, cap=None):
+    """On Linux, run a leased heavy command inside its own cgroup v2 scope with MemoryHigh/MemoryMax/MemorySwapMax
+    from machine_allocator.job_memory_limits, so a runaway job is throttled and then OOM-killed alone instead of
+    taking the box (2026-12-11: three suites on asus, 7 GiB, OOM-killed npm ci). systemd-run --scope runs the
+    command synchronously in the caller's process (https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
+    so its pid and process group stay the lease's. macOS and a Linux without a user manager run it unchanged."""
+    if not user_scope_works():
+        return command
+    import machine_allocator
+    if ram_gib is None:
+        info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
+        ram_gib = host_platform._gib(info.get("MemTotal")) or 0
+    if cap is None:
+        dedicated = dedicated_heavy_cap()
+        cap = dedicated[0] if dedicated else HEAVY_SLOTS
+    limits = machine_allocator.job_memory_limits(ram_gib, cap)
+    props = []
+    for key in ("MemoryHigh", "MemoryMax", "MemorySwapMax"):
+        props += ["-p", "%s=%dM" % (key, int(limits[key] * 1024))]
+    return ["systemd-run", "--user", "--scope", "-q", "--collect", *props, "--", *command]
+
+
 def launch_granted(command, read_fd, legacy_fds=(), env=None):
     """Start the granted command at nice HEAVY_NICE: full speed on an idle host, behind interactive work on a
     busy one. Not `taskpolicy -b`/utility QoS: those throttle I/O and keep a build on efficiency cores even
-    when the host is idle."""
+    when the host is idle. On Linux it runs inside its own memory-limited scope (memory_scope)."""
+    command = memory_scope(command)
     if os.path.exists("/usr/bin/nice"):
         command = ["/usr/bin/nice", "-n", str(HEAVY_NICE), *command]
     return subprocess.Popen([sys.executable, "-c", GRANT_LAUNCHER, str(read_fd),

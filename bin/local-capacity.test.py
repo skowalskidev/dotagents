@@ -415,6 +415,18 @@ class GateTests(unittest.TestCase):
         self.assertIn("memory thrash", gate.host_reading(sample=(0.7, 5.8, 4, 20.0), profile=(True, calm))[1])
         self.assertEqual(gate.dedicated_profile(), (False, None))  # no registry entry: conservative
 
+    def test_a_linux_heavy_job_runs_in_its_own_memory_scope(self):
+        # 2026-12-11: three suites on asus (7.1 GiB, 2 heavy slots) OOM-killed npm ci; each job gets its own cgroup
+        with mock.patch.object(gate, "SCOPE_PROBE", True):
+            wrapped = gate.memory_scope(["npm", "ci"], ram_gib=7.1, cap=2)
+        self.assertEqual(wrapped[:5], ["systemd-run", "--user", "--scope", "-q", "--collect"])
+        self.assertIn("MemoryMax=3686M", wrapped)    # 7.1 - 1.0 reserve - 2.5 for the other job
+        self.assertIn("MemoryHigh=3174M", wrapped)   # 85% of it (3.1 GiB): throttle first, kill last
+        self.assertIn("MemorySwapMax=1024M", wrapped)
+        self.assertEqual(wrapped[-3:], ["--", "npm", "ci"])
+        with mock.patch.object(gate, "SCOPE_PROBE", False):  # macOS, or no user manager: unchanged
+            self.assertEqual(gate.memory_scope(["npm", "ci"], ram_gib=7.1, cap=2), ["npm", "ci"])
+
     def test_a_dedicated_small_box_caps_heavy_leases_by_ram(self):
         # 2026-12-11: asus (4 cores, 7.3 GB) OOM-killed npm ci with three heavy suites at once
         with mock.patch.object(gate, "dedicated_profile", return_value=(True, {"ram_gib": 7.3})), \
