@@ -334,6 +334,11 @@ def run_suite(root, *extra, timeout):
     """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
     there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
     first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
+    if suite_host() is None:
+        # Wait for the machine BEFORE taking the suite lock, so a held wait never queues every other lander
+        # behind it (2026-12-10: a lander yielding on load held the suite lock and three landers queued behind
+        # it); local_suite's own check under the lock then passes at once.
+        yield_to_priority()
     with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
                       {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
         host = suite_host()
