@@ -367,7 +367,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     --priority high [--cwd <checkout>]` for each worker on it (a `--label` naming `#N` with a live merge order
     classifies high). `fill` runs `hold-sync` every turn boundary: on each machine over its CPU budget,
     overloaded or thrashing it writes a hold (`~/.local/state/agents/heavy-hold.json`, over the orchestrator's
-    ssh route for a remote box) whose floor is the top priority in flight. Every `local-capacity.py run`
+    ssh route for a remote box) whose floor is the top priority in flight. Every `local-capacity.py run --owner <id>`
     (builds, e2e, screenshots, the full matrix) below the floor waits at admission with a wait beacon, so Herdr
     shows it queued; nothing running is signalled or stopped. The hold lifts on the next `hold-sync` under the
     line, when the machine's own load falls under the release line, or after 15 min unrefreshed; a step held
