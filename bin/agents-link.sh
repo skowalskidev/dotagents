@@ -134,7 +134,7 @@ theme_status() {
   [ -d "$THEME_DIR/.git" ] || return 0
   python3 "$A/bin/config_home.py" is-home >/dev/null 2>&1 || return 0
   if [ -n "$(git -C "$THEME_DIR" status --porcelain)" ]; then
-    fixed "local look changes awaiting capture; publication waits for an explicit push"; return 0
+    fixed "local look changes awaiting capture"; return 0
   fi
   local ahead
   ahead="$(git -C "$THEME_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)" || {
@@ -145,7 +145,7 @@ theme_status() {
 }
 
 # herdr-theme-sync: capture and commit home edits locally, never publish from a startup hook.
-# Other machines pull the published look, then install. Publication needs Simon's explicit push.
+# Other machines pull the published look, then install.
 # hooks/config-status.sh runs it detached at session start; one sync at a time.
 theme_sync() {
   [ -d "$THEME_DIR/.git" ] || return 0
