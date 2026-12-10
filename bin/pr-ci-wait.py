@@ -8,6 +8,10 @@ merging the base in). It refuses the two quiet states an ad-hoc loop reads as do
     lasts forever. Exit 3 at once with the instruction to merge the base in and push.
   * no workflow run for the head sha yet: "no checks" is never done. Exit 4 after --start-min.
 
+A repository whose head commit defines no GitHub Actions workflow (no `.github/workflows/*.yml` or
+`*.yaml`) and reports no check has no CI to wait on: exit 7 at once, so `hooks/intent-ledger.sh gate
+PASS` takes the local gate list recorded for that head in place of CI rather than blocking forever.
+
 --once reads the PR and its checks a single time and exits with the same codes, 6 meaning a check is
 still pending: the CI-green leg of `hooks/intent-ledger.sh gate PASS`.
 
@@ -26,6 +30,7 @@ import time
 from pathlib import Path
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_CONFLICT, EXIT_NO_RUN, EXIT_HEAD_MOVED, EXIT_TIMEOUT = 0, 1, 2, 3, 4, 5, 6
+EXIT_NO_WORKFLOWS = 7  # the head defines no workflow and reports no check: there is no CI to wait on
 EXIT_PENDING = EXIT_TIMEOUT  # --once: a check is still running, the same state a wait times out in
 TRANSIENT_RE = re.compile(r"HTTP 5\d\d|\b50[0234]\b|Bad Gateway|Service Unavailable|Gateway Time-?out|"
                           r"timed out|connection reset|EOF", re.I)
@@ -111,6 +116,21 @@ def read_runs(repo: str, sha: str) -> list:
                     "--json", "databaseId,status,conclusion,workflowName,name"]) or []
 
 
+def workflow_count(repo: str, sha: str) -> int:
+    """The workflow files (.yml/.yaml under .github/workflows) the commit defines. A 404 means none; any
+    other failure is a GhError, so the caller fails closed rather than reading a fetch error as no CI."""
+    try:
+        found = gh_json(["api", f"repos/{repo}/contents/.github/workflows?ref={sha}"])
+    except GhError as e:
+        if re.search(r"HTTP 404|Not Found", str(e)):
+            return 0
+        raise
+    if not isinstance(found, list):
+        return 0
+    return sum(1 for f in found if str(f.get("type") or "file") == "file"
+               and str(f.get("name") or "").endswith((".yml", ".yaml")))
+
+
 def conflicted(pr: dict) -> bool:
     return pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY"
 
@@ -166,7 +186,8 @@ def parse_args(argv: list) -> argparse.Namespace:
                     "2 bad arguments or a gh failure after retries; 3 the PR conflicts with its base "
                     "(merge the base in and push); 4 no workflow run for the head sha within --start-min; "
                     "5 the PR head moved off --sha; 6 --timeout-min reached with checks still pending "
-                    "(with --once: a check still pending).")
+                    "(with --once: a check still pending); 7 the head defines no workflow and reports no "
+                    "check, so there is no CI (the local gate list stands in).")
     ap.add_argument("--repo", required=True, help="owner/name")
     ap.add_argument("--pr", required=True, type=int, help="pull request number")
     ap.add_argument("--sha", help="head commit to wait on, full or abbreviated (7-40 hex characters); "
@@ -216,6 +237,7 @@ def wait(args: argparse.Namespace) -> int:
     start_deadline = start + args.start_min * 60
     sha = args.sha
     clean_polls = 0
+    workflows = None  # read once, the first time the head shows no run and no check
     while True:
         pr = read_pr(args.repo, args.pr)
         head = pr.get("headRefOid") or ""
@@ -242,6 +264,13 @@ def wait(args: argparse.Namespace) -> int:
         now = time.monotonic()
         missing: list = []
         if not runs and not checks:
+            if workflows is None:
+                workflows = workflow_count(args.repo, sha)
+            if workflows == 0:
+                print(f"NO WORKFLOWS: {args.repo} defines no GitHub Actions workflow at {sha[:12]} and reports "
+                      f"no check, so no CI runs. The local gate list recorded for this head stands in "
+                      f"(hooks/intent-ledger.sh note gatelist).")
+                return EXIT_NO_WORKFLOWS
             if args.once or now >= start_deadline:
                 waited = "" if args.once else f" after {args.start_min:g} min"
                 print(f"NO RUN: no workflow run for {sha[:12]}{waited}; "

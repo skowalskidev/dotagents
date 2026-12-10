@@ -1292,6 +1292,7 @@ the same gate, and a busy gate defers only the heavy step.
 - **DO state the real blocker in every status line about delegated work, from a fresh check of its
   tree, lease and CI.** Name what it waits on and the next action: a lease holder, an uncommitted fix,
   a named CI job. DON'T write a bare "still running". End a wait you can end before reporting it.
+  Liveness first: § Verify a worker is alive before you call it running.
   TEST: each status about a worker names its current blocker and next action.
 - **Split a lane that owns a serial resource when it shortens the critical path.** Give disjoint
   features separate editing workers only within the total worker cap and shared heavy-work capacity.
@@ -1515,6 +1516,31 @@ not experimental. What IS well-supported is the other half: spec quality and dis
 ## Never trust a sub-agent's self-report — verify on disk
 - Agents will confidently tell you a file is clean when they never touched it. After every delegated batch, inspect it yourself with `grep`/`git diff`; defer automated tests to the final gate. Treat the report as a claim to check, not evidence.
 - Ask agents to paste real command output rather than summarise it — and still check.
+
+### Verify a worker is alive before you call it running
+
+A delegated worker is background work: `references/dev-server-hygiene.md` § Waiting on a background
+job owns tracked launches, run bounds and overdue checks; this section adds the worker's own liveness.
+
+**DO check liveness from evidence on every worker event (a completion notification, a "waiting on its own
+background work" notification, a status ask from Simon) and before any message that calls a worker
+running.** Evidence, read fresh that turn: its transcript's last entry time and words, new commits or
+uncommitted files in its checkout, its lease (`local-capacity.py status`), its stage receipts. One
+command reads it for Agent-tool workers: `python3 ~/.agents/bin/worker_liveness.py check` (this
+session's workers; `--agent <id>` for one). A Herdr or remote worker: `hc read <terminal>` plus its
+checkout and report file.
+**DO take a worker over in the same turn when it ended without its hand-back, or wrote nothing for 20
+minutes past its step's expected time** (`STALLED`): read its checkout (`git status`, `git diff`, its last
+command), finish the work, run its checks, commit, then continue the plan. A worker whose own background
+job is still running is named with that job and its ETA, never as a bare "still running".
+**DON'T tell Simon a worker is running from the dispatch, the notification text or memory.**
+NUMBER: quiet threshold 20 min (`--quiet-min`); a takeover starts in the turn that saw the evidence.
+`worker_liveness.py hook` on Stop blocks once per newly stalled worker of the session (last entry under
+24 h old).
+TEST: no message calls a worker running when its transcript shows no hand-back and no entry for 20
+minutes; every stalled worker's checkout ends committed or handed on by the orchestrator (the fix for an
+orchestrator that said "still running" twice after a worker's harness died, the last line "Waiting for
+the test run to finish.", 26 uncommitted files, found only when Simon asked "did you finish everything").
 
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 

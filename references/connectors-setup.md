@@ -470,7 +470,10 @@ text, since a failing action can hide it.
 TEST: a secret handoff with no test-then-store step fails; so does a step reported done with no
 real run behind it.
 
-**Personal files stay OUT of team repos.** Everything above lives outside every project repo (in
+**Personal files stay OUT of team repos.** Personal dev-tooling config is META around a project:
+teammates don't need it and the project must not depend on it (SRP). `~/.agents` holds connector
+manifests, hooks and skills; `~/.config` holds keys, tokens and tool config; never the project tree.
+Cleanest form: nothing to leak. Everything above lives outside every project repo (in
 `~/.agents`, `~/.config` or a registry root), so no personal connector artifact lands in a team repo and
 no project's committed `.gitignore` is ever touched. If some tool genuinely forces a personal file to sit inside a
 project repo, ignore it in a NON-committed local layer teammates never see — `.git/info/exclude` (that

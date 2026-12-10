@@ -98,6 +98,9 @@ answering a test or review question holds no test steps and issues the hand-off 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
    TEST: a worker progress message with no ready item and no ask produces no message to Simon.
    A ready high-priority item outranks everything: it leads your very next message.
+   On every worker event, and before any line calling a worker running, read its liveness from evidence
+   and take a stalled one over that turn (`references/parallelization.md` § Verify a worker is alive
+   before you call it running).
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § Orchestrator overview, then § PR status block when PRs moved.
    A status or progress check ("status?", "are they progressing") gets `python3 ~/.agents/bin/obligations.py
