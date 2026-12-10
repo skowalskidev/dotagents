@@ -291,6 +291,19 @@ check(nl.lesson_match("In hand-backs, link every pull request with its full URL"
 check(not nl.lesson_add("Link every pull request with its full URL in every hand-back"), "duplicate refused")
 check(nl.lesson_match("Run heavy checks once at convergence") == {}, "a different lesson is new")
 
+# The launchd run ends with the machine's cleanup tick, after the learning (the learn-first gates read its
+# records); a manual or dry run never sweeps (2026-12-10: merged worktrees sat for days in a long session).
+order, real = [], (nl.learn, nl.cleanup)
+nl.learn = lambda *a: order.append("learn") or 0
+nl.cleanup = lambda: order.append("cleanup") or "ok"
+nl.run("launchd")
+check(order == ["learn", "cleanup"], f"launchd run order: {order}")
+order.clear()
+nl.run("manual")
+nl.run("launchd", dry_run=True)
+check(order == ["learn", "learn"], f"manual and dry runs swept: {order}")
+nl.learn, nl.cleanup = real
+
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
     print("FAIL\n" + "\n".join(FAILS))

@@ -163,6 +163,12 @@ ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `g
 - **DO run `dotfiles/cloud-setup.sh` on the box** (copy it over, or `curl` it from the public repo):
   it clones `~/.agents` and runs `bin/agents-link.sh install`, which links `~/.claude/CLAUDE.md`,
   `settings.json`, `rules/` and the `sk` plugin, moving a real file aside first.
+- **DO confirm the hourly cleanup timer is on:** `dotfiles/cloud-setup.sh` runs `python3
+  ~/.agents/bin/session-reaper.py install-timer` (systemd user timer `agents-session-reaper.timer`, the
+  gated sweep of merged worktrees, refs and finished worker terminals; macOS runs it from the nightly job).
+  It needs `loginctl enable-linger <user>` to run with no one logged in. TEST: `systemctl --user
+  list-timers agents-session-reaper.timer` shows a next run, and `~/.agents/state/session-reaper/log.jsonl`
+  gains a `"Timer"` line within the hour.
 - **DO set `git -C ~/.agents config core.fileMode false`.** Tools that chmod files make every file
   read as modified with zero content change, and `git pull --ff-only` then refuses.
 - **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the

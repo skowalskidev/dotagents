@@ -38,8 +38,9 @@ remote ref (`references/git-pr-deploy.md` § Deleting a merged branch safely), i
 (`local-capacity.py stack-release` after the stop), its Android emulator (`adb -s <serial> emu kill`) and
 scratch; (3) close its Herdr space (`references/parallelization.md` § Herdr spaces). DON'T remove a
 remote worktree, branch or space while `has-evidence` exits 1.
-DO sweep every machine for residue with no cron: run `/sk:meta-cleanup-worktrees` locally and on each
-remote at the orchestrator's session start and at every end-of-session learning, after the pull. It
+DO sweep every machine for residue: `bin/session-reaper.py tick` runs on its own (the nightly job on macOS,
+an hourly systemd timer on Linux), and you run `/sk:meta-cleanup-worktrees` locally and on each remote at the
+orchestrator's session start and at every end-of-session learning, after the pull. It
 catches what a crashed session left (orphan worktrees, stopped containers, a space whose folder is
 gone) under its existing gates: never a live owner, never unmerged unique work.
 TEST: a landing attempt on a non-home machine exits non-zero with "config lands only on the home

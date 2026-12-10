@@ -1025,6 +1025,9 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     Analyse every session at once) before removing anything of theirs. Simon, 2026-12-03: "ensure all the
     learnings etc from the sessions after merging are automatically learned ... and self improvement
     automatically".
+  - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
+    ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
+    nightly job, the Linux timer), so a missed done report never leaves it running for days.
   - **What stays:** only a worker with an open item. Its plan row names the reason and its owner, e.g.
     `kept: unpushed commit on <branch>`.
   - Simon, 2026-12-03: "i see a lot of idle remote workers in the interface" (17 finished server sessions,

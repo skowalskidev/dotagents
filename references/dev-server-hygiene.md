@@ -810,10 +810,15 @@ leaves an anonymous data volume behind on every run. Stop a local stack with its
 dangling=true` gains nothing from the task (the fix for ten 6 GB anonymous Postgres volumes from runs
 without `--rm`).
 
-**The event-driven net is `bin/session-reaper.py`** (SessionStart, SessionEnd and a PR merge/close
-command, one detached one-shot run; no cron, daemon or LaunchAgent; each machine runs it on its own
-sessions, and the merge/close command also starts it over ssh on every remote machine in the machine
-registry, once more after a merge-queue lag). It removes only what the gates in its header pass: merged, clean,
+**The cleanup net is `bin/session-reaper.py`** (SessionStart, SessionEnd, a PR merge/close command, and a
+merge or close `bin/decision_ledger.py` or `obligations.py event merged` observes (`kick`): one detached one-shot
+run; each machine runs it on its own sessions, and a merge/close also starts it over ssh on every remote
+machine in the machine registry, once more after a merge-queue lag). Events alone never reach a days-long
+session or a PR someone else merged, so `tick` sweeps every repo of the machine with no event: the nightly
+LaunchAgent runs it on macOS, an hourly systemd user timer (`install-timer`) on a Linux agent box. Simon,
+2026-12-10: "I asked you to do it automatically but you haven't". It also ends each finished worker terminal
+whose PRs are merged or closed and whose worktrees are gone (`hc kill`), and closes each Herdr space whose
+folder is gone with no agent working. It removes only what the gates in its header pass: merged, clean,
 idle ordinary worktrees and their merged refs (never Conductor-managed), merged `worktree-agent-*` refs,
 worktrees and branch-only refs at a MERGED or CLOSED PR head (the squash-merge proof, from one cached
 `gh pr list --state all`; anything backing an OPEN PR, by branch, tip or a PR number in the folder name,

@@ -241,7 +241,7 @@ Leave nothing persistent on my machine that I didn't ask for. When a task is don
   residue. Cases: `references/dev-server-hygiene.md`.
 - **Never install a persistent background process** (login item, LaunchAgent/LaunchDaemon, cron,
   always-on watcher) without asking first — and if you add one for a task, remove it AND its
-  registration when done. Only the nightly job is allowed; prefer on-demand (`references/dev-server-hygiene.md`);
+  registration when done. Only the nightly job and its Linux cleanup timer are allowed; prefer on-demand (`references/dev-server-hygiene.md`);
   pace long runs with `references/usage-limits.md`.
 
 ## Project documentation rule
