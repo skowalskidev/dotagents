@@ -255,6 +255,12 @@ TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C 
 - **DO read each runtime's version from the repo** (`.nvmrc`, `.node-version`, `.dvmrc`,
   `.tool-versions`, `package.json` `engines`) and install that version: Node through `fnm`, Deno
   through its installer with the pinned version.
+- **DO link `node`, `npm` and `npx` into `~/.local/bin` from fnm's default alias**
+  (`~/.local/share/fnm/aliases/default/bin/<name>`; `remote-box-userspace.sh` does it). fnm puts Node on
+  `PATH` only through `fnm env` in a shell's startup files, which Herdr terminals and `hc exec` never read,
+  so helpers there hit `npm: command not found` and fell back to `bash -lc` (asus, 2026-12-11). Verify
+  with a non-login shell, one name at a time (dash's `command -v` reports only its first argument):
+  `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'` prints five paths.
 - **DO put every `PATH` line in `~/.bashrc` ABOVE its interactive guard** (`case $- in *i*) ;; *)
   return;; esac`). A non-interactive `ssh <alias> cmd` stops at the guard, so a line below it is
   invisible to every agent command.
@@ -315,6 +321,8 @@ Run each, and hand back one pass table, one row per check:
    burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
    (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
+6d. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
+   prints five paths, `codex` as `/usr/local/bin/codex` (the launcher; §§ 4, 6).
 6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
    `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).
 6d. **Console asks for a password:** `loginctl list-sessions` has no `tty1` row and `ps -t tty1` shows

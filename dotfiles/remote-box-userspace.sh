@@ -34,6 +34,9 @@ fi
 eval "$(fnm env --shell bash)"
 node_pin="$(pin .nvmrc)"; node_pin="${node_pin:-lts-latest}"
 fnm install "$node_pin" && fnm default "$node_pin" && fnm use "$node_pin" >/dev/null
+# node, npm and npx on the non-login PATH that hc terminals and `hc exec` get: links to fnm's default
+# alias, so they follow `fnm default` and need no `bash -lc`.
+for b in node npm npx; do ln -sf "$HOME/.local/share/fnm/aliases/default/bin/$b" "$HOME/.local/bin/$b"; done
 
 # Deno from the pin, sha256 checked against the release's own checksum file
 deno_pin="$(pin .dvmrc)"

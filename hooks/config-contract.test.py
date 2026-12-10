@@ -4184,6 +4184,11 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     fnm_at = user.find("fnm env --shell bash)\"'")
     usr_at = user.find("export PATH=\"/usr/local/bin:$PATH\"")
     check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
+    check("aliases/default/bin/" in user
+          and "for b in node npm npx" in user,
+          "remote-box-userspace.sh must link node, npm and npx into ~/.local/bin from fnm's default alias.")
+    check("Non-login PATH" in ref and "for b in node npm npx codex claude" in ref,
+          "§ 7 must verify node, npm, npx, codex and claude on the non-login PATH.")
     login = read("dotfiles/remote-box-login.sh")
     check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
     sudo = read("dotfiles/remote-box-sudo.sh")
