@@ -551,6 +551,23 @@ def test_one_set(tmp: Path):
     body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + foot)
     engine("one-set", str(body), "--new", str(fresh))
     check(body.read_text() == top + evidence_set("ddd4444") + foot, f"one-set --new did not replace in place:\n{body.read_text()}")
+def test_visible(tmp: Path):
+    """A change must be visible at the composed size before it is recorded (2026-12-11)."""
+    base = Image.new("RGB", (1170, 2532), CONTENT)
+    base.save(tmp / "vb.png")
+    tiny = base.copy()
+    tiny.paste(MARK, (500, 1200, 520, 1210))  # a 20x10 px tweak on a 3x phone frame: about 13x7 px composed
+    tiny.save(tmp / "vt.png")
+    big = base.copy()
+    big.paste(MARK, (100, 1200, 1070, 1500))
+    big.save(tmp / "vg.png")
+    run = lambda a: subprocess.run([sys.executable, str(ENGINE), "visible", "--before", str(tmp / "vb.png"),  # noqa: E731
+                                    "--after", str(tmp / a)], capture_output=True, text=True, timeout=60)
+    same, small, clear = run("vb.png"), run("vt.png"), run("vg.png")
+    check(same.returncode == 1 and "no pixel differs" in same.stdout, f"identical frames must fail: {same.stdout}")
+    check(small.returncode == 1 and "too small to see" in small.stdout, f"a tiny change must fail: {small.stdout}")
+    check(clear.returncode == 0 and "callout 100,1200,1070,1500" in clear.stdout,
+          f"a clear change passes and names its callout box: {clear.stdout}{clear.stderr}")
 
 
 def main() -> int:
@@ -566,6 +583,7 @@ def main() -> int:
         test_size_images(tmp)
         test_one_set(tmp)
         test_fails_fast(tmp)
+        test_visible(tmp)
         test_shots(tmp)
         test_video(tmp)
         test_compare(tmp)

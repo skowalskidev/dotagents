@@ -452,8 +452,9 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/pr-evidence.py": {
         "mission": "Every PR shows its before and after the same way, captions above the UI and callouts around the change, so a reviewer reads the delta at a glance.",
-        "purpose": "Shared PR evidence composer: screenshot pairs and one ordered, step-aligned comparison video with title, bars, chapters and written verdicts.",
+        "purpose": "Shared PR evidence composer (with a visible check run before recording): screenshot pairs and one ordered, step-aligned comparison video with title, bars, chapters and written verdicts.",
         "criteria": [
+            "visible --before --after exits 1 when no pixel differs, or when the changed box is under 24 px a side or 0.1% of the frame scaled to the comparison side width, and exits 0 printing the box as a callout (bin/pr-evidence.test.py test_visible).",
             "compare preserves per-scenario capture SHAs and proves drift reuse with a runtime-tree Git diff (empty or test files only), rejecting runtime changes; it validates matched dimensions and contiguous whole-clip step intervals; always left base and right head, stable CHANGED/AFFECTED/UNCHANGED ordering, title card, scenario/tag/sha and step captions above each clip, MP4 chapters and written verdict timestamp table; refuses stale base, dirty head, hidden cuts, clipped labels and exceeded duration or upload budgets. Test with actual synthetic encoded clips in bin/pr-evidence.test.py.",
             "shots and video require --before-sha and refuse it unless it is the PR's merge-base with --base or a later base commit; a PR commit fails, and each output gets a <out>.json provenance (bin/pr-evidence.test.py test_before_comes_from_the_base).",
             "Stack the red BEFORE band (base) and green AFTER band (#PR) above each frame with vstack or paste; never overlay a caption on the UI.",
