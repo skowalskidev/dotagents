@@ -78,6 +78,9 @@ never trades one unit's SLI for another's.
 | Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
 | Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
 | Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |
+| Learning | Lag: age of the oldest ended session no learning covers, across every source (local and remote Claude, local and remote Codex, Herdr, config lessons), as [SQS ApproximateAgeOfOldestMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html) | ≤ 2 days | `nightly_learning.py status` → `lag`; SessionStart prints `LEARNING LAG` past it; a lagging run takes catch-up caps and repeats batches until 07:00 |
+| Learning | Pending: ended Claude sessions with no learning record (`session_learning.py pending`) | ≤ 50 | same line; the reaper retains each until it is covered |
+| Learning | Sessions lost unlearned (deleted before a record) | = 0 | every reaper path gates on `session_learning.covered`; `LEARNING LAG` warns at 60 days, before Claude Code's 90-day `cleanupPeriodDays` |
 
 **Flow, not utilization.** The review belt is measured as a flow, as delivery research does. DORA's
 lead time for changes, commit to production, rises when "code waits in review queues"

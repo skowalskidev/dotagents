@@ -140,7 +140,8 @@ CONTRACTS: dict[str, dict] = {
             "is-home: identity configHomeHost equals the short hostname; with no key only macOS is home.",
             "lockdown refuses on the home machine and elsewhere sets the ~/.agents push URL to no_push.",
             "pull refuses off the home machine, copies only the listed evidence (session-learning, intent ledgers, "
-            "state ledgers, transcripts newer than --days) and never writes to the remote; no daemon.",
+            "state ledgers, Claude transcripts and interactive Codex sessions newer than --days; never Codex exec "
+            "or subagent sessions) and never writes to the remote; no daemon.",
             "has-evidence exits 0 only once a remote session's learning record or transcript is pulled here; a remote "
             "worktree, branch or Herdr space is never removed before it.",
             "Python 3.9+, standard library plus ssh and rsync; keep bin/config_home.test.py passing under /usr/bin/python3.",
@@ -1850,15 +1851,27 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "init sets each local source's mark just before its oldest log and each remote source's to 0, and "
             "never moves an existing bookmark without --force.",
-            "collect takes items newer than the mark oldest first, stops at the token and item caps (a quarter "
-            "between 07:00 and 22:00), holds a source at its first transcript written in the last 2 h, and passes "
-            "a transcript bin/session_learning.py recorded after its last write, or with no typed message, "
-            "without agent work.",
-            "advance moves a mark only over the contiguous prefix of finished items, and run calls it only when "
-            "the agent's result.json says status ok; a failed run or pull leaves the mark unmoved.",
+            "Sources cover local and remote Claude transcripts, local and remote interactive Codex sessions, "
+            "Herdr logs and config lessons; each remote machine in the registry gets both remote sources.",
+            "collect takes items newer than the mark and not in its done set, oldest first per source and "
+            "interleaved across sources, stops at the token and item caps (a quarter between 07:00 and 22:00), "
+            "skips a transcript written in the last 2 h without blocking later items, and passes a transcript "
+            "bin/session_learning.py recorded after its last write (here or on its remote machine), or with no "
+            "typed message, without agent work.",
+            "advance moves a mark only over the contiguous prefix of finished items below the first held item, "
+            "keeps later finished items in the done set, parks an item passed over 3 times in parked.jsonl, and "
+            "run calls it only when the agent's result.json says status ok; a failed run or pull leaves the mark "
+            "unmoved.",
+            "Every Claude transcript a run covers gets a done or empty session-learning record; a remote one's "
+            "record is queued in remote-writeback.jsonl and written on its machine, kept on failure.",
+            "lag reports the age of the oldest ended uncovered item per source; past 2 days the run takes "
+            "catch-up caps, ignores the same-day gate and repeats batches until the backlog is empty, 8 batches "
+            "or 07:00 local; session-line prints LEARNING LAG past 2 days or 50 pending.",
+            "lesson-check exits 1 on a landed lesson with word-set Jaccard at or above 0.6; the prompt runs it "
+            "before landing and lesson-add after.",
             "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
-            "a launchd start within 20 h of a success or before the bookmark's notBefore (set by schedule-catch-up "
-            "--not-before, cleared on success); a manual run ignores both gates.",
+            "a launchd start within 20 h of a success while lag is within the SLO, or before the bookmark's "
+            "notBefore (set by schedule-catch-up --not-before, cleared on success); a manual run ignores both gates.",
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
@@ -1867,7 +1880,8 @@ CONTRACTS: dict[str, dict] = {
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
             "the last success is over 3 days old.",
-            "Writes only under state/ and ~/Library/LaunchAgents; standard library only; keep "
+            "Writes only under state/, ~/Library/LaunchAgents and, on a remote machine, its own "
+            "state/session-learning records; standard library only; keep "
             "bin/nightly_learning.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -3296,7 +3310,7 @@ CONTRACTS: dict[str, dict] = {
             "Warns under LANDING LAG with each finished branch waiting over 1 h (bin/config_land_queue.py waiting --minutes 60) and its queued, blocked or not-queued state, with the status, enqueue and kick steps.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
-                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
+                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",

@@ -38,9 +38,17 @@ with tempfile.TemporaryDirectory() as tmp:
     (remote_agents / "state" / "secret-key").write_text("never pulled")
     (remote_claude / "projects" / "p").mkdir(parents=True)
     (remote_claude / "projects" / "p" / "s1.jsonl").write_text("{}\n")
+    remote_codex = tmp / "r-codex"
+    day = remote_codex / "sessions" / "2026" / "12" / "05"
+    day.mkdir(parents=True)
+    (day / "rollout-typed.jsonl").write_text(json.dumps({"type": "session_meta", "payload": {"originator": "codex_tui"}}) + "\n")
+    (day / "rollout-exec.jsonl").write_text(json.dumps({"type": "session_meta", "payload": {"originator": "codex_exec"}}) + "\n")
     dest = tmp / "evidence"
-    got = ch.pull("local", 7, str(remote_agents), str(remote_claude), dest_root=dest)
-    check(got["files"] == {"agents": 2, "claude": 1}, f"pull copied {got['files']}")
+    got = ch.pull("local", 7, str(remote_agents), str(remote_claude), dest_root=dest, remote_codex=str(remote_codex))
+    check(got["files"] == {"agents": 2, "claude": 1, "codex": 1}, f"pull copied {got['files']}")
+    check((dest / "codex" / "sessions" / "2026" / "12" / "05" / "rollout-typed.jsonl").exists()
+          and not (dest / "codex" / "sessions" / "2026" / "12" / "05" / "rollout-exec.jsonl").exists(),
+          "interactive Codex session not pulled, or an exec worker session pulled")
     check((dest / "agents" / "state" / "session-learning" / "s1.json").exists()
           and (dest / "agents" / ".intent-ledger" / "task.md").exists()
           and (dest / "claude" / "projects" / "p" / "s1.jsonl").exists(), "evidence did not land")
@@ -56,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
         pass
     ident.write_text(json.dumps({"configHomeHost": "the-home-mac"}))
     try:
-        ch.pull("local", 7, str(remote_agents), str(remote_claude), dest_root=tmp / "x")
+        ch.pull("local", 7, str(remote_agents), str(remote_claude), dest_root=tmp / "x", remote_codex=str(remote_codex))
         failures.append("a non-home machine pulled evidence")
     except SystemExit as exc:
         check(ch.REFUSAL in str(exc), f"refusal text {exc}")
