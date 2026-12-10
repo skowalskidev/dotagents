@@ -910,6 +910,30 @@ def held_leases(root):
                 for lease in [read_state(root, slot=name)] if lease]
 
 
+BUSY_RETRY_S = 5.0  # the state lock is held for a read or write of a few ms; contention is not unreadable state
+
+
+def _read_priority_locked(root):
+    with locked(root):
+        return read_priority(root)
+
+
+def _past_busy(read, budget_s=None, sleep=time.sleep):
+    """read() retried while another process holds the state lock (StateLockBusy), for at most BUSY_RETRY_S. Two
+    config landers checking at the same moment are contention, not an unreadable state; holding the suite for a
+    3-minute recheck on it stalled parallel landers (2026-12-11, config-land-check.test.py parallel landers)."""
+    deadline = time.monotonic() + (BUSY_RETRY_S if budget_s is None else budget_s)
+    delay = 0.05
+    while True:
+        try:
+            return read()
+        except StateLockBusy:
+            if time.monotonic() >= deadline:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 0.5)
+
+
 def background_hold(root, sample=None):
     """(reason, priority) for why background work (a config landing suite) waits now, or (None, False).
     Simon's priority is front of the line for every Mac resource, so a live grant holds it before the host is
@@ -917,15 +941,14 @@ def background_hold(root, sample=None):
     or a human walk) or the host pages swap (memory thrash). CPU idle and load alone never hold it: the work
     runs at low QoS, so the scheduler already puts task work first. An unreadable state holds too."""
     try:
-        with locked(root):
-            priority = read_priority(root)
+        priority = _past_busy(lambda: _read_priority_locked(root))
     except GateError as exc:
         return "capacity state unreadable (%s)" % exc, False
     if priority:
         return "Simon's priority %s is front of the line" % priority_text(priority), True
     reasons = []
     try:
-        reasons += ["heavy slot %d held by %s" % held for held in held_leases(root)]
+        reasons += ["heavy slot %d held by %s" % held for held in _past_busy(lambda: held_leases(root))]
     except GateError as exc:
         reasons.append("capacity state unreadable (%s)" % exc)
     try:

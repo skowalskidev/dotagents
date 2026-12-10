@@ -1603,6 +1603,24 @@ class PriorityTests(unittest.TestCase):
         self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(5, 40, 8, None)))
         self.assertEqual(self.cli("background-wait", "--max-min", "0", load=40).returncode, 0)
 
+    def test_state_lock_contention_is_retried_not_a_hold(self):
+        """Two config landers check at the same moment: the state lock is busy for milliseconds, so background_hold
+        retries it and runs, never a 3-minute "unreadable" hold (2026-12-11: parallel landers stalled 90 s+)."""
+        import fcntl
+        gate.secure_root(Path(self.root))
+        fd = os.open(str(Path(self.root) / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        import threading
+        threading.Timer(0.3, lambda: (fcntl.flock(fd, fcntl.LOCK_UN), os.close(fd))).start()
+        self.assertEqual(gate.background_hold(self.root, sample=(90, 0, 8, None)), (None, False))
+        calls = []
+        def always_busy():
+            calls.append(1)
+            raise gate.StateLockBusy("busy")
+        with self.assertRaises(gate.StateLockBusy):
+            gate._past_busy(always_busy, budget_s=0.2, sleep=lambda s: None)
+        self.assertGreater(len(calls), 1, "contention is retried before it is reported")
+
     def test_a_held_lease_holds_background_work_for_at_most_15_min_then_it_runs(self):
         gate.acquire(self.root, "walker", os.getpid(), None)
         reason, priority = gate.background_hold(self.root, sample=(90, 0, 8, None))
