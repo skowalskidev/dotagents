@@ -3531,6 +3531,23 @@ CONTRACTS: dict[str, dict] = {
             "Denies hc run of a role agent (a --name or role= label naming a role with a space, a template named for it, or a brief naming its skill) and points to agent_roles.py send; passes task workers and the helper itself.",
         ],
     },
+    "hooks/ready-claim-guard.py": {
+        "mission": "Simon hears a PR is ready to merge only when its gate PASS at that head and tier exists, so no merge word of his is spent on a PR the merge guard then refuses.",
+        "purpose": "PreToolUse Bash guard: a `hc send` merge hand-back (`ready: merge #N at <sha>`, `queue #N at <sha>`) "
+                   "passes only when this session's ledger holds a newest gate PASS at that exact head, at or above the "
+                   "highest tier the branch's records name; `verify <sha> --ledger <file|->` gives the orchestrator the "
+                   "same verdict on a worker's ledger before it relays a ready.",
+        "criteria": [
+            "Denies a hand-back whose head has no gate record, a newest record that is BLOCKED or N/A, a PASS below "
+            "the tier the branch's records set, or no sha, naming the head, the record and its reason.",
+            "Passes a hand-back with a PASS at the branch's tier on that head, a ready line naming no PR, merge, gate "
+            "or PASS, and any command that is not hc send.",
+            "Reads gate records only through hooks/git-commit-guard.py (_session_gates, _gate_records, TIER_RANK), "
+            "the merge guard's own reader, so the two verdicts cannot drift.",
+            "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) in "
+            "hooks/ready-claim-guard.test.py.",
+        ],
+    },
     "bin/agents-link.sh": {
         "mission": "Every host reads the one config at ~/.agents, and a broken link is found and fixed at the next session start rather than by a missing skill.",
         "purpose": "Links the repo at $AGENT_HOME into ~/.claude (CLAUDE.md, settings.json, rules/, the sk "

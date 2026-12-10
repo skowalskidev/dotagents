@@ -88,7 +88,9 @@ answering a test or review question holds no test steps and issues the hand-off 
 6. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
    it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
-   - an item is finished and READY for him to look at: its link, what to look at, how to try it;
+   - an item is finished and READY for him to look at: its link, what to look at, how to try it; a
+     worker's merge ready only after `ready-claim-guard.py verify` printed PASS on its ledger
+     (`references/parallelization.md` § Worker ready claims);
    - or it needs his decision or a human-only step.
 
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.

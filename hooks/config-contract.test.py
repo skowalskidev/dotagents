@@ -131,6 +131,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A Bash command that prints a credential value is denied, awkward variants included, while a consumed value, a help verb and text that names a command all pass."),
     ("capacity-timeout-guard-covers-background-queues-both-ways",
      "A capacity-gated run_in_background task whose timeout ends before its summed queue and run budget is denied, a 2-hour budget is sent detached, and foreground calls, adequate timeouts and named-only text pass."),
+    ("ready-claim-guard-holds-worker-ready-to-the-gate-record",
+     "A worker's hc send merge hand-back is denied unless its ledger holds a gate PASS at that exact head and the branch's tier, and the orchestrator's verify command gives the same verdict on a worker's ledger."),
     ("formatter-scope-guard-denies-whole-tree-runs-both-ways",
      "A formatter or auto-fixer run aimed at a directory, `.`, a glob, a tree lister or no path is denied, wrappers and chains included, while explicit files, the git-diff substitution and check-only modes pass."),
     ("process-kill-guard-denies-pattern-kills-both-ways",
@@ -2622,6 +2624,19 @@ def check_capacity_timeout_guard_covers_background_queues_both_ways() -> None:
     result = run(["python3", str(ROOT / "hooks/capacity-timeout-guard.test.py")])
     check(result.returncode == 0,
           f"Capacity-timeout guard regressions failed:\n{result.stdout}\n{result.stderr}")
+
+
+def check_ready_claim_guard_holds_worker_ready_to_the_gate_record() -> None:
+    settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
+                     if g.get("matcher") == "Bash" for h in g.get("hooks", [])]
+    check(any(c.endswith("hooks/ready-claim-guard.py") for c in settings_cmds),
+          "settings.json must wire hooks/ready-claim-guard.py on the Bash PreToolUse matcher.")
+    result = run(["python3", str(ROOT / "hooks/ready-claim-guard.test.py")])
+    check(result.returncode == 0,
+          f"Ready-claim guard regressions failed:\n{result.stdout}\n{result.stderr}")
+    par = read("references/parallelization.md")
+    check("### Worker ready claims" in par and "ready-claim-guard.py verify" in par,
+          "references/parallelization.md § Worker ready claims must hold the worker rule and the orchestrator's verify step.")
 
 
 def check_formatter_scope_guard_denies_whole_tree_runs_both_ways() -> None:

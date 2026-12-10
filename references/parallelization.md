@@ -749,6 +749,27 @@ agents"; the agent's screen redraws its brief, which names the marker, so the wa
 `--output "DONE"` ended at turn 0 on a Codex worker told to reply DONE). TEST: every remote dispatch row has
 a background status wait, ended with the task.
 
+### Worker ready claims
+
+**DO send `ready: merge #N at <full sha>` (or `queue #N at <full sha>`), by `hc send` or a
+`REPORT TO ORCHESTRATOR:` line, only after `intent-ledger.sh gate` has recorded a PASS at that exact head,
+at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
+that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
+`blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
+`hooks/ready-claim-guard.py` enforces it on both channels (PreToolUse on `hc send`, Stop on the report line)
+and prints what is missing.
+**DO verify a worker's ready before relaying it to Simon,** on the worker's own ledger:
+
+```bash
+hc file read --on <machine> <worker checkout>/.context/intent-ledger.md | python3 ~/.agents/hooks/ready-claim-guard.py verify <sha> --ledger -
+```
+
+Expect `PASS <tier> at <head> on <branch>` (exit 0); `NOT READY: <cause>` (exit 1) goes back to the worker,
+never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
+TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
+"ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
+was required, each a merge round trip).
+
 ### Split or whole: the self-learning default
 
 `machine_allocator.py recommend` answers whether a task runs whole on one machine or split into
