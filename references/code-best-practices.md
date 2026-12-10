@@ -494,6 +494,32 @@ e.g. a sign-up wallet whose two concurrent creates shared one coarse key answere
 buyer who hit it, while a quote that crashed with a 500 dropped a valid offer instead of being asked
 again.
 
+## Build for realistic use
+
+Owned by `rules/engineering-standards.md` § Build for realistic use, not theoretical cases; this is the how.
+
+**DO default product behaviour to the freshest, simplest path a real user expects** (data syncs on
+open, no minimum interval), then add a throttle, debounce,
+minimum interval, cap or edge-case branch only when one of these names it:
+1. usage evidence: production data, analytics or logs showing the pattern happens;
+2. a reported bug or support case;
+3. the platform owner's docs saying the call is rate-limited, prompts the user, or costs battery or
+   quota at that frequency;
+4. money or data loss, a security hole, or a billed or metered cost the case would cause.
+**DO write that reason beside the guard** (a code comment or the PR's Why column) and pick its number
+from the same evidence (the documented rate limit, the measured pattern), not from caution.
+**DON'T add a guard for a pattern no evidence shows** (a user reopening the app every few seconds, a
+burst no client sends), and DON'T trade a visible delay against it: a guard that makes every real user
+wait to protect against a rare case fails this rule.
+**This governs product behaviour only.** Security controls stay full (`rules/engineering-standards.md`
+§ Harden fully) and payment paths keep their refusals and retries (§ Payment paths); a guard that prevents
+abuse, a double charge or data loss always has its reason.
+TEST: each new throttle, guard, limit or edge-case path in a diff names its evidence class (1-4) and
+source; a delay a real user sees traces to one of them (the fix for a 15-minute throttle on an app's
+automatic data sync, shipped to dodge a rare OS permission prompt, so new data took up to 15 minutes to
+show, then a proposed 1-minute guard against rapid reopening; Simon: no minimum guard, because restarting
+all the time is not a realistic case).
+
 ## UX/UI
 
 - Research current best UX/UI practices online for the feature, and include mobile design.

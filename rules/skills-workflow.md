@@ -15,12 +15,8 @@ When asked about skills, always explain which repo it comes from and how to invo
 ### How my own skills are organized (convention — follow when creating skills for me)
 My self-created skills live in **skills-dir plugin folders** inside `~/.agents/skills/` — a folder
 with `.claude-plugin/plugin.json` + `skills/<skill-name>/SKILL.md`. Each plugin is a namespace, so
-every skill is invoked as `/<plugin>:<skill>` and **typing the prefix in the slash menu filters the
-(otherwise overcrowded) list down to just that group**:
-- Type `/sk` → lists ALL of my skills (both groups share the prefix).
-- Type `/sk-work` → narrows to just my work-skills plugin (e.g. `sk-work`).
-- The bare prefix is a **menu filter only, not a runnable command** — pressing enter on `/sk` alone
-  gives "Unknown command". Always complete to the full `/sk:<skill>` / `/sk-work:<skill>` name.
+every skill is invoked as `/<plugin>:<skill>`; typing the prefix filters the slash menu to that group,
+and the bare prefix is no command (`references/skill-stack.md` § Where my own skills live).
 
 **Name a new skill `<group>-<what-it-does>`** (group first, so typing it narrows the menu). Groups live
 in `contracts/skill_naming.py`.

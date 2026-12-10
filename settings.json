@@ -63,6 +63,11 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/headless-agent-guard.py"
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/detached-job-guard.py",
+            "timeout": 10
           }
         ]
       },
@@ -270,6 +275,11 @@
           {
             "type": "command",
             "command": "$HOME/.agents/bin/obligations.py hook",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/worker_liveness.py hook",
             "timeout": 10
           }
         ]
