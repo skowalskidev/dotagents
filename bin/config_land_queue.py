@@ -179,21 +179,24 @@ def note(msg):
     print(f"{now_iso()} marshal: {msg}", flush=True)
 
 
-def finish_landed(repo, entry, out_log):
-    root, branch = entry["root"], entry["branch"]
-    landed = git(root, "rev-parse", "HEAD")
+def on_main(repo, sha):
     git(repo, "fetch", "--quiet", "origin", "main")
-    on_main = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", landed, "origin/main"]).returncode == 0
-    if not on_main:
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, "origin/main"]).returncode == 0
+
+
+def finish_landed(repo, entry, out_log, how="landed"):
+    root, branch = entry["root"], entry["branch"]
+    landed = git(root, "rev-parse", "HEAD") or entry["head"]
+    if not on_main(repo, landed):
         return None
     now = time.time()
-    append_history(repo, {"branch": branch, "result": "landed", "sha": landed, "finished_at": entry["finished_at"],
+    append_history(repo, {"branch": branch, "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
                           "enqueued_at": entry["enqueued_at"], "landed_at": now,
                           "lag_min": round((now - entry["finished_at"]) / 60, 1), "log": str(out_log)})
     removed = subprocess.run(["git", "-C", str(repo), "worktree", "remove", root], capture_output=True).returncode == 0
     if removed:
         subprocess.run(["git", "-C", str(repo), "branch", "-d", branch], capture_output=True)
-    note(f"landed {branch} as {landed[:12]}" + ("" if removed else f"; worktree {root} kept (untracked files)"))
+    note(f"{how}: {branch} as {landed[:12]}" + ("" if removed else f"; worktree {root} kept (untracked files)"))
     return landed
 
 
@@ -212,6 +215,9 @@ def land_one(repo, entry):
     logs = qdir(repo) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     out_log = logs / (branch.replace("/", "__") + ".log")
+    if on_main(repo, entry["head"]):  # another lander (a direct run, an older process) already landed it
+        path.unlink(missing_ok=True)
+        return finish_landed(repo, entry, out_log, how="landed by another lander")
     if git(entry["root"], "rev-parse", "HEAD") != entry["head"]:
         path.unlink(missing_ok=True)
         return block(repo, entry, "new commits after the review", out_log)
@@ -234,6 +240,8 @@ def land_one(repo, entry):
         note(f"{branch} deferred (exit 75); back of the queue")
         return
     path.unlink(missing_ok=True)
+    if on_main(repo, entry["head"]):
+        return finish_landed(repo, entry, out_log, how="landed by another lander")
     tail = [ln for ln in out_log.read_text(errors="replace").splitlines() if ln.strip()][-1:]
     block(repo, entry, f"land check exit {rc}: {(tail or ['no output'])[0][:200]} (log {out_log})", out_log)
 

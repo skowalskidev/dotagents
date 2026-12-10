@@ -4,7 +4,8 @@
 Each case builds a throwaway config repo with a bare origin and a fake land command (a script that pushes HEAD to
 origin main, or exits with a set code), so no contract suite runs. Covers: enqueue marks the branch queued, so the
 Stop gate and the landable list let the owner go; the marshal lands entries oldest finished first, records each
-landed sha and lag, and removes the merged worktree and branch; a head that moved after review is blocked, never
+landed sha and lag, and removes the merged worktree and branch; a branch another lander landed is recorded
+as landed, never blocked; a head that moved after review is blocked, never
 landed; a land-check failure blocks that branch and the marshal goes on to the next; exit 75 retries, then blocks;
 a second marshal exits at once; `waiting` lists branches past the window with their state; `lag` reports p90.
 """
@@ -153,6 +154,23 @@ def test_moved_head_failure_and_retry_block_but_queue_continues(tmp):
           f"waiting does not list exactly the blocked branches past the window (moved has a fresh commit): {rows}")
 
 
+def test_branch_landed_by_another_lander_is_recorded_not_blocked(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "elsewhere", minutes_ago=30)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp, {"elsewhere": 1})
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    q.enqueue(wt, HASH, "s1")
+    os.close(lock)
+    git(wt, "push", "-q", "origin", "HEAD:main")  # a direct lander got there first
+    q.marshal(config)
+    hist = q.history(config)
+    check(len(hist) == 1 and hist[0]["result"] == "landed" and hist[0]["how"] == "landed by another lander",
+          f"a branch another lander landed was not recorded as landed: {hist}")
+    check(cb.load(config, "config-update/elsewhere").get("status") != "blocked", "a landed branch got a blocker")
+
+
 def test_enqueue_refuses_bad_input(tmp):
     config = make_repo(tmp)
     wt = draft(config, "dirty")
@@ -168,7 +186,8 @@ def test_enqueue_refuses_bad_input(tmp):
 
 if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
-                 test_moved_head_failure_and_retry_block_but_queue_continues, test_enqueue_refuses_bad_input):
+                 test_moved_head_failure_and_retry_block_but_queue_continues,
+                 test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)
