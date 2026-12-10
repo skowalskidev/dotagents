@@ -427,7 +427,8 @@ HOOK_ROUTING: list[dict] = [
      "expect": ["work-resource-guard.sh",
                 "git-commit-guard.py", "background-process-guard.py", "secret-echo-guard.py",
                 "process-kill-guard.py", "capacity-timeout-guard.py",
-                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py"]},
+                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                "detached-job-guard.py"]},
     # The process-kill guard: a pattern kill that can signal other sessions' processes is denied,
     # an agent-typed override prefix included (only the session's starting environment passes);
     # a kill by pid or a pkill -f scoped to the caller's own path passes
@@ -435,7 +436,8 @@ HOOK_ROUTING: list[dict] = [
     *({"event": "PreToolUse", "tool": "Bash",
        "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
-                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py"],
+                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                "detached-job-guard.py"],
        "tool_input": {"command": command}, "decides": {"process-kill-guard.py": decision}}
       for command, decision in (
           ('pkill -f "local-capacity.py run"', "deny"),
@@ -454,7 +456,8 @@ HOOK_ROUTING: list[dict] = [
     *({"event": "PreToolUse", "tool": "Bash",
        "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
-                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py"],
+                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                "detached-job-guard.py"],
        "tool_input": tool_input, "decides": {"capacity-timeout-guard.py": decision}}
       for tool_input, decision in (
           ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
@@ -471,7 +474,8 @@ HOOK_ROUTING: list[dict] = [
     *({"event": "PreToolUse", "tool": "Bash",
        "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
-                  "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py"],
+                  "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                "detached-job-guard.py"],
        "tool_input": {"command": command}, "decides": {"formatter-scope-guard.py": decision}}
       for command, decision in (
           ("dart format lib test", "deny"),
@@ -489,13 +493,29 @@ HOOK_ROUTING: list[dict] = [
     *({"event": "PreToolUse", "tool": "Bash",
        "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
-                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py"],
+                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                "detached-job-guard.py"],
        "tool_input": {"command": command}, "decides": {"background-process-guard.py": decision}}
       for command, decision in (
           ("env AGENT_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist", "deny"),
           ("echo AGENT_ALLOW_DAEMON=1 && launchctl bootstrap gui/501 x.plist", "deny"),
           ("python3 ~/.agents/bin/nightly_learning.py install", "allow"),
           ("python3 ~/.agents/bin/nightly_learning.py install && crontab job.cron", "deny"),
+      )),
+    # The detached-job guard: a job started with `&`, nohup, disown, setsid or a backgrounded subshell is
+    # denied, since nothing tracks it; `&&`, redirects and `a & b & wait` pass
+    # (references/dev-server-hygiene.md § Waiting on a background job).
+    *({"event": "PreToolUse", "tool": "Bash",
+       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                  "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                  "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                  "detached-job-guard.py"],
+       "tool_input": {"command": command}, "decides": {"detached-job-guard.py": decision}}
+      for command, decision in (
+          ("( ~/.agents/bin/native-slot.sh run --for ui -- make install &)", "deny"),
+          ("nohup ./server > log 2>&1", "deny"),
+          ("./a.sh & ./b.sh & wait", "allow"),
+          ("npm test 2>&1 | tee /tmp/t.log", "allow"),
       )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
      "expect": ["work-resource-guard.sh"]},
@@ -574,7 +594,7 @@ HOOK_ROUTING: list[dict] = [
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "repo_freshness.py"]},
     # Stop is the one event where a wrong matcher is unrecoverable from inside the session it hits,
     # so it is pinned: reconciliation, links, scenario handoff proof and branch/decision gates.
-    {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "config-branch-gate.py", "decision_ledger.py", "obligations.py", "work_queue.py"]},
+    {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "config-branch-gate.py", "decision_ledger.py", "obligations.py", "worker_liveness.py", "work_queue.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.
     {"event": "SessionStart", "tool": None,

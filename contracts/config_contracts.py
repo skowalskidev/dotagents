@@ -558,7 +558,19 @@ CONTRACTS: dict[str, dict] = {
             "Retry a transient gh 5xx or network error up to 4 attempts; any other gh failure exits 2.",
             "Accept --sha as 7-40 hex characters (exit 2 otherwise); an abbreviated --sha that prefixes the PR head is not a move, and every later read uses the full head sha.",
             "--once reads the PR and its checks a single time through the same helpers: 1 when any check failed or was cancelled (even with others running), else 6 while a check, run or --require check is pending, 4 with no run, 3 conflicting, 5 head moved, 0 all green.",
+            "Exit 7 printing NO WORKFLOWS at once, waiting or --once, when the head sha shows no run and no check and its .github/workflows holds no .yml or .yaml file (a 404 counts as none); any other failure of that lookup exits 2, never 7.",
             "Python 3.9+, standard library only; keep bin/pr-ci-wait.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/worker_liveness.py": {
+        "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
+        "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED; as a Stop hook it blocks once per newly stalled worker.",
+        "criteria": [
+            "DONE when the worker's transcript holds a SubagentHandback tool call; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
+            "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
+            "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
+            "`hook` blocks a Stop once per (agent, last entry time) recorded under state/worker-liveness/, only for transcripts changed in the last 24 hours; it never blocks without recording, and fails open on a malformed payload.",
+            "Python 3.9+, standard library only; keep bin/worker_liveness.test.py passing under /usr/bin/python3.",
         ],
     },
     "bin/health-pulse.py": {
@@ -2927,6 +2939,7 @@ CONTRACTS: dict[str, dict] = {
             "A stall past the watchdog or a crash on a command naming merge or push declines; malformed "
             "input naming neither passes. hooks/git-commit-guard.test.py runs every false-block example "
             "(allowed) and every real hold (denied) with the judge off (the fallback); bin/haiku_judge.test.py drives the judged path with a stub.",
+            "A long session decides as a short one, inside the 22 s budget: one hook run parses the transcript once and a later read parses only lines appended since, and each assistant message is flattened once for the echo check, so a 954 MB transcript reads in about 5 s, not 20 s per read (hooks/git-commit-guard.test.py large-transcript).",
         ],
     },
     "hooks/background-process-guard.py": {
@@ -3086,6 +3099,16 @@ CONTRACTS: dict[str, dict] = {
             "Allows foreground calls, other local-capacity verbs, the detached start_new_session launcher and text that merely names the command (echo, grep, a quoted string); parsing is shared with hooks/secret-echo-guard.py.",
             "The deny reason names the needed timeout in ms or the detached launch, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload.",
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
+    "hooks/detached-job-guard.py": {
+        "mission": "Every background job Claude starts wakes the session when it ends, so Simon is never left waiting on a promised report that nothing will trigger.",
+        "purpose": "PreToolUse: denies a Bash call that detaches a job with `&`, nohup, disown, setsid or a backgrounded subshell.",
+        "criteria": [
+            "Denies a command ended by a single `&` or led (after wrappers) by nohup, disown or setsid, at the top level, inside sh/bash -c, eval, a subshell or $(...).",
+            "Allows `&&`, redirects (2>&1, &>file, >&2), quoted and heredoc text, the start_new_session detached launcher, and a call that runs `wait` after its `&` jobs.",
+            "The deny reason names run_in_background: true and the launcher plus a Monitor, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload; no override.",
+            "hooks/detached-job-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
     },
     "hooks/formatter-scope-guard.py": {
@@ -3318,6 +3341,11 @@ CONTRACTS: dict[str, dict] = {
             "else exits 1 printing the missing rows or the failing, pending or moved-head CI line; a failed PR "
             "or CI lookup refuses PASS, whatever the reason text says. BLOCKED, N/A, "
             "no open PR and non-GitHub origins are unchanged.",
+            "No CI workflow: when bin/pr-ci-wait.py --once exits 7, `gate PASS` records only when the newest "
+            "`note gatelist` entry whose `head:` line names the gate's sha holds a PASS row and no FAIL row, and "
+            "the record appends 'no CI workflows: local gate list passed at <sha> (<n> rows)'; else it exits 1 "
+            "naming the note to write. A gatelist note without exactly one `head: <7-40 hex>` line and a PASS "
+            "row is refused.",
             "Skip a prompt made only of harness-injected blocks (<task-notification>, "
             "<system-reminder>): it records nothing and prompts no update, so it cannot reopen Stop. "
             "A prompt with any text left after removing them is recorded verbatim, blocks included.",
