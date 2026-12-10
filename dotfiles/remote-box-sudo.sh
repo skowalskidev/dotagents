@@ -64,4 +64,17 @@ for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$USER" '$3
   loginctl terminate-session "$s"
 done
 
-echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"
+# The screen stays off across logouts: a getty restart (a logout, a TMOUT exit) leaves the blank timer
+# unarmed, so the tty1 prompt re-applies the 60 s blank and backlight power-down each time it starts.
+# Kernel messages (OOM kills) stay off the console, since each one wakes it (sysctl kernel.printk).
+sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
+printf '[Service]\nExecStartPre=-/usr/bin/setterm --term linux --blank 1 --powerdown 1\n' \
+  | sudo tee /etc/systemd/system/getty@tty1.service.d/90-blank.conf >/dev/null
+sudo systemctl daemon-reload
+sudo sh -c 'setterm --term linux --blank 1 --powerdown 1 </dev/tty1 >/dev/tty1' || true
+printf 'kernel.printk = 3 4 1 3\n' | sudo tee /etc/sysctl.d/90-quiet-console.conf >/dev/null
+sudo sysctl -q -p /etc/sysctl.d/90-quiet-console.conf
+# Full-speed CPU on a box with power-profiles-daemon (a laptop); it keeps the profile across reboots.
+command -v powerprofilesctl >/dev/null && powerprofilesctl set performance
+
+echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), printk $(cut -f1 /proc/sys/kernel/printk), profile $(powerprofilesctl get 2>/dev/null || echo none), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"

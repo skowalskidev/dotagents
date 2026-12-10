@@ -38,7 +38,7 @@ device codes in one terminal:
    ```
    ssh -t <host> 'bash ~/.agents/dotfiles/remote-box-sudo.sh && bash ~/.agents/dotfiles/remote-box-login.sh'
    ```
-   Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, ...`, then three logins, each printing a URL and a one-time code he
+   Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
    opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
    `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
    `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
@@ -95,6 +95,17 @@ the next reboot.
 TEST: `loginctl list-sessions` shows no `tty1` session and `ps -t tty1` shows `agetty`; a test login
 shell on tty1 (`systemd-run --user bash -c 'bash --login -i <>/dev/tty1 >&0 2>&0'`, while tty1 is
 yours) exits after about 61 s; an ssh shell shows `TMOUT` empty.
+- **DO keep the screen off across logouts** (`dotfiles/remote-box-sudo.sh`): a getty restart (a logout or
+  a `TMOUT` exit) leaves the console blank timer unarmed, so the panel stays lit. A `getty@tty1` drop-in
+  `/etc/systemd/system/getty@tty1.service.d/90-blank.conf` runs `ExecStartPre=-/usr/bin/setterm --term
+  linux --blank 1 --powerdown 1` each time the prompt starts, and `kernel.printk = 3 4 1 3` in
+  `/etc/sysctl.d/90-quiet-console.conf` keeps kernel messages (OOM kills) from waking it
+  ([setterm(1)](https://man7.org/linux/man-pages/man1/setterm.1.html),
+  [sysctl kernel.printk](https://docs.kernel.org/admin-guide/sysctl/kernel.html#printk)). On a box with
+  power-profiles-daemon the script also sets `powerprofilesctl set performance`. (The fix for asus's
+  panel staying lit after its tty1 login ended, 2026-12-11.)
+TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/dpms` prints `Off`;
+`cut -f1 /proc/sys/kernel/printk` prints `3`.
 
 ## 2 · Register it with Herdr
 
@@ -323,6 +334,7 @@ Run each, and hand back one pass table, one row per check:
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
 6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
    `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).
+   70 s idle, `cat /sys/class/drm/card*-eDP-1/dpms` prints `Off` on a laptop box (§ 1b).
 6d. **Console asks for a password:** `loginctl list-sessions` has no `tty1` row and `ps -t tty1` shows
    `agetty`; `grep TMOUT /etc/profile.d/99-console-tmout.sh` prints the scoped line (§ 1b).
 6e. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
