@@ -11,6 +11,9 @@ identity.local.json, default ~/.config/agents/machines.json (mode 600). Each mac
 Commands (all read-only on the machines; only the registry and the timing log are written):
   register --name N [--local | --ssh ALIAS] [--herdr NAME] --boundary work|personal|shared
            [--sub claude:work ...] [--runs work,personal] [--cpu-budget 0.5]
+  set-state --name N --state setup|ready [--pass-table FILE]
+                              a registered machine starts in setup and takes only place --setup jobs; ready needs
+                              the verify pass table with every row PASS
   audit [--name N]            capability audit (platform + hardware) into the registry
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
@@ -428,8 +431,41 @@ def allowed_boundaries(machine):
     return default & set(machine['runs']) if machine.get('runs') else default
 
 
+# A machine is either being set up or ready for regular work. Only `set-state --state ready --pass-table FILE`
+# makes it ready, and only when that verify pass table has no failing row (Simon, 2026-12-11: setup first, then
+# normal tasks). A registry entry with no state predates the field and is treated as setup until marked.
+MACHINE_STATES = ('setup', 'ready')
+FAILING_ROW_WORDS = ('FAIL', 'PARTIAL', 'BLOCKED', 'PENDING', 'TODO', 'NOT RUN', 'SKIPPED')
+
+
+def state_reason(machine, task):
+    """None when the machine's setup state lets it take the task: a ready machine takes any task, a machine in setup
+    takes only its own setup jobs (task setup: true)."""
+    state = machine.get('state') or 'setup'
+    if state == 'ready' or task.get('setup'):
+        return None
+    return ('machine in setup: regular work waits until every setup verify row passes '
+            '(machine_allocator.py set-state --name %s --state ready --pass-table FILE)' % machine['name'])
+
+
+def failing_rows(table_text):
+    """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines."""
+    bad = []
+    for line in table_text.splitlines():
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if len(cells) < 2 or set(cells[0]) <= set('-: ') or cells[1].lower() == 'verdict':
+            continue
+        verdict = cells[1].upper()
+        if not verdict.startswith('PASS') or any(w in verdict for w in FAILING_ROW_WORDS):
+            bad.append(line.strip())
+    return bad
+
+
 def hard_filter(machine, task):
     """Return None when the machine may run the task, else the refusal reason."""
+    reason = state_reason(machine, task)
+    if reason:
+        return reason
     audit_data = machine.get('audit')
     if not audit_data:
         return 'no capability audit; run machine_allocator.py audit --name %s' % machine['name']
@@ -1218,7 +1254,8 @@ def cmd_register(args):
         subs.append({'agent': agent, 'boundary': boundary})
     machine = {'name': args.name, 'local': args.local, 'ssh': args.ssh, 'herdr': args.herdr,
                'boundary': args.boundary, 'subscriptions': subs,
-               'runs': args.runs.split(',') if args.runs else None, 'role': args.role}
+               'runs': args.runs.split(',') if args.runs else None, 'role': args.role,
+               'state': 'setup'}
     if args.cpu_budget:
         machine['cpu_budget'] = args.cpu_budget
     name, problem = herdr_name(machine, herdr_machines())
@@ -1315,6 +1352,31 @@ def cmd_set_role(args):
     return 0
 
 
+def cmd_set_state(args):
+    """Mark a machine setup or ready. ready needs the verify pass table (references/remote-machine-setup.md § Verify)
+    with at least one row and none failing, so a box half set up never takes regular work."""
+    data = read_registry()
+    machine = find(data, args.name)
+    if not machine:
+        raise SystemExit('no machine named %s; register it first' % args.name)
+    if args.state == 'ready':
+        if not args.pass_table:
+            raise SystemExit('set-state ready needs --pass-table FILE: the verify pass table with every row PASS')
+        text = Path(args.pass_table).read_text()
+        rows = [l for l in text.splitlines() if l.strip().startswith('|')]
+        bad = failing_rows(text)
+        if len(rows) < 3 or bad:
+            raise SystemExit('%s stays in setup; %s' % (args.name, ('failing rows:\n  ' + '\n  '.join(bad)) if bad
+                                                         else 'no pass table rows in %s' % args.pass_table))
+        if not machine.get('audit'):
+            raise SystemExit('%s stays in setup: no capability audit; run machine_allocator.py audit --name %s'
+                             % (args.name, args.name))
+    machine['state'] = args.state
+    write_registry(data)
+    print('%s is now %s' % (args.name, args.state))
+    return 0
+
+
 def cmd_status(args):
     data = read_registry()
     for line in sync_herdr_names(data):
@@ -1370,7 +1432,8 @@ def cmd_place(args):
             task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
                     'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
                     'prefer': getattr(args, 'prefer', None), 'priority': priority,
-                    'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False)}
+                    'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False),
+                    'setup': getattr(args, 'setup', False)}
             held = _held(now_ts)
             result = place(data['machines'], loads, task, args.count, held)
             result['priority'], result['priority_reason'] = priority, priority_why
@@ -1782,6 +1845,12 @@ def main(argv=None):
     p.add_argument('--name', required=True)
     p.add_argument('--role', required=True, choices=ROLES)
     p.set_defaults(fn=cmd_set_role)
+    p = sub.add_parser('set-state', help='setup (only --setup jobs place there) or ready (regular work); ready needs '
+                       '--pass-table with every verify row PASS')
+    p.add_argument('--name', required=True)
+    p.add_argument('--state', required=True, choices=MACHINE_STATES)
+    p.add_argument('--pass-table', help='the machine\'s verify pass table (markdown); any FAIL or PARTIAL row refuses')
+    p.set_defaults(fn=cmd_set_state)
     p = sub.add_parser('status')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_status)
@@ -1796,6 +1865,8 @@ def main(argv=None):
                         'anywhere; native: the simulator/emulator step only')
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='answer without reserving the slots')
+    p.add_argument('--setup', action='store_true',
+                   help='a setup or verify job for a machine still in setup; regular work never places there')
     p.add_argument('--needs', help='comma list: a capability (headless-browser, docker, ...), connector:<cap>, '
                    'login:<cli> or browser-session; connector:<cap>.read, login:<cli>:read and browser-session:read '
                    'are brokered to the orchestrator when a worker lacks them')

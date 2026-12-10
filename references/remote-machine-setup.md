@@ -234,3 +234,12 @@ Run each, and hand back one pass table, one row per check:
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
+
+**DO keep a new machine in `setup` until every row above passes, and give it no regular work before.**
+`register` sets `state: setup`; `place` refuses a setup machine for every task but a `--setup` job
+(this verify run, a re-run of a row). Mark it ready only from the saved pass table:
+`machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`, which refuses
+any FAIL, PARTIAL or missing row and a machine with no capability audit. A row fixed later (a RAM cap,
+Docker, Android) is re-run and the table saved again before `ready`. TEST: `place` without `--setup`
+exits 3 with `machine in setup` until `set-state ready` succeeds (the fix for a box that took four
+PRs' heavy checks mid-verify, before its RAM cap landed, and OOM-killed its own CI gate row, 2026-12-11).

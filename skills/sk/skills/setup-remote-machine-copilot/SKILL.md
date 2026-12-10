@@ -41,9 +41,11 @@ machine as a `DATA REQUEST:` (`references/connectors-setup.md` § Remote data re
 
 ## Step 3 · Verify and hand back
 
-Run the reference's § Verify before calling it ready, every row, in a Herdr space on the machine.
+Run the reference's § Verify before calling it ready, every row, in a Herdr space on the machine,
+with every job placed as `place --setup`: the machine stays in `setup` and takes no regular work until
+`machine_allocator.py set-state --state ready --pass-table <table>` accepts the all-PASS table.
 Hand back the pass table, the task kinds that stay on the local machine and why, and the space and
 terminal names. Remove throwaway commits, scratch files and `vmstat`; close the verify space once
 its rows are recorded (`references/parallelization.md` § Herdr spaces).
 TEST: the hand-back has one row per verify check with its evidence; nothing was called ready on a
-row without evidence.
+row without evidence; no regular task was placed on it before `set-state ready` succeeded.
