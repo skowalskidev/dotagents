@@ -240,12 +240,14 @@ def transcript(name: str, turn: list) -> Path:
 
 
 def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=None, sub_path: str = "",
-        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box") -> str:
+        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box", transcript_file=None) -> str:
     """The deny reason, or "" when the guard allows."""
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), "session_id": session}
     if turn is not None:
         t = transcript(sub_path + session, turn)
         payload["transcript_path"] = str(t)
+    if transcript_file is not None:
+        payload["transcript_path"] = str(transcript_file)
     LAND.write_text(json.dumps({"verified": [{"sha": git(CONFIG, "rev-parse", "HEAD")}] if land else []}))
     ledger = cwd / ".context" / "intent-ledger.md"
     if gates:
@@ -1339,6 +1341,76 @@ def typed_first_failures(only: str) -> tuple:
     return failures, 2
 
 
+LONG_MB = 150
+
+
+def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:
+    """A multi-day orchestrator session: Simon's order first, then `mb` MB of tool traffic, assistant notes and
+    worker relays in the same turn (the 9 Dec 2026 transcript was 136 MB)."""
+    import time as _t
+    blob = "x" * 48_000
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        f.write(json.dumps({"type": "user", "timestamp": "2026-03-01T09:00:00.000Z", "origin": {"kind": "human"},
+                            "message": {"role": "user", "content": order}}) + "\n")
+        n, size = 0, 0
+        while size < mb * 1024 * 1024:
+            n += 1
+            rows = [{"type": "assistant", "timestamp": "2026-03-01T09:30:00.000Z", "message": {
+                        "role": "assistant", "stop_reason": "tool_use", "content": [
+                            {"type": "text", "text": f"Checking worker {n} before the next step."},
+                            {"type": "tool_use", "id": f"u{n}", "name": "Bash", "input": {"command": f"echo {n}"}}]}},
+                    {"type": "user", "timestamp": "2026-03-01T09:30:01.000Z", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": f"u{n}", "content": blob}]}}]
+            if n % 4 == 0:  # a hand-back and a typed status question, as a busy orchestrator turn has
+                rows.append({"type": "assistant", "timestamp": "2026-03-01T09:30:03.000Z", "message": {
+                    "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": (
+                        f"Worker {n} report: " + " ".join(f"step {k} of the walk passed at 375 px" for k in range(60)))}]}})
+                rows.append({"type": "user", "timestamp": "2026-03-01T09:30:04.000Z", "origin": {"kind": "human"},
+                             "message": {"role": "user", "content": f"how is worker {n} doing on the walk at 375 px?"}})
+            if n % 50 == 0:
+                rows.append({"type": "user", "timestamp": "2026-03-01T09:30:02.000Z", "origin": {"kind": "peer"},
+                             "isMeta": True, "message": {"role": "user", "content": f"<hc from=\"w{n}\">merge #77</hc>"}})
+            text = "".join(json.dumps(r) + "\n" for r in rows)
+            f.write(text)
+            size += len(text)
+    return path
+
+
+def long_transcript_failures(only: str) -> tuple:
+    """A 150 MB transcript: the merge guard decides within its budget, cold and warm, and Simon's order typed at
+    the start of the session still counts (bin/transcript_index.py; 9 Dec 2026, 4+ timed-out merge checks)."""
+    if only and only not in "long-transcript":
+        return [], 0
+    import time as _t
+    failures = []
+    big = long_transcript(TMP / "transcripts" / "long-orchestrator.jsonl", "merge #1186")
+    timings = []
+    for label in ("cold", "warm"):
+        start = _t.monotonic()
+        reason = run(f"{M} 1186", session="long", transcript_file=big)
+        took = _t.monotonic() - start
+        timings.append(f"{label} {took:.2f}s")
+        if reason:
+            failures.append(f"long-transcript {label}: the order typed first was not honored: {reason[:200]!r}")
+        limit = 5.0  # the merge check's target; the guard before the index took 16 s here, cold and warm
+        if took > limit:
+            failures.append(f"long-transcript {label}: the guard took {took:.1f}s on {LONG_MB} MB (limit {limit}s)")
+    # A hold typed after the order, at the end of the same 150 MB session, still stops it (the index reads the tail).
+    with open(big, "a") as f:
+        f.write(json.dumps({"type": "user", "timestamp": "2026-03-01T11:00:00.000Z", "origin": {"kind": "human"},
+                            "message": {"role": "user", "content": "hold #1186, don't merge it yet"}}) + "\n")
+    start = _t.monotonic()
+    reason = run(f"{M} 1186", session="long", transcript_file=big)
+    timings.append(f"appended {_t.monotonic() - start:.2f}s")
+    if not reason:
+        failures.append("long-transcript: a hold appended after 150 MB did not stop the merge")
+    print("long-transcript timings:", ", ".join(timings))
+    big.unlink()
+    shutil.rmtree(big.parent / big.stem, ignore_errors=True)
+    return failures, 3
+
+
 def gate_first_failures(only: str) -> tuple:
     """2026-12-10 replay of #2076: every check after the gate read runs out of time, and the newest gate record at the
     pinned head is BLOCKED standard. The decline leads with that record (read before any network or model step), and
@@ -1538,7 +1610,8 @@ def main() -> int:
     failures += more
     ran += n
     for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
-                  typed_first_failures, gate_first_failures, long_session_failures, large_transcript_failures):
+                  typed_first_failures, long_transcript_failures, gate_first_failures, long_session_failures,
+                  large_transcript_failures):
         more, n = group(only)
         failures += more
         ran += n

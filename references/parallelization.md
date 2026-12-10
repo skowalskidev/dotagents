@@ -680,6 +680,55 @@ TEST: an orchestrator session shows zero Edit or Write calls on product code; ev
 plan row naming its space and machine and a `place` answer; every status answer follows a fresh
 `herdr-app ls` (the fix for an overview Simon liked being something he had to ask for by hand).
 
+### Keep every machine fed from one queue
+
+Simon, 2026-12-10: "keeping a queue of tasks so it keeps going until it literally finishes anything and
+everything it can so it doesnt go silent when it's done but there's more work it could be doing".
+`machine_allocator.py`'s parked store is the ONE work queue; `bin/work_queue.py` moves its rows when
+workers finish. Celery workers and the Kubernetes work-queue Job pull the next job the moment one ends
+(https://docs.celeryq.dev/en/stable/userguide/optimizing.html#prefetch-limits,
+https://kubernetes.io/docs/tasks/job/fine-parallel-processing-work-queue/); here the event is the
+worker's report, and the turn boundary is the backstop clock. No daemon, no polling loop.
+
+- **DO put every pending task in the queue the moment it exists:** `machine_allocator.py park --state queued
+  --label <task> --priority high|normal|low --where mac|any --brief "<self-contained brief>" [--owner <hc
+  address>] [--boundary b]`. `--where mac` for iOS/Xcode, phone walks and work needing a login only the Mac
+  holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
+  follow-up it is. A plan row with work an agent can do and no queue row is a defect.
+- **DO hand the freed machine its next item the moment a worker reports done, ready or blocked.** The
+  `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
+  lines: `send:` (the worker's own follow-up), `resume:` (a paused worker) or `launch:` (a fresh worker
+  through `worker_launch.py`, then `work_queue.py started --label <task> --worker <address>`). Act on each
+  in the same turn. By hand: `work_queue.py report --worker <addr> --status done|ready|blocked [--on
+  "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick order: the worker's own follow-up,
+  then priority, then oldest; a Mac-only item never goes to a Linux worker. No capacity window applies:
+  the finished worker freed the slot the item takes. `fill` still starts work on spare capacity.
+- **DO relay every READY or BLOCKED worker report to Simon in the very next reply**: its PR or link, and
+  what he does next. `obligations.py hook` (Stop) blocks once when the reply names none of the report's
+  PR, link or sender.
+- **DO run `work_queue.py check --apply` at every turn boundary** (the Stop hook runs it in a session that
+  uses the queue). A worker slot idle `IDLE_MIN` (10) minutes or more while an item fits its machine is a
+  finding, and `--apply` hands that item out in the same call; a handed-out row with no worker after 10
+  minutes and a wait with no named step are findings too.
+- **DO treat a queue that runs empty as a refill, never the end.** With nothing queued or running,
+  `work_queue.py check --apply` (and the Stop hook) rebuilds the queue from open work: this account's open
+  PRs that are DIRTY, behind main, failing a check or still draft, and open obligations whose owner is not
+  Simon. "Every worker done" beside that work is a finding (`QUEUE EMPTY WITH OPEN WORK`), like OVERDUE;
+  `--apply` queues it and hands it to idle workers whose machine's load is under its core count. TEST
+  (`EmptyQueueIsNotTheEnd`): an empty queue, every server worker done and open DIRTY draft PRs fails the
+  check (the fix for every server worker done at load 0.97 on 4 cores beside 15+ open PRs with agent work,
+  2026-12-09 23:30 UTC).
+- **DO let the queue go empty only when every item is done or waits on a named human-only step.** `report
+  --status ready|blocked` requires `--on "<the step only Simon can do>"`; a block an agent can clear is
+  requeued with `park --state queued`, never parked as a wait.
+
+NUMBER: zero READY or BLOCKED reports unrelayed past the reply after they arrive; zero worker slots idle
+10 minutes beside a fitting item. TEST (`bin/work_queue.test.py`, `bin/obligations.test.py`): a worker
+finishing on the server with a high and a normal item queued launches the high one at once and leaves the
+normal one queued; a Mac-only walk is skipped on the server and taken by the Mac; an unrelayed `#1923
+READY` blocks the Stop once (the fix for workers at 'done' for hours with items left, a walk link relayed
+40 minutes late and a timing verdict relayed 2 hours late, 2026-12-10).
+
 ### Machine roles: one orchestrator, the rest workers
 
 Each machine's role lives in the existing machine registry (`machineRegistry`, default

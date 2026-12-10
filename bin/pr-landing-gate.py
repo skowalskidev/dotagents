@@ -706,7 +706,8 @@ def check_comparison_video(body, runs, head=None, order=(), carry=None):
                 if seconds >= 60 or (times and stamp <= times[-1]):
                     errors.append(prefix + "chapter timestamps must increase with seconds below 60")
                 times.append(stamp)
-        if not kinds or kinds[0] != 0 or kinds != sorted(kinds):
+        # A missing CHANGED row is the per-tag check's call below (a lock-in has no changed surface).
+        if not kinds or kinds != sorted(kinds):
             errors.append(prefix + "order scenarios CHANGED, then AFFECTED, then UNCHANGED")
         for index, tag in enumerate(COMPARISON_ORDER):
             if index not in kinds and not re.search(r"Not covered[^\n]*\b" + tag + r"\b\s*:\s*\S+(?:\s+\S+){2,}", runs, re.I):
