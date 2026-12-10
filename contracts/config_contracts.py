@@ -76,6 +76,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's simultaneous sessions share heavy local capacity without stealing devices or silently overlapping abandoned work.",
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
+            "run waits before admission while this machine's heavy-step hold (machine_allocator.py hold-wait) applies to the step's priority (--priority, AGENT_TASK_PRIORITY, the worker's hold row by terminal or checkout), exits 75 when the hold outlasts its max wait, and admits as before with no hold file (bin/local-capacity.test.py HeavyHoldTests).",
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
@@ -271,6 +272,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before launch when bin/connector_fallback.py reports missing resolver output or recorded API failures.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
             "Resolve --on through the machine registry: hc run --on gets the name Herdr lists for that machine and ssh gets its ssh alias (bin/worker_launch.test.py).",
@@ -3565,6 +3567,7 @@ CONTRACTS: dict[str, dict] = {
             "work, and fill reads load once with no wait (bin/machine_allocator.test.py FillFreeCapacity).",
             "park takes --brief, --owner and --where mac|any, so the parked store is the one work queue; fill resumes or places only paused and queued rows and skips a row queue_fits refuses (a pin, a Mac-only row on a non-macOS machine, a boundary the machine does not run); running and waiting-human rows belong to bin/work_queue.py (bin/machine_allocator.test.py FillFreeCapacity).",
             "register refuses a herdr name missing from `hc machine ls`, and status and place correct a registry herdr name to the one Herdr machine with the same ssh host, printing a herdr: line for a name with no match (bin/machine_allocator.test.py HerdrNames).",
+            "hold-sync, run inside every fill, writes a hold on each machine over its CPU budget, overloaded or thrashing whose floor is the top priority in flight (set-priority and worker_launch rows, held placements, parked rows; a label naming a PR with a live merge order classifies high) and lifts it under the line; a heavy step below the floor waits at admission with a wait beacon and goes when the hold lifts, lapses after HOLD_TTL_S or its machine's own load falls under the release line, exiting 75 after HOLD_MAX_WAIT_S; nothing running is signalled; each top-priority worker on a capped machine gets an offload: line naming a machine free with its reserve slot (bin/machine_allocator.test.py PriorityHeavyHolds).",
         ],
     },
     "bin/port-registry.sh": {

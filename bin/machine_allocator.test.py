@@ -21,6 +21,7 @@ spec.loader.exec_module(alloc)
 _HERDR = Path(tempfile.mkdtemp()) / 'herdr.json'
 _HERDR.write_text('null')  # Herdr unreadable in tests: never shell out to the real `hc machine ls`
 os.environ['AGENT_ALLOCATOR_HERDR_FIXTURE'] = str(_HERDR)
+os.environ["AGENT_HEAVY_HOLD_FILE"] = os.path.join(tempfile.mkdtemp(), "heavy-hold.json")  # never this machine's hold
 os.environ['AGENT_ORCHESTRATOR_LOG'] = str(_HERDR.with_name('orchestrator-log.jsonl'))  # never the real state log
 
 MAC_CAPS = {'macos': True, 'ios-simulator': True, 'android-emulator': True}
@@ -879,6 +880,112 @@ class HerdrNames(unittest.TestCase):
                 self.assertEqual(json.loads(reg.read_text())['machines'][0]['herdr'], 'box-vps')
             self.assertTrue(any('registry corrected' in l for l in lines))
             self.assertTrue(any(l.startswith('ghost:') and 'hc machine ls' in l for l in lines))
+
+
+class PriorityHeavyHolds(unittest.TestCase):
+    """2026-12-10: the 3-slot server sat over its provider CPU budget (15-min load 6.30 per core, budget 0.50) with
+    about 17 workers while Simon's priority PRs waited and the Mac idled; placement acts only at dispatch, so the
+    orchestrator had to message every worker by hand to hold heavy steps and send priority stages to the Mac
+    (Simon: "should you prioritise those first ... and maybe use this machine if remote is capped? also does the
+    config need fixed to do that automatically?")."""
+    BOX = dict(LINUX, cpu_budget=0.5)
+    CAPPED = dict(IDLE_LINUX, load_per_core=1.6, load15_per_core=1.5, cpu_idle_percent=40, psi_memory_some10=0.0,
+                  swap_io_mib_s=0.0)
+    UNDER = dict(CAPPED, load_per_core=0.3, load15_per_core=0.4, cpu_idle_percent=70)
+    FREE_MAC = dict(IDLE_MAC, load_per_core=0.2, cpu_idle_percent=80, swap_io_mib_s=0.0)
+    PIP = {'worker': 'server:t5', 'machine': 'box', 'priority': 'high', 'cwd': '/w/pip', 'label': 'Pip #2101'}
+    SRE = {'worker': 'server:t9', 'machine': 'box', 'priority': 'normal', 'cwd': '/w/sre', 'label': 'SRE'}
+
+    def plan(self, box_load, workers=None):
+        workers = [self.PIP, self.SRE] if workers is None else workers
+        return alloc.hold_plan([MAC, self.BOX], {'mac': dict(self.FREE_MAC), 'box': dict(box_load)}, workers, [], [],
+                               1000)
+
+    def test_a_capped_box_holds_lower_priority_heavy_steps_and_offloads_the_priority_stage_to_the_free_mac(self):
+        plans, offloads = self.plan(self.CAPPED)
+        hold = plans['box']
+        self.assertEqual(hold['floor'], 'high')
+        self.assertIn('provider CPU budget', hold['reason'])
+        self.assertIsNone(plans['mac'])
+        self.assertEqual([(o['worker'], o['from'], o['to']) for o in offloads], [('server:t5', 'box', 'mac')])
+        self.assertIn('place --prefer mac --priority high', alloc.offload_line(offloads[0]))
+        loadavg = (6.4, 6.3, 6.0)  # 4 cores: 1.5 per core over 15 min, still over the 0.5 budget
+        self.assertIsNone(alloc.hold_reason(hold, 'high', 1010, loadavg, 4))  # priority steps go
+        self.assertIn('high work goes first', alloc.hold_reason(hold, 'normal', 1010, loadavg, 4))
+        self.assertIn('held', alloc.hold_reason(hold, 'low', 1010, loadavg, 4))
+
+    def test_the_hold_lifts_when_load_drops_or_the_orchestrator_stops_refreshing_it(self):
+        plans, _ = self.plan(self.CAPPED)
+        hold = plans['box']
+        self.assertIsNone(alloc.hold_reason(hold, 'normal', 1010, (1.0, 1.2, 1.9), 4))  # 15-min 0.475/core < 0.5
+        self.assertIsNone(alloc.hold_reason(hold, 'normal', 1000 + alloc.HOLD_TTL_S, (6, 6, 6), 4))  # lapsed
+        plans, offloads = self.plan(self.UNDER)
+        self.assertIsNone(plans['box'])  # hold-sync lifts it on the next turn boundary
+        self.assertEqual(offloads, [])
+
+    def test_nothing_with_a_priority_in_flight_holds_nothing(self):
+        plans, offloads = self.plan(self.CAPPED, workers=[])
+        self.assertEqual(plans, {'mac': None, 'box': None})
+        self.assertEqual(offloads, [])
+
+    def test_a_step_finds_its_priority_from_flag_env_terminal_or_checkout(self):
+        hold = self.plan(self.CAPPED)[0]['box']
+        self.assertEqual(alloc.step_priority('low', hold, '/w/pip', 't5', {})[0], 'low')
+        self.assertEqual(alloc.step_priority(None, hold, '/x', None, {'AGENT_TASK_PRIORITY': 'high'})[0], 'high')
+        self.assertEqual(alloc.step_priority(None, hold, '/x', 't5', {})[0], 'high')  # remote terminal t5
+        self.assertEqual(alloc.step_priority(None, hold, '/w/pip/site/web', None, {})[0], 'high')
+        self.assertEqual(alloc.step_priority(None, hold, '/w/sre', None, {})[0], 'normal')
+        self.assertEqual(alloc.step_priority(None, hold, '/w/other', None, {}), ('normal', 'default'))
+
+    def test_a_held_step_waits_with_a_beacon_and_goes_when_the_hold_lifts_and_never_stops_anything(self):
+        hold = self.plan(self.CAPPED)[0]['box']
+        reads = iter([hold, hold, None])
+        now = [1000.0]
+        beats = []
+
+        class Beacon:
+            def __enter__(self):
+                return self
+
+            def beat(self, reason):
+                beats.append(reason)
+
+            def __exit__(self, *a):
+                beats.append('cleared')
+
+        code, reason = alloc.hold_wait('normal', 'e2e', read=lambda: next(reads), clock=lambda: now[0],
+                                       sleep=lambda s: now.__setitem__(0, now[0] + s), loadavg=lambda: (6, 6, 6),
+                                       cores=4, beacon=lambda what, until: Beacon(), log=lambda line: None)
+        self.assertEqual((code, reason), (0, None))
+        self.assertEqual(len([b for b in beats if 'held' in b]), 2)
+        self.assertEqual(beats[-1], 'cleared')
+
+    def test_a_hold_that_outlasts_the_max_wait_exits_busy_loudly(self):
+        hold = dict(self.plan(self.CAPPED)[0]['box'], until=10 ** 10)
+        now = [1000.0]
+        code, reason = alloc.hold_wait('low', 'build', max_wait_s=60, read=lambda: hold, clock=lambda: now[0],
+                                       sleep=lambda s: now.__setitem__(0, now[0] + s), loadavg=lambda: (6, 6, 6),
+                                       cores=4, beacon=lambda what, until: None, log=lambda line: None)
+        self.assertEqual(code, alloc.BUSY)
+        self.assertIn('park this task', reason)
+
+    def test_hold_sync_pushes_changes_once_and_the_release(self):
+        pushes = []
+        push = lambda m, plan: pushes.append((m['name'], plan and plan['floor'])) or True  # noqa: E731
+        plans, _ = self.plan(self.CAPPED)
+        lines, pushed = alloc.sync_holds([MAC, self.BOX], plans, {}, 1000, push)
+        self.assertEqual(pushes, [('box', 'high')])
+        self.assertIn('heavy-hold box', lines[0])
+        lines, pushed = alloc.sync_holds([MAC, self.BOX], plans, pushed, 1060, push)
+        self.assertEqual((lines, len(pushes)), ([], 1))  # unchanged and fresh: no ssh write
+        lines, pushed = alloc.sync_holds([MAC, self.BOX], self.plan(self.UNDER)[0], pushed, 1120, push)
+        self.assertEqual(pushes[-1], ('box', None))
+        self.assertIn('heavy-release box', lines[0])
+
+    def test_a_live_merge_order_makes_its_pr_high(self):
+        self.assertEqual(alloc.classify_priority('Pip #2101 e2e', {'2101'}), ('high', 'live merge order on #2101'))
+        self.assertEqual(alloc.classify_priority('Pip #21010 e2e', {'2101'})[0], 'normal')
+        self.assertEqual(alloc.classify_priority('live walk #2101', {'2101'})[0], 'live')
 
 
 class Cli(unittest.TestCase):

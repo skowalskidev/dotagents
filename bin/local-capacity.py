@@ -2786,6 +2786,28 @@ def print_stacks(leases):
         print("dev stacks: %s" % exc)
 
 
+def heavy_hold_wait(priority, command):
+    """Before admission: wait while the orchestrator's heavy-step hold on this machine applies to this step's
+    priority (machine_allocator.py hold-wait: a cooperative wait with a wait beacon, nothing running is stopped).
+    0 to go on, BUSY after the hold's max wait. A missing allocator or hold file means go."""
+    try:
+        import machine_allocator
+    except Exception:  # noqa: BLE001 - the hold is a hint, never a gate on admission itself
+        return 0
+    hold = machine_allocator.read_hold()
+    if not hold:
+        return 0
+    level, source = machine_allocator.step_priority(priority, hold, os.getcwd(), os.environ.get("HC_TERMINAL_ID"),
+                                                    os.environ)
+    words = [c for c in command or () if c != "--"]
+    what = "heavy step: " + (os.path.basename(words[0]) if words else "command")
+    code, reason = machine_allocator.hold_wait(level, what)
+    if code:
+        print("capacity held: %s (priority %s from %s)" % (reason, level, source), file=sys.stderr)
+        return BUSY
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", help="capacity state directory (tests or deliberate override)")
@@ -2830,6 +2852,9 @@ def main(argv=None):
                             help="assert isolated CPU job tolerates SIGSTOP, retains no shared locks/services and has no wall-clock-sensitive tests")
     run_parser.add_argument("--resource", choices=("native", "compute"), default="native",
                             help="compute asserts no native/simulator/shared-service use; reserves a native lane and takes no legacy mutex")
+    run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
+                            help="this step's priority for a capped machine's heavy-step hold (machine_allocator.py "
+                            "hold-wait); default: AGENT_TASK_PRIORITY, the worker's row in the hold, else normal")
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     stage_parser = sub.add_parser("stage")
     stage_parser.add_argument("--timeout-seconds", type=float, required=True)
@@ -2958,6 +2983,9 @@ def main(argv=None):
             refuse_nested_lease(root)
             if not math.isfinite(args.max_min) or args.max_min <= 0:
                 raise GateError("--max-min must be a positive number")
+            held = heavy_hold_wait(args.priority, args.command)
+            if held:
+                return held
             return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
                                args.wait_min * 60, args.pause_safe, args.resource)
         elif args.action == "stage":

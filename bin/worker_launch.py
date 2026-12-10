@@ -184,6 +184,25 @@ def record(entry):
         pass
 
 
+def record_priority(args, boundary, now_ts=None):
+    """Record the started worker's priority (--priority, else its --label's class) so a capped machine's heavy-step
+    hold (machine_allocator.py hold-sync) lets its steps go first; matched on that machine by its checkout path."""
+    level = getattr(args, 'priority', None)
+    label = getattr(args, 'label', None)
+    if not level and label:
+        level = machine_allocator.classify_priority(label, machine_allocator.merge_order_prs(os.getcwd()))[0]
+    if not level:
+        return None
+    now_ts = now_ts or time.time()
+    name = (registry_machine(args.on) or {}).get('name') or 'here'
+    rows = machine_allocator.set_worker_priority(machine_allocator.read_worker_priorities(now_ts), args.name, name,
+                                                 level, now_ts, cwd=args.cwd, label=label, boundary=boundary)
+    path = machine_allocator.worker_priorities_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    machine_allocator._write_rows(path, rows)
+    return level
+
+
 def launch(args, run=subprocess.run, sleep=time.sleep):
     # A remote cwd has no local git origin. Resolve in the dispatcher's proven project instead.
     connector_cwd = str(Path.cwd()) if args.on else args.cwd
@@ -216,6 +235,9 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         if ok:
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
                       'fallback_from': tried}
+            level = record_priority(args, boundary)
+            if level:
+                result['priority'] = level
             if tried:
                 record(dict(result, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')))
             return 0, result
@@ -237,6 +259,9 @@ def main(argv=None):
     p.add_argument('--wait', type=int, default=60)
     p.add_argument('--boundary', choices=('work', 'personal'),
                    help="the placement's login boundary; refused when the repo's own boundary differs")
+    p.add_argument('--priority', choices=machine_allocator.PRIORITIES,
+                   help="the task's class from place; a capped machine's heavy-step hold lets higher classes go first")
+    p.add_argument('--label', help='the task label (classified when --priority is absent; merge orders count)')
     p.add_argument('brief')
     args = p.parse_args(argv)
     rc, result = launch(args)
