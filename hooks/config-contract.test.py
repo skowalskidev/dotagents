@@ -4232,6 +4232,9 @@ def check_remote_box_runs_docker_and_android() -> None:
     for key in ("7b.", "docker run --rm hello-world", "local:up", "7c.", "testDebugUnitTest",
                 "sys.boot_completed"):
         check(key in sec, f"§ 7 must verify Docker and Android: {key} is missing.")
+    check("user@$(id -u).service" in ref and "id -nG" in sec,
+          "references/remote-machine-setup.md must restart the user manager after a group change and verify "
+          "the groups inside hc exec.")
     check("base64" in ref and "sha256sum" in ref,
           "references/remote-machine-setup.md must stage box scripts as base64 over hc exec with a sha256sum check.")
 

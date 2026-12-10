@@ -320,6 +320,13 @@ line names a capability above.
   branch). Docker's daemon is the one persistent service Simon's box ask covers; he runs the sudo.
   Stage any script for the box as base64 through `hc exec` and compare `sha256sum` both ends: stdin
   piped over `hc exec` writes an empty file. (Simon, 2026-12-11: "make it fully capable remote machine".)
+- **DO restart the box's systemd user manager after a group change, in the same sudo block:** a new
+  ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
+  user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
+  does not help). Add `sudo systemctl restart user@$(id -u).service` to Simon's `ssh -t` line when
+  `hc ls` shows no live terminal on the box; it ends every hc terminal there, so with live terminals
+  hand it over as a separate step for an idle moment. (The fix for asus, where `docker run` worked over
+  ssh and failed with `permission denied` in `hc exec`, 2026-12-11.)
 TEST: § 7 rows 7b and 7c pass.
 
 ## 7 · Verify before calling it ready
@@ -354,7 +361,8 @@ Run each, and hand back one pass table, one row per check:
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 7b. **Docker and the local stack** (§ Host platform), from a new ssh login: `docker run --rm hello-world`
-   prints `Hello from Docker!` without sudo; `systemctl show docker-cap.slice -p MemoryMax` is set; the
+   prints `Hello from Docker!` without sudo, and `hc exec --on <name> 'id -nG'` lists `docker` and
+   `kvm` (else the user manager restart above is due); `systemctl show docker-cap.slice -p MemoryMax` is set; the
    repo's local stack starts (e.g. `npm run local:up`) and its status command lists the API URL;
    stop it after (e.g. `npm run local:down`).
 7c. **Android** when the repo has an Android app: `./gradlew testDebugUnitTest` in `android/` ends
