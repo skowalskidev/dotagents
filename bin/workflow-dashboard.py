@@ -19,7 +19,18 @@ from urllib.request import Request, url2pathname, urlopen
 BLOCK = re.compile(r'^```dashboard-state\n(.*?)\n```\s*$', re.M | re.S)
 TEMPLATE = Path(__file__).with_name('workflow-dashboard.html')
 STATES = {'todo', 'doing', 'blocked', 'review', 'done'}
-PRIORITIES = ('live', 'high', 'normal', 'low')
+
+
+def _priorities():
+    """The priority model lives in bin/machine_allocator.py (PRIORITIES); read it, never copy it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('_machine_allocator', Path(__file__).with_name('machine_allocator.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.PRIORITIES
+
+
+PRIORITIES = _priorities()
 APP_DIR = Path.home() / '.agents' / 'apps' / 'gauntlet'
 APP_PORT = 4747
 APP_RECEIPT = Path.home() / '.agents' / 'state' / 'gauntlet-server.json'

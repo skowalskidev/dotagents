@@ -684,7 +684,7 @@ no stages; past 12 rows the rest collapse to `+N more`.
 
 - Priority and owner come from the plan section (`workflow-dashboard.py add-section --priority
   live|high|normal|low --owner <space>`); with none, the title's words decide, as `machine_allocator.py
-  place` does. `live` is a task Simon is doing with you right now.
+  place` does. The levels are `references/parallelization.md` § Place tasks across machines'.
 - Refresh the plan's section states first when a worker or PR moved; never hand-type a row.
 - One or two bullets under the table only for what it cannot show; no prose recap.
 

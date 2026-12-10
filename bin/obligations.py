@@ -764,7 +764,6 @@ def render(rows, old):
 # GitHub Projects and Jira show a parent's progress as children done out of total
 # (https://docs.github.com/en/enterprise-cloud@latest/issues/planning-and-tracking-with-projects/understanding-fields/about-parent-issue-and-sub-issue-progress-fields,
 # https://confluence.atlassian.com/jiraportfolioserver028/tracking-progress-and-status-940115187.html).
-PRIORITIES = ("live", "high", "normal", "low")  # live = Simon is working it with you right now
 STATUS_MAX = 12
 BAR_CELLS = 8
 
@@ -785,13 +784,21 @@ def _sibling(name, filename):
     return mod
 
 
+def _allocator():
+    """bin/machine_allocator.py owns the priority model (PRIORITIES, classify_priority); read it, never copy it."""
+    global _ALLOC
+    if _ALLOC is None:
+        _ALLOC = _sibling("_machine_allocator", "machine_allocator.py")
+    return _ALLOC
+
+
+_ALLOC = None
+
+
 def _priority(explicit, label):
-    if explicit in PRIORITIES:
+    if explicit in _allocator().PRIORITIES:
         return explicit
-    try:
-        return _sibling("_machine_allocator", "machine_allocator.py").classify_priority(label)[0]
-    except Exception:
-        return "normal"
+    return _allocator().classify_priority(label)[0]
 
 
 def _repo_url(root):
@@ -843,7 +850,7 @@ def status_rows(plan_state, obligations, terminals=None, repo=""):
                      "link": f"{repo}/pull/{pr}" if pr and repo else "", "done": 0, "total": 0,
                      "state": (o["status"].upper() + ": " if o["status"] in ("overdue", "blocked") else "") + (o.get("next") or ""),
                      "owner": o.get("owner") or "-", "simon": o["status"] == "simon", "age_min": o.get("age_min", 0)})
-    rank = {p: i for i, p in enumerate(PRIORITIES)}
+    rank = {p: i for i, p in enumerate(_allocator().PRIORITIES)}
     return sorted(rows, key=lambda r: (rank.get(r["priority"], 2), -r["age_min"]))
 
 

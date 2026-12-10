@@ -6,6 +6,10 @@ A drafting session owns its branch until it lands. This module keeps one JSON re
 
   stop-gate   which unlanded branches this session owns with no recorded blocker (the Stop hook blocks
               hand-back on them, the way the ship gate blocks an unrecorded PR head);
+  landable    which unlanded branches are finished (last commit over LAND_AFTER_MIN old, clean worktree) and
+              have no live owner (no lander or process working in the worktree; for another session's
+              branch, no heartbeat in that window either): the Stop hook and SessionStart name them so each
+              lands at the next turn boundary, one at a time, instead of waiting for the session's end;
   adoptable   which unlanded branches have no live owner (idle longer than ADOPT_AFTER_HOURS), for the
               SessionStart note and the next config-touching session to adopt;
   records     claim, block (a blocker AND its next action), supersede (evidence) and adopt.
@@ -26,6 +30,9 @@ from pathlib import Path
 # config repo's own fetch stamp; a live session's Stop hook refreshes the heartbeat every turn, so only a
 # session idle for the whole window loses the claim, and adopting is a merge plus a validated landing.
 ADOPT_AFTER_HOURS = 4
+# A branch whose last commit is this old, in a clean worktree, is finished: land it at the next turn boundary
+# (Simon, 2026-12-10: finished repairs waited hours for the session's end instead of landing one by one).
+LAND_AFTER_MIN = 10
 PREFIX = "config-update/"
 RECORDS = "agent-config-branches"
 
@@ -123,6 +130,48 @@ def adoptable(root, hours=ADOPT_AFTER_HOURS, now=None, exclude_session=""):
     return rows
 
 
+def worktrees(root):
+    """{branch: worktree path} for every checked-out config-update/* branch."""
+    out, path, rows = git(root, "worktree", "list", "--porcelain"), "", {}
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line.startswith("branch refs/heads/" + PREFIX):
+            rows[line[len("branch refs/heads/"):]] = path
+    return rows
+
+
+def live_owner(path):
+    """True while a lander runs for the worktree or a process works inside it (pids only, never arguments)."""
+    if not path:
+        return False
+    if subprocess.run(["pgrep", "-f", "config-land-check.py.*" + re.escape(path)], capture_output=True).returncode == 0:
+        return True
+    r = subprocess.run(["lsof", "-a", "-d", "cwd", "-F", "n"], capture_output=True, text=True)
+    return any(ln[1:] == path or ln[1:].startswith(path + "/") for ln in r.stdout.splitlines() if ln.startswith("n"))
+
+
+def landable(root, session="", minutes=LAND_AFTER_MIN, now=None, live=live_owner):
+    """Finished branches with no live owner, oldest first: (branch, worktree, idle minutes, owner)."""
+    now = now or time.time()
+    paths, rows = worktrees(root), []
+    for branch in unlanded(root):
+        data = load(root, branch)
+        if data.get("status") in ("blocked", "superseded"):
+            continue
+        owner = data.get("session", "")
+        if session and owner and owner != session and now - float(data.get("heartbeat") or 0) < minutes * 60:
+            continue  # another session's turn touched it recently: it is still that owner's to land
+        idle = now - float(git(root, "log", "-1", "--format=%ct", branch) or now)
+        path = paths.get(branch, "")
+        if idle < minutes * 60 or (path and git(path, "status", "--porcelain", "--untracked-files=no")):
+            continue
+        if live(path):
+            continue
+        rows.append((branch, path, idle / 60.0, owner or "none"))
+    return sorted(rows, key=lambda r: -r[2])
+
+
 def session_from_env():
     return re.sub(r"[^A-Za-z0-9._-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
 
@@ -140,6 +189,9 @@ def main(argv=None):
         p.add_argument("branch")
         p.add_argument("text")
         p.add_argument("--session", default="")
+    p = sub.add_parser("landable")
+    p.add_argument("--minutes", type=float, default=LAND_AFTER_MIN)
+    p.add_argument("--session", default="")
     p = sub.add_parser("adoptable")
     p.add_argument("--hours", type=float, default=ADOPT_AFTER_HOURS)
     p.add_argument("--session", default="")
@@ -154,6 +206,9 @@ def main(argv=None):
             block(root, a.branch, session, a.text)
         elif a.cmd == "supersede":
             supersede(root, a.branch, a.text)
+        elif a.cmd == "landable":
+            for branch, path, idle, owner in landable(root, a.session, a.minutes):
+                print(f"{branch}\tidle {idle:.0f} min\towner {owner}\t{path}")
         elif a.cmd == "adoptable":
             for branch, idle, owner, note in adoptable(root, a.hours, exclude_session=a.session):
                 print(f"{branch}\tidle {idle:.0f} h\towner {owner}\t{note}")

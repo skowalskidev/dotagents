@@ -235,6 +235,24 @@ SLOS = {
 }
 
 
+def _orchestrator_log():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import orchestrator_log
+    return orchestrator_log
+
+
+def session_load_balancing(path, state=None, now=None):
+    """This session's load-balancing misses (KPIS.md § Units, Load balancing): orchestrator-log rows from the
+    transcript's first timestamp to now, through orchestrator_log.lb_metrics, the one owner of the SLIs and SLOs."""
+    olog = _orchestrator_log()
+    log = Path(state / "orchestrator-log.jsonl") if state else Path(olog.log_path())
+    start = first_stamp(path)
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    since = time.strftime(fmt, time.gmtime(start)) if start else ""
+    until = time.strftime(fmt, time.gmtime(now or time.time()))
+    return olog.lb_metrics(_jsonl(log), since, until)
+
+
 def slo_report(summary):
     """{sli: {"value", "target", "met"}} for every SLO the summary carries."""
     out = {}
@@ -457,6 +475,7 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import orchestrator_log
     out["reviewBelt"] = orchestrator_log.belt_metrics(rows)
+    out["loadBalancing"] = orchestrator_log.lb_metrics(rows)
     tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
             if r.get("event") == "deferred" and r.get("time", 0) >= now - days * DAY]
     out["admission"] = {"deferred": len(tele),
@@ -491,6 +510,7 @@ def main(argv=None):
         summary = with_slos(add_skill_routing(
             {"session": Path(path).stem, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **summarize(reqs)},
             skill_routing(path)))
+        summary["loadBalancing"] = session_load_balancing(path)
         print(json.dumps(summary, indent=1))
         if a.record:
             HISTORY.parent.mkdir(parents=True, exist_ok=True)

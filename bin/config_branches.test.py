@@ -51,13 +51,13 @@ def make_repo(tmp):
     return config
 
 
-def draft(config, slug, days_ago=0):
+def draft(config, slug, days_ago=0, minutes_ago=0):
     git(config, "branch", f"config-update/{slug}", "origin/main")
     wt = config.parent / slug
     git(config, "worktree", "add", "-q", str(wt), f"config-update/{slug}")
     (wt / f"{slug}.txt").write_text(slug)
     git(wt, "add", "-A")
-    when = f"{int(time.time() - days_ago * 86400)} +0000"
+    when = f"{int(time.time() - days_ago * 86400 - minutes_ago * 60)} +0000"
     env = dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
     subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", f"fix({slug}): draft"], env=env, check=True)
     return wt
@@ -85,7 +85,7 @@ def test_claim_from_worktree_add_and_stop_gate():
         hook(config, "PostToolUse", "s1", state, tool_name="Bash", tool_input={"command": cmd})
         check(cb.load(config, "config-update/alpha").get("session") == "s1", "claim: worktree add did not claim the branch")
         check(hook(config, "Stop", "s1", state, last_assistant_message="Built the importer.") == "",
-              "gate: a normal task turn was blocked for config landing (it waits for the session's end)")
+              "gate: a task turn was blocked for a branch committed under LAND_AFTER_MIN ago")
         out = hook(config, "Stop", "s1", state)
         check('"decision": "block"' in out and "config-update/alpha" in out, f"gate: owner was not blocked: {out!r}")
         check(hook(config, "Stop", "s2", state) == "", "gate: another session was blocked")
@@ -144,9 +144,49 @@ def test_adoptable_after_idle_window_and_adopt_transfers():
               f"cli: adoptable list wrong: {cli.stdout!r}")
 
 
+def test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary():
+    """Continuous delivery (Simon, 2026-12-10: finished repairs waited hours for the session's end). A branch
+    whose last commit is over LAND_AFTER_MIN old, in a clean worktree, with no lander or process working in it,
+    blocks the owner's next task turn with the land command; a fresh, dirty, live, blocked or other-owner
+    branch does not; once it lands, the turn ends."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config, state = make_repo(tmp), Path(tmp) / "state"
+        done = draft(config, "done", minutes_ago=15)
+        draft(config, "fresh", minutes_ago=2)
+        dirty = draft(config, "dirty", minutes_ago=30)
+        (dirty / "a.txt").write_text("edit in progress\n")
+        draft(config, "parked", minutes_ago=40)
+        draft(config, "theirs", minutes_ago=50)
+        for b in ("done", "fresh", "dirty", "parked"):
+            cb.claim(config, f"config-update/{b}", "s1")
+        cb.block(config, "config-update/parked", "s1", "suite red on main; fix main first")
+        cb.claim(config, "config-update/theirs", "s2")
+        names = [r[0] for r in cb.landable(config, "s1", live=lambda path: False)]
+        check(names == ["config-update/done"], f"landable: expected only the finished owned branch, got {names}")
+        check(cb.landable(config, "s1", live=lambda path: os.path.realpath(path) == os.path.realpath(done)) == [],
+              "landable: a branch with a lander running was flagged again")
+        cb.claim(config, "config-update/theirs", "s2", now=time.time() - 3600)
+        names = [r[0] for r in cb.landable(config, "s1", live=lambda path: False)]
+        check(names == ["config-update/theirs", "config-update/done"],
+              f"landable: another owner idle past the window is not flagged oldest first: {names}")
+        out = hook(config, "Stop", "s1", state, last_assistant_message="Built the importer.")
+        check('"decision": "block"' in out and "config-update/done" in out and os.path.realpath(done) in out
+              and "config-land-check.py" in out and "config-update/fresh" not in out,
+              f"turn boundary: the owner's finished branch was not flagged with its land command: {out!r}")
+        git(config, "push", "-q", "origin", "config-update/done:main")
+        git(config, "fetch", "-q", "origin")
+        check(hook(config, "Stop", "s1", state, last_assistant_message="Built the importer.") == "",
+              "turn boundary: a landed branch still blocked the owner's turn")
+        cli = subprocess.run([sys.executable, str(HERE / "config_branches.py"), "--root", str(config),
+                              "landable", "--minutes", "20"], capture_output=True, text=True)
+        check("config-update/theirs" in cli.stdout and "config-update/fresh" not in cli.stdout,
+              f"cli: landable list wrong: {cli.stdout!r}")
+
+
 def main():
     tests = [test_claim_from_worktree_add_and_stop_gate, test_gate_is_bounded_and_releases_on_landing,
-             test_delegated_worker_is_never_blocked, test_adoptable_after_idle_window_and_adopt_transfers]
+             test_delegated_worker_is_never_blocked, test_adoptable_after_idle_window_and_adopt_transfers,
+             test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary]
     for t in tests:
         try:
             t()

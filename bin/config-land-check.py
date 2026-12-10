@@ -18,7 +18,8 @@ Several landers run their suites at once; the landing lock (fcntl.flock on
 push. Under the lock: main unchanged since validation -> push at once. Main moved -> merge it; when
 main's new commits touch a file this diff touches, the full suite runs again on the merged tree;
 otherwise only the cross-file criteria (CROSS_FILE_CRITERIA: rules budget and index, skill
-frontmatter, README inventory) run, then the push. While it waits it prints who holds the lock and since
+frontmatter, README inventory) run, then the push. That re-check goes ahead of every queued validation
+for the suite lock (SUITE_FIRST), so a landing waits for at most one running suite. While it waits it prints who holds the lock and since
 when; after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kernel releases the
 lock when its holder exits, killed included. (Simon, 2026-12-03: "well those can take place in
 parallel", after four landers queued 30+ min each behind one lock on a loaded Mac.)
@@ -135,9 +136,27 @@ def describe_holder(path):
             f"{info.get('root') or 'unknown root'}) since {info.get('since') or 'an unknown time'}")
 
 
+def contested(path):
+    """True while another process holds an exclusive flock on path (a landing waiting for the suite lock)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
-def landing_lock(path, wait_s, owner):
-    """Hold an exclusive flock on path for the block; wait at most wait_s, then raise LockTimeout."""
+def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
+    """Hold an exclusive flock on path for the block; wait at most wait_s, then raise LockTimeout.
+    With defer_to, give the lock back at once while another process holds defer_to: a landing that already
+    holds the landing lock goes ahead of every queued validation (SUITE_FIRST)."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     held = False
     try:
@@ -146,15 +165,19 @@ def landing_lock(path, wait_s, owner):
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if defer_to and contested(defer_to):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    raise BlockingIOError
                 held = True
                 break
             except BlockingIOError:
                 waited = time.monotonic() - start
                 if waited >= wait_s:
-                    raise LockTimeout(f"gave up after {int(waited)} s waiting for the landing lock held by "
+                    raise LockTimeout(f"gave up after {int(waited)} s waiting for the {what} held by "
                                       f"{describe_holder(path)}; land again once it finishes")
                 if time.monotonic() >= next_note:
-                    note(f"waiting for the landing lock held by {describe_holder(path)} "
+                    ahead = " (a landing goes first)" if defer_to and contested(defer_to) else ""
+                    note(f"waiting for the {what} held by {describe_holder(path)}{ahead} "
                          f"({int(waited)} s of {int(wait_s)} s)")
                     next_note = time.monotonic() + LOCK_NOTE_EVERY_S
                 time.sleep(max(0.0, min(LOCK_POLL_S, wait_s - waited)))
@@ -234,6 +257,26 @@ def qos_prefix():
 
 SUITE_LOCK = "agent-config-suite.lock"
 SUITE_LOCK_WAIT_S = 4 * 3600
+# Held by the process that holds the landing lock while it re-checks a moved main. Every other suite caller
+# defers to it, so a landing waits for at most the one suite already running, never for the whole queue of
+# validations behind it (2026-12-10: a lander held the landing lock 2 h waiting for the suite lock, which
+# flock hands to any waiter, while six finished branches validated one by one; nothing landed after 23:09).
+SUITE_FIRST = "agent-config-suite-first.lock"
+_LANDING_FIRST = False
+
+
+@contextlib.contextmanager
+def landing_first(root):
+    """Mark this process as the landing: its suites take the suite lock ahead of queued validations."""
+    global _LANDING_FIRST
+    fd = os.open(os.path.join(common_dir(root), SUITE_FIRST), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # only the landing-lock holder takes it, so this never waits
+        _LANDING_FIRST = True
+        yield
+    finally:
+        _LANDING_FIRST = False
+        os.close(fd)
 SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
@@ -290,8 +333,9 @@ def remote_suite(root, host, extra, timeout):
 def run_suite(root, *extra, timeout):
     """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
     there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
+    first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
     with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
-                      {"root": root, "branch": "suite " + " ".join(extra)[:60]}):
+                      {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
         host = suite_host()
         remote = remote_suite(root, host, extra, timeout) if host else None
         if remote is None:
@@ -725,7 +769,7 @@ def main():
     head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
     note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
     try:
-        with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner):
+        with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first(root):
             git(root, "fetch", "--quiet", args.remote, "main")
             head, digest = recheck(root, args.remote, args.reviewed, base, validated_main)
             before = land(root, args.remote, head, digest, base)
