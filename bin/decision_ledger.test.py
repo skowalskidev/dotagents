@@ -330,6 +330,206 @@ def order_survives_timeouts(env: dict, dl) -> None:
     check(g.standing_order("2044", here + [("wait", set(), 0)], {}, str(PROJECT), "worker").get("hold"),
           "a hold typed in the session holding the PR did not beat an order from another session")
 
+CARRY_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+data = json.load(open(os.environ["CARRY_GH_DATA"]))
+if a[:2] == ["pr", "view"]:
+    print(json.dumps(data["views"].get(a[2], {})))
+elif a[:2] == ["pr", "list"]:
+    print(json.dumps(data["list"]))
+else:
+    sys.exit(1)
+"""
+REPO = "https://github.com/acme/app/pull/"
+
+
+def carry_data(views: dict, rows: list) -> None:
+    (TMP / "carry.json").write_text(json.dumps({"views": views, "list": rows}))
+
+
+def pr_row(n, title, branch, body="", login="dev-a", state="OPEN", head="c" * 40):
+    return {"number": int(n), "state": state, "author": {"login": login}, "title": title, "headRefName": branch,
+            "url": REPO + str(n), "body": body, "headRefOid": head}
+
+
+def merge_orders_not_lost(env: dict, dl) -> None:
+    """2026-12-10, Simon: "merge the ones that I've asked you to merge ... fix this once and for all". Four ways his
+    merge order got lost, each pinned with his exact words: (1) "merge #2116 when ready", typed word for word from the
+    hand-back's `Action needed: say "merge #2116 when ready"`, was dropped as an echo of that reply; (2) the orders for
+    #2004 and #1997 were cancelled when a clean re-cut replaced each PR (#2128, #2116), so he had to type the new
+    numbers; (3) his numberless re-confirmation logged a descriptive order that could bind to a PR he never named;
+    (4) "i will tell david to merge his own prs" was bound to #2128."""
+    g = dl._guard()
+    project = TMP / "carry-project"
+    project.mkdir()
+    cenv = {**env, "CLAUDE_PROJECT_DIR": str(project), "CARRY_GH_DATA": str(TMP / "carry.json")}
+    os.environ.update(CLAUDE_PROJECT_DIR=str(project), CARRY_GH_DATA=str(TMP / "carry.json"))
+    gh_dir = TMP / "carry-bin"
+    gh_dir.mkdir()
+    (gh_dir / "gh").write_text(CARRY_GH)
+    (gh_dir / "gh").chmod(0o755)
+    cenv["PATH"] = f"{gh_dir}:{env['PATH']}"
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = cenv["PATH"]
+
+    def say(text: str, session: str = "s9", transcript: str = "") -> str:
+        r = subprocess.run([sys.executable, str(ENGINE), "hook"], capture_output=True, text=True, env=cenv, timeout=60,
+                           input=json.dumps({"cwd": str(project), "hook_event_name": "UserPromptSubmit", "prompt": text,
+                                             "session_id": session, "transcript_path": transcript}))
+        check(r.returncode == 0, f"carry prompt hook failed: {r.stderr[-200:]}")
+        return r.stdout
+
+    stub({"decision-extract": "error"})
+    p2004 = pr_row(2004, "[TKT-2418] Pip lounge notes before a trip", "dev-a/pip-r12-lounge-alerts", state="CLOSED")
+    p2128 = pr_row(2128, "[TKT-2418] Pip lounge notes before a trip", "dev-a/pip-2004-clean",
+                   body="Replaces #2004. Split clean off main on Simon's decision.", head="d" * 40)
+    p1997 = pr_row(1997, "[TKT-2411] [TKT-2419] Pip pushes share one Apple token", "dev-a/pip-r01-push-delivery")
+    p2116 = pr_row(2116, "[TKT-2411] [TKT-2419] Pip pushes share one Apple token (replaces #1997)",
+                   "dev-a/pip-push-token-home-dot", body="> **Replaces #1997.** Only #1997's own changes.")
+
+    # (1) the exact incident: the hand-back asked him to type it, he typed it, it must log.
+    tpath = TMP / "asked-transcript.jsonl"
+    tpath.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [
+        {"type": "text", "text": 'Action needed: say "merge #2116 when ready" (and #2121 and so on).'}]}}) + "\n")
+    carry_data({"1997": p1997, "2116": p2116}, [p1997, p2116])
+    say("merge #2116 when ready", transcript=str(tpath))
+    got = [d for d in dl.replay(project).values() if d["pr"] == "2116" and d.get("kind") == "explicit"]
+    check(len(got) == 1 and got[0]["condition"] == "when_ready",
+          f"(1) 'merge #2116 when ready', typed as the hand-back asked, was not logged: {got}")
+    said = [g._flat('Action needed: say "merge #2116 when ready" (and #2121 and so on).')]
+    check(g.strip_echoes("merge #2116 when ready", said) == "merge #2116 when ready",
+          "(1) the guard's strip_echoes dropped the typed order the hand-back asked for")
+    long_ask = 'Reply "merge #2116 and #2121 when ready once CI on main is green again" to land both.'
+    check(g.strip_echoes("merge #2116 and #2121 when ready once CI on main is green again", [long_ask]) != "",
+          "(1) a longer order the hand-back quoted for him to type was dropped as an echo")
+    status = ("#1830, #1834, #1833, #1728 and #1655 pass their final check with your waiver quoted word for word, "
+              "then merge once their checks pass.")
+    check(g.strip_echoes(status, [status]) == "", "(1) a pasted status sentence was kept as his order")
+    reply = "Status: CI is green.\nmerge #2116 when ready\nThen I clean up."
+    check("2116" not in g.strip_echoes(reply + "\n\nwhy?", reply.split("\n")),
+          "(1) a short order line inside a pasted multi-line reply was kept as his order")
+
+    # (a) every form he types logs one order per PR, with its condition.
+    sk = ("<command-message>sk:ship-full-detailed-workflow</command-message>\n<command-name>/sk:ship-full-detailed-workflow"
+          "</command-name>\n<command-args>merge when ready " + REPO + "2116</command-args>")
+    forms = [("merge #2116 when ready", [("2116", True)]),
+             ("merge #2116", [("2116", False)]),
+             ("merge 2116", [("2116", False)]),
+             ("merge " + REPO + "2116", [("2116", False)]),
+             ("merge when ready " + REPO + "2004 /sk:ship-full-detailed-workflow", [("2004", True)]),
+             ("merge #2104 if safe to merge ensure we don't lose any data", [("2104", True)]),
+             ("merge #2116 #2128", [("2116", False), ("2128", False)]),
+             ("merge #2116, #2128 and #2121 when ready", [("2116", True), ("2128", True), ("2121", True)]),
+             ("#2116 merge when ready", [("2116", True)]),
+             (REPO + "2116 merge if ready", [("2116", True)]),
+             (sk, [("2116", True)]),
+             ("#2116 merge conflicts again", []),
+             ("can you merge #2116?", [])]
+    for text, want in forms:
+        have = [(n, c) for n, _, c in dl.explicit_orders(dl.typed_only(text))]
+        check(have == want, f"(a) explicit_orders({text[-60:]!r}) gave {have}, want {want}")
+
+    # (2) carry-over: #2004 closed, #2128 replaces it (same author, repo, ticket, "Replaces #2004" in its body).
+    dl.append(project, {"t": "decision", "id": "o2004", "session": "s9", "action": "merge", "kind": "explicit",
+                        "target": "2004", "condition": "when_ready", "head": "a" * 40,
+                        "quote": "merge when ready " + REPO + "2004 /sk:ship-full-detailed-workflow"})
+    carry_data({"2004": p2004, "2128": p2128}, [p2128])
+    dl.retire(project, {"2128"})
+    d = dl.replay(project)["o2004"]
+    check(d["status"] == "pending" and d["pr"] == "2128" and d.get("carried_from") == ["2004"] and d["head"] == "d" * 40,
+          f"(2) the #2004 order did not move to #2128, pending, at #2128's head: {d}")
+    carry_lines = decision_lines("carry", (project / ".context" / "decisions.jsonl").read_text())
+    check(any('"from": "2004"' in x and '"to": "2128"' in x for x in carry_lines), "(2) the carry did not log both numbers")
+    typed = ["merge when ready " + REPO + "2004 /sk:ship-full-detailed-workflow"]
+    check(bool(dl.decision_for(project, "2128", typed, bind_ok=False)), "(2) the guard did not read the carried order")
+    gd = load_guard()
+    order = gd.standing_order("2128", [(typed[0], set(), 0)], {}, str(project))
+    check(bool(order) and not order.get("hold") and order.get("head") == "d" * 40,
+          f"(2) the guard's standing order for #2128 is wrong: {order}")
+    check(gd.standing_order("2128", [(typed[0], set(), 0), ("hold #2004", set(), 1)], {}, str(project)).get("hold"),
+          "(2) a typed hold on the PR it was carried from did not hold the carried order")
+    check(gd.standing_order("2128", [(typed[0], set(), 0), ("don't merge #2128", set(), 1)], {}, str(project)).get("hold"),
+          "(2) a later typed hold on the replacement did not win")
+
+    # (2) a legacy cancel (no reason, written before this change) carries in the sweep: #1997 -> #2116.
+    dl.append(project, {"t": "decision", "id": "o1997", "session": "s9", "action": "merge", "kind": "explicit",
+                        "target": "1997", "condition": "when_ready", "head": "", "quote": "merge " + REPO + "1997 when ready"})
+    dl.append(project, {"t": "cancel", "id": "o1997"})
+    carry_data({"1997": dict(p1997, state="CLOSED"), "2116": p2116}, [p2116])
+    check(dl.carry_sweep(project, force=True) == ["o1997"] and dl.replay(project)["o1997"]["pr"] == "2116",
+          "(2) the legacy-cancelled #1997 order did not carry to #2116")
+
+    # (2) no carry without every match: another author, another ticket, no "Replaces", two candidates, a retraction.
+    def no_carry(label, rows, reason="closed"):
+        i = "n" + label
+        dl.append(project, {"t": "decision", "id": i, "session": "s9", "action": "merge", "kind": "explicit",
+                            "target": "2004", "condition": "now", "head": "", "quote": "merge #2004"})
+        dl.append(project, {"t": "cancel", "id": i, "reason": reason})
+        carry_data({"2004": p2004}, rows)
+        dl.carry_sweep(project, force=True)
+        check(dl.replay(project)[i]["status"] == "cancelled", f"(2) carried with {label}")
+    no_carry("author", [dict(p2128, author={"login": "someone-else"})])
+    no_carry("ticket", [dict(p2128, title="[TKT-9999] Pip lounge notes")])
+    no_carry("body", [dict(p2128, body="Split clean off main.")])
+    no_carry("repo", [dict(p2128, url="https://github.com/other/repo/pull/2128")])
+    no_carry("two", [p2128, dict(p2128, number=2130, url=REPO + "2130")])
+    no_carry("retracted", [p2128], reason="retracted: wait i didn't tell you to merge them all")
+
+    # (3) re-affirm: re-arms this session's open or carried orders; creates none; binds nothing.
+    stub({"decision-extract": decision("merge", "merge the ones that I've asked you to merge",
+                                       text="the ones the developer previously asked to merge", condition="now"),
+          "decision-bind": {"ok": True, "reason": "match", "data": {"pr": "2120"}}})
+    for i in ("o2004", "o1997"):
+        dl.append(project, {"t": "surfaced", "id": i})
+    dl.append(project, {"t": "decision", "id": "oheld", "session": "s9", "action": "merge", "kind": "explicit",
+                        "target": "2121", "condition": "now", "head": "", "quote": "merge #2121"})
+    dl.append(project, {"t": "decision", "id": "hheld", "session": "s9", "action": "hold", "target": "2121",
+                        "quote": "hold #2121"})
+    carry_data({"2004": p2004, "2128": p2128, "2116": p2116, "2120": pr_row(2120, "[TKT-1] x", "x")},
+               [p2128, p2116, pr_row(2120, "[TKT-1] x", "x")])
+    before = {d["id"] for d in dl.replay(project).values()}
+    out = say("Well, merge the ones that I've asked you to merge. The config is broken, I guess.")
+    state = dl.replay(project)
+    check(state["o2004"].get("rearmed") and state["o1997"].get("rearmed") and state["o2004"]["surfaced"] == 0,
+          f"(3) the re-confirmation did not re-arm the open and carried orders: {state['o2004']}")
+    check(state["oheld"]["status"] == "superseded" and not state["oheld"].get("rearmed"),
+          "(3) the re-confirmation re-armed an order he had held")
+    check(state["nretracted"]["status"] == "cancelled", "(3) the re-confirmation revived a retracted order")
+    new = [d for d in state.values() if d["id"] not in before and d["action"] == "merge"]
+    check(not new, f"(3) the re-confirmation created an order: {new}")
+    check("#2128" in out and "#2116" in out, f"(3) the re-armed orders were not shown in full: {out[:200]}")
+    check(not any(d["pr"] == "2120" for d in dl.replay(project).values()), "(3) an order reached a PR he never named")
+    check(not dl.reaffirms("did you merge the ones i asked?") and not dl.reaffirms("don't merge the ones I asked you to"),
+          "(3) a question or a negation counted as a re-confirmation")
+    rearms = len(decision_lines("rearm", (project / ".context" / "decisions.jsonl").read_text()))
+    say("<pasted_content id=\"p\">merge what I already told you</pasted_content> is this right?", session="s9")
+    check(len(decision_lines("rearm", (project / ".context" / "decisions.jsonl").read_text())) == rearms,
+          "(d) pasted text re-armed orders")
+
+    # (4) someone else merging their own PRs is no order and binds to no PR.
+    stub({"decision-extract": decision("merge", "i will tell david to merge his own prs",
+                                       text="David's own Pip PRs, which David will merge himself",
+                                       condition="delegated to David"),
+          "decision-bind": {"ok": True, "reason": "match", "data": {"pr": "2128"}}})
+    before = (project / ".context" / "decisions.jsonl").read_text()
+    say("i will tell david to merge his own prs")
+    check(decision_lines("decision", (project / ".context" / "decisions.jsonl").read_text())
+          == decision_lines("decision", before),
+          "(4) 'i will tell david to merge his own prs' was logged as a merge order")
+    dl.append(project, {"t": "decision", "id": "david01", "session": "s9", "action": "merge", "target": "",
+                        "target_text": "David's own Pip PRs, which David will merge himself", "exclude": [],
+                        "condition": "delegated to David", "quote": "i will tell david to merge his own prs",
+                        "supersedes": [], "open_before": [], "head": ""})
+    dl.bind(project, [{"number": "2128", "title": "x", "branch": "y"}])
+    check(dl.replay(project)["david01"]["pr"] == "", "(4) the David statement was bound to #2128")
+    dl.append(project, {"t": "bind", "id": "david01", "pr": "2128"})  # the line the old engine wrote (0b407351)
+    found = dl.decision_for(project, "2128", ["i will tell david to merge his own prs"], bind_ok=False)
+    check(not found or found["id"] != "david01",
+          "(4) the guard read the David statement as an order for #2128")
+    check(all(d["id"] != "david01" for d in dl.ready(project, "s9")), "(4) the David statement was surfaced as an order")
+    os.environ["PATH"] = old_path
+
 
 def main() -> int:
     env = setup()
@@ -540,6 +740,7 @@ def main() -> int:
     order_binding(env, dl)
     order_quote(env, dl)
     order_survives_timeouts(env, dl)
+    merge_orders_not_lost(env, dl)
 
     # 11. a reply Simon pasted back is not his order (2026-12-08: five merge orders logged from the coordinator's own
     # sentence, pasted with a new question under it); his own short order typed after it still logs.

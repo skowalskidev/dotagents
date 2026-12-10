@@ -517,6 +517,11 @@ DO merge a follow-up PR that finishes review findings on a PR he ordered merged 
 new word: cite the parent (`#N` or its link) in its body, open it after his order, and author it and every commit
 as the gh account. The guard's `inherited_order` passes it on the same bar (the fix for #1971, finishing
 #1781's MEDIUM finding, held for a second word: "I already told you to not ask me again").
+DO write `Replaces #N` in the body of a PR that replaces a closed PR (same author, same title ticket ids): the
+decision ledger then moves his merge order from #N to it (`decision_ledger.py carry`), still pending, so he never
+retypes the new number; a typed hold on either number still wins. His numberless re-confirmation ("merge the
+ones that I've asked you to merge") re-arms his open and carried orders and creates none. TEST:
+`bin/decision_ledger.test.py` merge_orders_not_lost (the 10 Dec #2004 to #2128 and #1997 to #2116 re-cuts).
 DO ask for a new word only when the guard names a commit by someone else (another author or a bot) after the
 order, or his later typed hold or cancel. A teammate's hold, another owner's PR, a Deploy TLDR production
 switch and a PR he said never to merge still need his explicit word; no agent-written text creates an order.
