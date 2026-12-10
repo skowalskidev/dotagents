@@ -161,7 +161,8 @@ land, in what order, and what would have broken otherwise.
   (`references/git-pr-deploy.md` § CI runs once, at merge prep).
 - **Four execution traps quietly break the proof — check each.** (1) A PR stacked on a non-default
   branch has its heavy CI jobs SKIPPED (only the PR targeting the default branch runs the full suite);
-  skipped ≠ passed, so cover missing evidence in the final local gate. (2) A gate
+  skipped ≠ passed, so retarget it to the default branch and mark it ready at once, never wait for the
+  PR below to merge (`references/git-pr-deploy.md` § Stacked PRs verify in parallel). (2) A gate
   fix can INTRODUCE a new finding — extracting a helper to cut complexity creates a duplication finding,
   a test's alias-path mock string trips an unlisted-dependency check — so re-run the static gate after
   the fixes that affect it and iterate to clean under the policy above. (3) A pre-push hook can fail on an
