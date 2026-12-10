@@ -2911,6 +2911,7 @@ CONTRACTS: dict[str, dict] = {
             "A stall past the watchdog or a crash on a command naming merge or push declines; malformed "
             "input naming neither passes. hooks/git-commit-guard.test.py runs every false-block example "
             "(allowed) and every real hold (denied) with the judge off (the fallback); bin/haiku_judge.test.py drives the judged path with a stub.",
+            "A long session decides as a short one, inside the 22 s budget: one hook run parses the transcript once and a later read parses only lines appended since, and each assistant message is flattened once for the echo check, so a 954 MB transcript reads in about 5 s, not 20 s per read (hooks/git-commit-guard.test.py large-transcript).",
         ],
     },
     "hooks/background-process-guard.py": {

@@ -849,14 +849,6 @@ def api_merge(client: str, args: list, cmd: Cmd, raw: str) -> str:
 
 # ---------------------------------------------------------------- Simon's typed messages
 
-def _transcript(path: str) -> list:
-    try:
-        with open(path, "rb") as f:
-            return f.read().splitlines()
-    except Exception:
-        return []
-
-
 def _entry(line: bytes):
     try:
         e = json.loads(line)
@@ -965,14 +957,17 @@ def _flat(text: str) -> str:
     return " ".join(str(text or "").translate(APOSTROPHES).replace("*", "").replace("`", "").lower().split())
 
 
-def strip_echoes(text: str, said: list) -> str:
+def strip_echoes(text: str, said: list, corpus: list = None) -> str:
     """Simon's typed text with every line removed that repeats an earlier assistant message (a reply he pasted back
     to ask about it): a line of at least ECHO_MIN_CHARS characters, quote and bullet marks aside, found inside any
-    assistant text of the session. Only his own new words can order a merge (2026-12-08: a pasted reply, "#1830,
+    assistant text of the session. `corpus` is `said` already flattened: typed_messages builds it once per
+    assistant message, since re-flattening the whole session per typed message took 20 s on a 947 MB transcript
+    and timed the guard out (2026-12-10). Only his own new words can order a merge (2026-12-08: a pasted reply, "#1830,
     #1834, #1833, #1728 and #1655 pass their final check with your waiver", logged five merge orders)."""
-    if not text or not said:
+    if corpus is None:
+        corpus = [_flat(s) for s in said or [] if s]
+    if not text or not corpus:
         return text
-    corpus = [_flat(s) for s in said if s]
     keep = []
     for line in text.split("\n"):
         core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
@@ -1004,28 +999,64 @@ def typed_messages(path: str) -> tuple:
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
     isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his."""
-    msgs, merge_list, handbacks, replied, said = Typed(), AskList(), 0, True, []
-    for line in _transcript(path):
+    parsed, handbacks, _ = _session(path)
+    msgs = Typed()
+    msgs.extend(parsed)
+    msgs.times = list(parsed.times)
+    return msgs, handbacks
+
+
+# One parse per transcript per hook run: the merge path reads Simon's messages several times and the newest
+# assistant text once, and each full read of a 947 MB transcript took 3-20 s (2026-12-10: three merges
+# declined "did not decide within its time limit"). The fold over complete lines is kept per path; a later read
+# parses only the lines appended since, which gives what a full re-read gives. A transcript whose first or
+# last-read 64 KiB changed, or whose inode did, is read again from the start.
+_SESSIONS = {}
+_EDGE = 1 << 16
+
+
+class _Fold:
+    """typed_messages' left fold over transcript lines."""
+
+    def __init__(self):
+        self.msgs, self.merge_list, self.handbacks, self.replied, self.said, self.flat = Typed(), AskList(), 0, True, [], []
+        self.ino, self.head, self.offset, self.edge = None, b"", 0, b""
+
+    def copy(self):
+        twin = _Fold()
+        twin.__dict__.update(self.__dict__)
+        twin.msgs = Typed()
+        twin.msgs.extend(self.msgs)
+        twin.msgs.times = list(self.msgs.times)
+        twin.said, twin.flat = list(self.said), list(self.flat)
+        return twin
+
+    def result(self) -> tuple:
+        return self.msgs, self.handbacks, next((s for s in reversed(self.said) if s.strip()), "")
+
+    def feed(self, line: bytes):
         e = _entry(line)
         if not e:
-            continue
+            return
         kind, message = e.get("type"), e.get("message") or {}
         if kind == "assistant" and not e.get("isSidechain"):
-            said.append(part_text(message.get("content")))
+            self.said.append(part_text(message.get("content")))
+            if self.said[-1]:
+                self.flat.append(_flat(self.said[-1]))
         if kind == "assistant" and message.get("stop_reason") == "end_turn":
-            handbacks += 1
+            self.handbacks += 1
             found = handback_merge_list(part_text(message.get("content")))
             if found:
                 # Asks since Simon's last typed message add up ("merge #1539" then "merge #1339", then "merge both");
                 # an ask made before his last message is not carried into a new one (it was answered or dropped).
-                merge_list = AskList(found if replied else set(merge_list) | found)
-                replied = False
-            elif merge_list:
+                self.merge_list = AskList(found if self.replied else set(self.merge_list) | found)
+                self.replied = False
+            elif self.merge_list:
                 # A hand-back with no merge ask (a status line) keeps the last ask as the referent of "merge both",
                 # the fix for "merge both" refused after a one-line status reply (2026-12-02).
-                merge_list = AskList(merge_list)
-                merge_list.fresh = False
-            continue
+                self.merge_list = AskList(self.merge_list)
+                self.merge_list.fresh = False
+            return
         text = None
         if kind == "attachment":
             att = e.get("attachment") or {}
@@ -1041,12 +1072,46 @@ def typed_messages(path: str) -> tuple:
             elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
                                                        for x in content):
                 text = part_text(content)
-        text = strip_echoes(own_text(text), said) if text else ""
+        text = strip_echoes(own_text(text), self.said, self.flat) if text else ""
         if text:
-            msgs.append((text, merge_list, handbacks))
-            msgs.times.append(str(e.get("timestamp") or ""))
-            replied = True
-    return msgs, handbacks
+            self.msgs.append((text, self.merge_list, self.handbacks))
+            self.msgs.times.append(str(e.get("timestamp") or ""))
+            self.replied = True
+
+
+def _session(path: str) -> tuple:
+    """(typed messages, hand-backs in all, the assistant's newest non-blank text) for the transcript at `path`."""
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            head = f.read(_EDGE)
+            fold = _SESSIONS.get(path)
+            if fold is not None and fold.ino == st.st_ino and fold.offset <= st.st_size and head.startswith(fold.head):
+                f.seek(fold.offset - len(fold.edge))
+                if f.read(len(fold.edge)) != fold.edge:
+                    fold = None
+            else:
+                fold = None
+            if fold is None:
+                fold = _Fold()
+                fold.ino, fold.head = st.st_ino, head
+            f.seek(fold.offset)
+            data = f.read()
+    except Exception:
+        return Typed(), 0, ""
+    cut = data.rfind(b"\n") + 1
+    for line in data[:cut].splitlines():
+        fold.feed(line)
+    fold.edge = (fold.edge + data[:cut])[-_EDGE:] if cut else fold.edge
+    fold.offset += cut
+    if len(_SESSIONS) >= 8 and path not in _SESSIONS:
+        _SESSIONS.clear()
+    _SESSIONS[path] = fold
+    if data[cut:]:  # a last line with no newline yet: read now, and again once it is complete
+        fold = fold.copy()
+        for line in data[cut:].splitlines():
+            fold.feed(line)
+    return fold.result()
 
 
 # ---------------------------------------------------------------- the default-branch push
@@ -2808,13 +2873,7 @@ HOLD_LABEL_RE = re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked
 
 def last_assistant_text(path: str) -> str:
     """The assistant's newest text in this session's transcript (the message the merge call belongs to)."""
-    for line in reversed(_transcript(path)):
-        e = _entry(line)
-        if e and e.get("type") == "assistant" and not e.get("isSidechain"):
-            text = part_text((e.get("message") or {}).get("content"))
-            if text.strip():
-                return text
-    return ""
+    return _session(path)[2]
 
 
 def stated_merge(number: str, window: list, transcript: str, words: list, slug: str, where) -> tuple:
