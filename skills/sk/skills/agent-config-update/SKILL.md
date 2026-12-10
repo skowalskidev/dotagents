@@ -223,6 +223,19 @@ rule, so a change he asks for through this skill passes; the gate catches the le
 from his words. TEST: no rule, reference, skill or memory line lands from a candidate classed SITUATIONAL
 or ONE-OFF (the fix for "new tasks use Codex", saved from a one-night quota switch).
 
+### Corroborate each learning locally and online (mandatory, every run)
+
+**DO run the local-evidence stage on every surviving learning before Step 4, whoever called this skill
+(Simon, the end-of-session learning, the nightly run, the self-optimize skill):** `python3
+~/.agents/bin/config_evidence.py gather --term "<phrase>" ...`, then the evidence table and root-cause
+chain that `references/session-performance.md` § Local evidence for a config change owns. A prior fix
+marked RECURRED was wrong or unenforced: say which, and enforce the new change (hook, land-check refusal,
+contract test) when prose already failed.
+**DO run `/sk:meta-verify-best-most-popular-approaches-online` on the practice each learning adopts,
+every time,** or record `n/a: <why>` for a local preference.
+Both land as the commit body's `Evidence:` block and `Practice:` line; `bin/config-land-check.py`
+refuses a landing without them. TEST: the hand-back shows one evidence table per learning.
+
 ## Step 4 · Generalize — the core craft
 
 A learning from one task must leave the skill usable for **any** task. Generalize every learning:
@@ -422,8 +435,9 @@ is clean; a third full run needs a stated new cause.
   with `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`.
 - Report what changed: the target file, the section(s), and a one-line summary of each learning folded in.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
-  (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`); `bin/config-land-check.py` refuses a
-  landing without one. A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
+  (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
+  `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
+  without any of the three. A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
 - **DO hand back a NEW capability (a connector, skill, hook or engine feature) with a before/after
   journey table, unprompted:** one row per step Simon or the agent takes, Before and After columns,
   then the proof run. **DO put a design adopted from outside practice before `references/research.md`

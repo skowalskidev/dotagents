@@ -343,6 +343,47 @@ WHY: on 9 Dec 2026 an orchestrator's transcript reached 136 MB; the merge guard 
 | State is a fold over the event log; snapshot + newer events | [Fowler: Event Sourcing](https://martinfowler.com/eaaDev/EventSourcing.html) | Persist fold state, replay only the tail |
 | Structured state outside the context window; progress files | [Anthropic: context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [Anthropic: long-running harnesses](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents) | Decision ledger and index are the source; the transcript is the fallback |
 
+## Local evidence for a config change
+
+DO corroborate every learning against the local record before drafting any config change, in every
+caller of `/sk:agent-config-update` (a direct ask, § End-of-session learning, § Nightly learning, the
+self-optimize skill): run `python3 ~/.agents/bin/config_evidence.py gather --term "<phrase>" ...` with
+2-4 phrases the failure shows up as (Simon's words, the hook's refusal text, the rule's own name). It reads:
+- Simon's typed words in every transcript, this machine's and `state/remote-evidence/` (an rg prefilter,
+  then only matched lines parsed: an offline engine under § Transcript index), plus the typed archive
+  under `state/ledger-archive/typed/` that outlives Claude Code's cleanup sweep;
+- hook refusals and permission denials in the same transcripts;
+- `git log` of this repo for prior commits on the concern, with each one's `KPI:` line;
+- finish-line verdicts, obligation events, decision relays, the orchestrator log, every intent ledger in
+  `state/obligation-ledgers.txt` with its sibling `decisions.jsonl` and `config-lessons.md`, the ledger
+  archive and `logs/` (performance reviews, post-merge suite results);
+- the SLOs the newest `state/kpi-history.jsonl` row misses (`bin/kpi.py`).
+
+DO write one evidence table per learning: occurrences with dates, prior fixes with SHAs, HELD or RECURRED
+for each, and the root cause as an evidence chain (failure, why the earlier fix did not hold, what enforces
+it now). The script marks a fix RECURRED when a matching typed word or refusal is dated after it; read the
+dated snippets and confirm each recurrence is the same failure before relying on it.
+DO treat a confirmed RECURRED fix as wrong or unenforced: the new change names which, and moves the
+concern from prose to enforcement (a hook, a land-check refusal, a contract test) when prose already failed.
+DO pair it with the online check every time: `/sk:meta-verify-best-most-popular-approaches-online` for the
+practice the change adopts, or `n/a: <why>` for a local preference with no outside practice.
+DO carry both into a landing commit body; `bin/config-land-check.py` refuses a landing without them:
+
+```
+Evidence:
+- occurrences: 4 typed, 2 refusals, 2026-11-20 to 2026-12-09 (terms: ...)
+- prior fix 06cc1b2e7faa 2026-12-04: RECURRED 6x, last 2026-12-10
+- root cause: <failure> -> <why the earlier fix did not hold> -> <what enforces it now>
+Practice: <source URLs> | n/a: <why>
+```
+`none found: <queries run>` stands in for occurrences or prior fixes the search did not find.
+TEST: `python3 ~/.agents/bin/config_evidence.test.py`; `bin/config-land-check.test.py` refuses a landing
+whose commits carry no `Evidence:` block holding a date and a SHA (or `none found:`), or no `Practice:`
+line holding a URL or `n/a:`.
+WHY: Simon, 10 Dec 2026, asked that every config update check what has and has not worked locally
+(session, log and chat history) so each fix hits the accurate root cause, automatically and unskippably;
+the 4 Dec prose rule to validate root causes (06cc1b2e) recurred within a week.
+
 ## Reconcile asynchronous reports
 
 DO let one explicitly assigned coordinator own shared fixes. Use the same `--batch` on every command
