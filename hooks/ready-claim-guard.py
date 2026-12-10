@@ -164,26 +164,18 @@ def claim_problems(payload: dict, found: list) -> list:
 
 
 def last_assistant_text(path: str) -> str:
-    """The text of the transcript's last assistant message, or ""."""
-    text = ""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                msg = row.get("message") or {}
-                if row.get("type") != "assistant" or msg.get("role") != "assistant":
-                    continue
-                parts = msg.get("content")
-                got = parts if isinstance(parts, str) else "\n".join(
-                    str(c.get("text") or "") for c in parts or [] if isinstance(c, dict) and c.get("type") == "text")
-                if got.strip():
-                    text = got
-    except OSError:
+    """The text of the transcript's last main-chain assistant message, or "", read from the file's end through
+    bin/transcript_index.py (references/session-performance.md § Transcript index: no whole-transcript read in a
+    hook; a 136 MB transcript took 15.6 s at Stop)."""
+    if not path:
         return ""
-    return text
+    try:
+        spec = importlib.util.spec_from_file_location("_transcript_index", HERE.parent / "bin" / "transcript_index.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.last_assistant_text(path, "\n")
+    except Exception:
+        return ""
 
 
 def stop() -> int:
@@ -194,7 +186,8 @@ def stop() -> int:
     if not isinstance(payload, dict) or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
         return 0
     # Only the worker report channel: an orchestrator's message to Simon is held by the rule, not this hook.
-    reports = [ln for ln in last_assistant_text(str(payload.get("transcript_path") or "")).splitlines()
+    reports = [ln for ln in (str(payload.get("last_assistant_message") or "")
+                             or last_assistant_text(str(payload.get("transcript_path") or ""))).splitlines()
                if REPORT.match(ln)]
     found = claims("\n".join(reports))
     problems = claim_problems(payload, found)
