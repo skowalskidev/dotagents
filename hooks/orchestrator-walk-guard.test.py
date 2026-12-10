@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Both directions for hooks/orchestrator-walk-guard.py: in the Orchestrator a walk ask gets the Reviewer
+context and a spawn that sets up a walk for Simon is denied; other spawns, a Reviewer-asked setup, a worker
+and an unmarked session pass (2026-12-10)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HOOK = Path(__file__).resolve().parent / "orchestrator-walk-guard.py"
+FAILS = []
+
+
+def run(payload, state, **env):
+    base = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "AGENT_DELEGATED_WORKER")}
+    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                       env={**base, "AGENT_ROLE_STATE_DIR": state, **env}, timeout=20)
+    if p.returncode:
+        FAILS.append(f"exit {p.returncode}: {p.stderr[-300:]}")
+    return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+
+
+def check(cond, msg):
+    if not cond:
+        FAILS.append(msg)
+
+
+def agent(prompt, session="orch", tool="Agent", **extra):
+    return {"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session,
+            "tool_input": {"description": "setup", "prompt": prompt}, **extra}
+
+
+def prompt(text, session="orch"):
+    return {"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": text}
+
+
+WALK_BRIEFS = [
+    "Set up the local stack for PR #2038 so Simon can test the happy path in test Chrome.",
+    "Boot the simulator and prepare the walk for #2038, then report the URL.",
+    "Pace Simon through the happy path of #2038 one step at a time.",
+    "Run /sk:test-copilot on #2038 with Simon.",
+]
+OTHER_BRIEFS = [
+    "Fix the flaky deno test on #2038 and push.",
+    "Run the e2e suite on #2038 and report failures to your parent.",
+    "The Reviewer asked for this: set up the walk for #2038 so Simon can test.",
+]
+
+with tempfile.TemporaryDirectory() as state:
+    (Path(state) / "orch").write_text("orchestrator\n")
+    for brief in WALK_BRIEFS:
+        for tool in ("Agent", "Task"):
+            out = run(agent(brief, tool=tool), state)
+            check(out.get("permissionDecision") == "deny", f"{tool} walk setup must be denied: {brief!r}")
+            check("send it to the Reviewer: agent_roles.py send reviewer" in out.get("permissionDecisionReason", ""),
+                  "the deny names agent_roles.py send reviewer")
+    bash = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "orch",
+            "tool_input": {"command": "hc run --bg --name walk-2038 --cwd /r 'boot the stack so Simon can walk #2038'"}}
+    check(run(bash, state).get("permissionDecision") == "deny", "an hc run walk setup must be denied")
+    send = dict(bash, tool_input={"command": "python3 ~/.agents/bin/agent_roles.py send reviewer --cwd /r "
+                                             "'so Simon can walk #2038'"})
+    check(run(send, state) == {}, "the Reviewer send itself must pass")
+    for brief in OTHER_BRIEFS:
+        check(run(agent(brief), state) == {}, f"a non-walk or Reviewer-asked spawn must pass: {brief!r}")
+    check(run(agent(WALK_BRIEFS[0], agent_id="a1"), state) == {}, "a subagent's own spawn passes")
+    check(run(agent(WALK_BRIEFS[0]), state, AGENT_DELEGATED_WORKER="1") == {}, "a delegated worker passes")
+    check(run(agent(WALK_BRIEFS[0], session="other"), state) == {}, "an unmarked session passes")
+
+    ctx = run(prompt("i wqant to test it quickly to verify the happy path"), state).get("additionalContext", "")
+    check("agent_roles.py send reviewer" in ctx, "the incident prompt gets the Reviewer routing context")
+    for text in ("run the tests on main", "do you need me to test?", "update the config"):
+        check(run(prompt(text), state) == {}, f"no routing context for {text!r}")
+    check(run(prompt("i want to test it", session="other"), state) == {}, "no context outside the Orchestrator")
+
+print("\n".join("FAIL " + f for f in FAILS) or "orchestrator-walk-guard: PASS")
+sys.exit(1 if FAILS else 0)

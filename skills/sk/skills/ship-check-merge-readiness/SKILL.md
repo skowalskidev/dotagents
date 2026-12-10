@@ -38,8 +38,9 @@ and flagged as blocking.**
   `git merge-tree --write-tree --name-only origin/<default> HEAD` (conflicts listed, nothing
   committed), plus the migration-order and object checks below run against `origin/<default>`'s
   migrations. Record the verdict (clean / conflicts in files X) in the plan and the PR's Deploy TLDR.
-  **DON'T merge or rebase the base into the branch because it moved or the PR reads BEHIND:** the one
-  real base merge happens at merge prep, per `references/git-pr-deploy.md` § CI runs once, at merge prep.
+  **DON'T merge or rebase the base or a parent branch into the branch because it moved or the PR reads BEHIND:** the one
+  real base merge happens at merge prep, per `references/git-pr-deploy.md` § CI runs once, at merge prep
+  and § Refresh a PR branch only for a reason (`bin/refresh_merges.py check` before each merge).
   TEST: between two review rounds the branch gains no base-merge commit without a named conflict in a
   file the PR changes or a base change the fix needs (the fix for a PR whose base was merged in seven
   times in one day, each forcing a migration renumber and a rerun of every stage and CI while the PR's
@@ -161,7 +162,8 @@ land, in what order, and what would have broken otherwise.
   (`references/git-pr-deploy.md` § CI runs once, at merge prep).
 - **Four execution traps quietly break the proof — check each.** (1) A PR stacked on a non-default
   branch has its heavy CI jobs SKIPPED (only the PR targeting the default branch runs the full suite);
-  skipped ≠ passed, so cover missing evidence in the final local gate. (2) A gate
+  skipped ≠ passed, so retarget it to the default branch and mark it ready at once, never wait for the
+  PR below to merge (`references/git-pr-deploy.md` § Stacked PRs verify in parallel). (2) A gate
   fix can INTRODUCE a new finding — extracting a helper to cut complexity creates a duplication finding,
   a test's alias-path mock string trips an unlisted-dependency check — so re-run the static gate after
   the fixes that affect it and iterate to clean under the policy above. (3) A pre-push hook can fail on an

@@ -67,7 +67,13 @@ Land each LANDABLE one below now, at this turn boundary, oldest first and one at
 
 LANDABLE (finished: last commit over 10 min old, clean worktree, no lander or process working in it):
 ${landable}
-Land each: \`/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff\`, read it, then \`--reviewed <sha256>\` in the background."
+Land each: \`/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff\`, read it, then \`python3 ~/.agents/bin/config_land_queue.py enqueue --root <worktree> --reviewed <sha256>\` and move on: the one marshal lands it."
+  waiting="$(python3 "$REPO/bin/config_land_queue.py" --root "$REPO" waiting --minutes 60 2>/dev/null)"
+  [ -n "$waiting" ] && msg="${msg}
+
+WARNING: LANDING LAG (finished config branches waiting over 1 h; KPIS.md SLO: landed within 30 min):
+${waiting}
+\`python3 ~/.agents/bin/config_land_queue.py status\` shows the marshal. Not queued: review its --diff and enqueue it. Queued with no marshal running: \`python3 ~/.agents/bin/config_land_queue.py kick\`. Blocked: fix the named failure in its worktree, then enqueue again."
   adopt="$(python3 "$REPO/bin/config_branches.py" --root "$REPO" adoptable 2>/dev/null)"
   if [ -n "$adopt" ]; then
     msg="${msg}
@@ -88,13 +94,19 @@ subs="$("$REPO/bin/agent_runtime.py" subscriptions 2>/dev/null)"
 
 SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):
 ${subs}"
-# Nightly config learning (bin/nightly_learning.py): the newest morning summary once, or a stale-run
-# warning. Relay it to Simon as one line in the first reply.
+# Nightly config learning (bin/nightly_learning.py): the newest morning summary once, a LEARNING LAG
+# alarm past the KPIS.md lag SLO (2 days or 50 pending), or a stale-run warning. Relay it to Simon as one line in the first reply.
 nightly="$(/usr/bin/python3 "$REPO/bin/nightly_learning.py" session-line 2>/dev/null)"
 [ -n "$nightly" ] && msg="${msg}
 
 ${nightly}
 (Give Simon this as one line in your first reply.)"
+# The supervisor's KPI (KPIS.md: stale items older than 1 h = 0): one line when its last pass missed it or no pass
+# ran for 3 h. Reads its kpi.json only; no ps or lsof at session start.
+supervisor="$(/usr/bin/python3 "$REPO/bin/supervisor.py" session-line 2>/dev/null)"
+[ -n "$supervisor" ] && msg="${msg}
+
+${supervisor}"
 [ -n "$linkfix" ] && msg="${msg}
 
 LINKS REPAIRED (bin/agents-link.sh):

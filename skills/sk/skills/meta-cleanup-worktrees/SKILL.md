@@ -237,7 +237,7 @@ closure and cache-only pruning use their separate gates:
 A PR that is CLOSED-but-not-merged is NOT merged; never report it as merged. Its worktree and ref are
 disposable only when the whole tip equals (or is an ancestor of) that PR's `headRefOid`: GitHub keeps it
 at `refs/pull/<N>/head`, which is the recovery proof. Any commit past the PR head → retain.
-`bin/session-reaper.py` applies this same PR proof automatically after a merge/close and at hand-back. A merged branch with NO worktree is a 🌱
+`bin/session-reaper.py` applies this same PR proof automatically after a merge/close, at hand-back, nightly on macOS and hourly on a Linux box (`tick`). A merged branch with NO worktree is a 🌱
 branch-only candidate (Step 2 enumerates these): apply the same entire-tip proof without needing a
 worktree or surviving upstream. Delete its ref only after the inventory and gate; do not
 claim disk cleanup while a matching directory remains.

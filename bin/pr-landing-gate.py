@@ -23,6 +23,9 @@ the change).
 The Regression check section holds one row per pre-existing file the PR modifies, renames or removes
 (the PR's file list, `gh api .../pulls/<n>/files`), each with PASS or INTENDED and a filled cell in the
 table's Base-vs-head evidence column: the method is references/testing-strategy.md § Regression check.
+At every tier the same section holds the No-regression block: a `No-regression:` line, then `Happy
+paths:` and `Paid paths:` (three or more words each) and `Speed and results:`, `Errors:`, `Loading
+screens:` and `Blocked steps:`, each PASS, INTENDED or N/A followed by three or more words of evidence.
 A PR whose Test matrix names the deep tier holds a Value safety section: its six labelled lines, or a
 reasoned does-not-apply (references/testing-strategy.md § Value safety). Unless its Provider lifecycle
 line is a reasoned does-not-apply, the section holds a Provider lifecycle sub-heading whose table has
@@ -63,8 +66,8 @@ A Hotfix PR (the Test matrix's first named tier is hotfix and it names no deep t
 references/testing-strategy.md § Hotfix tier: it fails when its changed files hold more than
 HOTFIX_MAX_FILES product file (tests, docs and CI excluded) or any migration, schema or SQL file. Its
 Test matrix holds the Root cause, Mainstream practice (a link, or departs: <why>) and Judge lines and
-the Fails without the change column; its Regression check holds the Base-vs-head column and the Happy
-paths and Paid paths lines; its Deploy TLDR holds Check:, Smoke: and Rollback:. It needs no Prod data
+the Fails without the change column; its Regression check holds the Base-vs-head column and the
+No-regression block; its Deploy TLDR holds Check:, Smoke: and Rollback:. It needs no Prod data
 heading, no merge-train or rollback row and no Part verdicts. The safety rows stay when the diff touches
 them: a payment, entitlement or auth file (VALUE_PATH) needs Value safety, native app code or a payment
 path needs the Real-environment walk, and a file installed builds load needs the installed-build lines.
@@ -76,6 +79,11 @@ evidence and a judge column per provider, with a primary-source link in every ro
 written before it existed still passes; the work harness's TEST requires it on Standard and Deep build,
 adopt and rebuild PRs. A Light PR's Part verdicts section is never checked: its judges are not required
 (references/research.md § Independent judges).
+A PR whose title or --brief text (the ticket or brief) names a port, counterpart or "same as" another app,
+platform or flow (PORT_CLAIM) holds a Parity section: a | State | Source | Port | Test | Verdict | table, one
+row per source state, each with a test and MATCH or CANT, and one '### Can't match, why' line with a policy
+link per CANT row (references/planning-and-tracking.md § Port parity). A posted Parity section is checked
+whatever the title says.
 Every posted image renders: body_html holds at least one <img> per image the body references (a Markdown
 image with alt text, or an <img> tag, outside code). An <img> whose alt holds a raw double quote ends the
 attribute early, so GitHub shows the whole tag as text (references/screenshot-review.md § PR evidence
@@ -126,6 +134,7 @@ SECTIONS = {
     "Screenshots": "Screenshots",
     "Part verdicts": "Part verdicts",
     "Design match": "Design match",
+    "Parity": "Parity",
 }
 # Named for body order and the rewrite; /sk:ship-pr owns when each appears, so the gate checks neither.
 LAYOUT_ONLY = ("Existing accounts", "Review")
@@ -149,7 +158,9 @@ NEEDS = {
                     "a 'Fails without the change' column filled on every COVERED row, no mutant surviving; "
                     "on a hotfix PR, the Root cause:, Mainstream practice: and Judge: lines"),
     "Regression check": ("a table with a Base-vs-head evidence column; a row per modified pre-existing file, "
-                         "each with evidence and PASS or INTENDED"),
+                         "each with evidence and PASS or INTENDED; a No-regression: block with Happy paths:, "
+                         "Paid paths:, and Speed and results:, Errors:, Loading screens:, Blocked steps: each "
+                         "PASS, INTENDED or N/A with evidence"),
     "Prod data": "a PASS or FAIL verdict and a cohort table, or a reasoned does-not-apply; not on a Light PR",
     "Value safety": ("on a deep-tier PR, the lines Happy path:, Failure re-enacted:, Wrong recipient:, "
                      "Incident replay: (with N/N), Provider lifecycle: and Residual risk:, or a reasoned "
@@ -170,6 +181,9 @@ NEEDS = {
     "Design match": ("'## Design match (head <sha>)'; a | Board | Report | Failed | Missing | Extra | "
                      "Unmeasured | Verdict | table, one PASS row per board and state with 0 in each count and "
                      "its .report.md path; one 'cause: <" + "|".join(DESIGN_CAUSES) + ">' line per exception"),
+    "Parity": ("on a PR whose title or brief names a port, counterpart or 'same as X': a | State | Source | "
+               "Port | Test | Verdict | table, one row per source state, a test in every row, Verdict MATCH "
+               "or CANT, and a '### Can't match, why' line with a policy link per CANT row"),
 }
 
 
@@ -201,7 +215,6 @@ HOTFIX_MAX_FILES = 1
 MIGRATION_PATH = re.compile(r"(^|/)(migrations?|db|schemas?)/|\.sql$|(^|/)schema\.[a-z]+$|\.prisma$", re.I)
 # The lines a Hotfix PR states in place of the stages it skips, each with three or more words after it.
 HOTFIX_MATRIX_LINES = ("Root cause", "Mainstream practice", "Judge")
-HOTFIX_REGRESSION_LINES = ("Happy paths", "Paid paths")
 HOTFIX_DEPLOY_LINES = ("Check", "Smoke", "Rollback")
 # A hotfix touching auth or access keeps Value safety beside the payment paths.
 AUTH_PATH = re.compile(r"auth|login|sign-?in|permission|polic(?:y|ies)", re.I)
@@ -235,6 +248,20 @@ NO_JOURNEY = re.compile(r"\bno (?:user[- ]|purchase |payment |sign[- ]in |change
 DESIGN_CLAIM = re.compile(r"\bpixel[- ]perfect\b|\b(?:implement|build|built|recreat|replicat|match)\w*\s+"
                           r"(?:(?:the|these|this|our|a|its)\s+)?(?:supplied\s+|approved\s+|new\s+)?"
                           r"(?:designs?|design boards?|boards?|mockups?|figma)\b", re.I)
+# references/planning-and-tracking.md § Port parity: a port, counterpart or "same as X" build owes a parity
+# table proving the source's behaviour state by state. Read from the title and any --brief text (ticket or
+# brief), never the body, whose prose says "same as" loosely.
+PLATFORMS = r"(?:ios|iphone|ipad|android|web|mac|macos|windows|desktop|mobile|native)"
+TARGET = r"(?:the\s+|our\s+|its\s+)?(?:" + PLATFORMS + r"\b|[\w-]+(?:\s+[\w-]+)?\s+(?:app|flow|screen|page)s?\b)"
+PORT_CLAIM = re.compile(r"\bport(?:s|ed|ing)?\s+(?:[\w-]+\s+){0,2}(?:to|from|of)\s+" + TARGET + r"|\bport(?:s|ed|ing)?\s+"
+                        + TARGET + r"|\b" + PLATFORMS + r"\W{0,2}port\b|"
+                        r"\bcounterparts?\b|\bsame as\s+" + TARGET + r"|"
+                        r"\blike the " + PLATFORMS + r"(?: app)?\b|\b(?:1:1|one[- ]to[- ]one) (?:copy|clone|port)\b", re.I)
+PARITY_COLUMNS = ("State", "Source", "Port", "Test", "Verdict")
+PARITY_MATCH = re.compile(r"^\W*MATCH\W*$", re.I)
+PARITY_CANT = re.compile(r"^\W*CAN['’]?T(?: MATCH)?\W*$", re.I)
+PARITY_EMPTY = re.compile(r"^\W*(?:|none|n/?a|todo|tbd|missing|no test|-+|—)\W*$", re.I)
+CANT_HEADING = re.compile(r"^#{3,6}\W*can['’]?t match\b[^\n]*$", re.I | re.M)
 DESIGN_COLUMNS = ("Board", "Report", "Failed", "Missing", "Extra", "Unmeasured", "Verdict")
 DESIGN_ZERO = ("Failed", "Missing", "Extra", "Unmeasured")
 CAUSE_LINE = re.compile(r"\bcause\W{0,3}:\**\s*([a-z][a-z ]*)", re.I)
@@ -381,6 +408,36 @@ def check_regression(text, modified, light=False):
         out.append("Regression check: no PASS or INTENDED result for " + ", ".join(unresolved[:5]))
     if unevidenced:
         out.append("Regression check: no base-vs-head evidence for " + ", ".join(unevidenced[:5]))
+    return out
+
+
+# references/testing-strategy.md § Regression check: the No-regression block every PR posts at every tier.
+NO_REGRESSION = re.compile(r"(?:^|\n)[\s*_>#-]*No-regression\W{0,3}:", re.I)
+NO_REGRESSION_PATHS = ("Happy paths", "Paid paths")
+NO_REGRESSION_VERDICTS = ("Speed and results", "Errors", "Loading screens", "Blocked steps")
+NO_REGRESSION_VERDICT = re.compile(r"^\**\s*(PASS|INTENDED|N/A)\b\**\W*((?:\S+\s*){3,})", re.I)
+
+
+def check_no_regression(text):
+    """Missing-row strings for the No-regression block in the Regression check section."""
+    if text is None:
+        return []
+    found = NO_REGRESSION.search(text)
+    if not found:
+        return ["Regression check: no 'No-regression:' block (Happy paths, Paid paths, Speed and results, "
+                "Errors, Loading screens, Blocked steps; references/testing-strategy.md § Regression check)"]
+    block, out = text[found.end():], []
+    absent = [label for label in NO_REGRESSION_PATHS if not labelled(block, label)]
+    if absent:
+        out.append("Regression check: the No-regression block has no " + ", ".join(f"'{a}:'" for a in absent)
+                   + " line (each path with its test on base and head, or 'none: <why>')")
+    for label in NO_REGRESSION_VERDICTS:
+        line = re.search(r"(?:^|\n)[\s*_>-]*" + re.escape(label) + r"\W{0,3}:\**[ \t]*([^\n]*)", block, re.I)
+        if not line:
+            out.append(f"Regression check: the No-regression block has no '{label}:' line")
+        elif not NO_REGRESSION_VERDICT.match(line.group(1).strip()):
+            out.append(f"Regression check: the No-regression '{label}:' line needs PASS, INTENDED or N/A "
+                       "followed by 3 or more words of evidence")
     return out
 
 
@@ -667,6 +724,56 @@ def check_runs_above_screenshots(order):
     return ["Verification runs: place this section (the comparison video) directly above ## Screenshots"]
 
 
+# references/screenshot-review.md § One current evidence set: the body holds ONE Screenshots and ONE Verification
+# runs section and ONE video, all for the current head; a later push replaces them in place, and an older set
+# stays reachable through the body's edit history (the fix for a PR whose follow-up pushes stacked evidence).
+EVIDENCE_HEADINGS = ("screenshots", "verification runs", "verification run")
+ONE_SET_FIX = "python3 ~/.agents/bin/pr-evidence.py one-set"
+# A PR comment a workflow posted as evidence: the skill's marker, or its first line naming the evidence
+# ("Head 8e46e85. Before and after at phone width", "Comparison video, base main", "Phone-width shots").
+EVIDENCE_COMMENT = re.compile(r"<!--\s*sk:screenshot-changes\s*-->|\A[^\n]*\b(?:screenshots?|shots|verification runs?|"
+                              r"evidence|before (?:and|&) after|before/after|comparison video|follow-up)\b", re.I)
+MEDIA = re.compile(r"user-attachments/assets/|<img\s|<video\s", re.I)
+
+
+def evidence_blocks(order):
+    """(level, text, line) of every level-1/2 Screenshots or Verification runs heading."""
+    return [(lv, text, i) for lv, text, i in order
+            if lv <= 2 and any(matches(text, h) for h in EVIDENCE_HEADINGS)]
+
+
+def check_one_evidence_set(body, order):
+    out = []
+    blocks = evidence_blocks(order)
+    shots = sum(1 for _, text, _ in blocks if matches(text, "screenshots"))
+    runs = len(blocks) - shots
+    if shots > 1 or runs > 1:
+        out.append(f"Evidence set: {shots} Screenshots and {runs} Verification runs sections; keep ONE current set, "
+                   f"an older set stays in the body's edit history ({ONE_SET_FIX} BODY.md)")
+    videos = len(VIDEO.findall(prose_mask(body)))
+    if videos > 1:
+        out.append(f"Evidence set: {videos} videos in the body; keep the ONE current comparison video ({ONE_SET_FIX})")
+    return out
+
+
+def evidence_comments(comments, author):
+    """The PR author's live (not minimized) comments that post evidence media: [{id, author, body, isMinimized}]."""
+    return [c for c in comments if c.get("author") == author and not c.get("isMinimized")
+            and MEDIA.search(c.get("body") or "") and EVIDENCE_COMMENT.search((c.get("body") or "").lstrip())]
+
+
+def check_evidence_comments(comments, author, body):
+    """Evidence lives in the body's one set; a comment carries it only as the one proven fallback, when the body
+    posts no evidence media (references/screenshot-review.md § One current evidence set)."""
+    live = evidence_comments(comments, author)
+    found = sections(body)[0]
+    in_body = any(MEDIA.search(prose_mask(found.get(row) or "")) for row in ("Screenshots", "Verification runs"))
+    if len(live) <= (0 if in_body else 1):
+        return []
+    return [f"Evidence comments: {len(live)} live evidence comments beside the body's set; minimize each superseded one "
+            f"as OUTDATED ({ONE_SET_FIX} --repo R --pr N --apply)"]
+
+
 def check_comparison_video(body, runs, head=None, order=(), carry=None):
     """The single comparison-video row; media playback itself is verified in the recording browser."""
     errors = []
@@ -830,7 +937,7 @@ def check_hotfix(found, changed):
     if moved:
         out.append("Test matrix: the hotfix tier holds no migration, schema or SQL file; this PR changes "
                    + ", ".join(moved[:5]) + "; size it at its Deep trigger")
-    matrix, regression, deploy = found.get("Test matrix"), found.get("Regression check"), found.get("Deploy TLDR")
+    matrix, deploy = found.get("Test matrix"), found.get("Deploy TLDR")
     absent = [label for label in HOTFIX_MATRIX_LINES if not labelled(matrix, label)]
     if absent:
         out.append("Test matrix: a hotfix PR has no " + ", ".join(f"'{a}:'" for a in absent) + " line")
@@ -838,11 +945,6 @@ def check_hotfix(found, changed):
     if mainstream and not LINK.search(mainstream.group(1)) and not re.search(r"\bdeparts?\b", mainstream.group(1), re.I):
         out.append("Test matrix: the hotfix 'Mainstream practice:' line has no primary-source link and no "
                    "'departs: <why>'")
-    if regression is not None:
-        absent = [label for label in HOTFIX_REGRESSION_LINES if not labelled(regression, label)]
-        if absent:
-            out.append("Regression check: a hotfix PR has no " + ", ".join(f"'{a}:'" for a in absent)
-                       + " line (each path with its test on base and head, or 'none: <why>')")
     if deploy is not None:
         absent = [label for label in HOTFIX_DEPLOY_LINES if not re.search(re.escape(label) + r"\W{0,3}:", deploy, re.I)]
         if absent:
@@ -928,8 +1030,46 @@ def check_design_match(text, boards=(), claimed=False):
     return out
 
 
+def check_parity(text, claimed=False):
+    """Missing-row strings for the Parity section (references/planning-and-tracking.md § Port parity).
+
+    claimed: the title or brief names a port, so the section is owed; a posted section is checked either way.
+    """
+    if text is None:
+        return [no_heading("Parity")] if claimed else []
+    cells = lambda row: [c.strip() for c in row.strip().strip("|").split("|")]
+    block = next((b for b in table_blocks(text)
+                  if all(any(col.lower() in h.lower() for h in cells(b[0])) for col in PARITY_COLUMNS)), None)
+    if block is None:
+        return ["Parity: no | " + " | ".join(PARITY_COLUMNS) + " | table (one row per source state)"]
+    header = cells(block[0])
+    col = {name: next(i for i, h in enumerate(header) if name.lower() in h.lower()) for name in PARITY_COLUMNS}
+    data = [cells(r) for r in block[2:]]
+    out = [] if data else ["Parity: the table has no state rows"]
+    cant_at = CANT_HEADING.search(text)
+    cant = text[cant_at.end():] if cant_at else ""
+    for r in data:
+        get = lambda name: r[col[name]] if len(r) > col[name] else ""
+        state = get("State") or "?"
+        if PARITY_EMPTY.match(get("Test")):
+            out.append(f"Parity: {state} has no test driving that state on the port")
+        for side in ("Source", "Port"):
+            if PARITY_EMPTY.match(get(side)):
+                out.append(f"Parity: {state} names no {side} file:line")
+        verdict = get("Verdict")
+        if PARITY_CANT.match(verdict):
+            key = re.sub(r"[*`_]", "", state).strip().lower()
+            line = next((ln for ln in cant.splitlines() if key and key in re.sub(r"[*`_]", "", ln).lower()), "")
+            if not re.search(r"https?://", line):
+                out.append(f"Parity: {state} is CANT with no '### Can't match, why' line naming it and a policy link")
+        elif not PARITY_MATCH.match(verdict):
+            out.append(f"Parity: {state} verdict '{verdict}' is an unexplained gap; build the source's behaviour "
+                       "(MATCH) or list it under '### Can't match, why' with a policy link (CANT)")
+    return out
+
+
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=(), carry=None):
+               design_boards=(), carry=None, title="", brief=""):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -945,6 +1085,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     carry: carry(named_sha) is True when evidence written for that earlier head still holds at the head
     (evidence_carries: Simon ordered the PR merged and every later commit is catch-up only).
+
+    title, brief: the PR title and any ticket or brief text; naming a port there owes the Parity section.
     """
     missing = []
     found, order = sections(body)
@@ -1010,6 +1152,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing += check_matrix_head(order, head, carry)
 
     missing += check_regression(found.get("Regression check"), list(modified or ()), light)
+    missing += check_no_regression(found.get("Regression check"))
 
     prod = found.get("Prod data")
     if prod is None:
@@ -1056,6 +1199,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
         missing.append(f"Screenshots: a Light PR posts its BEFORE/AFTER pair ({LIGHT_PAIR} images, or one composed "
                        f"pair whose alt names before and after); this section posts {pair_images(shots)}")
 
+    missing += check_one_evidence_set(body, order)
     runs = found.get("Verification runs")
     if runs is not None and shots is not None:
         missing += check_runs_above_screenshots(order)
@@ -1091,6 +1235,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += check_design_match(design, tuple(design_boards or ()), claimed)
     if design is not None and head and table_blocks(design):
         missing += check_section_head(order, "Design match", head, carry)
+
+    missing += check_parity(found.get("Parity"), PORT_CLAIM.search(f"{title}\n{brief}") is not None)
 
     collapsed = len(COLLAPSED.findall(body_html or ""))
     if collapsed:
@@ -1360,7 +1506,30 @@ def fetch(repo, pr):
     installed = reaches_installed_builds(changed, roots, ignore)
     head = (data.get("head") or {}).get("sha") or ""
     return (data.get("body") or "", data.get("body_html") or "", unresolved, files, installed, head,
-            ships_native_app(roots), changed)
+            ships_native_app(roots), changed, data.get("title") or "")
+
+
+COMMENTS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
+  repository(owner:$owner,name:$name){pullRequest(number:$pr){author{login}
+    comments(first:100,after:$after){nodes{id databaseId isMinimized body author{login}}
+      pageInfo{hasNextPage endCursor}}}}}"""
+
+
+def fetch_comments(repo, pr):
+    """(PR author login, [{id, databaseId, author, body, isMinimized}]) for every issue comment on the PR."""
+    owner, name = repo.split("/", 1)
+    out, after = [], None
+    while True:
+        args = ["api", "graphql", "-f", "query=" + COMMENTS_QUERY, "-F", f"owner={owner}",
+                "-F", f"name={name}", "-F", f"pr={pr}"]
+        if after:
+            args += ["-F", f"after={after}"]
+        pull = gh(*args)["data"]["repository"]["pullRequest"]
+        author = (pull.get("author") or {}).get("login") or ""
+        out += [{**c, "author": (c.get("author") or {}).get("login") or ""} for c in pull["comments"]["nodes"]]
+        if not pull["comments"]["pageInfo"]["hasNextPage"]:
+            return author, out
+        after = pull["comments"]["pageInfo"]["endCursor"]
 
 
 def feedback_count(repo, pr):
@@ -1380,6 +1549,8 @@ def main():
     ap.add_argument("--pr", required=True, type=int)
     ap.add_argument("--design-board", action="append", default=[],
                     help="a board the session recorded (repeatable); its Design match row must PASS")
+    ap.add_argument("--brief", action="append", default=[],
+                    help="a file holding the ticket or brief text (repeatable); naming a port there owes ## Parity")
     ap.add_argument("--feedback-count", action="store_true",
                     help="print the PR's reviews, review comments and non-bot comments, then exit")
     args = ap.parse_args()
@@ -1394,8 +1565,10 @@ def main():
             return 2
         return 0
     try:
-        body, body_html, unresolved, modified, installed, head, native, changed = fetch(args.repo, args.pr)
-    except (RuntimeError, KeyError, TypeError, ValueError) as err:
+        body, body_html, unresolved, modified, installed, head, native, changed, title = fetch(args.repo, args.pr)
+        author, comments = fetch_comments(args.repo, args.pr)
+        brief = "\n".join(Path(f).read_text(encoding="utf-8", errors="replace") for f in args.brief)
+    except (RuntimeError, KeyError, TypeError, ValueError, OSError) as err:
         print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
         return 2
     if len(body.strip()) < 200 or not body_html.strip():
@@ -1403,7 +1576,8 @@ def main():
               file=sys.stderr)
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
-                         args.design_board, carry_for(args.repo, args.pr, head))
+                         args.design_board, carry_for(args.repo, args.pr, head), title, brief)
+    missing += check_evidence_comments(comments, author, body)
     missing, waived = evidence_waiver(missing, body, bool(missing) and merge_ordered(args.repo, args.pr))
     for row in waived:
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: Simon's logged merge order, "

@@ -212,6 +212,11 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
     #
+    # meta-subscription-load-balance — which AI subscription the workers spend, floors and resets.
+    {"phrase": "load balance my subscriptions", "expect": "meta-subscription-load-balance"},
+    {"phrase": "we're running out of claude, move to codex", "expect": "meta-subscription-load-balance"},
+    {"phrase": "drain codex to 10% and keep it for reviews", "expect": "meta-subscription-load-balance"},
+    #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
     {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},
@@ -525,6 +530,19 @@ HOOK_ROUTING: list[dict] = [
           ("./a.sh & ./b.sh & wait", "allow"),
           ("npm test 2>&1 | tee /tmp/t.log", "allow"),
       )),
+    # ... and, on a run_in_background call, a sleep loop with no bound or one waiting on pgrep -f.
+    *({"event": "PreToolUse", "tool": "Bash",
+       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                  "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                  "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                  "detached-job-guard.py"],
+       "tool_input": {"command": command, "run_in_background": True},
+       "decides": {"detached-job-guard.py": decision}}
+      for command, decision in (
+          ('until ! pgrep -f "local-capacity.py run --owner x" >/dev/null; do sleep 3; done', "deny"),
+          ("until grep -q passed /tmp/t.log; do sleep 10; done", "deny"),
+          ("timeout 30m bash -c 'until grep -q passed /tmp/t.log; do sleep 10; done'", "allow"),
+      )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
      "expect": ["work-resource-guard.sh"]},
     # chrome-devtools tools fire the mcp__.* work guard (navigate_page and emulate also their own guards, below);
@@ -599,10 +617,10 @@ HOOK_ROUTING: list[dict] = [
     {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "config-metrics-log.sh", "session-reaper.py"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "repo_freshness.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py"]},
     # Stop is the one event where a wrong matcher is unrecoverable from inside the session it hits,
     # so it is pinned: reconciliation, links, scenario handoff proof and branch/decision gates.
-    {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py", "decision_ledger.py", "obligations.py", "worker_liveness.py", "work_queue.py"]},
+    {"event": "Stop", "tool": None, "expect": ["intent-ledger.sh", "bare-reference-guard.py", "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py", "decision_ledger.py", "obligations.py", "worker_liveness.py", "work_queue.py", "supervisor.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.
     {"event": "SessionStart", "tool": None,
@@ -666,4 +684,49 @@ HOOK_ROUTING += [
      'tool_input': {'prompt': 'Inspect our app preview at http://localhost:3000'},
      'decides': {'connector-first-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
+]
+
+# The orchestrator walk guard reads every prompt, every Bash call (an hc run brief) and every Agent/Task spawn.
+# Outside an orchestrator session (no mark, as here) it passes; hooks/orchestrator-walk-guard.test.py drives
+# the orchestrator side: a spawn that sets up a walk for Simon is denied and the prompt gets Reviewer context.
+for case in HOOK_ROUTING:
+    if ((case['event'] == 'PreToolUse' and case['tool'] in {'Bash', 'Agent', 'Task'})
+            or case['event'] == 'UserPromptSubmit'):
+        case['expect'].append('orchestrator-walk-guard.py')
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py', 'orchestrator-walk-guard.py'],
+     'tool_input': {'prompt': 'Set up the local stack for PR #2038 so Simon can test the happy path'},
+     'decides': {'orchestrator-walk-guard.py': 'allow'}}
+    for tool in ('Agent', 'Task')
+]
+# The mainstream-first guard reads every Bash call and every Edit/Write/MultiEdit: a new config-repo utility
+# under bin/, hooks/ or scripts/ without a `mainstream:` line naming the option, signal and link is denied;
+# an added dependency, an install command or a session's first uncapped heavy run gets a note only
+# (hooks/mainstream-first-guard.py, references/code-best-practices.md § Mainstream first).
+for case in HOOK_ROUTING:
+    if case['event'] == 'PreToolUse' and case['tool'] in {'Bash', 'Edit', 'Write', 'MultiEdit'}:
+        case['expect'].append('mainstream-first-guard.py')
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': 'Write',
+     'expect': ['memory-durability-guard.py', 'worktree-path-guard.py', 'mainstream-first-guard.py'],
+     'tool_input': {'file_path': '/nonexistent-mf/.agents/bin/' + name, 'content': content},
+     'decides': {'mainstream-first-guard.py': decision}}
+    for name, content, decision in (
+        ('retry_helper.py', 'import time\n', 'deny'),
+        ('retry_helper.py', '# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity\n', 'allow'),
+        ('retry_helper.test.py', 'x', 'allow'),
+    )
+]
+# The quota soft stop and resume (bin/quota_resume.py): every prompt, session start and tool result reads the
+# stored usage reading; PreToolUse on Agent, Task and Bash denies new heavy work past the threshold; StopFailure
+# on rate_limit checkpoints a session that hit the hard limit mid-turn.
+for case in HOOK_ROUTING:
+    if (case['event'] in ('UserPromptSubmit', 'SessionStart', 'PostToolUse')
+            or (case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task', 'Bash'))):
+        case['expect'].append('quota_resume.py')
+HOOK_ROUTING += [
+    {"event": "StopFailure", "tool": "rate_limit", "expect": ["quota_resume.py"]},
+    {"event": "StopFailure", "tool": "server_error", "expect": []},
+    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py",
+                                                       "orchestrator-walk-guard.py"]},
 ]

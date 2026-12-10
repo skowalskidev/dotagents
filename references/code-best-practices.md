@@ -23,6 +23,32 @@ When bumping to "latest", apply then **build + test to verify**, and watch peer-
 (e.g. `firebase-functions@7` peer-requires `firebase-admin <=13`) — pin back what the ecosystem doesn't
 support yet and tell me which and why.
 
+## Mainstream first: check before you build, add or run
+
+`rules/engineering-standards.md` § Choose mainstream owns the adoption bar; this section is the check
+that applies it at the moment of writing, and `hooks/mainstream-first-guard.py` fires it.
+
+**DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
+and take the first that fits:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
+MemoryMax=`, launchd/systemd timers, `timeout`, git's own commands); (2) the service's official CLI
+(`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package for the job; (4) our own code.
+Record one line: option, adoption signal from its own repo or registry (stars, weekly downloads,
+official or OS backing, a release this year), primary link, verdict.
+**NUMBER:** one search, at most 5 minutes. Adoption floor: official or OS backing, or about 1,000 stars,
+or about 1M weekly (npm) / monthly (PyPI) downloads; below it, name why in the same line.
+**Where the line goes:** a new script under the config repo's `bin/`, `hooks/` or `scripts/` carries it as
+a `mainstream:` comment with a link (the guard denies the write without one); elsewhere it goes in the
+commit or PR body.
+**Stdlib-only config scripts:** `~/.agents` Python runs with no pip dependencies (`dotfiles/Brewfile`
+is the dependency list), so a package that fits only through pip is cited, not imported: keep the stdlib
+code and name the package whose semantics it copies. A Homebrew CLI that fits goes in the Brewfile.
+**Read the tool's limits before relying on it:** its documented resource needs, rate limits and the
+failure modes on its issue tracker; for a heavy run, `references/testing-strategy.md` § Resource preflight.
+If the honest mainstream choice is genuinely worse for the case, say so and recommend the fit anyway;
+the burden is on justifying the deviation from the popular default.
+TEST: every new config-repo script holds a `mainstream:` line with a link; every new dependency in a PR
+names its signal. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
+
 ## Code quality
 
 - Keep everything DRY and SRP. Reuse existing components, utilities, types, and infrastructure before writing anything new; refactor to extract reusable components when warranted.

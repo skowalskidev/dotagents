@@ -19,6 +19,22 @@ def check(cond, msg):
 
 
 roles = ar.load()
+
+# An orchestrator handover re-points the old one's live workers (Herdr cannot re-parent a live terminal).
+_fleet = [{"address": "t1", "agent": "claude-code", "state": "live"},
+          {"address": "t62", "agent": "claude-code", "parent": "t1", "state": "live", "status": "done"},
+          {"address": "box/t4d", "agent": "claude-code", "parent": "t1", "state": "live", "status": "working"},
+          {"address": "t3", "agent": "zsh", "parent": "t1", "state": "live"},
+          {"address": "t70", "agent": "codex", "parent": "t1", "state": "finished"},
+          {"address": "t6q", "agent": "codex", "parent": "t6g", "state": "live"}]
+_sent = []
+_res = ar.repoint("t1", "t6g", _fleet, lambda a, text: _sent.append((a, text)) or True)
+check([a for a, _ in _res] == ["t62", "box/t4d"],
+      f"repoint must reach every live agent child of the old orchestrator, remote ones included, no shells: {_res}")
+check(all("hc send t6g" in text and "t1" in text for _, text in _sent),
+      "the repoint message must name the new address to hc send to and the old one to stop using")
+check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62", True), ("box/t4d", False)],
+      "a failed send must be reported, not dropped")
 check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")
@@ -35,6 +51,22 @@ for ask in ("bring up the test when ready for me to walk", "I want to walk #1938
             "let me test it myself on my phone"):
     check(ar.route(roles, "orchestrator", ask) == "down reviewer",
           f"a walk or preview ask on a PR typed in the Orchestrator must go to the Reviewer, not a setup agent: {ask!r}")
+# 2026-12-10: "i wqant to test it quickly to verify the happy path" matched no routes_down phrase, so the
+# Orchestrator spawned its own setup agent. A first-person test, verify, walk or try ask goes down by intent.
+for ask in ("i wqant to test it quickly to verify the happy path", "I want to test #2038", "test it quickly",
+            "verify it myself", "check the happy path myself", "walk me through it", "let me check #2038",
+            "can i tset it on my phone", "I'd like to verify the happy path", "lemme poke at it quickly"):
+    check(ar.route(roles, "orchestrator", ask) == "down reviewer",
+          f"a first-person test ask typed in the Orchestrator must go to the Reviewer: {ask!r}")
+for ask in ("do you need me to test?", "run the tests on main", "i want the tests to pass on main",
+            "I'll check the CI logs", "do you want me to verify it"):
+    check(ar.route(roles, "orchestrator", ask) == "handle",
+          f"an agent-directed test ask or a question to Simon stays with the Orchestrator: {ask!r}")
+for brief in ("Set up the local stack for PR #2038 so Simon can test the happy path",
+              "Boot the simulator and prepare the walk for #2038", "Pace Simon through #2038 one step at a time"):
+    check(ar.walk_setup(brief), f"a brief that sets up a walk for Simon must be caught: {brief!r}")
+for brief in ("Fix the flaky deno test on #2038 and push", "The Reviewer asked: set up the walk so Simon can test"):
+    check(not ar.walk_setup(brief), f"a build brief or a Reviewer-asked setup must pass: {brief!r}")
 check("spawns nothing for that walk" in json.loads((ROOT / "contracts" / "agent_roles.json").read_text())
       ["forwarding"]["down"], "the down-forwarding text must keep walk setup with the Reviewer")
 check(ar.route(roles, "orchestrator", "the test suite is flaky on main") == "handle",

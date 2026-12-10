@@ -49,6 +49,12 @@ with tempfile.TemporaryDirectory() as d:
         ("a template named for a role", "hc run --bg reviewer 'review #12'"),
         ("a brief naming the reviewer skill", "hc run --bg --name r2 claude '/sk:meta-reviewer-conveyor-belt-review-priority-queue go'"),
         ("an orchestrator role agent", "hc run --bg --name orchestrator claude 'x'"),
+        ("the incident: a machine verify agent started in its own space (2026-12-11)",
+         """herdr-app do space.new '{"name":"verify asus (server)","folder":"/home/s/r","machine":"asus","argv":["/home/s/.local/bin/claude"],"focus":false}'"""),
+        ("a codex agent in a new tab", """herdr-app do tab.new '{"space":"sp1","argv":["codex"],"folder":"/r"}'"""),
+        ("the launcher in a new space", """herdr-app do space.new '{"name":"x","argv":["/Users/s/.agents/bin/claude-launch.py"]}'"""),
+        ("hc run --no-parent of a worker", "hc run --bg --no-parent --name pr12-gate --cwd /r claude 'gate #12'"),
+        ("hc run --no-parent on another machine", "hc run --bg --no-parent --on asus --name v codex 'verify'"),
     ]
     must_pass = [
         ("the launcher function as typed", "claude -p 'reply ok'"),
@@ -66,7 +72,23 @@ with tempfile.TemporaryDirectory() as d:
         ("a task worker under the Orchestrator", "hc run --bg --name pr1931-gate --cwd /r claude 'gate #1931'"),
         ("a Reviewer's prep worker", "hc run --bg --name review-1922 claude 'prepare #1922; report to the Reviewer'"),
         ("the role helper itself", "python3 ~/.agents/bin/agent_roles.py send reviewer --cwd /r 'walk #1922'"),
+        ("a remote worker started as the caller's child", "hc run --bg --on asus --outlive-parent --name verify-asus claude 'verify'"),
+        ("the worker launcher", "python3 ~/.agents/bin/worker_launch.py --name v --on asus --cwd /home/s/r 'verify'"),
+        ("a shell-only space", """herdr-app do space.new '{"name":"logs","folder":"/r","focus":false}'"""),
+        ("a space Simon asked for", """HERDR_TOP_LEVEL=simon-asked herdr-app do space.new '{"name":"mine","argv":["claude"]}'"""),
+        ("hc run --no-parent of a non-agent program", "hc run --bg --no-parent --name srv npm run dev"),
+        ("reading spaces", "herdr-app ls | grep claude"),
         ("the config's own bin script", f"python3 {GUARD.parent.parent / 'bin' / 'haiku_judge.py'} --help"),
+    ]
+    must_fire += [
+        ("the incident: base64 piped into hc exec with no -i", "base64 f | hc exec --on asus -- sh -c 'base64 -d > /tmp/f'"),
+        ("a redirect into hc exec with no -i", "hc exec --on asus -- sh -c 'cat > /tmp/f' < local.txt"),
+    ]
+    must_pass += [
+        ("a pipe into hc exec -i", "cat f | hc exec -i --on asus -- tee /tmp/f"),
+        ("a pipe into hc exec --stdin", "cat f | hc exec --stdin --on asus -- tee /tmp/f"),
+        ("hc exec with no stdin, piped onward", "hc exec --on asus -- cat /tmp/f | head -3"),
+        ("hc exec whose program takes -i", "hc exec --on asus -- grep -i foo /tmp/f"),
     ]
     for name, cmd in must_fire:
         check("fires: " + name, decision(cmd, d) == "deny")

@@ -1434,6 +1434,19 @@ gate)
   if [ "$status" != PASS ] && [ -z "$reason" ]; then
     echo "gate: $status needs a reason (the blocker, or why the harness does not apply)" >&2; exit 2
   fi
+  # An unmerged PR below in a stack never blocks CI or the stages: retarget to main and mark ready
+  # (references/git-pr-deploy.md § Stacked PRs verify in parallel; the fix for 9 stacked PRs held
+  # BLOCKED for hours as "stacked under unmerged #N = no CI").
+  if [ "$status" != PASS ]; then
+    lower="$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]')"
+    if printf '%s' "$lower" | grep -Eq '(stack|base pr|lower pr|parent pr|pr below|(under|on) #[0-9]+)' \
+       && printf '%s' "$lower" | grep -Eq '(unmerged|not merged|no ci|(until|once|after|wait[a-z]*( on| for)?) .*(land|merg))'; then
+      echo "gate: $status refused: an unmerged PR below in a stack is not a blocker. Retarget this PR \
+to main so CI runs (gh pr edit <n> --base main), mark it ready (gh pr ready <n>), run its stages now \
+in parallel with the rest of the stack, and record the gate at its head. Only the merge order is \
+serial (references/git-pr-deploy.md § Stacked PRs verify in parallel)." >&2; exit 2
+    fi
+  fi
   # A PASS names its tier, because the tier decides which stage receipts it needs; an untiered PASS
   # would skip that check.
   if [ "$status" = PASS ] && [ -z "$tier" ]; then

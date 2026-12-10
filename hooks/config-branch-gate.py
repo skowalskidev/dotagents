@@ -53,7 +53,8 @@ def land_now(root, session):
         "Finished config-update branches this session owns are not on origin/main and no lander is running for "
         "them; land each now, oldest first, one at a time (a verified repair lands when it is done, not at the "
         "session's end):\n" + rows + "\nNext: `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root "
-        + first[1] + " --diff`, read it, then `--reviewed <sha256>` in the background. If it cannot land, record "
+        + first[1] + " --diff`, read it, then `python3 ~/.agents/bin/config_land_queue.py enqueue --root " + first[1]
+        + " --reviewed <sha256>` (the one marshal lands it; you hand off). If it cannot land, record "
         "why: `python3 ~/.agents/bin/config_branches.py block <branch> \"<blocker; next action>\"`."
     )
     print(json.dumps({"decision": "block", "reason": reason}))
@@ -91,7 +92,8 @@ def main():
     reason = (
         "This session drafted config-update branches that are not on origin/main, and a drafted rule that "
         "never lands never takes effect:\n" + names + "\nLand each now, before the archive line: "
-        "then `python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff`, read it, `--reviewed <sha256>`. "
+        "then `python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff`, read it, and "
+        "`python3 ~/.agents/bin/config_land_queue.py enqueue --root <worktree> --reviewed <sha256>`. "
         "If something outside your control blocks it, record the blocker and its next action:\n"
         "  python3 ~/.agents/bin/config_branches.py block <branch> \"<blocker; next action>\"\n"
         "or, when a landed change replaces it:\n"
