@@ -21,7 +21,13 @@ first; this file only orders the run.
 
 ## Step 1 · Front-load Simon's block
 
-Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
+Follow the reference's § Run order: preflight, config clone and the user-space script first, then
+Simon's two-line block (the sudo + login `ssh -t` line, whose sudo script also keeps the box from ever sleeping per reference § 1b, and the `additionalDirectories` line) plus any
+preflight FIX lines. Walk the sudo line like the `additionalDirectories` step: the exact
+`ssh -t <user>@<host> 'bash ~/.agents/dotfiles/remote-box-sudo.sh'` line (alone for a box already
+logged in), its expected `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`,
+then your own verify run of the reference's § 7 rows 6c and 6d (never sleeps, screen blanks at 60 s,
+the woken console asks for a password). Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
 kinds) into ONE numbered block with the exact command and its expected result. Verify `ssh <host> 'command -v codex claude'` (non-login) prints both, else install the
 launchers (reference § 4). Always include the
 `additionalDirectories` step from the reference's § 4 (the exact `! ssh <host> ...` line, its expected
@@ -32,7 +38,7 @@ keep doing every step that does not depend on it.
 
 ## Step 2 · Run the sections in order
 
-Reach it, register it with Herdr, GitHub, both agents, this config, runtimes. Run each section's
+Reach it, register it with Herdr under the box's own `hostname -s` unless Simon names it (reference § 2), GitHub, both agents, this config, runtimes. Run each section's
 TEST right after it; fix and rerun a failing one before the next section. Record each section's
 evidence in the plan.
 

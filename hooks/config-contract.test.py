@@ -473,6 +473,20 @@ CRITERIA: list[tuple[str, str]] = [
      "re-merges in a day on a green branch) and fails it, passes a one-clean-one-conflict control, and "
      "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "
      "ship-check-merge-readiness name the check."),
+    ("remote-box-setup-is-three-scripts-and-two-lines",
+     "A remote box is set up by bin/remote-box-preflight.sh, dotfiles/remote-box-userspace.sh, "
+     "remote-box-sudo.sh and remote-box-login.sh, so Simon's block is one ssh -t line plus the "
+     "additionalDirectories line: the preflight names a changed host key with its ssh-keygen -R fix "
+     "and never edits ~/.ssh, the PATH block puts /usr/local/bin after fnm env, the login script skips "
+     "a done login, gstack setup restores the tracked settings.json, and the sudo script keeps a "
+     "dedicated box from ever sleeping (logind ignores, masked sleep targets, consoleblank) with a "
+     "verify row on suspend.target (the fix for the asus setup's seven separate human steps and its "
+     "accidental suspend, 2026-12-11)."),
+    ("remote-machine-named-after-its-hostname",
+     "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
+     "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
+     "TEST over both listings, and the setup skill names the default (the fix for a box registered as "
+     "simon-lan while its hostname was asus)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -1957,7 +1971,8 @@ def _declared_config_parts() -> set[str]:
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md"}
     for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*"):
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
+                    "dotfiles/remote-box-*.sh"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
                   if p.is_file() and not p.name.endswith(".test.py")}
     for p in (ROOT / "hooks").glob("*"):
@@ -4207,6 +4222,74 @@ def host_platform():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
+    import tempfile
+    scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
+               "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
+    for rel in scripts:
+        check((ROOT / rel).exists(), f"{rel} is missing.")
+        if (ROOT / rel).exists():
+            check(run(["bash", "-n", str(ROOT / rel)]).returncode == 0, f"{rel} fails bash -n.")
+    ref = read("references/remote-machine-setup.md")
+    check("## Run order" in ref and all(Path(r).name in ref for r in scripts),
+          "references/remote-machine-setup.md § Run order must name the four setup scripts.")
+    pre = read("bin/remote-box-preflight.sh")
+    check("ssh-keygen -R $host" in pre and re.search(r">>?\s*\S*\.ssh", pre) is None,
+          "remote-box-preflight.sh must print the ssh-keygen -R fix and never write ~/.ssh.")
+    with tempfile.TemporaryDirectory() as d:
+        stub = Path(d) / "ssh"
+        stub.write_text("#!/bin/sh\necho '@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@' >&2\nexit 255\n")
+        stub.chmod(0o755)
+        r = run(["bash", str(ROOT / "bin/remote-box-preflight.sh"), "u@10.9.9.9"],
+                env={**os.environ, "REMOTE_BOX_SSH": str(stub)})
+        check(r.returncode == 1 and "ssh-keygen -R 10.9.9.9" in r.stdout,
+              f"a changed host key must print the ssh-keygen -R fix and exit 1; got {r.returncode}: {r.stdout!r}")
+    user = read("dotfiles/remote-box-userspace.sh")
+    fnm_at = user.find("fnm env --shell bash)\"'")
+    usr_at = user.find("export PATH=\"/usr/local/bin:$PATH\"")
+    check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
+    check("aliases/default/bin/" in user
+          and "for b in node npm npx" in user,
+          "remote-box-userspace.sh must link node, npm and npx into ~/.local/bin from fnm's default alias.")
+    check("Non-login PATH" in ref and "for b in node npm npx codex claude" in ref,
+          "§ 7 must verify node, npm, npx, codex and claude on the non-login PATH.")
+    login = read("dotfiles/remote-box-login.sh")
+    check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    for key in ("HandleSuspendKey=ignore", "HandleSuspendKeyLongPress=ignore", "HandleHibernateKey=ignore",
+                "HandleLidSwitch=ignore", "HandleLidSwitchExternalPower=ignore",
+                "HandleLidSwitchDocked=ignore", "IdleAction=ignore",
+                "mask sleep.target suspend.target hibernate.target hybrid-sleep.target", "consoleblank=60"):
+        check(key in sudo, f"remote-box-sudo.sh must keep the box awake: {key} is missing.")
+    for key in ("/etc/profile.d/99-console-tmout.sh", "readonly TMOUT=60", "/dev/tty[0-9]*", "loginctl terminate-session",
+                "getty@tty1.service.d/90-blank.conf", "setterm --term linux --blank 1 --powerdown 1", "kernel.printk = 3 4 1 3"):
+        check(key in sudo, f"remote-box-sudo.sh must make a woken console ask for a password: {key} is missing.")
+    check("99-console-tmout.sh" in ref and "6d." in ref,
+          "references/remote-machine-setup.md must verify the console password step (§ 7 row 6d).")
+    check("systemctl restart systemd-logind" not in sudo,
+          "remote-box-sudo.sh must reload logind to apply the drop-in, not restart it.")
+    check("is-enabled suspend.target" in ref and "masked" in ref,
+          "references/remote-machine-setup.md must verify `systemctl is-enabled suspend.target` prints masked.")
+    tps = read("bin/install-third-party-skills.sh")
+    check("--setup-gstack" in tps and "checkout -- \"$settings\"" in tps,
+          "install-third-party-skills.sh --setup-gstack must restore the tracked settings.json.")
+
+
+def check_remote_machine_named_after_its_hostname() -> None:
+    ref = read("references/remote-machine-setup.md")
+    sec = ref.split("## 2 · Register it with Herdr", 1)[-1].split("\n## ", 1)[0]
+    check("hostname -s" in sec and "--name" in sec,
+          "references/remote-machine-setup.md § 2 must default the machine name to its `hostname -s`.")
+    check("hc machine update" in sec and "peers.json" in sec,
+          "§ 2's rename step must restart hc on the box (hc machine update) and check its peers.json, "
+          "or the box keeps labelling its notices with the old name.")
+    check(re.search(r"TEST:.*hostname -s", sec) is not None,
+          "§ 2's TEST must check both listings show the machine under its `hostname -s`.")
+    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
+    check("hostname -s" in skill,
+          "setup-remote-machine-copilot must name the hostname default when it registers the machine.")
 
 
 def check_host_platform_gates_native_only_work() -> None:

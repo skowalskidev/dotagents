@@ -16,12 +16,16 @@
 #
 #   ./install-third-party-skills.sh          # install or update all packs
 #   ./install-third-party-skills.sh --check  # report only, change nothing
+#   ./install-third-party-skills.sh --setup-gstack  # also run gstack's ./setup (full pack), keeping
+#                                                   # the tracked ~/.agents/settings.json untouched
 
 set -uo pipefail
 
 SKILLS_DIR="$HOME/.claude/skills"
 CHECK_ONLY=0
+SETUP_GSTACK=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
+[ "${1:-}" = "--setup-gstack" ] && SETUP_GSTACK=1
 
 # name|git url|minimum stars expected (documents WHY it is on the list)
 PACKS=(
@@ -84,6 +88,21 @@ for entry in "${PACKS[@]}"; do
     else echo "FAILED ($url)"; rc=1; fi
   fi
 done
+
+# gstack's ./setup writes its own Claude Code hooks (destructive-guard, timeline-stop) into
+# ~/.claude/settings.json, which agents-link.sh links to the TRACKED ~/.agents/settings.json, so the
+# config repo goes dirty and the next `pull --ff-only` refuses. --no-destructive-guard stops only one
+# of the two, so restore the tracked file after every run.
+if [ "$SETUP_GSTACK" -eq 1 ] && [ -x "$SKILLS_DIR/gstack/setup" ]; then
+  echo "gstack setup (full pack)..."
+  settings="$(readlink -f "$HOME/.claude/settings.json" 2>/dev/null || true)"
+  repo="$(git -C "$(dirname "${settings:-/nonexistent}")" rev-parse --show-toplevel 2>/dev/null || true)"
+  (cd "$SKILLS_DIR/gstack" && GSTACK_CHROMIUM_NO_SANDBOX=1 ./setup --pack full --no-destructive-guard) || rc=1
+  if [ -n "$repo" ] && ! git -C "$repo" diff --quiet -- "$settings"; then
+    git -C "$repo" checkout -- "$settings"
+    echo "  restored $settings (gstack setup had added its hooks to the tracked file)"
+  fi
+fi
 
 echo "Installed through Claude Code rather than cloned:"
 note_official
