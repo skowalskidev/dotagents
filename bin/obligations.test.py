@@ -111,6 +111,21 @@ check("gh pr merge 1924" in ob.overdue_text(rows), "its next action is the queue
 decision_ledger.append(root, {"t": "queued", "pr": "1924"})
 rows, _ = ob.collect(root, "", "s1", now=T)
 check(status(rows, "o-f2eb2a49") == ["waiting"], f"once queued it waits on the queue, not overdue: {rows}")
+# 2026-12-09, #2043: refused runs marked his order queued and it sat for 5 hours; his approved backfill was never
+# flagged. A queued order with no progress for OVERDUE_MIN is OVERDUE, and so is an approve order.
+decision_ledger.append(root, {"t": "decision", "id": "q2043", "session": "s1", "action": "merge", "kind": "explicit",
+                              "target": "2043", "target_text": "", "exclude": [], "condition": "now",
+                              "quote": "ok so do that ie automerge", "supersedes": [], "open_before": ["2043"],
+                              "head": "", "ts": local(50)})
+decision_ledger.append(root, {"t": "queued", "pr": "2043", "ts": local(40)})
+decision_ledger.append(root, {"t": "decision", "id": "b2043", "session": "s1", "action": "approve", "target": "2043",
+                              "target_text": "backfill 2043 to Meta", "exclude": [], "condition": "after the merge",
+                              "quote": "and backfill 2043", "supersedes": [], "open_before": ["2043"], "head": "",
+                              "ts": local(45)})
+rows, _ = ob.collect(root, "", "s1", now=T)
+check(status(rows, "o-q2043") == ["overdue"], f"a merge queued 40 min ago with no progress is OVERDUE: {rows}")
+check(status(rows, "o-b2043") == ["overdue"], f"an approved order 45 min old is OVERDUE: {rows}")
+check("every other allowed route" in ob.overdue_text(rows), "the approve order's next action names the other routes")
 
 # A worker's hand-back arrives as an hc message; the reply skips it.
 made = ob.record_handoffs(root, '<hc from="server/t4b">#1940 PASS standard at 0fddb7db0, CI 18/18, ready to queue</hc>', "s1")

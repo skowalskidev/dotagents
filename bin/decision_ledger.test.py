@@ -49,6 +49,11 @@ def setup() -> dict:
     return env
 
 
+def decision_lines(kind: str = "decision", text: str | None = None) -> list:
+    """The ledger's lines of one record kind (all of them when text is None: the file now)."""
+    text = (PROJECT / ".context" / "decisions.jsonl").read_text() if text is None else text
+    return [line for line in text.splitlines() if f'"t": "{kind}"' in line]
+
 def prs(*rows) -> None:
     PRS.write_text(json.dumps([{"number": int(n), "title": t, "headRefName": b} for n, t, b in rows]))
 
@@ -255,6 +260,77 @@ def finish_line(env: dict, dl) -> None:
     check(allow()[0] is False, "a later typed hold did not stop a follow-up merge")
 
 
+def order_quote(env: dict, dl) -> None:
+    """quote <id> (order_quote): the words of a live merge order, the waiver text intent-ledger.sh gate accepts as
+    "[order <id>]"; a forged, held or unknown id prints nothing, and a verified relay token stands in for a decision
+    logged on another machine (references/testing-strategy.md § A merge order waives evidence-only rows)."""
+    said = "merge when ready the walked PR 9101"
+    dl.append(PROJECT, {"t": "decision", "id": "oq-merge", "action": "merge", "target": "9101", "quote": said})
+    check(dl.order_quote(PROJECT, "oq-merge") == said, "a live merge order's quote was not returned")
+    r = subprocess.run([sys.executable, str(ENGINE), "quote", "oq-merge", "--root", str(PROJECT)], env=env,
+                       capture_output=True, text=True)
+    check(r.returncode == 0 and r.stdout.strip() == said, f"quote <id> did not print the order: {r.stdout}{r.stderr}")
+    r = subprocess.run([sys.executable, str(ENGINE), "quote", "oq-none", "--root", str(PROJECT)], env=env,
+                       capture_output=True, text=True)
+    check(r.returncode == 1 and not r.stdout, "quote of an unknown id printed or passed")
+    with open(PROJECT / ".context" / "decisions.jsonl", "a") as f:
+        f.write(json.dumps({"t": "decision", "id": "oq-forged", "action": "merge", "target": "9101",
+                            "quote": said, "sig": "0" * 64}) + "\n")
+    check(dl.order_quote(PROJECT, "oq-forged") == "", "a forged order's quote was returned")
+    dl.append(PROJECT, {"t": "decision", "id": "oq-hold", "action": "hold", "target": "9101", "quote": "hold 9101"})
+    check(dl.order_quote(PROJECT, "oq-merge") == "" and dl.order_quote(PROJECT, "oq-hold") == "",
+          "a held order, or the hold itself, returned a quote")
+    import datetime as _dt
+    stamp = _dt.datetime.now(_dt.timezone.utc)
+    token = {"t": "relay", "id": "oq-relayed", "action": "merge", "pr": "9102", "repo": "o/r",
+             "quote": "merge 9102 when ready", "ts": stamp.isoformat(timespec="seconds"),
+             "expires": (stamp + _dt.timedelta(hours=1)).isoformat(timespec="seconds")}
+    token["sig"] = dl._relay_sig(token)
+    dl.receive(dict(token))
+    check(dl.order_quote(PROJECT, "oq-relayed") == "merge 9102 when ready",
+          "a verified relayed merge order's quote was not returned")
+
+
+def order_survives_timeouts(env: dict, dl) -> None:
+    """The 2026-12-09 #2043 case: Simon typed "ok so do that ie automerge" answering a hand-back about merging #2043,
+    the decision-extract model step timed out, nothing was logged, and the merge guard refused the merge for hours
+    while its own judge timed out. A timed-out extraction is kept and retried at Stop, the logged order then lets the
+    guard merge with every model step timing out, and an order logged in another session counts in the session
+    holding the PR. Fails on the code before this change (no unextracted record, no session parameter)."""
+    said = "ok so do that ie automerge"
+    os.environ["CLAUDE_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(PROJECT)  # an earlier case points it elsewhere
+    prs(("2043", "Backfill missed upgrades to Meta", "poi-2043-backfill"), ("2044", "Other fix", "poi-2044"))
+    stub({"decision-extract": "timeout", "decision-bind": "timeout", "merge-order": "timeout"})
+    prompt(env, said)
+    check(not any(d.get("pr") == "2043" for d in dl.replay(PROJECT).values()),
+          "fixture: a timed-out extraction logged a decision")
+    check('"t": "unextracted"' in (PROJECT / ".context" / "decisions.jsonl").read_text(),
+          "#2043: a timed-out extraction of a merge order was dropped, not kept for a retry")
+    stub({"decision-extract:automerge": decision("merge", said, target="2043", condition="now"),
+          "decision-bind": "timeout", "merge-order": "timeout"})
+    hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check(any(d.get("pr") == "2043" and d["action"] == "merge" and d["quote"] == said
+              for d in dl.replay(PROJECT).values()), "#2043: the retried extraction did not log the merge order")
+    stub({"decision-extract": "timeout", "decision-bind": "timeout", "merge-order": "timeout"})
+    g = load_guard()
+    window = [("look at the backfill", set(), 0), (said, set(), 0)]
+    order = g.standing_order("2043", window, {}, str(PROJECT))
+    check(bool(order) and order.get("quote") == said and not order.get("hold"),
+          f"#2043: the guard did not read the logged order with every model step timing out: {order}")
+    check(g.logged_merge("2043", window, {"url": "https://github.com/o/r/pull/2043"}, str(PROJECT)) == (True, ""),
+          "#2043: a judge timeout voided the logged order")
+    # Typed in the orchestrator's session, merged from the session that holds the PR.
+    dl.append(PROJECT, {"t": "decision", "id": "x-2044", "session": "orch", "action": "merge", "kind": "explicit",
+                        "target": "2044", "condition": "now", "quote": "merge #2044", "head": ""})
+    here = [("run the gate", set(), 0)]
+    check(bool(g.standing_order("2044", here, {}, str(PROJECT), "worker")),
+          "an order logged in another session did not count in the session holding the PR")
+    check(not g.standing_order("2044", here, {}, str(PROJECT), "orch"),
+          "an order whose quote is not in its own session's typed messages counted there")
+    check(g.standing_order("2044", here + [("wait", set(), 0)], {}, str(PROJECT), "worker").get("hold"),
+          "a hold typed in the session holding the PR did not beat an order from another session")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -375,10 +451,13 @@ def main() -> int:
     check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "a message with no decision word reached the extractor")
     stub({"decision-extract": "error"})
     prompt(env, "ship #77 please")
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "an extraction error logged something")
+    check(decision_lines() == decision_lines(text=before), "an extraction error logged a decision")
+    check(decision_lines("unextracted") != decision_lines("unextracted", text=before),
+          "an extraction error on a merge-verb message was not kept for a retry")
     stub({"decision-extract": decision("merge", "not in the message", target="77")})
     prompt(env, "ship #77 please")
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before, "a quote absent from the typed message was logged")
+    hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check(decision_lines() == decision_lines(text=before), "a quote absent from the typed message was logged")
 
     # 7b. an explicit order is logged with no model step, one decision per PR it names, and a conditional one as
     # such (2026-12-07: "merge #1848 #1649 #1857 #1903 #1778 #1729", "merge if ready <url>" and "when you're done,
@@ -393,7 +472,7 @@ def main() -> int:
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
     for text in ("can you merge #1712?", "make #1712 merge ready", "don't merge #1712", "merge main into #1712"):
         prompt(env, text)
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+    check(decision_lines() == decision_lines(text=before),
           "a question, a non-order or a negation was logged as an explicit order")
 
     # 8. a question and a verb-less fragment are never orders; plain orders still are (2026-12-03: #1712 got a
@@ -459,6 +538,8 @@ def main() -> int:
 
     finish_line(env, dl)
     order_binding(env, dl)
+    order_quote(env, dl)
+    order_survives_timeouts(env, dl)
 
     # 11. a reply Simon pasted back is not his order (2026-12-08: five merge orders logged from the coordinator's own
     # sentence, pasted with a new question under it); his own short order typed after it still logs.
