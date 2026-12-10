@@ -3502,6 +3502,8 @@ def check_config_branch_ownership() -> None:
           "settings.json must wire hooks/config-branch-gate.py on Stop and on PostToolUse Bash.")
     check("config_branches.py" in (ROOT / "hooks/config-status.sh").read_text(),
           "hooks/config-status.sh no longer names adoptable branches via bin/config_branches.py.")
+    check("config_branches.py\" --root \"$REPO\" landable" in (ROOT / "hooks/config-status.sh").read_text(),
+          "hooks/config-status.sh no longer lists landable branches to land at the next turn boundary.")
     skill = " ".join((ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text().split())
     check("config_branches.py" in skill, "agent-config-update no longer points at the ownership and adoption flow.")
 

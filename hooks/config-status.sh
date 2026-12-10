@@ -61,14 +61,20 @@ if [ -n "$pending" ]; then
 "
   msg="${msg}NOTE: config change(s) drafted by /sk:agent-config-update are NOT on main yet:
 ${pending}
-Inspect each branch's owner, evidence and current purpose in the end-of-session learning, after this session's tasks. Resume ready authorized repairs then; preserve active, superseded or blocked work until its disposition is established. Do not present a generic land-or-drop question."
+Land each LANDABLE one below now, at this turn boundary, oldest first and one at a time (references/git-pr-deploy.md § Land each finished unit on its own); preserve active, superseded or blocked work until its disposition is established. Do not present a generic land-or-drop question."
+  landable="$(python3 "$REPO/bin/config_branches.py" --root "$REPO" landable 2>/dev/null)"
+  [ -n "$landable" ] && msg="${msg}
+
+LANDABLE (finished: last commit over 10 min old, clean worktree, no lander or process working in it):
+${landable}
+Land each: \`/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff\`, read it, then \`--reviewed <sha256>\` in the background."
   adopt="$(python3 "$REPO/bin/config_branches.py" --root "$REPO" adoptable 2>/dev/null)"
   if [ -n "$adopt" ]; then
     msg="${msg}
 
 ADOPTABLE (no live owner, idle past the adoption window; adopting is standing self-healing authority):
 ${adopt}
-In the end-of-session learning of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
+At the first turn boundary of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
   fi
 fi
 [ -n "$look_status" ] && msg="${msg}

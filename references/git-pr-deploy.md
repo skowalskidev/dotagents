@@ -721,8 +721,19 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   server's Ruby and fonts differ); an unreachable host falls back to local.
   Evidence (2026-12-03): six or seven suites at once on the Mac, at load 235 and 12.8 of 14 GB swap, made
   timing tests fail, and a post-merge run reverted a correct landing.
+- **A landing goes first:** the lander holding the landing lock re-checks a moved main ahead of every queued
+  validation (`agent-config-suite-first.lock`), so it waits for at most the one suite already running.
+  Evidence (2026-12-10): a lander held the landing lock 2 h waiting for the suite lock, which flock hands to
+  any waiter, while six finished branches validated one by one; nothing landed after 23:09.
+- **Land at the next turn boundary, not the session's end:** a branch whose last commit is over 10 min old,
+  in a clean worktree, with no lander or process working in it, is landable (`bin/config_branches.py
+  landable`). The Stop hook `hooks/config-branch-gate.py` blocks the owner's next turn with its land command,
+  and SessionStart lists every landable branch; the end-of-session pass only catches leftovers.
+  A repair whose cited task check is red stays held: record it with `config_branches.py block`.
+  Simon, 2026-12-08, on a repair in the way of his ask: "act on what I said, and the fix comes as a follow-up".
 TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
-failure leaves a revert on main plus a report (`bin/config-land-check.test.py`).
+failure leaves a revert on main plus a report (`bin/config-land-check.test.py`); a finished owned branch
+blocks the next turn with its land command (`bin/config_branches.test.py`).
 
 ### Test a change to Simon's live tools in a throwaway instance
 

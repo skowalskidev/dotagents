@@ -2,9 +2,11 @@
 """Stop and PostToolUse hook: the drafting session owns landing its config-update/* branch.
 
 PostToolUse (Bash): a `git worktree add ... -b config-update/<slug>` claims the branch for this session.
-Stop: when the session ends (its last message gives the archive line) while it owns an unlanded
-config-update/* branch with no recorded blocker, the end is blocked; a normal task turn never is,
-because config work belongs to the end-of-session learning. The block is naming the exact commands that end it (land with bin/config-land-check.py, or record a blocker
+Stop, every turn: a branch this session owns that is FINISHED (last commit over LAND_AFTER_MIN old, clean
+worktree, no lander running) blocks the turn's end until it lands, so each repair lands as soon as it is
+verified, one at a time, not at the session's end (Simon, 2026-12-10: "still waterfall not agile").
+Stop at the session's end (its last message gives the archive line): any unlanded owned branch with no
+recorded blocker blocks the end, the leftover pass. The block is naming the exact commands that end it (land with bin/config-land-check.py, or record a blocker
 with its next action, or a supersede with evidence). Loop safety: at most MAX_BLOCKS blocks per set of
 owned branches, then it lets the turn end. Delegated workers return results and are never blocked.
 """
@@ -28,6 +30,36 @@ def state_file(session):
     return root / re.sub(r"[^A-Za-z0-9._-]", "", session)
 
 
+def bounded(session, key):
+    """True while this set of branches has been blocked fewer than MAX_BLOCKS times."""
+    marker = state_file(session)
+    count = 0
+    if marker.exists():
+        old_key, _, old_count = marker.read_text().partition("\t")
+        count = int(old_count or 0) if old_key == key else 0
+    if count >= MAX_BLOCKS:
+        return False
+    marker.write_text(f"{key}\t{count + 1}")
+    return True
+
+
+def land_now(root, session):
+    ready = [r for r in cb.landable(root, session) if cb.load(root, r[0]).get("session") == session]
+    if not ready or not bounded(session, "land:" + ",".join(r[0] for r in ready)):
+        return 0
+    first = ready[0]
+    rows = "\n".join(f"  {b} (idle {idle:.0f} min) at {path}" for b, path, idle, _ in ready)
+    reason = (
+        "Finished config-update branches this session owns are not on origin/main and no lander is running for "
+        "them; land each now, oldest first, one at a time (a verified repair lands when it is done, not at the "
+        "session's end):\n" + rows + "\nNext: `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root "
+        + first[1] + " --diff`, read it, then `--reviewed <sha256>` in the background. If it cannot land, record "
+        "why: `python3 ~/.agents/bin/config_branches.py block <branch> \"<blocker; next action>\"`."
+    )
+    print(json.dumps({"decision": "block", "reason": reason}))
+    return 0
+
+
 def main():
     payload = json.loads(sys.stdin.read() or "{}")
     session = re.sub(r"[^A-Za-z0-9._-]", "", str(payload.get("session_id", ""))) or "unknown"
@@ -41,7 +73,7 @@ def main():
         return 0
     cb.heartbeat(root, session)
     if ARCHIVE_LINE not in str(payload.get("last_assistant_message") or ""):
-        return 0  # a task turn: config landing waits for the session's end
+        return land_now(root, session)  # a task turn: only finished branches with no lander running
     owned = cb.stop_gate(root, session)
     marker = state_file(session)
     if not owned:
