@@ -460,6 +460,12 @@ CRITERIA: list[tuple[str, str]] = [
      "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
      "addresses Simon (bin/agent_roles.test.py)."),
+    ("refresh-merges-replay-stack-churn",
+     "A PR branch takes the default branch or a parent branch only for a conflict, a needed change or "
+     "merge prep: bin/refresh_merges.test.py replays the 10 Dec 2026 stack history (8 clean parent "
+     "re-merges in a day on a green branch) and fails it, passes a one-clean-one-conflict control, and "
+     "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "
+     "ship-check-merge-readiness name the check."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -1255,6 +1261,14 @@ def check_intake_reuses_mid_run_plan() -> None:
     check(len(list((root / ".context").glob("*-plan.md"))) == 1 and
           "Retain the unfinished original request." in plan.read_text(), "Mid-run intake replaced the active work.")
     check(not (INTAKE_TEST_DIR / "contract-midrun.approved").exists(), "Intake still creates approval state.")
+
+
+def check_refresh_merges_replay_stack_churn() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "refresh_merges.test.py")])
+    check(result.returncode == 0, "bin/refresh_merges.test.py failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
+    for rel in ("references/git-pr-deploy.md", "references/parallelization.md",
+                "skills/sk/skills/ship-check-merge-readiness/SKILL.md"):
+        check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
 
 
 def check_asks_resurface_and_roles_route() -> None:
