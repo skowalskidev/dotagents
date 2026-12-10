@@ -76,6 +76,11 @@ evidence and a judge column per provider, with a primary-source link in every ro
 written before it existed still passes; the work harness's TEST requires it on Standard and Deep build,
 adopt and rebuild PRs. A Light PR's Part verdicts section is never checked: its judges are not required
 (references/research.md § Independent judges).
+A PR whose title or --brief text (the ticket or brief) names a port, counterpart or "same as" another app,
+platform or flow (PORT_CLAIM) holds a Parity section: a | State | Source | Port | Test | Verdict | table, one
+row per source state, each with a test and MATCH or CANT, and one '### Can't match, why' line with a policy
+link per CANT row (references/planning-and-tracking.md § Port parity). A posted Parity section is checked
+whatever the title says.
 Every posted image renders: body_html holds at least one <img> per image the body references (a Markdown
 image with alt text, or an <img> tag, outside code). An <img> whose alt holds a raw double quote ends the
 attribute early, so GitHub shows the whole tag as text (references/screenshot-review.md § PR evidence
@@ -126,6 +131,7 @@ SECTIONS = {
     "Screenshots": "Screenshots",
     "Part verdicts": "Part verdicts",
     "Design match": "Design match",
+    "Parity": "Parity",
 }
 # Named for body order and the rewrite; /sk:ship-pr owns when each appears, so the gate checks neither.
 LAYOUT_ONLY = ("Existing accounts", "Review")
@@ -170,6 +176,9 @@ NEEDS = {
     "Design match": ("'## Design match (head <sha>)'; a | Board | Report | Failed | Missing | Extra | "
                      "Unmeasured | Verdict | table, one PASS row per board and state with 0 in each count and "
                      "its .report.md path; one 'cause: <" + "|".join(DESIGN_CAUSES) + ">' line per exception"),
+    "Parity": ("on a PR whose title or brief names a port, counterpart or 'same as X': a | State | Source | "
+               "Port | Test | Verdict | table, one row per source state, a test in every row, Verdict MATCH "
+               "or CANT, and a '### Can't match, why' line with a policy link per CANT row"),
 }
 
 
@@ -235,6 +244,20 @@ NO_JOURNEY = re.compile(r"\bno (?:user[- ]|purchase |payment |sign[- ]in |change
 DESIGN_CLAIM = re.compile(r"\bpixel[- ]perfect\b|\b(?:implement|build|built|recreat|replicat|match)\w*\s+"
                           r"(?:(?:the|these|this|our|a|its)\s+)?(?:supplied\s+|approved\s+|new\s+)?"
                           r"(?:designs?|design boards?|boards?|mockups?|figma)\b", re.I)
+# references/planning-and-tracking.md § Port parity: a port, counterpart or "same as X" build owes a parity
+# table proving the source's behaviour state by state. Read from the title and any --brief text (ticket or
+# brief), never the body, whose prose says "same as" loosely.
+PLATFORMS = r"(?:ios|iphone|ipad|android|web|mac|macos|windows|desktop|mobile|native)"
+TARGET = r"(?:the\s+|our\s+|its\s+)?(?:" + PLATFORMS + r"\b|[\w-]+(?:\s+[\w-]+)?\s+(?:app|flow|screen|page)s?\b)"
+PORT_CLAIM = re.compile(r"\bport(?:s|ed|ing)?\s+(?:[\w-]+\s+){0,2}(?:to|from|of)\s+" + TARGET + r"|\bport(?:s|ed|ing)?\s+"
+                        + TARGET + r"|\b" + PLATFORMS + r"\W{0,2}port\b|"
+                        r"\bcounterparts?\b|\bsame as\s+" + TARGET + r"|"
+                        r"\blike the " + PLATFORMS + r"(?: app)?\b|\b(?:1:1|one[- ]to[- ]one) (?:copy|clone|port)\b", re.I)
+PARITY_COLUMNS = ("State", "Source", "Port", "Test", "Verdict")
+PARITY_MATCH = re.compile(r"^\W*MATCH\W*$", re.I)
+PARITY_CANT = re.compile(r"^\W*CAN['’]?T(?: MATCH)?\W*$", re.I)
+PARITY_EMPTY = re.compile(r"^\W*(?:|none|n/?a|todo|tbd|missing|no test|-+|—)\W*$", re.I)
+CANT_HEADING = re.compile(r"^#{3,6}\W*can['’]?t match\b[^\n]*$", re.I | re.M)
 DESIGN_COLUMNS = ("Board", "Report", "Failed", "Missing", "Extra", "Unmeasured", "Verdict")
 DESIGN_ZERO = ("Failed", "Missing", "Extra", "Unmeasured")
 CAUSE_LINE = re.compile(r"\bcause\W{0,3}:\**\s*([a-z][a-z ]*)", re.I)
@@ -928,8 +951,46 @@ def check_design_match(text, boards=(), claimed=False):
     return out
 
 
+def check_parity(text, claimed=False):
+    """Missing-row strings for the Parity section (references/planning-and-tracking.md § Port parity).
+
+    claimed: the title or brief names a port, so the section is owed; a posted section is checked either way.
+    """
+    if text is None:
+        return [no_heading("Parity")] if claimed else []
+    cells = lambda row: [c.strip() for c in row.strip().strip("|").split("|")]
+    block = next((b for b in table_blocks(text)
+                  if all(any(col.lower() in h.lower() for h in cells(b[0])) for col in PARITY_COLUMNS)), None)
+    if block is None:
+        return ["Parity: no | " + " | ".join(PARITY_COLUMNS) + " | table (one row per source state)"]
+    header = cells(block[0])
+    col = {name: next(i for i, h in enumerate(header) if name.lower() in h.lower()) for name in PARITY_COLUMNS}
+    data = [cells(r) for r in block[2:]]
+    out = [] if data else ["Parity: the table has no state rows"]
+    cant_at = CANT_HEADING.search(text)
+    cant = text[cant_at.end():] if cant_at else ""
+    for r in data:
+        get = lambda name: r[col[name]] if len(r) > col[name] else ""
+        state = get("State") or "?"
+        if PARITY_EMPTY.match(get("Test")):
+            out.append(f"Parity: {state} has no test driving that state on the port")
+        for side in ("Source", "Port"):
+            if PARITY_EMPTY.match(get(side)):
+                out.append(f"Parity: {state} names no {side} file:line")
+        verdict = get("Verdict")
+        if PARITY_CANT.match(verdict):
+            key = re.sub(r"[*`_]", "", state).strip().lower()
+            line = next((ln for ln in cant.splitlines() if key and key in re.sub(r"[*`_]", "", ln).lower()), "")
+            if not re.search(r"https?://", line):
+                out.append(f"Parity: {state} is CANT with no '### Can't match, why' line naming it and a policy link")
+        elif not PARITY_MATCH.match(verdict):
+            out.append(f"Parity: {state} verdict '{verdict}' is an unexplained gap; build the source's behaviour "
+                       "(MATCH) or list it under '### Can't match, why' with a policy link (CANT)")
+    return out
+
+
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=(), carry=None):
+               design_boards=(), carry=None, title="", brief=""):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -945,6 +1006,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     carry: carry(named_sha) is True when evidence written for that earlier head still holds at the head
     (evidence_carries: Simon ordered the PR merged and every later commit is catch-up only).
+
+    title, brief: the PR title and any ticket or brief text; naming a port there owes the Parity section.
     """
     missing = []
     found, order = sections(body)
@@ -1091,6 +1154,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += check_design_match(design, tuple(design_boards or ()), claimed)
     if design is not None and head and table_blocks(design):
         missing += check_section_head(order, "Design match", head, carry)
+
+    missing += check_parity(found.get("Parity"), PORT_CLAIM.search(f"{title}\n{brief}") is not None)
 
     collapsed = len(COLLAPSED.findall(body_html or ""))
     if collapsed:
@@ -1360,7 +1425,7 @@ def fetch(repo, pr):
     installed = reaches_installed_builds(changed, roots, ignore)
     head = (data.get("head") or {}).get("sha") or ""
     return (data.get("body") or "", data.get("body_html") or "", unresolved, files, installed, head,
-            ships_native_app(roots), changed)
+            ships_native_app(roots), changed, data.get("title") or "")
 
 
 def feedback_count(repo, pr):
@@ -1380,6 +1445,8 @@ def main():
     ap.add_argument("--pr", required=True, type=int)
     ap.add_argument("--design-board", action="append", default=[],
                     help="a board the session recorded (repeatable); its Design match row must PASS")
+    ap.add_argument("--brief", action="append", default=[],
+                    help="a file holding the ticket or brief text (repeatable); naming a port there owes ## Parity")
     ap.add_argument("--feedback-count", action="store_true",
                     help="print the PR's reviews, review comments and non-bot comments, then exit")
     args = ap.parse_args()
@@ -1394,8 +1461,9 @@ def main():
             return 2
         return 0
     try:
-        body, body_html, unresolved, modified, installed, head, native, changed = fetch(args.repo, args.pr)
-    except (RuntimeError, KeyError, TypeError, ValueError) as err:
+        body, body_html, unresolved, modified, installed, head, native, changed, title = fetch(args.repo, args.pr)
+        brief = "\n".join(Path(f).read_text(encoding="utf-8", errors="replace") for f in args.brief)
+    except (RuntimeError, KeyError, TypeError, ValueError, OSError) as err:
         print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
         return 2
     if len(body.strip()) < 200 or not body_html.strip():
@@ -1403,7 +1471,7 @@ def main():
               file=sys.stderr)
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
-                         args.design_board, carry_for(args.repo, args.pr, head))
+                         args.design_board, carry_for(args.repo, args.pr, head), title, brief)
     missing, waived = evidence_waiver(missing, body, bool(missing) and merge_ordered(args.repo, args.pr))
     for row in waived:
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: Simon's logged merge order, "
