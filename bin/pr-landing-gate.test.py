@@ -76,6 +76,14 @@ Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and requ
 | `src/auth/Gate.tsx` | 1 | Sign-in, Invite | buttons 0 px from the viewport bottom on base and head | PASS |
 | `Gate` newly mounted | - | mirrors `src/invite/Invite.tsx:41` | difference: none | PASS |
 
+No-regression:
+- Happy paths: sign-up then search, search.test.ts passes on base and head.
+- Paid paths: checkout from the paywall, checkout.test.ts passes on base and head.
+- Speed and results: PASS, no awaited step added; 20 replayed searches match base.
+- Errors: PASS, no new throw or error screen on a reached path.
+- Loading screens: N/A, the diff runs nothing before first paint.
+- Blocked steps: PASS, onboarding and pay steps pass onboarding.test.ts on base and head.
+
 ## Prod data
 
 **PASS with unknowns** (read-only).
@@ -595,6 +603,8 @@ lockin_bare = lockin_ok.replace("CHANGED: lock-in removes the switch, no screen 
 check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin_bare, HTML, 0)),
       "a bare Not covered: CHANGED with no reason passed")
 
+# The No-regression block every PR carries under Regression check (references/testing-strategy.md).
+NOREG = PASSING[PASSING.index("No-regression:"):PASSING.index("\n## Prod data")].strip() + "\n"
 # Regression check: one row per modified pre-existing file, each PASS or INTENDED, none FAIL.
 MODIFIED = ["src/settings/Limit.tsx", "src/auth/Gate.tsx"]
 check(gate.check_body(PASSING, HTML, 0, MODIFIED) == [],
@@ -613,7 +623,8 @@ check(any("records FAIL" in m for m in gate.check_body(failed, HTML, 0, MODIFIED
 untabled = section(PASSING, "Regression check", "## Regression check\n\nAll good.\n\n")
 check(any("no table" in m for m in gate.check_body(untabled, HTML, 0, MODIFIED)), "A regression check with no table passed")
 new_only = section(PASSING, "Regression check",
-                   "## Regression check\n\nNo pre-existing file modified: the diff only adds a new script and its test.\n\n")
+                   "## Regression check\n\nNo pre-existing file modified: the diff only adds a new script and its test.\n\n"
+                   + NOREG + "\n")
 check(gate.check_body(new_only, HTML, 0, []) == [], "A stated no-pre-existing-file reason failed")
 check("Regression check" in rows(gate.check_body(new_only, HTML, 0, MODIFIED)),
       "A no-pre-existing-file claim passed while the PR modifies existing files")
@@ -622,7 +633,7 @@ check("Regression check" in rows(gate.check_body(new_only, HTML, 0, MODIFIED)),
 two_col = section(PASSING, "Regression check",
                   "## Regression check\n\n| File | Result |\n|---|---|\n"
                   "| `src/settings/Limit.tsx` | INTENDED: monthly limit wording |\n"
-                  "| `src/auth/Gate.tsx` | PASS |\n\n")
+                  "| `src/auth/Gate.tsx` | PASS |\n\n" + NOREG + "\n")
 check(any("Base-vs-head evidence column" in m for m in gate.check_body(two_col, HTML, 0, MODIFIED)),
       "A regression table with no evidence column passed")
 blank = PASSING.replace("| buttons 0 px from the viewport bottom on base and head | PASS |", "|  | PASS |")
@@ -632,6 +643,32 @@ check(any("no base-vs-head evidence for" in m and "src/auth/Gate.tsx" in m
 dash = PASSING.replace("| buttons 0 px from the viewport bottom on base and head | PASS |", "| - | PASS |")
 check(any("no base-vs-head evidence for" in m for m in gate.check_body(dash, HTML, 0, MODIFIED)),
       "A modified file's row with a dash for evidence passed")
+
+# No-regression block: every tier, the six lines, each verdict line PASS, INTENDED or N/A with evidence.
+no_block = PASSING.replace(NOREG, "")
+check(any("no 'No-regression:' block" in m for m in gate.check_body(no_block, HTML, 0, MODIFIED)),
+      "A body with no No-regression block passed")
+for label in ("Speed and results", "Errors", "Loading screens", "Blocked steps"):
+    gone = PASSING.replace(next(ln for ln in NOREG.splitlines() if ln.startswith("- " + label + ":")) + "\n", "")
+    check(any(f"no '{label}:' line" in m for m in gate.check_body(gone, HTML, 0, MODIFIED)),
+          f"A No-regression block with no {label} line passed")
+no_happy = PASSING.replace("- Happy paths: sign-up then search, search.test.ts passes on base and head.\n", "")
+check(any("'Happy paths:'" in m for m in gate.check_body(no_happy, HTML, 0, MODIFIED)),
+      "A No-regression block with no Happy paths line passed")
+bare_verdict = PASSING.replace("- Errors: PASS, no new throw or error screen on a reached path.", "- Errors: PASS")
+check(any("'Errors:' line needs" in m for m in gate.check_body(bare_verdict, HTML, 0, MODIFIED)),
+      "An Errors line with a verdict and no evidence passed")
+no_verdict = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
+                             "- Loading screens: not awaited so it cannot be slower")
+check(any("'Loading screens:' line needs" in m for m in gate.check_body(no_verdict, HTML, 0, MODIFIED)),
+      "A Loading screens line with no PASS, INTENDED or N/A passed")
+failed_line = PASSING.replace("- Errors: PASS, no new throw", "- Errors: FAIL, a new throw")
+check(any("'Errors:' line needs" in m for m in gate.check_body(failed_line, HTML, 0, MODIFIED)),
+      "A FAIL Errors line passed")
+intended = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
+                           "- Loading screens: INTENDED, the splash waits 120 ms more for the plan read Simon asked for.")
+check(gate.check_body(intended, HTML, 0, MODIFIED) == [],
+      f"An INTENDED Loading screens line with evidence failed: {gate.check_body(intended, HTML, 0, MODIFIED)}")
 
 # Installed native builds (references/git-pr-deploy.md § Deploy safety check 4).
 check(gate.reaches_installed_builds(["site/web/app/page.tsx"], ["ios", "site"]),
@@ -777,6 +814,14 @@ Tier: light (one CSS rule on a static marketing page). Skipped (tier light): ful
 |---|---|
 | `marketing/public/index.html` | INTENDED: the hero gap at 1200 px and wider |
 
+No-regression:
+- Happy paths: sign-up then search, search.test.ts passes on base and head.
+- Paid paths: checkout from the paywall, checkout.test.ts passes on base and head.
+- Speed and results: PASS, no awaited step added; 20 replayed searches match base.
+- Errors: PASS, no new throw or error screen on a reached path.
+- Loading screens: N/A, the diff runs nothing before first paint.
+- Blocked steps: PASS, onboarding and pay steps pass onboarding.test.ts on base and head.
+
 ## Screenshots
 No mobile surface: test fixture, a desktop marketing page.
 <!-- pr-evidence -->
@@ -786,6 +831,9 @@ No mobile surface: test fixture, a desktop marketing page.
 """
 HTML_MIN = '<h2>TLDR</h2><video controls src="review.mp4"></video><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
 LIGHT_MIN = LIGHT_MIN.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
+light_no_block = LIGHT_MIN.replace(NOREG, "")
+check(any("No-regression" in m for m in gate.check_body(light_no_block, HTML_MIN, 0, ["marketing/public/index.html"])),
+      "A Light PR with no No-regression block passed")
 IGNORE = ("marketing/**",)
 ROOTS = ["ios", "site", "marketing"]
 check(not gate.reaches_installed_builds([SITE], ROOTS, IGNORE),
@@ -884,8 +932,13 @@ Judge: OpenAI via Codex, SHIP, head 1234567.
 |---|---|---|---|---|
 | `site/web/app/signup/router.ts` | 1 | sign-up, checkout | router suite passes on base and head | PASS |
 
-Happy paths: sign-up then search, router.test.ts passes on base and head.
-Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.
+No-regression:
+- Happy paths: sign-up then search, router.test.ts passes on base and head.
+- Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.
+- Speed and results: PASS, the allowlist lookup adds no awaited step.
+- Errors: PASS, the 403 is removed and no new throw is added.
+- Loading screens: N/A, the router runs after first paint on a tap.
+- Blocked steps: PASS, sign-up and checkout steps pass router.test.ts on base and head.
 
 ## Screenshots
 
@@ -906,7 +959,7 @@ unlinked = HOTFIX.replace("per [the framework docs](https://example.com/docs/all
 check(any("no primary-source link" in m for m in gate.check_body(unlinked, HOTFIX_HTML, 0, (ACTION,), False,
                                                                   changed=HOTFIX_FILES)),
       "A Hotfix Mainstream practice line with no link and no departs passed")
-no_paid = HOTFIX.replace("Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.\n", "")
+no_paid = HOTFIX.replace("- Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.\n", "")
 check(any("'Paid paths:'" in m for m in gate.check_body(no_paid, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES)),
       "A Hotfix PR with no Paid paths line passed")
 no_rollback = HOTFIX.replace(" Rollback: revert the merge commit.", "")
