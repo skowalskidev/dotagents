@@ -153,6 +153,12 @@ CRITERIA: list[tuple[str, str]] = [
      "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
      "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
      "work, with no daemon or polling loop."),
+    ("allocator-one-priority-model-routes-live-work",
+     "One priority model (live > high > normal > low) in bin/machine_allocator.py decides placement, preemption and "
+     "resume; a live item is routed to an agent that can read it now, never one inside a long step, and re-routed to "
+     "the orchestrator after 120 s without an ack; timing comparisons run interleaved instead of waiting for a quiet "
+     "box; an ended owner's kept stack frees its slot at the cap; and the log measures live waits, idle capacity "
+     "while work was parked and overload minutes as KPIS.md SLOs each session."),
     ("test-browser-tabs-stay-labelled-and-swept",
      "Every test-browser tab keeps its task, persona and owner label through the page's own title changes and reloads, an unlabelled navigate_page is denied, and sweep closes only blank, unlabelled, ended, idle or own earlier-task tabs while live walks' tabs stay open."),
     ("agent-setups-preserve-provider-choice",
@@ -2713,6 +2719,32 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
+
+
+def check_allocator_one_priority_model_routes_live_work() -> None:
+    def flat(rel: str) -> str:
+        return " ".join((ROOT / rel).read_text().split())
+    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming"]),
+                       ("orchestrator_log.test.py", []), ("kpi.test.py", []),
+                       ("local-capacity.test.py", ["StackTests"])):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
+        check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    engine = (ROOT / "bin" / "machine_allocator.py").read_text()
+    for key in ("PRIORITIES = ('live', 'high', 'normal', 'low')", "LIVE_ACK_S = 120"):
+        check(key in engine, "bin/machine_allocator.py lost " + key)
+    check("time.sleep" not in engine.split("def cmd_live_check")[1].split("\ndef ")[0],
+          "live-check waits or polls; it must read once and return (no daemon)")
+    kpis = flat("KPIS.md")
+    for required in ("| Load balancing | Seconds a live item", "Idle-capacity minutes", "Overload minutes"):
+        check(required in kpis, "KPIS.md § Units no longer states: " + required)
+    par = flat("references/parallelization.md")
+    for required in ("One priority model", "machine_allocator.py route --label", "`LIVE_ACK_S` (120 s)",
+                     "never wait for a quiet box", "`pull <machine>:` line"):
+        check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
+    check("loadBalancing" in flat("references/session-performance.md"),
+          "session-performance.md § End-of-session learning no longer repairs the loadBalancing SLOs")
+    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    check("machine_allocator.py route --label" in skill, "The orchestrator skill no longer routes live items")
 
 
 def check_agent_setups_preserve_provider_choice() -> None:

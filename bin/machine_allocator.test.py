@@ -21,6 +21,7 @@ spec.loader.exec_module(alloc)
 _HERDR = Path(tempfile.mkdtemp()) / 'herdr.json'
 _HERDR.write_text('null')  # Herdr unreadable in tests: never shell out to the real `hc machine ls`
 os.environ['AGENT_ALLOCATOR_HERDR_FIXTURE'] = str(_HERDR)
+os.environ['AGENT_ORCHESTRATOR_LOG'] = str(_HERDR.with_name('orchestrator-log.jsonl'))  # never the real state log
 
 MAC_CAPS = {'macos': True, 'ios-simulator': True, 'android-emulator': True}
 LINUX_CAPS = {'macos': False, 'ios-simulator': False, 'android-emulator': False, 'apt': True}
@@ -518,13 +519,13 @@ class PreferPriorityMeasure(unittest.TestCase):
         self.assertEqual(high['placements'][0]['name'], 'mac')
         self.assertFalse(high['spill'])
 
-    def test_a_timing_run_never_places_on_a_saturated_machine(self):
+    def test_a_quiet_timing_run_never_places_on_a_saturated_machine(self):
         box = dict(IDLE_LINUX, cpu_idle_percent=8, psi_memory_some10=0.0)  # a worker still filling, past its line
-        result = alloc.place([MAC, LINUX], {'mac': self.MAC_IDLE, 'box': box}, dict(task(), measure=True))
+        result = alloc.place([MAC, LINUX], {'mac': self.MAC_IDLE, 'box': box}, dict(task(), measure=True, quiet=True))
         self.assertEqual(result['placements'][0]['name'], 'mac')
         self.assertIsNotNone(result['placements'][0]['load_per_core'])  # the load it ran at is recorded
         both = alloc.place([MAC, LINUX], {'mac': dict(self.MAC_IDLE, cpu_idle_percent=5), 'box': box},
-                           dict(task(), measure=True))
+                           dict(task(), measure=True, quiet=True))
         self.assertEqual(both['placements'], [])
         self.assertIn('timing run waits', both['busy']['box'])
 
@@ -709,6 +710,142 @@ class FillFreeCapacity(unittest.TestCase):
             self.assertIn('resume: t62 on box (normal): hc send box/t62 "resume heavy"', second.stdout)
             self.assertEqual(json.loads((Path(tmp) / 'parked.json').read_text()), [])
             self.assertEqual(json.loads((Path(tmp) / 'reservations.json').read_text())[0]['label'], 't62')
+
+
+class OnePriorityModel(unittest.TestCase):
+    """2026-12-09 replays: one priority model (live > high > normal > low) decides placement, preemption and resume
+    (Simon: "the load balancing needs constant refinement and refactors because it's still not very good at all in
+    many many cases")."""
+    MAC_TAPPED = dict(IDLE_MAC, load_per_core=1.5, cpu_idle_percent=0, swap_io_mib_s=0.0)  # ~20 agents, 0% idle
+    BOX_IDLE = dict(IDLE_LINUX, load_per_core=0.2, cpu_idle_percent=80, psi_memory_some10=0.0)
+    BOX_38 = dict(IDLE_LINUX, load_per_core=9.5, cpu_idle_percent=0, psi_memory_some10=0.0)  # load 38 on 4 cores
+
+    def test_levels_rank_live_first_and_labels_classify_live(self):
+        self.assertEqual(alloc.PRIORITIES, ('live', 'high', 'normal', 'low'))
+        self.assertLess(alloc.LEVEL_ORDER['live'], alloc.LEVEL_ORDER['high'])
+        self.assertEqual(alloc.classify_priority('live walk: chip overlap fix')[0], 'live')
+        self.assertEqual(alloc.classify_priority('P0 ticket')[0], 'high')
+
+    def test_live_takes_the_least_loaded_machine_like_high(self):
+        mac = dict(IDLE_MAC, load_per_core=0.3, cpu_idle_percent=85, swap_io_mib_s=0.0)
+        box = dict(IDLE_LINUX, cpu_idle_percent=50, psi_memory_some10=0.0)
+        live = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, dict(task(), priority='live'))
+        self.assertEqual(live['placements'][0]['name'], 'mac')
+
+    def test_case5_a_tapped_mac_sends_stacks_and_live_work_to_the_box(self):
+        """The Mac ran ~20 agents at 1.5 per core and 0% idle while walk stacks and previews kept landing there."""
+        docker_box = machine('box', 'linux', dict(LINUX_CAPS, docker=True), 4, 16, 'work', [WORK_CLAUDE])
+        for level in ('normal', 'live'):
+            with self.subTest(level=level):
+                got = alloc.place([MAC, docker_box], {'mac': dict(self.MAC_TAPPED), 'box': dict(self.BOX_IDLE)},
+                                  dict(task(), needs=['docker'], priority=level))
+                self.assertEqual(got['placements'][0]['name'], 'box')
+
+    def test_live_resumes_before_high_in_fill(self):
+        free = dict(self.BOX_IDLE, load_per_core=0.36, cpu_idle_percent=67, swap_io_mib_s=0.0)
+        parked = [{'label': 'p0', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
+                  {'label': 'walk fix', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
+        loads = lambda: {'mac': dict(self.MAC_TAPPED), 'box': dict(free)}  # noqa: E731
+        _, _, window = alloc.fill_decision([MAC, LINUX], loads(), parked, [], {}, 1000)
+        picks, _, _ = alloc.fill_decision([MAC, LINUX], loads(), parked, [], window, 1130)
+        self.assertEqual(picks[0]['label'], 'walk fix')
+
+    def test_case7_a_free_box_with_nothing_parked_prints_a_pull_line(self):
+        """A teammate's ship queue (12 PRs) waited overnight: no rule pulled the next queue in while priority work was light."""
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'mac': {'load': dict(self.MAC_TAPPED, cores=8, ram_gib=24)},
+                                           'box': {'load': dict(self.BOX_IDLE, cores=4, ram_gib=16)}}))
+            (Path(tmp) / 'fill-window.json').write_text(json.dumps(
+                {'box': {'free_since': time.time() - 300, 'last': time.time() - 150}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture),
+                       AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / 'olog.jsonl'))
+            out = subprocess.run([sys.executable, str(SOURCE), 'fill'], capture_output=True, text=True, env=env)
+            self.assertIn('pull box: idle capacity', out.stdout)
+            caps = [json.loads(line) for line in (Path(tmp) / 'olog.jsonl').read_text().splitlines()]
+            self.assertTrue(any(r['t'] == 'cap' and r['machine'] == 'box' and r['free'] for r in caps))
+
+
+class LiveRouting(unittest.TestCase):
+    """2026-12-09 case 3: a priority one-line UI fix went to a remote worker mid 9-minute build loop; the message sat
+    queued, `hc interrupt` could not break in, and it took 68 min."""
+    BUILDING = {'address': 'box/t62', 'machine': 'box', 'status': 'working', 'step': 'long'}
+    HOLDER = {'address': 'mac/t3', 'machine': 'mac', 'status': 'idle', 'holds': ['walk-stack']}
+
+    def test_never_routes_to_an_agent_inside_a_long_step(self):
+        got = alloc.route_live([self.BUILDING, self.HOLDER])
+        self.assertEqual(got['to'], 'mac/t3')
+        self.assertIn('long step', got['skipped']['box/t62'])
+
+    def test_a_working_agent_counts_as_a_long_step_unless_marked_interactive(self):
+        working = {'address': 'box/t70', 'machine': 'box', 'status': 'working'}
+        self.assertEqual(alloc.route_live([working])['to'], 'orchestrator')
+        self.assertEqual(alloc.route_live([dict(working, step='interactive')])['to'], 'box/t70')
+
+    def test_an_idle_agent_on_an_overloaded_box_is_skipped_and_the_orchestrator_makes_it(self):
+        idle_on_box = {'address': 'box/t9', 'machine': 'box', 'status': 'idle'}
+        got = alloc.route_live([self.BUILDING, idle_on_box], [MAC, LINUX],
+                               {'mac': dict(IDLE_MAC), 'box': dict(OnePriorityModel.BOX_38)})
+        self.assertEqual(got['to'], 'orchestrator')
+        self.assertIn('overloaded', got['skipped']['box/t9'])
+
+    def test_no_ack_in_two_minutes_reroutes(self):
+        rows = [{'label': 'fix', 'to': 'box/t62', 'sent_at': 1000}]
+        self.assertEqual(alloc.live_overdue(rows, 1000 + alloc.LIVE_ACK_S - 1), [])
+        self.assertEqual(len(alloc.live_overdue(rows, 1000 + alloc.LIVE_ACK_S)), 1)
+
+    def test_cli_route_ack_and_reroute_log_the_queued_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': []}))
+            workers = Path(tmp) / 'workers.json'
+            workers.write_text(json.dumps([dict(self.HOLDER, machine='nowhere')]))
+            log = Path(tmp) / 'olog.jsonl'
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ORCHESTRATOR_LOG=str(log))
+            run = lambda *a: subprocess.run([sys.executable, str(SOURCE)] + list(a), capture_output=True,  # noqa: E731
+                                            text=True, env=env)
+            out = run('route', '--label', 'a', '--workers', str(workers))
+            self.assertIn('route: a -> mac/t3', out.stdout)
+            self.assertEqual(run('ack', '--label', 'a').returncode, 0)
+            run('route', '--label', 'b', '--workers', str(workers))
+            live = Path(tmp) / 'live.json'
+            rows = json.loads(live.read_text())
+            rows[0]['sent_at'] -= 4080  # the 68-minute case
+            live.write_text(json.dumps(rows))
+            check = run('live-check')
+            self.assertEqual(check.returncode, 1)
+            self.assertIn('reroute: live item b sent to mac/t3', check.stdout)
+            logged = [json.loads(line) for line in log.read_text().splitlines() if '"live"' in line]
+            self.assertEqual([r['outcome'] for r in logged], ['acked', 'rerouted'])
+            self.assertGreaterEqual(logged[1]['queued_s'], 4080)
+
+
+class InterleavedTiming(unittest.TestCase):
+    """2026-12-09 case 4: a 30-run old-vs-new timing for a no-slower merge condition waited hours for a quiet box."""
+
+    def test_a_timing_run_places_on_a_loaded_box_and_says_interleave(self):
+        box = dict(IDLE_LINUX, cpu_idle_percent=8, psi_memory_some10=0.0)
+        mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0)
+        got = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, dict(task(), measure=True))
+        self.assertTrue(got['placements'])
+
+    def test_ab_plan_balances_the_arms_in_abba_blocks(self):
+        order = alloc.ab_plan(30, seed=3)
+        self.assertEqual((order.count('A'), order.count('B')), (30, 30))
+        for i in range(0, 60, 4):
+            block = order[i:i + 4]
+            self.assertIn(block, (['A', 'B', 'B', 'A'], ['B', 'A', 'A', 'B']))
+
+    def test_paired_verdict_holds_under_drifting_load(self):
+        drift = [1 + 0.1 * i for i in range(30)]  # the box gets busier through the run
+        a = [10 * d for d in drift]
+        same = [10 * d * 1.005 for d in drift]
+        slower = [10 * d * 1.06 for d in drift]
+        self.assertTrue(alloc.ab_verdict(a, same)['no_slower'])
+        self.assertFalse(alloc.ab_verdict(a, slower)['no_slower'])
+        self.assertIsNone(alloc.ab_verdict(a[:3], same[:3])['no_slower'])
 
 
 class HerdrNames(unittest.TestCase):

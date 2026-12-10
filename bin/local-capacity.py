@@ -1498,25 +1498,29 @@ def owner_transcript_age(owner, now=None):
     return now - max(times) if times else None
 
 
-def stack_lease_holds(lease, workspace, now=None):
+def stack_lease_holds(lease, workspace, now=None, at_cap=False):
     """True when a stack lease protects its stack from every sweep and reclaim: ownership comes from the
     lease record, never from where a session's cwd sits. A lease holds unless its owner is PROVEN ended:
     the owner names a session whose transcript has not changed for STACK_IDLE_MIN and no live session
     works in the workspace. A label owner, or one with no transcript found, is never proven ended; only
     its holder releases it (stack-release), and the watchdog names it.
-    (the fix for a live review worker's leased stack swept twice while its session ran from another cwd)"""
+    (the fix for a live review worker's leased stack swept twice while its session ran from another cwd)
+    at_cap: a new stack is refused at the cap. A keep marker then protects only while its owner is live: an owner
+    proven ended for STACK_HELD_QUIET_MIN gives the slot back (the fix for a preview kept for hours by an ended
+    owner that held 1 of 2 stack slots and blocked a new preview, 2026-12-09)."""
     if not lease:
         return False
     now = time.time() if now is None else now
-    if lease.get("keep_until", 0) > now:
+    kept = lease.get("keep_until", 0) > now
+    if kept and not at_cap:
         return True
     age = owner_transcript_age(lease["owner"], now)
-    if age is None or age < STACK_IDLE_MIN * 60:
+    if age is None or age < (STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN) * 60:
         return True
     return owner_session_live(lease["owner"], workspace)
 
 
-def idle_stacks(stacks, exclude=None, leases=None):
+def idle_stacks(stacks, exclude=None, leases=None, at_cap=False):
     """(Supabase stacks with no live session in their workspace and no change for STACK_IDLE_MIN, unknown).
 
     A stack whose lease is held by a live owner, or carries a future keep_until marker, is never idle.
@@ -1535,10 +1539,11 @@ def idle_stacks(stacks, exclude=None, leases=None):
         for workspace, stack in candidates:
             if session_owns_workspace(workspace, cwds):
                 continue
-            if stack_lease_holds(leases.get(workspace), workspace):
+            if stack_lease_holds(leases.get(workspace), workspace, at_cap=at_cap):
                 continue
             quiet = (time.time() - workspace_activity(workspace)) / 60
-            if quiet >= STACK_IDLE_MIN:
+            kept = (leases.get(workspace) or {}).get("keep_until", 0) > time.time()
+            if quiet >= (STACK_HELD_QUIET_MIN if kept else STACK_IDLE_MIN):
                 idle.append((workspace, stack["project"], int(quiet)))
     except GateError as exc:
         return [], str(exc)
@@ -1612,13 +1617,13 @@ def machine_stack_leases():
     return read_stack_leases(root)
 
 
-def stack_sweep(apply, exclude=None, leases=None):
+def stack_sweep(apply, exclude=None, leases=None, at_cap=False):
     """Name (apply=False) or stop (apply=True) idle stacks. A stack the machine's lease file holds is
     stopped only when the caller's own `leases` carries that same lease, i.e. the caller is the machine's
     capacity engine and idle_stacks has proven the holder ended. A sweep run under any other root (a test
     fixture, a --root override) never stops a leased stack: only its holder does (stack-release).
     (the fix for a test-suite deferral that stopped a live session's leased stack, reading an empty temp root)"""
-    idle, unknown = idle_stacks(observe_stacks(), exclude, leases)
+    idle, unknown = idle_stacks(observe_stacks(), exclude, leases, at_cap)
     if unknown:
         return ["idle stacks unknown (%s); nothing stopped" % unknown]
     if apply and idle:
@@ -1753,6 +1758,11 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
     swept += stack_sweep(True, exclude=workspace, leases=read_stack_leases(root))
     running = observe_stacks()
     if workspace not in running:
+        leases = read_stack_leases(root)
+        others = {ws: text for ws, text in stacks_in_use(leases, running).items() if ws != workspace}
+        if len(others) >= stack_ceiling(running, others)[0]:
+            swept += stack_sweep(True, exclude=workspace, leases=leases, at_cap=True)
+            running = observe_stacks()
         admission_guard("stack start")
     with locked(root):
         running = observe_stacks()

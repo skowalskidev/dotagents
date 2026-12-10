@@ -71,6 +71,9 @@ never trades one unit's SLI for another's.
 | Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
 | State retention | Active intent ledger bytes per repo once only protected entries remain | ≤ 1 MiB | `bin/state_retention.py`, run by every reaper sweep; `logs/state-retention.jsonl` |
 | State retention | Bytes the decision hook injects per prompt with no new or ejected order | ≤ 300 | `bin/decision_ledger.py prompt_text`; `state_retention.py measure` |
+| Load balancing | Seconds a live item (Simon waiting on it now) sat before an agent acknowledged it or it was re-routed, max per session | ≤ 120 | `machine_allocator.py route`/`ack`/`live-check` rows; `orchestrator_log.lb_metrics` → `kpi.py session` and `units` → `loadBalancing` |
+| Load balancing | Idle-capacity minutes: a machine free with its reserve slot while work sat parked, per session | ≤ 10 | `cap` rows from `place`, `fill` and `status`; same |
+| Load balancing | Overload minutes: a machine thrashing or overloaded, per session | ≤ 15 | same |
 | Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
 | Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
 | Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |
