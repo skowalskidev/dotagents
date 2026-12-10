@@ -2064,10 +2064,25 @@ def _vetoes(rec) -> bool:
     return rec[2] != "PASS" and not _waiver(rec)
 
 
-def _owner_records(hc: str, owner: dict) -> tuple:
+def _owner_records(hc: str, owner: dict, branch: str = "") -> tuple:
     """(records, cause): every gate record in a gateOwners machine's ledger (_gate_records), read with
-    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole."""
+    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole. With a branch
+    the main ledger has no record for, the records of that branch's own worktree ledger on the machine are added
+    (_worktree_ledger): a worker gates in its worktree, never in the main checkout (2026-12-10: #2104's deep gate
+    sat in the worker's worktree ledger and the guard said "no gate record at the pinned head")."""
     machine, path = owner["machine"], owner["ledgerPath"]
+    records, cause = _ledger_records(hc, machine, path)
+    if records is None or not branch or any(r[0] == branch for r in records):
+        return records, cause
+    other = _worktree_ledger(hc, machine, path, branch)
+    if other and other != path:
+        more, _ = _ledger_records(hc, machine, other)
+        if more:
+            records = sorted(records + more, key=lambda r: r[5])  # newest last across both ledgers, by stamp
+    return records, cause
+
+
+def _ledger_records(hc: str, machine: str, path: str) -> tuple:
     try:
         p = _hc_read(hc, machine, path)
     except OutOfTime:
@@ -2082,6 +2097,33 @@ def _owner_records(hc: str, owner: dict) -> tuple:
     if records is None:
         return None, f"the gate ledger on {machine} ends inside a fence, so its records could not be read"
     return records, ""
+
+
+LEDGER_SUFFIX = "/.context/intent-ledger.md"
+
+
+def _worktree_ledger(hc: str, machine: str, ledger_path: str, branch: str) -> str:
+    """The intent ledger of the worktree that has `branch` checked out in the gate owner's repository (the
+    ledgerPath's checkout), read from `git worktree list --porcelain` there by this guard, or ""."""
+    if not ledger_path.endswith(LEDGER_SUFFIX):
+        return ""
+    root = ledger_path[:-len(LEDGER_SUFFIX)]
+    try:
+        p = _run([hc, "exec", "--on", machine, "git", "-C", root, "worktree", "list", "--porcelain"],
+                 capture_output=True, text=True, timeout=min(10, time_left()))
+    except OutOfTime:
+        raise
+    except Exception:
+        return ""
+    if p.returncode != 0:
+        return ""
+    tree = ""
+    for line in p.stdout.splitlines():
+        if line.startswith("worktree "):
+            tree = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and tree.startswith("/"):
+            return tree + LEDGER_SUFFIX
+    return ""
 
 
 def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None,
@@ -2102,7 +2144,7 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
     causes, committed = [], None
     for owner in owners:
         machine = owner["machine"]
-        records, cause = _owner_records(hc, owner)
+        records, cause = _owner_records(hc, owner, branch)
         if cause:
             causes.append(cause)
             continue
@@ -2801,7 +2843,7 @@ def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = ""
         # merge Simon had ordered and waived). An unreadable owner ledger leaves the waiver standing.
         hc, stamp = _hc() if owners else "", mine[-1][5]
         for owner in owners if hc else []:
-            records, _ = _owner_records(hc, owner)
+            records, _ = _owner_records(hc, owner, branch)
             newer = [r for r in records or [] if r[0] == branch and r[1] == head and r[5] > stamp]
             if newer and _vetoes(newer[-1]):
                 return (f"{owner['machine']} recorded {newer[-1][2]} on {head[:12]} at {newer[-1][5]}, after "

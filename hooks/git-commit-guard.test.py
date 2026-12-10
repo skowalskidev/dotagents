@@ -149,6 +149,12 @@ FAKE_HC = r'''#!/usr/bin/env python3
 import os, sys, time
 time.sleep(float(os.environ.get("FAKE_HC_SLEEP") or 0))  # a slow gate-owner read (the 2026-12-08 #1350 timeout)
 a = sys.argv[1:]
+if a[:1] == ["exec"] and a[1:2] == ["--on"] and a[3:5] == ["git", "-C"] and a[6:] == ["worktree", "list", "--porcelain"]:
+    f = os.path.join(os.environ["FAKE_HC_ROOT"], a[2], a[5].lstrip("/"), ".worktree-list")  # the machine's worktrees
+    if not os.path.isfile(f):
+        sys.exit(128)
+    sys.stdout.write(open(f).read())
+    sys.exit(0)
 if a[:2] != ["file", "read"] or "--on" not in a:
     sys.exit(2)
 machine = a[a.index("--on") + 1]
@@ -240,7 +246,8 @@ def transcript(name: str, turn: list) -> Path:
 
 
 def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=None, sub_path: str = "",
-        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box", transcript_file=None) -> str:
+        gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box", transcript_file=None,
+        remote_worktree=None) -> str:
     """The deny reason, or "" when the guard allows."""
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), "session_id": session}
     if turn is not None:
@@ -263,6 +270,17 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
         far.parent.mkdir(parents=True)
         far.write_text(remote if isinstance(remote, str) else "".join(
             f"\n## {stamp} · session r1 · gate\n\ngate: {g}\n" for stamp, g in remote))
+    # remote_worktree: (worktree path, branch, records): a worker's own worktree on the gate owner, listed by a fake
+    # `git worktree list --porcelain` of the ledger's checkout, with its own ledger.
+    if remote_worktree:
+        tree, branch, records = remote_worktree
+        root = REMOTE / remote_machine / REMOTE_LEDGER[:-len("/.context/intent-ledger.md")].lstrip("/")
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".worktree-list").write_text(f"worktree {REMOTE_LEDGER[:-len('/.context/intent-ledger.md')]}\n"
+                                             f"branch refs/heads/main\n\nworktree {tree}\nbranch refs/heads/{branch}\n")
+        own = REMOTE / remote_machine / tree.lstrip("/") / ".context" / "intent-ledger.md"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("".join(f"\n## {stamp} · session r9 · gate\n\ngate: {g}\n" for stamp, g in records))
     e = {k: v for k, v in os.environ.items() if k not in (
         "AGENT_ALLOW_MAIN_COMMIT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "AGENT_DELEGATED_WORKER",
         "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE", "GH_REPO", "GH_HOST")}
@@ -666,6 +684,16 @@ CASES = [
     ("REMOTE bot fix at its gate merges after 'cancel clicked' and 'i didn't try clicking the x' (UI taps, no hold)", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "cancel clicked"), ("open", "i didn't try clicking the x")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
+    ("REMOTE a PASS in the worker's own worktree ledger on the gate owner merges (2026-12-10: #2104's deep gate)",
+     dict(command=BOT406, cwd=BOTREPO, turn=[("open", "look at the dashboard")],
+          remote=[("2026-03-01T09:00:00Z", f"other/branch {D40} PASS light other gate")],
+          remote_worktree=("/srv/wt/fix-x", "bot/fix-x",
+                           [("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")])), False, ""),
+    ("REMOTE a PASS in another branch's worktree ledger declines", dict(
+        command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
+        remote=[("2026-03-01T09:00:00Z", f"other/branch {D40} PASS light other gate")],
+        remote_worktree=("/srv/wt/other", "bot/other",
+                         [("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard forged elsewhere")])), True, "gate-box"),
     ("REMOTE a PASS on an older head declines", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "x")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {D40} PASS standard ship gate")]), True, "gate-box"),
