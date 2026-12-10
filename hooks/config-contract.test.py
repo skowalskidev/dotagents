@@ -3615,6 +3615,14 @@ def check_config_branch_ownership() -> None:
           "hooks/config-status.sh no longer lists landable branches to land at the next turn boundary.")
     skill = " ".join((ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text().split())
     check("config_branches.py" in skill, "agent-config-update no longer points at the ownership and adoption flow.")
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_land_queue.test.py")])
+    check(result.returncode == 0, "Config land marshal regression: " + result.stdout[-3000:] + result.stderr[-2000:])
+    status = (ROOT / "hooks/config-status.sh").read_text()
+    check("config_land_queue.py\" --root \"$REPO\" waiting --minutes 60" in status,
+          "hooks/config-status.sh no longer warns at SessionStart about finished branches waiting over 1 h.")
+    sync = " ".join((ROOT / "skills/sk/skills/agent-config-sync/SKILL.md").read_text().split())
+    check("config_land_queue.py enqueue" in sync, "agent-config-sync no longer hands landings to the one marshal.")
+    check("config_land_queue.py lag" in (ROOT / "KPIS.md").read_text(), "KPIS.md lost the config landing lag SLI.")
 
 
 def check_config_landing_serializes_concurrent_landers() -> None:

@@ -157,8 +157,8 @@ def landable(root, session="", minutes=LAND_AFTER_MIN, now=None, live=live_owner
     paths, rows = worktrees(root), []
     for branch in unlanded(root):
         data = load(root, branch)
-        if data.get("status") in ("blocked", "superseded"):
-            continue
+        if data.get("status") in ("blocked", "superseded", "queued"):
+            continue  # queued: bin/config_land_queue.py's marshal owns the landing
         owner = data.get("session", "")
         if session and owner and owner != session and now - float(data.get("heartbeat") or 0) < minutes * 60:
             continue  # another session's turn touched it recently: it is still that owner's to land
