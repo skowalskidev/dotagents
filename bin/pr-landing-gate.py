@@ -43,6 +43,11 @@ recorded but fails the gate: an unwalked installed build is never a pass. A file
 entry's `installedBuilds.pathsIgnore` globs in the local connector overlay (read through
 bin/monitoring_only.py, e.g. a separate marketing-site Worker the app never loads) reaches no installed
 build; an unreadable overlay ignores nothing.
+A PR that changes a backfill, replay, reprocess, resync, reindex or bulk-import route (LONG_RUN_PATH, tests
+excluded), at any tier, holds a `Platform limit:` line (references/git-pr-deploy.md § Deploy safety check 5):
+a measured or estimated run time at production volume against the platform's limit (two durations), or
+chunking (since/until, cursor, window or batch) with a bounded concurrency number, or a reasoned
+does-not-apply. A missing or bare line fails.
 In such a repo every Standard or Deep PR's Deploy TLDR, a native-only or web-only PR included, holds an
 app build line: `No app build needed: <why>` or `Needs an app build: <which parts wait for it>` (check 4).
 A Light PR (the Test matrix's first named tier is light, no deep tier is named, and no changed file is
@@ -478,6 +483,15 @@ CODE_READ = re.compile(r"Installed builds: code read,[^\n]*\bno\b[^\n]*\bcontrac
 # a database schema or migration, or a shared schema file.
 CONTRACT_PATH = re.compile(r"bridge|(^|/)(db|migrations?|functions|api|routes?|graphql|proto|openapi|schemas?)/|"
                            r"\.(sql|proto|graphql)$|(^|/)(openapi|schema)\.[a-z]+$", re.I)
+# references/git-pr-deploy.md § Deploy safety check 5: a route that walks provider data in one request.
+LONG_RUN_PATH = re.compile(r"backfill|replay|reprocess|resync|reindex|re-?import|bulk[-_]?(?:import|update|sync)", re.I)
+PLATFORM_LIMIT = re.compile(r"Platform limit\W{0,3}:[^\n]*", re.I)
+DURATION = re.compile(r"\b\d[\d.,]*\s*(?:ms|s|sec|secs|seconds?|min|mins|minutes?|h|hours?)\b", re.I)
+CHUNKED = re.compile(r"\b(?:chunk\w*|since|until|cursor|window\w*|batch\w*|pages?)\b", re.I)
+BOUNDED = re.compile(r"\bconcurrency\W{0,3}\d+|\b\d+\s+at a time\b|\bat most \d+ (?:at once|in flight|concurrent)", re.I)
+PLATFORM_MSG = ("Deploy safety: the diff changes a long-running route ({}) and the body has no 'Platform limit:' line "
+                "naming the run time at production volume against the platform's limit, or chunking with bounded "
+                "concurrency (references/git-pr-deploy.md § Deploy safety check 5)")
 APP_BUILD = re.compile(r"(?:No app build needed|Needs an app build)\W{0,3}:\**[ \t]*\S+(?:[ \t]+\S+){2,}", re.I)
 # references/git-pr-deploy.md § A merge word runs the Deploy TLDR: a step never waits on a second yes.
 SECOND_APPROVAL = re.compile(r"\bonly (?:on|after|with|once) [^\n.,;]{0,25}?\b(?:word|yes|go-?ahead|say-?so)\b|"
@@ -572,6 +586,23 @@ def check_installed_builds(safety, light=False, contracts=()):
         missing.append("Deploy safety: no 'Waits for the new build:' line (the behaviours gated on the new "
                        "build, or none)")
     return missing
+
+
+def long_run_files(changed):
+    """The changed runtime files that define a backfill, replay or bulk route (LONG_RUN_PATH)."""
+    return [f for f in changed if LONG_RUN_PATH.search(f) and not NOT_SERVED.search(f)]
+
+
+def check_platform_limit(body, changed):
+    """Missing-row strings for check 5: a long-running route states how it fits the platform's request limit."""
+    routes = long_run_files(changed)
+    if not routes:
+        return []
+    for line in PLATFORM_LIMIT.findall(body or ""):
+        if (len(DURATION.findall(line)) >= 2 or (CHUNKED.search(line) and BOUNDED.search(line))
+                or reasoned_na(line)):
+            return []
+    return [PLATFORM_MSG.format(", ".join(routes[:3]))]
 
 
 def walk_trigger(changed):
@@ -1002,6 +1033,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
             missing.append("Deploy safety: no rollback and no doesn't-apply reason")
     if installed:
         missing += check_installed_builds(safety, light or (hotfix and trigger != "native"), contract_files(changed))
+    missing += check_platform_limit(body, list(changed or ()))
 
     shots = found.get("Screenshots")
     comparison_pointer = bool(shots and re.search(r"^\s*Comparison video: see Verification runs\b", shots, re.M))

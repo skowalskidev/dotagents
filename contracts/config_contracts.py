@@ -622,6 +622,7 @@ CONTRACTS: dict[str, dict] = {
             "In a repo with a top-level ios/ or android/ directory, fail every Standard or Deep PR, native-only and web-only ones included, and every Light PR whose diff reaches an installed build, whose Deploy TLDR section holds no 'No app build needed: <why>' or 'Needs an app build: <which parts wait>' line with a reason of at least three words on the same line.",
             "Exit 0 with one PASS line, 1 with one FAIL line per missing row, 2 on bad arguments, a gh failure or a body under 200 characters.",
             "Fail a Deploy TLDR whose text holds a second-approval phrase (SECOND_APPROVAL: 'only on/after/with <someone>\'s word/yes/go-ahead', 'not part of this merge', 'separate approval'); a stated trigger condition and Simon's quoted keep-it-off pass.",
+            "At any tier, fail a PR changing a backfill, replay, reprocess, resync, reindex or bulk-import route (LONG_RUN_PATH, tests excluded) whose body holds no 'Platform limit:' line with two durations (run time at production volume and the platform limit), chunking with a concurrency number, or a reasoned does-not-apply (Deploy safety check 5).",
             "Python 3.9+, standard library only; keep bin/pr-landing-gate.test.py passing under /usr/bin/python3.",
         ],
     },

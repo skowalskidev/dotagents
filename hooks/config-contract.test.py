@@ -133,6 +133,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A capacity-gated run_in_background task whose timeout ends before its summed queue and run budget is denied, a 2-hour budget is sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("ready-claim-guard-holds-worker-ready-to-the-gate-record",
      "A worker's hc send merge hand-back is denied unless its ledger holds a gate PASS at that exact head and the branch's tier, and the orchestrator's verify command gives the same verdict on a worker's ledger."),
+    ("long-running-routes-state-their-platform-limit",
+     "A PR changing a backfill, replay or bulk route states its run time at production volume against the platform's limit, or chunking with bounded concurrency, in a Platform limit line the landing gate requires at every tier (Deploy safety check 5)."),
     ("formatter-scope-guard-denies-whole-tree-runs-both-ways",
      "A formatter or auto-fixer run aimed at a directory, `.`, a glob, a tree lister or no path is denied, wrappers and chains included, while explicit files, the git-diff substitution and check-only modes pass."),
     ("process-kill-guard-denies-pattern-kills-both-ways",
@@ -2637,6 +2639,24 @@ def check_ready_claim_guard_holds_worker_ready_to_the_gate_record() -> None:
     par = read("references/parallelization.md")
     check("### Worker ready claims" in par and "ready-claim-guard.py verify" in par,
           "references/parallelization.md § Worker ready claims must hold the worker rule and the orchestrator's verify step.")
+
+
+def check_long_running_routes_state_their_platform_limit() -> None:
+    deploy = read("references/git-pr-deploy.md")
+    check("### 5. Long-running routes fit the platform limit" in deploy and "DO run five checks per PR" in deploy,
+          "references/git-pr-deploy.md § Deploy safety must hold check 5 (Long-running routes fit the platform limit).")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_pr_landing_gate", ROOT / "bin" / "pr-landing-gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    route = ["supabase/functions/stripe-webhook/backfill.ts"]
+    check(bool(gate.check_platform_limit("## Deploy safety\n\nMerge train: alone.\n", route)),
+          "bin/pr-landing-gate.py passed a backfill route with no Platform limit line (the 10 Dec 2026 timeout).")
+    check(not gate.check_platform_limit(
+        "Platform limit: backfill runs in since/until windows, Stripe reads at concurrency 8\n", route),
+          "bin/pr-landing-gate.py refused a chunked route with bounded concurrency.")
+    result = run(["python3", str(ROOT / "bin/pr-landing-gate.test.py")])
+    check(result.returncode == 0, f"bin/pr-landing-gate.test.py failed:\n{result.stdout[-3000:]}\n{result.stderr[-2000:]}")
 
 
 def check_formatter_scope_guard_denies_whole_tree_runs_both_ways() -> None:
