@@ -727,5 +727,6 @@ for case in HOOK_ROUTING:
 HOOK_ROUTING += [
     {"event": "StopFailure", "tool": "rate_limit", "expect": ["quota_resume.py"]},
     {"event": "StopFailure", "tool": "server_error", "expect": []},
-    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py"]},
+    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py",
+                                                       "orchestrator-walk-guard.py"]},
 ]
