@@ -422,6 +422,13 @@ CRITERIA: list[tuple[str, str]] = [
      "KPIS.md names ask coverage, quality of results and speed of delivery with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+    ("config-changes-corroborate-local-records-and-practice",
+     "Every config change is corroborated against the local record and outside practice, unskippably: "
+     "agent-config-update runs bin/config_evidence.py (typed words, hook refusals, git log with KPI lines, "
+     "ledgers, logs, KPI misses; HELD or RECURRED per prior fix) and the online check on every learning, "
+     "whoever called it; references/session-performance.md § Local evidence for a config change owns the "
+     "method; the nightly run asks for both; and bin/config-land-check.py refuses a landing whose commits "
+     "carry no Evidence: block (a date and a SHA, or none found:) or no Practice: line (a URL or n/a:)."),
     ("agent-roles-have-one-source-and-mark-only-role-spaces",
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
@@ -3991,6 +3998,31 @@ def check_suite_timeout_scales_with_host_load() -> None:
             check(result.returncode == 0, "a child slow only on its first try must pass on the retry")
     finally:
         RUN_TIMEOUT_S = saved
+
+
+def check_config_changes_corroborate_local_records_and_practice() -> None:
+    skill = read("skills/sk/skills/agent-config-update/SKILL.md")
+    for need in ("bin/config_evidence.py gather", "§ Local evidence for a config change",
+                 "/sk:meta-verify-best-most-popular-approaches-online", "whoever called this skill", "RECURRED"):
+        check(need in skill, f"agent-config-update lost its evidence stage: {need}")
+    ref = read("references/session-performance.md")
+    for need in ("## Local evidence for a config change", "config_evidence.py gather", "state/remote-evidence/",
+                 "Practice:", "none found:", "RECURRED"):
+        check(need in ref, f"references/session-performance.md § Local evidence lost: {need}")
+    check("`Evidence:` block and a `Practice:` line" in read("bin/nightly_learning.py"),
+          "the nightly run no longer asks for an Evidence: block and a Practice: line")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("land_check_ev", ROOT / "bin/config-land-check.py")
+    lc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lc)
+    check(lc.evidence_missing("KPI: quality +") != "", "the land check accepts a body with no Evidence or Practice")
+    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- root cause: guessed\n\nPractice: n/a: local") != "",
+          "the land check accepts an Evidence block with no date, SHA or none found")
+    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- occurrences: 2 typed, 2026-12-01\n- prior fix 06cc1b2e7faa: HELD"
+                              "\n\nPractice: https://sre.google/sre-book/postmortem-culture/") == "",
+          "the land check refuses a complete Evidence block and Practice line")
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_evidence.test.py")])
+    check(result.returncode == 0, f"bin/config_evidence.test.py failed:\n{result.stdout[-1500:]}")
 
 
 def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:

@@ -40,7 +40,9 @@ Checks, all on the exact HEAD that will be pushed:
     SUITE_PASS_MAX_AGE_S is reused instead of run a second time. The run's timeout scales with host
     load; a whole-suite timeout, or a suite that failed only on its children's load timeouts (exit 75),
     says "timed out under load" and gets ONE retry (the timed-out criteria only, for exit 75);
-  - a landing commit carries a `KPI:` line naming its effect on quality and speed (KPIS.md);
+  - a landing commit carries a `KPI:` line naming its effect on quality and speed (KPIS.md), an `Evidence:`
+    block from the local records and a `Practice:` line (references/session-performance.md § Local evidence
+    for a config change);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
 The push goes to <remote> main for that sha only and is verified on the remote. The guard still
@@ -503,18 +505,53 @@ def changed_files(root, a, b):
     return set(filter(None, git(root, "diff", "--name-only", f"{a}...{b}", check=False).splitlines()))
 
 
+EVIDENCE_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
+EVIDENCE_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
+NONE_FOUND = re.compile(r"none found:\s*\S+", re.I)
+PRACTICE = re.compile(r"^\s*Practice:\s*(.*\bhttps?://\S+|n/a:\s*\S+.*)", re.I | re.M)
+
+
+def evidence_missing(bodies):
+    """'' when some commit body has a usable `Evidence:` block and a `Practice:` line, else what is missing.
+    The block is the `Evidence:` line plus the lines under it up to a blank line; it needs a date (an occurrence)
+    or `none found: <queries>`, and a prior-fix SHA or `none found: <queries>` (local records, every time)."""
+    lines, blocks = bodies.splitlines(), []
+    for i, line in enumerate(lines):
+        if line.strip().startswith("Evidence:"):
+            block = [line]
+            for nxt in lines[i + 1:]:
+                if not nxt.strip() or nxt.strip().startswith(("Practice:", "KPI:")):
+                    break
+                block.append(nxt)
+            blocks.append("\n".join(block))
+    found = NONE_FOUND.search
+    good = [b for b in blocks if (EVIDENCE_DATE.search(b) or found(b))
+            and (EVIDENCE_SHA.search(EVIDENCE_DATE.sub("", b)) or found(b))]
+    wants = []
+    if not good:
+        wants.append("an `Evidence:` block (dated local occurrences and prior-fix SHAs, or `none found: <queries run>`)")
+    if not PRACTICE.search(bodies):
+        wants.append("a `Practice:` line (source URLs, or `n/a: <why>`)")
+    return " and ".join(wants)
+
+
 def validate(root, remote, reviewed, base):
-    """Every check, outside the lock: merge, review hash, KPI line, contract suite, secret scan.
+    """Every check, outside the lock: merge, review hash, KPI/Evidence/Practice lines, contract suite, secret scan.
     Returns (head, digest, the main sha it validated against)."""
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
     # The main this head contains, read now: refs/remotes/<remote>/main is shared by every worktree, so another
     # lander's post-push fetch can move it while this suite runs.
     validated_main = git(root, "merge-base", head, base)
-    kpi_lines = [line for line in git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}").splitlines()
-                 if line.strip().startswith("KPI:")]
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}")
+    kpi_lines = [line for line in bodies.splitlines() if line.strip().startswith("KPI:")]
     if not kpi_lines:
         fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
              "`KPI: speed +, quality = (one fewer Stop block per request)` (KPIS.md)")
+    missing = evidence_missing(bodies)
+    if missing:
+        fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
+             f"<phrase>` and the online check, then put its block in a commit body "
+             f"(references/session-performance.md § Local evidence for a config change)")
     contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head)))
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:

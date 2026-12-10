@@ -161,6 +161,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
         "criteria": [
+            "Refuses a landing whose commits carry no `Evidence:` block (a date and a prior-fix SHA, or `none found: <queries>`) or no `Practice:` line (a URL or `n/a: <why>`), beside the KPI: line (bin/config-land-check.test.py test_a_landing_without_evidence_or_practice_is_refused).",
             "Refuses to land on any machine but the home one (bin/config_home.py is-home), before the lock, with 'config lands only on the home machine'; --diff still works there.",
             "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
@@ -2841,6 +2842,10 @@ CONTRACTS: dict[str, dict] = {
             "worktree's suite as a double tap: one full run collecting every failure, one fix batch, one "
             "confirming run on the committed tree whose recorded pass the land check reuses. Tests that "
             "do not grow with the config stop protecting it.",
+            "Runs the local-evidence stage (bin/config_evidence.py, references/session-performance.md § Local "
+            "evidence for a config change) and the online check on every learning whoever called it, and "
+            "enforces a change whose earlier prose fix RECURRED; the land check refuses a landing without the "
+            "Evidence: block and Practice: line.",
             "Records a late or deferred lesson in the worktree's .context/config-lessons.md, folds every "
             "open entry on a branch's concern into that branch before it lands, and gives each entry a verdict.",
         ],
@@ -3825,6 +3830,15 @@ CONTRACTS: dict[str, dict] = {
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
             "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
+        ],
+    },
+    "bin/config_evidence.py": {
+        "mission": "No config change lands on a guessed root cause: each one shows what already happened locally and whether earlier fixes held.",
+        "purpose": "Gathers the local record for one learning (typed words and hook refusals in every transcript and the typed archive, prior config commits with their KPI lines, ledgers and logs, missed KPI SLOs) into an evidence table and a ready Evidence: block.",
+        "criteria": [
+            "Counts only Simon's typed words: tool results, injected tags, sidechains and subagent transcripts are skipped; hook refusals are counted on their own (bin/config_evidence.test.py).",
+            "Marks a prior fix RECURRED with the count and last date of matching occurrences after it, else HELD.",
+            "Prints counts, dates, SHAs and at most 3 snippets of 120 characters per source; its Evidence: block passes bin/config-land-check.py evidence_missing.",
         ],
     },
     "bin/transcript_index.py": {

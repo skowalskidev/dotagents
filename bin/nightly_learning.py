@@ -458,7 +458,7 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    convergence; the same command repeated 3+ times; a question whose answer the config or transcript held.
    Each confirmed class gets a fix at its owning source, through the same gates.
 5. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per
-   commit, a `KPI:` line in each). Nothing durable = no change; that is a good night.
+   commit, a `KPI:` line, an `Evidence:` block and a `Practice:` line in each). Nothing durable = no change; that is a good night.
 6. Write `{result}` as JSON, then stop:
    {{"status": "ok" | "failed", "processedChunks": ["chunk-001.md", ...], "processed": [<item ids>],
      "landed": [<sha>], "learnings": <n landed>, "dropped": <n gated out>, "waste": [<one line each>],
