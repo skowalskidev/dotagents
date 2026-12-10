@@ -35,6 +35,22 @@ for ask in ("bring up the test when ready for me to walk", "I want to walk #1938
             "let me test it myself on my phone"):
     check(ar.route(roles, "orchestrator", ask) == "down reviewer",
           f"a walk or preview ask on a PR typed in the Orchestrator must go to the Reviewer, not a setup agent: {ask!r}")
+# 2026-12-10: "i wqant to test it quickly to verify the happy path" matched no routes_down phrase, so the
+# Orchestrator spawned its own setup agent. A first-person test, verify, walk or try ask goes down by intent.
+for ask in ("i wqant to test it quickly to verify the happy path", "I want to test #2038", "test it quickly",
+            "verify it myself", "check the happy path myself", "walk me through it", "let me check #2038",
+            "can i tset it on my phone", "I'd like to verify the happy path", "lemme poke at it quickly"):
+    check(ar.route(roles, "orchestrator", ask) == "down reviewer",
+          f"a first-person test ask typed in the Orchestrator must go to the Reviewer: {ask!r}")
+for ask in ("do you need me to test?", "run the tests on main", "i want the tests to pass on main",
+            "I'll check the CI logs", "do you want me to verify it"):
+    check(ar.route(roles, "orchestrator", ask) == "handle",
+          f"an agent-directed test ask or a question to Simon stays with the Orchestrator: {ask!r}")
+for brief in ("Set up the local stack for PR #2038 so Simon can test the happy path",
+              "Boot the simulator and prepare the walk for #2038", "Pace Simon through #2038 one step at a time"):
+    check(ar.walk_setup(brief), f"a brief that sets up a walk for Simon must be caught: {brief!r}")
+for brief in ("Fix the flaky deno test on #2038 and push", "The Reviewer asked: set up the walk so Simon can test"):
+    check(not ar.walk_setup(brief), f"a build brief or a Reviewer-asked setup must pass: {brief!r}")
 check("spawns nothing for that walk" in json.loads((ROOT / "contracts" / "agent_roles.json").read_text())
       ["forwarding"]["down"], "the down-forwarding text must keep walk setup with the Reviewer")
 check(ar.route(roles, "orchestrator", "the test suite is flaky on main") == "handle",
