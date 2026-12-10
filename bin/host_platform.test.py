@@ -111,7 +111,7 @@ class HardwareAndLoadTests(unittest.TestCase):
         import host_platform
         self.assertEqual([host_platform.build_jobs(i, 8) for i in (95, 40, 20, 0)], [4, 2, 1, 1])
         self.assertEqual(host_platform.build_jobs(95, 4), 2)
-        self.assertEqual(host_platform.build_jobs(0, 4, dedicated=True), 4)  # a dedicated box: jobs = cores
+        self.assertEqual(host_platform.build_jobs(0, 2, dedicated=True), 2)  # a dedicated box: its share of the cores per heavy job
 
     def test_load_fixture_replaces_the_probe(self):
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:

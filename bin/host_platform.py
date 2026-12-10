@@ -314,7 +314,8 @@ def smoothed_idle(idle, now=None):
 def build_jobs(idle, cores=None, dedicated=False):
     """Parallel jobs a build or test runner may use now: half the idle cores, 1 to 4 (xcodebuild -jobs,
     vitest --maxWorkers, Gradle --max-workers). 8 cores at 90% idle -> 4; at 40% -> 2; under 25% -> 1.
-    A dedicated box (machine_allocator.py `dedicated`) takes every core, the Gradle and Bazel default."""
+    A dedicated box (machine_allocator.py `dedicated`) takes all `cores` given: local-capacity passes the box's cores
+    split across its heavy-job cap, so the running heavy jobs together use every core."""
     cores = cores or os.cpu_count() or 1
     if dedicated:
         return cores

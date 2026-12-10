@@ -37,7 +37,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
-  profile --name N --dedicated on|off   a dedicated agent/build box: jobs = cores, admitted by memory, not CPU
+  profile --name N --dedicated on|off   a dedicated agent/build box: heavy slots min(cores, RAM / 2.5 GiB), no CPU-idle gate
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
@@ -96,14 +96,18 @@ BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund t
 # usable CPU ~28% from 22:30 to 03:30. This overrides "max out the server" for a budgeted machine only.
 CPU_BUDGET_SLICE = 'user-%d.slice'
 # A DEDICATED machine (`dedicated: true` on its registry entry) is an agent/build box nobody works at: it runs flat
-# out the way CI runners and build farms do. Jobs = cores is the mainstream default (Gradle org.gradle.workers.max
-# "Default is the number of CPU processors", https://docs.gradle.org/current/userguide/build_environment.html; Bazel
-# --jobs=auto and --local_resources limit concurrency by host CPU and RAM,
-# https://bazel.build/reference/command-line-reference; Buildkite --spawn-per-cpu), and the back-off signal is memory,
-# not CPU: Linux PSI memory stall (https://docs.kernel.org/accounting/psi.html; systemd-oomd acts at 60% for 30 s,
-# https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html), swap paging and available RAM. So a
-# dedicated machine is never busy for CPU idle or load: it takes work up to one slot per core while memory holds,
-# and its floor is thrash_reason (swap paging, PSI memory some avg10 at busy_psi_memory, available RAM under
+# out the way CI runners and build farms do, sized by CPU AND memory. Gradle defaults workers to the CPU count
+# (https://docs.gradle.org/current/userguide/build_environment.html) and Bazel limits concurrent actions by the
+# CPU and RAM each needs against --local_resources (https://bazel.build/reference/command-line-reference), so the
+# slot count is min(cores, (RAM - reserve) / DEDICATED_HEAVY_JOB_GIB): jobs = cores only while RAM covers them.
+# Evidence (2026-12-11): asus, 4 cores and 7.1 GiB, ran three heavy suites at once and the kernel OOM-killed npm ci
+# (swap-out 26 MB/s, 106 MB free, load 16); PSI and free RAM read at admission missed it because each job's memory
+# grows after it starts. Measured on asus the same day (Pss + SwapPss per job): next build 1.5-2.0 GiB, site/web
+# vitest 1.1 GiB, a deno test matrix 4.4 GiB; npm ci about 2-2.5 GiB. So 2.5 GiB per heavy job: asus gets 2.
+# The back-off signal stays memory, not CPU: Linux PSI memory stall (https://docs.kernel.org/accounting/psi.html;
+# systemd-oomd acts at 60% for 30 s, https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html), swap
+# paging and available RAM, as a second guard behind the slot count. So a dedicated machine is never busy for CPU
+# idle or load: it takes work up to its slots while memory holds, and its floor is thrash_reason (swap paging, PSI memory some avg10 at busy_psi_memory, available RAM under
 # DEDICATED_MIN_AVAILABLE_GIB or DEDICATED_MIN_AVAILABLE_SHARE of RAM), plus overload_reason (run queue 1.5x cores
 # with no idle CPU). A provider cpu_budget still binds first (credits are the provider's throttle, not ours).
 # Simon 2026-12-11: "this is a laptop in my house that I have dedicated to doing this ... just max it out"; evidence:
@@ -111,6 +115,7 @@ CPU_BUDGET_SLICE = 'user-%d.slice'
 # Simon's daily Mac stays on the conservative profile (no `dedicated`).
 DEDICATED_MIN_AVAILABLE_GIB = 1.0
 DEDICATED_MIN_AVAILABLE_SHARE = 0.10
+DEDICATED_HEAVY_JOB_GIB = 2.5
 # The orchestrator takes Linux-capable work only while its load is under its core count (Simon 2026-12-08: "my
 # MacBook is getting tapped out ... push as much as you can to the remote server"; evidence: the Mac at load 524 on
 # 8 cores while web stacks and merge-prep runs sat on it). Past it, such work waits for a worker; work only the Mac
@@ -435,11 +440,23 @@ def audit(machine):
 # ---------- the placement engine (pure functions over machine dicts) ----------
 
 def slots(hw, machine=None):
-    """Agent sessions a machine takes at once: one per SLOT_CORES and per SLOT_RAM_GIB; a dedicated machine one per
-    core (jobs = cores), its memory gated live by thrash_reason instead of the up-front RAM estimate."""
+    """Agent sessions a machine takes at once: one per SLOT_CORES and per SLOT_RAM_GIB; a dedicated machine
+    dedicated_slots (cores, capped by RAM per heavy job)."""
     if is_dedicated(machine):
-        return max(1, int(hw['cores'] // SLOT_CORES))
+        return dedicated_slots(hw['cores'], hw.get('ram_gib'))
     return max(1, min(int(hw['cores'] // SLOT_CORES), int((hw['ram_gib'] or SLOT_RAM_GIB) // SLOT_RAM_GIB)))
+
+
+def dedicated_reserve_gib(ram_gib):
+    """RAM a dedicated box keeps free: the larger of DEDICATED_MIN_AVAILABLE_GIB and DEDICATED_MIN_AVAILABLE_SHARE."""
+    return max(DEDICATED_MIN_AVAILABLE_GIB, round(DEDICATED_MIN_AVAILABLE_SHARE * (ram_gib or 0), 1))
+
+
+def dedicated_slots(cores, ram_gib):
+    """Heavy jobs a dedicated box runs at once: min(cores, floor((RAM - reserve) / DEDICATED_HEAVY_JOB_GIB)), at
+    least 1. 4 cores and 7.1 GiB -> 2; 8 cores and 32 GiB -> 8."""
+    by_ram = int(max(0.0, (ram_gib or 0) - dedicated_reserve_gib(ram_gib)) // DEDICATED_HEAVY_JOB_GIB)
+    return max(1, min(int(cores // SLOT_CORES), by_ram))
 
 
 def is_dedicated(machine):
@@ -462,7 +479,7 @@ def memory_floor_gib(machine, load):
     if not is_dedicated(machine):
         return SLOT_RAM_GIB
     ram = load.get('ram_gib') or ((machine.get('audit') or {}).get('hardware') or {}).get('ram_gib') or 0
-    return max(DEDICATED_MIN_AVAILABLE_GIB, round(DEDICATED_MIN_AVAILABLE_SHARE * ram, 1))
+    return dedicated_reserve_gib(ram)
 
 
 def allowed_boundaries(machine):
@@ -1293,8 +1310,13 @@ def cmd_profile(args):
     else:
         machine.pop('dedicated', None)
     write_registry(data)
-    print('%s: %s' % (args.name, 'dedicated (jobs = cores, admitted by memory)' if args.dedicated == 'on'
+    print('%s: %s' % (args.name, 'dedicated (heavy slots by cores and RAM, no CPU-idle gate)' if args.dedicated == 'on'
                       else 'conservative (CPU idle and load lines)'))
+    if args.dedicated == 'on' and (machine.get('audit') or {}).get('hardware'):
+        hw = machine['audit']['hardware']
+        print('heavy slots: %d = min(%d cores, (%.1f GiB - %.1f reserve) / %.1f GiB per heavy job)' % (
+            slots(hw, machine), hw['cores'], hw.get('ram_gib') or 0, dedicated_reserve_gib(hw.get('ram_gib')),
+            DEDICATED_HEAVY_JOB_GIB))
     return 0
 
 
@@ -1831,8 +1853,8 @@ def main(argv=None):
     p.add_argument('--role', choices=ROLES, default='worker', help='orchestrator (one per fleet) or worker')
     p.add_argument('--cpu-budget', type=float, help='sustained share of vCPUs a burstable VPS may use (0..1), '
                    'e.g. 0.5 for Hostinger KVM 2-8; see references/remote-machine-setup.md § CPU budget')
-    p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: jobs = cores, '
-                   'admitted by memory, not CPU idle (references/dev-server-hygiene.md § Machine-wide capacity)')
+    p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: heavy slots min(cores, '
+                   '(RAM - reserve) / 2.5 GiB), no CPU-idle gate (references/dev-server-hygiene.md § Machine-wide capacity)')
     p.set_defaults(fn=cmd_register)
     p = sub.add_parser('profile', help="set a registered machine's dedicated profile on or off")
     p.add_argument('--name', required=True)

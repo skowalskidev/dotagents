@@ -958,8 +958,14 @@ class DedicatedProfile(unittest.TestCase):
         self.assertIn('CPU idle', alloc.busy_reason(self.PLAIN, dict(self.SATURATED)))
         self.assertIn('worker full', alloc.worker_full_reason(self.PLAIN, dict(self.SATURATED)))
 
-    def test_dedicated_takes_one_slot_per_core_at_full_cpu(self):
-        self.assertEqual(alloc.slots(self.BOX['audit']['hardware'], self.BOX), 4)
+    def test_dedicated_slots_are_capped_by_ram_per_heavy_job(self):
+        # 2026-12-11: three heavy suites on asus (4 cores, 7.3 GB) OOM-killed npm ci; 2.5 GiB per heavy job
+        self.assertEqual(alloc.slots(self.BOX['audit']['hardware'], self.BOX), 2)
+        self.assertEqual(alloc.dedicated_slots(4, 7.3), 2)
+        self.assertEqual(alloc.dedicated_slots(8, 32), 8)
+        self.assertEqual(alloc.dedicated_slots(4, 2), 1)
+
+    def test_dedicated_is_not_busy_at_full_cpu(self):
         self.assertIsNone(alloc.busy_reason(self.BOX, dict(self.SATURATED)))
         self.assertIsNone(alloc.worker_full_reason(self.BOX, dict(self.SATURATED)))
 

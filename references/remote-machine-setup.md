@@ -55,8 +55,8 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
 - **DO mark a machine nobody works at `dedicated`** (an agent/build box, a home laptop given to agents):
   `machine_allocator.py profile --name <name> --dedicated on` on both registries (or `register
-  --dedicated`). It runs flat out the way CI runners and build farms do: one slot per core and every
-  core to a build (`local-capacity.py jobs`), admitted by memory, never CPU idle (references/dev-server-hygiene.md
+  --dedicated`). It runs flat out the way CI runners and build farms do: heavy slots min(cores, (RAM -
+  reserve) / 2.5 GiB), every core shared across them (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
   § Machine-wide capacity). Leave Simon's daily laptop off it. On a laptop on mains power, also set
   `powerprofilesctl set performance` when `power-profiles-daemon` runs; thermald and the firmware keep
   their own thermal limits either way. Simon, 2026-12-11: "this is a laptop in my house that I have

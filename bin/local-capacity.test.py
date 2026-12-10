@@ -236,6 +236,18 @@ class GateTests(unittest.TestCase):
                 gate.acquire(self.root, "build", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
 
+    def test_a_dedicated_4_core_7_gib_box_refuses_a_third_heavy_lease(self):
+        # 2026-12-11: three heavy suites on asus OOM-killed npm ci; the cap is fixed before memory grows
+        calm = (True, {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.3})
+        with mock.patch.object(gate, "dedicated_profile", return_value=calm), \
+                mock.patch.object(gate.os, "cpu_count", return_value=4):
+            first = gate.acquire(self.root, "alpha", os.getpid(), None)
+            gate.acquire(self.root, "beta", os.getpid(), None)
+            with self.assertRaisesRegex(gate.Busy, "dedicated box: 2 of 2 heavy jobs running"):
+                gate.acquire(self.root, "gamma", os.getpid(), None)
+            gate.release(self.root, first)
+            gate.acquire(self.root, "gamma", os.getpid(), None)
+
     def test_three_owners_are_admitted_and_a_fourth_is_refused_naming_all(self):
         first = gate.acquire(self.root, "alpha", os.getpid(), None)
         second = gate.acquire(self.root, "beta", os.getpid(), None)
@@ -402,6 +414,16 @@ class GateTests(unittest.TestCase):
         self.assertIn("available RAM 0.5 GiB under 1", gate.host_reading(sample=saturated, profile=(True, dict(calm, mem_available_gib=0.5)))[1])
         self.assertIn("memory thrash", gate.host_reading(sample=(0.7, 5.8, 4, 20.0), profile=(True, calm))[1])
         self.assertEqual(gate.dedicated_profile(), (False, None))  # no registry entry: conservative
+
+    def test_a_dedicated_small_box_caps_heavy_leases_by_ram(self):
+        # 2026-12-11: asus (4 cores, 7.3 GB) OOM-killed npm ci with three heavy suites at once
+        with mock.patch.object(gate, "dedicated_profile", return_value=(True, {"ram_gib": 7.3})), \
+                mock.patch.object(gate.os, "cpu_count", return_value=4):
+            cap, why = gate.dedicated_heavy_cap()
+        self.assertEqual(cap, 2)
+        self.assertIn("4 cores", why)
+        with mock.patch.object(gate, "dedicated_profile", return_value=(False, None)):
+            self.assertIsNone(gate.dedicated_heavy_cap())
 
     def test_swap_paging_defers_a_heavy_lease_until_it_clears(self):
         # measured 2026-12-03: a thrashing Mac paged 7-17 MiB/s with CPU idle still 5-20%

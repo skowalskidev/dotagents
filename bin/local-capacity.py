@@ -832,6 +832,20 @@ def dedicated_profile():
         return False, None
 
 
+def dedicated_heavy_cap():
+    """(heavy leases this dedicated box may hold, why) or None off the dedicated profile: machine_allocator's
+    dedicated_slots from its cores and RAM, never above HEAVY_SLOTS. Each heavy job's memory grows after admission,
+    so the count is fixed up front (2026-12-11: three suites at once OOM-killed npm ci on a 7 GiB box)."""
+    dedicated, memory = dedicated_profile()
+    if not dedicated:
+        return None
+    import machine_allocator
+    cores, ram = os.cpu_count() or 1, (memory or {}).get("ram_gib") or 0
+    cap = min(HEAVY_SLOTS, machine_allocator.dedicated_slots(cores, ram))
+    return cap, "min(%d cores, (%.1f GiB RAM - %.1f reserve) / %.1f GiB per heavy job)" % (
+        cores, ram, machine_allocator.dedicated_reserve_gib(ram), machine_allocator.DEDICATED_HEAVY_JOB_GIB)
+
+
 def dedicated_memory_reason(memory):
     """The dedicated box's floor, from the allocator's one definition (PSI memory, available RAM), or None."""
     import machine_allocator
@@ -842,7 +856,7 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
     """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention only.
     Swap paging is a hard gate even under a priority: a thrashing machine completes less work with every job added
     (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work). A dedicated machine (registry
-    `dedicated: true`, machine_allocator.py) waives the CPU idle and load lines the way CI runners run jobs = cores,
+    `dedicated: true`, machine_allocator.py) waives the CPU idle and load lines the way CI runners run flat out,
     and defers on memory instead: PSI memory stall or available RAM under its floor (machine_allocator.thrash_reason)."""
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
@@ -2129,6 +2143,10 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         reserve_native = compute_only and legacy_lanes == 1
         free = [name for name, lease in zip(SLOTS, states)
                 if not lease and not ((second_slot_only or reserve_native) and name == LEASE_SLOT)]
+        cap = dedicated_heavy_cap()
+        if cap is not None and len(held) >= cap[0]:
+            raise Busy("dedicated box: %d of %d heavy jobs running (%s); keep editing or wait for one to finish"
+                       % (len(held), cap[0], cap[1]))
         if not free:
             raise Busy("%s: %s; keep editing or inspect and release an exact token" %
                        ("compute slots busy (one native lane reserved)" if reserve_native else
@@ -2965,7 +2983,9 @@ def main(argv=None):
                 raise GateError("--max-min must be a finite number at or above 0")
             background_wait(root, args.what, args.max_min * 60)
         elif args.action == "jobs":
-            print(host_platform.build_jobs(sample_host()[0], dedicated=dedicated_profile()[0]))
+            cap = dedicated_heavy_cap()
+            print(host_platform.build_jobs(sample_host()[0], dedicated=cap is not None,
+                                           cores=(os.cpu_count() or 1) // cap[0] if cap else None))
         elif args.action == "watchdog":
             reap_dead_leases(root)
             lines = [line for line in watchdog_lines(root) if line != "watchdog: clear"]
