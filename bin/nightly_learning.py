@@ -562,7 +562,27 @@ def write_summary(entry: dict) -> None:
                        f"- backlog left: {entry.get('backlog', 0)} items\n")
 
 
+def cleanup() -> str:
+    """After the learning (its records are what the learn-first cleanup gates wait for), one gated sweep of every
+    repo of this machine: merged worktrees and refs, finished worker terminals, stale Herdr spaces
+    (bin/session-reaper.py tick). A days-long session never reaches its own hand-back sweep (Simon, 2026-12-10:
+    "I asked you to do it automatically but you haven't"). Linux boxes run the same tick from a systemd timer."""
+    try:
+        p = subprocess.run([sys.executable, str(CODE / "bin" / "session-reaper.py"), "tick", "--event", "Nightly"],
+                           capture_output=True, text=True, timeout=1800, env={**os.environ, "PATH": PATH})
+        return "ok" if p.returncode == 0 else f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
 def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) -> int:
+    code = learn(trigger, catch_up, dry_run)
+    if trigger == "launchd" and not dry_run:
+        print(f"nightly cleanup: {cleanup()}")
+    return code
+
+
+def learn(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) -> int:
     RUNS.mkdir(parents=True, exist_ok=True)
     lock = (RUNS / "run.lock").open("w")
     try:

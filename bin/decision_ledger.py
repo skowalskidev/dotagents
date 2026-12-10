@@ -451,6 +451,17 @@ def binds_nothing(quote: str) -> bool:
     return _guard().bare_merge_word(str(quote or ""))
 
 
+def reap(root: Path, pr: str) -> None:
+    """A followed PR just read MERGED or CLOSED: start the gated cleanup of its finished worktrees, refs and worker
+    terminals here and on every remote machine (bin/session-reaper.py kick), the same run a merge command starts.
+    A days-long session sees merges only here, never at a hand-back (2026-12-10). Never raises."""
+    try:
+        subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "session-reaper.py"), "kick",
+                        "--repo", str(root), "--pr", str(pr)], capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+    except Exception:  # noqa: BLE001 - cleanup never blocks the ledger
+        pass
+
+
 def retire(root: Path, open_numbers: set) -> None:
     """Stop announcing a pending or queued merge whose PR is no longer open: merged marks it executed, closed cancels
     it."""
@@ -467,6 +478,8 @@ def retire(root: Path, open_numbers: set) -> None:
             append(root, {"t": "executed", "pr": d["pr"]})
         elif state == "CLOSED":
             append(root, {"t": "cancel", "id": d["id"]})
+        if state in ("MERGED", "CLOSED"):
+            reap(root, d["pr"])
 
 
 def _entered_since(node: dict, since: str):
@@ -528,6 +541,8 @@ def follow_queue(root: Path, session: str = "") -> list:
             append(root, {"t": "executed", "pr": d["pr"]})
         elif state == "CLOSED":
             append(root, {"t": "cancel", "id": d["id"]})
+        if state in ("MERGED", "CLOSED"):
+            reap(root, d["pr"])
         elif state == "NEVER":  # the run never queued it: no "left the merge queue" demand (2026-12-08, #1924)
             append(root, {"t": "unqueued", "pr": d["pr"]})
         elif state == "OPEN":

@@ -16,7 +16,7 @@ mkdir -p "$TMP/home" "$TMP/bin"
 printf '#!/bin/sh\necho "ModuleNotFoundError: No module named tomllib" >&2\nexit 1\n' > "$TMP/bin/python3"
 chmod +x "$TMP/bin/python3"
 run() {
-  env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" AGENT_REPO_URL="$ROOT" AGENT_SKIP_APT=1 \
+  env -i HOME="$TMP/home" PATH="$TMP/bin:/usr/bin:/bin" AGENT_REPO_URL="$ROOT" AGENT_SKIP_APT=1 AGENT_SKIP_TIMER=1 \
     bash "$ROOT/dotfiles/cloud-setup.sh" > "$TMP/out.txt" 2>&1
 }
 

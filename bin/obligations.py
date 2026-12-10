@@ -56,6 +56,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -1188,6 +1189,14 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.cmd == "event":
         print(json.dumps(event(a.kind, a.text)))
+        if a.kind == "merged":  # the merge is the moment its worktree, refs and worker become removable
+            m = re.search(r"#([0-9]+)", a.text)
+            try:
+                subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "session-reaper.py"), "kick",
+                                "--repo", str(_root(os.getcwd())), "--pr", m.group(1) if m else "0"],
+                               capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+            except Exception:  # noqa: BLE001 - cleanup never fails the event
+                pass
         return 0
     if a.cmd == "hook":
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":

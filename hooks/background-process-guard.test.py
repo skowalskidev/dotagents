@@ -69,6 +69,15 @@ for command in (f"{LC} bootstrap gui/501 y.plist", "crontab job.cron", "echo x |
                 "systemctl --user enable foo.timer", f"cp a.plist ~/Library/LaunchAgents/{label}.plist",
                 f"AGENT_ALLOW_DAEMON=1 {LC} bootstrap gui/501 y.plist"):
     check(decision(command) == "deny", f"not denied: {command}")
+# The cleanup timer Simon asked for (2026-12-10): its tracked installer passes, locally or as one ssh command;
+# a worktree copy, a hand-typed systemctl enable, or the installer chained with another command does not.
+check(decision("python3 ~/.agents/bin/session-reaper.py install-timer") == "allow", "timer installer denied")
+check(decision("ssh agent-box 'python3 ~/.agents/bin/session-reaper.py install-timer'") == "allow",
+      "timer installer over ssh denied")
+for command in ("python3 ~/.agents/.claude/worktrees/x/bin/session-reaper.py install-timer",
+                "systemctl --user enable --now agents-session-reaper.timer",
+                "python3 ~/.agents/bin/session-reaper.py install-timer && crontab job.cron"):
+    check(decision(command) == "deny", f"not denied: {command}")
 check(decision("crontab -l") == "allow" and decision(f"{LC} list") == "allow", "list verbs denied")
 check(decision(f"{LC} bootstrap gui/501 y.plist", {**ENV, "AGENT_ALLOW_DAEMON": "1"}) == "allow",
       "Simon's session-start override denied")
