@@ -73,6 +73,7 @@ PAID_ENV = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODE
             'CLAUDE_CODE_USE_VERTEX')
 HEAVY = re.compile(r'(worker_launch\.py|superspeed-dispatch|local-capacity\.py\s+run|\bclaude(-launch\.py)?\s+(.*\s)?'
                    r'(-p|--print)\b|\bcodex(-launch\.py)?\s+exec\b|\bhc\s+run\b)')
+CODEX_RUN = re.compile(r'\bcodex(-launch\.py)?\s+(exec|resume|review)\b|codex_print\.py|codex-launch\.py\s+-p\b')
 WINDOW_NAMES = {'five_hour': '5h', 'seven_day': '7d', 'primary': 'codex', 'secondary': 'codex-2'}
 
 
@@ -90,11 +91,31 @@ def now() -> float:
     return float(os.environ.get('QUOTA_NOW') or time.time())
 
 
-def threshold() -> float:
+def threshold(runtime: str = 'claude') -> float:
+    """AGENT_QUOTA_SOFT_STOP_PCT, else 100 minus the sub's floor in subscriptions.local.json, else 95."""
     try:
-        return float(os.environ.get('AGENT_QUOTA_SOFT_STOP_PCT') or 95)
-    except ValueError:
+        if os.environ.get('AGENT_QUOTA_SOFT_STOP_PCT'):
+            return float(os.environ['AGENT_QUOTA_SOFT_STOP_PCT'])
+        import subscription_balance  # noqa: PLC0415 - imports this module back
+        pct = subscription_balance.stop_pct('openai' if runtime == 'codex' else 'anthropic')
+        return float(pct) if pct else 95.0
+    except Exception:  # noqa: BLE001
         return 95.0
+
+
+CREDIT_GUARD = 98.0   # Codex draws purchased credits past its included limit (learn.chatgpt.com/docs/pricing)
+
+
+def rebalance() -> None:
+    """Flip workerProviderOrder when the decided order changed (bin/subscription_balance.py); quiet, fails open."""
+    try:
+        import subscription_balance  # noqa: PLC0415
+        if subscription_balance.load_subs():
+            import contextlib, io  # noqa: E401, PLC0415
+            with contextlib.redirect_stdout(io.StringIO()):
+                subscription_balance.cmd_apply(argparse.Namespace(dry_run=False))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def machine() -> str:
@@ -162,7 +183,7 @@ def soft_stop(runtime: str):
     """(window, pct, resets_at) of the fullest window at or over the threshold that has not reset, else None."""
     windows = codex_windows() if runtime == 'codex' else claude_windows()
     hits = [(name, w['pct'], w['resets_at']) for name, w in windows.items()
-            if w.get('pct', 0) >= threshold() and w.get('resets_at', 0) > now()]
+            if w.get('pct', 0) >= threshold(runtime) and w.get('resets_at', 0) > now()]
     return max(hits, key=lambda h: h[2]) if hits else None
 
 
@@ -184,6 +205,7 @@ def cmd_statusline(_args) -> int:
         if old.get('windows') != windows:
             write_json(state() / 'reading.json', {'windows': windows, 'read_at': int(now()),
                                                   'session': payload.get('session_id')})
+            rebalance()
     parts = ['%s %d%%' % (WINDOW_NAMES[k], round(v['pct'])) for k, v in windows.items()]
     if parts and soft_stop('claude'):
         parts.append('soft stop')
@@ -251,7 +273,7 @@ def cmd_checkpoint(args) -> int:
     hit = soft_stop(runtime)
     resets = args.resets_at or (hit[2] if hit else None)
     if not resets:
-        print('checkpoint: no reading at or over %d%% and no --resets-at; nothing to wait for' % threshold())
+        print('checkpoint: no reading at or over %d%% and no --resets-at; nothing to wait for' % threshold(runtime))
         return 2
     facts = git_facts(cwd)
     if facts.get('dirty') and not args.allow_dirty:
@@ -519,6 +541,7 @@ def cmd_resume(args) -> int:
             disarm()
     else:
         arm()
+        rebalance()
     with open(state() / 'resume-log.jsonl', 'a') as fh:
         fh.write(json.dumps({'at': int(now()), 'lines': lines, 'seen': args.dry_run and not args.timer}) + '\n')
     print('\n'.join(lines[-1:] if args.summary else lines))
@@ -541,7 +564,7 @@ def stop_text(hit) -> str:
             'it, write the return point into the living plan, run `python3 ~/.agents/bin/quota_resume.py checkpoint '
             '--next "<first action after the reset>"`, then end the turn. Launch no new agents, workers or builds. '
             'The one-shot timer resumes this session after the reset (references/usage-limits.md).'
-            % (WINDOW_NAMES.get(hit[0], hit[0]), round(hit[1]), threshold(), clock(hit[2])))
+            % (WINDOW_NAMES.get(hit[0], hit[0]), round(hit[1]), threshold(runtime_of()), clock(hit[2])))
 
 
 def has_checkpoint(session, resets_at) -> bool:
@@ -583,6 +606,15 @@ def cmd_hook(_args) -> int:
         if text:
             print(json.dumps(context(event, text)))
         return 0
+    if event in ('UserPromptSubmit', 'SessionStart'):
+        rebalance()
+    if event == 'PreToolUse' and payload.get('tool_name') == 'Bash':
+        command = (payload.get('tool_input') or {}).get('command') or ''
+        codex = [w['pct'] for w in codex_windows().values() if w.get('resets_at', 0) > now()]
+        if CODEX_RUN.search(command) and codex and max(codex) >= CREDIT_GUARD:
+            print(json.dumps(deny('Codex is at %d%% of its included limit; past it Codex draws paid credits '
+                                  '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
+            return 0
     runtime = runtime_of()
     hit = soft_stop(runtime)
     if not hit:

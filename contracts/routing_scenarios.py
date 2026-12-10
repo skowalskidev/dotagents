@@ -212,6 +212,11 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
     #
+    # meta-subscription-load-balance — which AI subscription the workers spend, floors and resets.
+    {"phrase": "load balance my subscriptions", "expect": "meta-subscription-load-balance"},
+    {"phrase": "we're running out of claude, move to codex", "expect": "meta-subscription-load-balance"},
+    {"phrase": "drain codex to 10% and keep it for reviews", "expect": "meta-subscription-load-balance"},
+    #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
     {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},

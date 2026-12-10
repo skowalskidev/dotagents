@@ -45,7 +45,8 @@ class Env:
         env = {k: v for k, v in os.environ.items() if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID')}
         env.update(AGENT_HOME=str(self.home), QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1',
                    QUOTA_CODEX_SESSIONS=str(self.tmp / 'codex'), QUOTA_CLAUDE_PROJECTS=str(self.tmp / 'projects'),
-                   CLAUDE_CODE_SESSION_ID='sess-orchestrator', **(extra or {}))
+                   CLAUDE_CODE_SESSION_ID='sess-orchestrator',
+                   AGENT_SUBSCRIPTIONS_FILE=str(self.tmp / 'subscriptions.local.json'), **(extra or {}))
         r = subprocess.run([sys.executable, str(ENGINE), *args], input=stdin, capture_output=True, text=True,
                            env=env, cwd=str(self.repo), timeout=60)
         return r
@@ -163,6 +164,7 @@ def test_reset_message_codex_and_no_paid_env():
     qr = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(qr)
     os.environ['QUOTA_NOW'] = str(T0)
+    os.environ['AGENT_SUBSCRIPTIONS_FILE'] = '/nonexistent/subscriptions.local.json'
     got = qr.parse_reset("You've hit your session limit · resets 3:45pm")
     check(got and got > T0 and got - T0 <= 86400, 'a "resets 3:45pm" message parses to the next 3:45pm')
     os.environ['ANTHROPIC_API_KEY'] = 'x'
@@ -180,6 +182,14 @@ def test_reset_message_codex_and_no_paid_env():
     os.environ['QUOTA_CODEX_SESSIONS'] = str(tmp)
     hit = qr.soft_stop('codex')
     check(hit and hit[1] == 96.0 and hit[2] == RESET, 'Codex workers soft-stop on their own reading: %r' % (hit,))
+    e = Env()
+    e.tmp.joinpath('codex').mkdir()
+    (e.tmp / 'codex' / 'r.jsonl').write_text((tmp / '2026' / 'rollout.jsonl').read_text().replace('96.0', '98.5'))
+    got = decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
+                           'tool_input': {'command': 'codex exec "review the diff"'}}))
+    check(got == 'deny', 'a Codex call at 98.5% of its limit is denied before it can draw paid credits')
+    got = decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': 'git log'}}))
+    check(got == 'allow', 'the credit guard leaves other commands alone')
 
 
 if __name__ == '__main__':

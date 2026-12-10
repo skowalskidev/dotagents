@@ -1636,6 +1636,24 @@ CONTRACTS: dict[str, dict] = {
             "opening TLDR and the Deploy-TLDR are confirmed on EVERY FETCHED PR, not just produced in-session.",
         ],
     },
+    "skills/sk/skills/meta-subscription-load-balance/SKILL.md": {
+        "mission": "Simon names his subscriptions and reset times once, and every sub is spent to its floor before it resets, with no run dead on a limit and nothing billed.",
+        "purpose": "Front door for subscription balancing: records subs locally, verifies provider rules online, reads live usage and applies bin/subscription_balance.py.",
+        "criteria": [
+            "Records subs only in ~/.config/agents/subscriptions.local.json and copies it to every Herdr machine; never commits it.",
+            "Cites each provider's own limits page and flags a live reset over an hour off the stated one.",
+            "Never buys credits, turns on usage credits or moves to API billing; names a needed login or plan change as Action needed.",
+        ],
+    },
+    "bin/subscription_balance.py": {
+        "mission": "Workers always spend the subscription whose quota would expire unused first, and a sub at its floor keeps only its reserve role.",
+        "purpose": "Decides and writes workerProviderOrder from subscriptions.local.json and the live readings.",
+        "criteria": [
+            "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
+            "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
+            "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
+        ],
+    },
     "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
         "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",

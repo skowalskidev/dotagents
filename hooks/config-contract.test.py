@@ -186,7 +186,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("usage-limits-pacing-reads-meter-and-never-spends",
      "Long runs read the plan usage meter at task boundaries and every 30-60 minutes, stop launching and pause agents at 90-95 percent until the shown reset, and never click a reset or buy credits."),
     ("quota-soft-stop-and-resume-stay-wired",
-     "The status line records the plan reading, the hooks soft-stop every session at the threshold and checkpoint a hard-limit stop, and each checkpoint resumes once after the reset through a one-shot timer."),
+     "The status line records the plan reading, the hooks soft-stop every session at the threshold and checkpoint a hard-limit stop, each checkpoint resumes once after the reset through a one-shot timer, and the subscription balancer flips the worker order at each floor."),
     ("daemon-guard-refuses-inline-self-approval",
      "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed AGENT_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
     ("main-commit-guard-refuses-inline-self-approval",
@@ -3575,8 +3575,11 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
         check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
-    result = run(["/usr/bin/python3", str(ROOT / "bin" / "quota_resume.test.py")])
-    check(result.returncode == 0, "Quota soft stop / resume regression: " + result.stdout[-1500:] + result.stderr[-500:])
+    for test in ("quota_resume.test.py", "subscription_balance.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
+        check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
+    check((ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md").exists(),
+          "The subscription load-balance skill is gone.")
     text = read("references/usage-limits.md")
     for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing"):
         check(required in text, "references/usage-limits.md lost: " + required)

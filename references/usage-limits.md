@@ -6,6 +6,8 @@ and mobile ([limit resets](https://support.claude.com/en/articles/17007452-about
 researched 2026-11-24). Goal (Simon, 2026-12-11): leave the orchestrator and every worker on every
 machine running, spend the plan on purpose up to the limit, and have everything pick up on its own
 after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring holds the detail).
+Which subscription the workers spend, floors and reserve roles: `/sk:meta-subscription-load-balance`
+(`bin/subscription_balance.py`); its floors set the per-provider soft-stop percent.
 
 ## Read the meter
 
@@ -15,9 +17,8 @@ DO read the CLI's own signal first: Claude Code hands every status-line command
 `statusLine` runs `quota_resume.py statusline`, which stores the newest reading per machine in
 `state/quota/reading.json` and shows `5h 23% · 7d 41%`. Codex workers read their own
 `rate_limits.primary` / `secondary` from the Codex session log. `quota_resume.py status` prints both.
-DO fall back to the meter page when no reading exists (a machine with no interactive session yet):
-Claude in Chrome on Simon's personal profile, `navigate` to `https://claude.ai/settings/usage`,
-`find` or `read_page` the "Current session" and "This week" percents and reset times.
+DO fall back, when no reading exists, to `/usage` in an interactive session, or ask Simon to read
+claude.ai/settings/usage: Claude in Chrome refuses the Claude app's Settings pages (2026-12-11).
 DON'T click "Reset for free", "Buy usage credits" or turn on usage credits, in the page or with
 `/usage-credits`: a reset is a scarce allowance and buying is spend (`rules/spend-approval.md`).
 DON'T switch a session or worker to API billing or another paid route to keep going.

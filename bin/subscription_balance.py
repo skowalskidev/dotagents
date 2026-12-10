@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Balance work across Simon's AI subscriptions: spend the quota that would expire unused first, keep each sub's
+reserve, and flip the worker provider order as subs cross their floors or reset.
+
+WHY: Simon, 2026-12-11: "add this subscription load balancing as a skill to my config so that i can just tell you
+which subs i have and their reset times and you can verify online schedules and just go to the limits back off then
+wait for resets and or tell me to switch to different subs that i told you i have". Skill:
+/sk:meta-subscription-load-balance. Soft stop and resume per session: bin/quota_resume.py.
+
+SUBSCRIPTIONS (local, never committed): ~/.config/agents/subscriptions.local.json (AGENT_SUBSCRIPTIONS_FILE)
+  {"subscriptions": [{"provider": "anthropic"|"openai", "plan": "Max", "role": "workers",
+                      "reserve_role": "orchestrator"|"reviews", "floor_pct_left": 5,
+                      "weekly_reset": {"weekday": "Sat", "time": "18:00", "tz": "Asia/Bangkok"} | null,
+                      "resets_at": <epoch Simon stated, optional>, "stated": {"used_pct": 82, "at": <epoch>},
+                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet"}]}
+
+POLICY (one decision, recomputed on every reading):
+  usable headroom = 100 - used% - floor_pct_left (live reading first, else Simon's stated figure)
+  urgency         = usable headroom / hours to the sub's reset: the quota that expires fastest unused goes first
+                    (a sub that resets soonest wins when headroom is equal; this is the "drain the sooner reset"
+                    rule weighted by what is left)
+  worker order    = subs with usable headroom, most urgent first; a sub at its floor drops out of the worker order
+                    and keeps only its reserve role (Codex: reviews); every sub at its floor -> order unchanged,
+                    soft stop and resume take over (quota_resume.py) and the report names the next reset.
+  `apply` writes the order to identity.local.json `workerProviderOrder` (agent_setup.worker_provider_order reads it)
+  only when it changes, and records the switch in state/quota/balance-log.jsonl.
+
+Commands:
+  status [--json]      every sub: used%, source of the figure, floor, reset, urgency; then the decided order
+  apply [--dry-run]    write workerProviderOrder when the decided order differs; print the switch line
+  stop-pct <provider>  the soft-stop percent quota_resume.py uses for that provider (100 - floor)
+
+Standard library only; Python 3.9+. QUOTA_NOW, AGENT_HOME, AGENT_IDENTITY_FILE, AGENT_SUBSCRIPTIONS_FILE are seams.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import quota_resume  # noqa: E402
+
+RUNTIME = {'anthropic': 'claude', 'openai': 'codex'}
+WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+
+
+def subs_path() -> Path:
+    return Path(os.environ.get('AGENT_SUBSCRIPTIONS_FILE')
+                or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
+
+
+def identity_path() -> Path:
+    return Path(os.environ.get('AGENT_IDENTITY_FILE') or quota_resume.home() / 'identity.local.json')
+
+
+def load_subs() -> list:
+    data = quota_resume.read_json(subs_path(), {}) or {}
+    return [s for s in data.get('subscriptions', []) if s.get('provider') in RUNTIME]
+
+
+def stop_pct(provider: str) -> float | None:
+    for sub in load_subs():
+        if sub['provider'] == provider and isinstance(sub.get('floor_pct_left'), (int, float)):
+            return 100.0 - float(sub['floor_pct_left'])
+    return None
+
+
+def next_weekly(spec: dict, after: float | None = None) -> float | None:
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(spec.get('tz') or 'UTC')
+        hour, minute = (int(x) for x in spec['time'].split(':'))
+        day = WEEKDAYS.index(spec['weekday'].lower()[:3])
+    except Exception:  # noqa: BLE001
+        return None
+    after = quota_resume.now() if after is None else after
+    base = dt.datetime.fromtimestamp(after, tz)
+    when = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    when += dt.timedelta(days=(day - when.weekday()) % 7)
+    if when.timestamp() <= after:
+        when += dt.timedelta(days=7)
+    return when.timestamp()
+
+
+def reading(sub: dict) -> dict:
+    """used%, reset epoch and where each came from: the live reading beats Simon's stated figures."""
+    runtime = RUNTIME[sub['provider']]
+    windows = quota_resume.codex_windows() if runtime == 'codex' else quota_resume.claude_windows()
+    live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
+    if live:
+        fullest = max(live, key=lambda w: w['pct'])
+        weekly = max(live, key=lambda w: w['resets_at'])
+        return {'used': fullest['pct'], 'resets_at': fullest['resets_at'], 'weekly_resets_at': weekly['resets_at'],
+                'source': 'live %s reading' % runtime}
+    stated = sub.get('stated') or {}
+    resets = sub.get('resets_at') or next_weekly(sub.get('weekly_reset') or {}, stated.get('at'))
+    if resets and resets <= quota_resume.now():           # a stated week has ended: its usage reset with it
+        return {'used': 0.0, 'resets_at': next_weekly(sub.get('weekly_reset') or {}) or resets + 7 * 86400,
+                'weekly_resets_at': None, 'source': 'reset since Simon stated it'}
+    return {'used': float(stated['used_pct']) if 'used_pct' in stated else None, 'resets_at': resets,
+            'weekly_resets_at': None, 'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
+
+
+def decide() -> dict:
+    rows = []
+    for sub in load_subs():
+        r = reading(sub)
+        floor = float(sub.get('floor_pct_left', 5))
+        hours = max((r['resets_at'] - quota_resume.now()) / 3600.0, 0.25) if r['resets_at'] else None
+        headroom = None if r['used'] is None else max(0.0, 100.0 - r['used'] - floor)
+        urgency = headroom / hours if headroom is not None and hours else None
+        drift = (abs(r['weekly_resets_at'] - sub['resets_at']) > 3600 if r.get('weekly_resets_at') and sub.get('resets_at')
+                 else False)
+        rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
+                     'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
+                     'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift})
+    usable = [r for r in rows if r['headroom'] and not r['needs']]
+    order = [r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])]
+    asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
+    if not order and rows:
+        soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
+        asks.append('every sub is at its floor; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
+    return {'rows': rows, 'order': order, 'asks': asks}
+
+
+def cmd_status(args) -> int:
+    decision = decide()
+    if args.json:
+        print(json.dumps(decision, indent=1))
+        return 0
+    if not decision['rows']:
+        print('no subscriptions recorded in %s' % subs_path())
+        return 1
+    for r in decision['rows']:
+        print('%-9s %-5s used %s (%s), floor %d%% left, resets %s, urgency %s%s%s' % (
+            r['provider'], r['plan'] or '', '?' if r['used'] is None else '%d%%' % round(r['used']), r['source'],
+            r['floor_pct_left'], quota_resume.clock(r['resets_at']) if r['resets_at'] else '?',
+            '-' if r['urgency'] is None else '%.2f%%/h' % r['urgency'],
+            '; below floor: %s only' % r['reserve_role'] if r['headroom'] == 0 and r['reserve_role'] else '',
+            '; reset differs from the stated one' if r['reset_drift'] else ''))
+    print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
+    for ask in decision['asks']:
+        print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)
+    return 0
+
+
+def cmd_apply(args) -> int:
+    decision = decide()
+    order = decision['order']
+    path = identity_path()
+    identity = quota_resume.read_json(path, {}) or {}
+    current = identity.get('workerProviderOrder') or []
+    if not order or order == current:
+        print('worker order unchanged: %s' % (' > '.join(current) or 'chat provider'))
+        return 0
+    line = 'worker order %s -> %s' % (' > '.join(current) or 'chat provider', ' > '.join(order))
+    if not args.dry_run:
+        identity['workerProviderOrder'] = order
+        quota_resume.write_json(path, identity)
+        with open(quota_resume.state() / 'balance-log.jsonl', 'a') as fh:
+            fh.write(json.dumps({'at': int(quota_resume.now()), 'from': current, 'to': order,
+                                 'rows': decision['rows']}) + '\n')
+    print(line + (' (dry run)' if args.dry_run else ''))
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('status')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_status)
+    p = sub.add_parser('apply')
+    p.add_argument('--dry-run', action='store_true')
+    p.set_defaults(fn=cmd_apply)
+    p = sub.add_parser('stop-pct')
+    p.add_argument('provider')
+    p.set_defaults(fn=lambda a: print(stop_pct(a.provider) or 'unset') or 0)
+    args = parser.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
