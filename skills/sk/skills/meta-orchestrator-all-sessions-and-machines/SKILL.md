@@ -55,7 +55,12 @@ answering a test or review question holds no test steps and issues the hand-off 
    spaces), with a brief that names the skills its references/skill-stack.md row routes it to
    (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report; a high-priority
-   brief adds its deadline and review-round cap (`references/parallelization.md` § Orchestrate from the top). No pause or
+   brief adds its deadline and review-round cap (`references/parallelization.md` § Orchestrate from the top); a
+   `Mode: draft` brief carries the 10-minute time box; during a live walk it goes to the agent holding Simon's
+   live preview or you make it yourself, never to a worker inside a long-running step; no ack in 2 minutes
+   means you make it; every hand-off starts a background PR head watch that pulls the new head into the walk
+   stack; nudge at 10 minutes; under 10 minutes from report to re-check link (same section; bounds in
+   `references/workflow-loops.md` § Draft mode). No pause or
    approval step is added: the worker proceeds. Start one fresh worker per independent job (one per PR),
    all at once up to the machine's free slots, named for its PR, never a worker per kind of work, and
    resume a worker only for its own deliverable under the token cap (`references/parallelization.md`
@@ -67,7 +72,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    --worker <addr> --priority <p> --label <task>` in the same turn.
 3b. **Fill free capacity.** Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
    after step 1, and act on each line it prints: `resume:` is the exact `hc send ... "resume heavy"`, `place:`
-   the exact `place` call (`references/parallelization.md` § Place tasks across machines, the fill bullet). When two tasks compete for
+   the exact `place` call, `reroute:` a live item you make yourself now, `pull <machine>:` the next queued item
+   to park (`references/parallelization.md` § Place tasks across machines, the fill bullet). **Route every live
+   item** (Simon waiting on it now) with `machine_allocator.py route --label <item>`, run `ack --label <item>`
+   when the agent answers, and never `hc send` it to a worker inside a long step (same section, the
+   one-priority-model bullet). When two tasks compete for
    one machine or the config landing slot, the functional one (workflow, correctness, capacity,
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change

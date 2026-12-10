@@ -81,7 +81,11 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    the same pass, never at a lower KPI's expense. When the session gave finish-line verdicts, run `python3 ~/.agents/bin/finish_line_ledger.py outcomes`
    and repair each WRONG one per `/sk:ship-finish-line-merge-or-close` § Self-improving. When the session held the orchestrator role, run
    `python3 ~/.agents/bin/orchestrator_log.py summary` and repair its placement defect per `/sk:meta-orchestrator-all-sessions-and-machines`
-   § Self-improving. Then publish the session's performance report
+   § Self-improving. The `kpi.py session` output carries `loadBalancing` (this session's live-item queued
+   seconds, idle-capacity minutes while work was parked, overload minutes, each with its SLO); repair the
+   one furthest from target in `bin/machine_allocator.py` (a threshold only through `orchestrator_log.py
+   set-threshold` with evidence), with a replay of the miss as its regression test
+   (`references/parallelization.md` § Place tasks across machines, the one-priority-model bullet). Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one
@@ -235,6 +239,8 @@ this standing config authorization does not grant new remote or production actio
 Safeguard changes land in either direction unasked because Simon asked so, 2026-11-22: "the reverts or
 any updates should be automatic ... ensure that future updates in either direction are automatic"
 (`rules/self-healing-config.md` § Safeguard changes).
+Its TEST that no agent-typed string passes a human-only gate is the fix for an agent-typed
+`AGENT_ALLOW_DAEMON=1`.
 
 DO read the owning contract and current source before editing. Keep one owner per concern; when
 another active session owns the same fix, attach the finding to its plan instead of creating a

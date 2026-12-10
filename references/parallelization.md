@@ -275,11 +275,14 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
 
   | Priority | The task is |
   |---|---|
+  | live | something Simon is waiting on in real time: a fix he reported during a live walk, a preview he is looking at, an answer he is on hold for |
   | high | named by Simon as a priority or urgent; a teammate's dated ask ("merge tonight"); a P0/P1 ticket; anything blocking a merge he is waiting on |
   | normal | every other ask of Simon's |
   | low | background upkeep; SRE or bot maintenance; verification of already-green PRs; queued backlog; config learning |
 
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
+  - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
+    as high does; its agent comes from `route` (the one-priority-model bullet below).
   - **high** takes the least-loaded eligible machine, the orchestrator included, ahead of the worker-first
     tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
     cap does not stop high work there) and `place` prints a `yield:` line for it.
@@ -301,15 +304,62 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   `should-move --state queued` for every not-started item there, and `should-move` for running heavy work
   with a clean checkpoint; place the rest of the queue in priority order after it. NUMBER: zero high tasks
   wait while low work holds a machine they could use; zero tasks wait on a queue or load gate while
-  `place --dry-run` returns a placement for them. Run a timing, latency or performance measurement only
-  through `place --measure` (a machine under its busy line, never a saturated one) and record the load per
-  core it ran at beside each number; a number taken past the busy line is noise, not evidence.
+  `place --dry-run` returns a placement for them. Run a timing, latency or performance comparison through
+  `place --measure` and run its arms interleaved (the one-priority-model bullet below, interleaved A/B); only `--measure
+  --quiet`, an absolute number with no second arm, waits for a machine under its busy line.
   TEST (`PreferPriorityMeasure`, `PriorityPlacement`): a priority task goes to the idle Mac while ordinary
-  work fills the server; a timing run never places on a machine past its line; a low SRE task with the Mac
+  work fills the server; a `--quiet` timing run never places on a machine past its line; a low SRE task with the Mac
   free and two high tasks on the loaded server goes to the server and the high tasks get a `move:` to the
   Mac (the fixes for a P0 timing taken on the overloaded box while the Mac idled and 9 tasks held behind a
   load gate, and for an SRE re-check of green PRs placed on the free Mac while a merge-tonight PR and a P0
   ran on the loaded server, 2026-12-09).
+- **One priority model: `bin/machine_allocator.py` owns placement, preemption and resume** (Simon
+  2026-12-09: "the load balancing needs constant refinement and refactors because it's still not very good
+  at all in many many cases"). Levels `live > high > normal > low` (`PRIORITIES`, `LEVEL_ORDER`, `URGENT`);
+  inputs are live load (`place`, `fill`, `status`), stacks and leases (`local-capacity.py`), the parked queue
+  and each agent's current step (`herdr-app ls` status; a working agent counts as inside a long step unless
+  marked interactive). No caller ranks work on its own.
+  - **DO send every live item through `machine_allocator.py route --label <item> [--holder <hc address>]`,
+    never a bare `hc send` to whichever worker owns the PR.** It picks the agent holding Simon's live stack
+    when that agent can read now, else an idle agent on a machine that is not thrashing or overloaded, the
+    orchestrator's machine first, else `orchestrator`: you make it yourself. It never picks an agent inside a
+    long step (a build, a suite, a wait loop): its message queue serves first-come, so the item would wait
+    the whole step. Run `ack --label <item>` when the agent answers. `live-check` (also run inside every
+    `fill`) re-routes each item unacknowledged after `LIVE_ACK_S` (120 s) to you with a `reroute:` line: make
+    it yourself, then hand the commit to that agent. Draft-mode walk fixes follow this route
+    (`references/workflow-loops.md` § Draft mode).
+    NUMBER: zero live items routed to an agent inside a long step; each is acknowledged or re-routed within
+    120 s. TEST (`LiveRouting`): with the PR worker mid build and the walk-stack holder idle, the holder gets
+    it; with only a working or overloaded agent, the orchestrator does; a route with no ack for 68 minutes logs
+    one `rerouted` row (the fix for a one-line UI fix that sat 68 minutes behind a 9-minute build loop).
+  - **DO start every walk stack, preview and dev stack through `place --needs docker` (plus its kind)**, then
+    `local-capacity.py stack-acquire` on the machine it names; never start one on the orchestrator by habit.
+    TEST (`test_case5_a_tapped_mac_sends_stacks_and_live_work_to_the_box`): a Mac at 1.5 per core and 0% idle
+    sends a stack task and a live task to the idle docker box (the fix for walk stacks and previews placed on a
+    Mac running about 20 agents at 0% idle).
+  - **DO run a timing comparison interleaved on whatever machine `place --measure` returns; never wait for a
+    quiet box.** `machine_allocator.py ab-plan --runs N` prints the order (ABBA blocks, direction shuffled per
+    block, so linear drift cancels and periodic load never lines up with one arm), then `ab-verdict --a
+    <old.txt> --b <new.txt>` gives the paired median B/A ratio and exits 0 when B is no slower (ratio at most
+    1.02). This is randomized multiple interleaved trials ([Abedi and Brecht, ICPE 2017](https://research.spec.org/icpe_proceedings/2017/proceedings/p287.pdf));
+    the rejected alternative, duet benchmarking (both arms at once on one machine, [Bulej et al.](https://d3s.mff.cuni.cz/files/publications/bulej_initial_2019.pdf)),
+    doubles the load on a box already shared. TEST (`InterleavedTiming`): a 6% slower B fails and a 0.5%
+    slower B passes under a load that drifts 4x through the run; a measure task places on a loaded box (the
+    fix for a 30-run no-slower check that held a merge for hours waiting for a quiet box).
+  - **DO act on `fill`'s `pull <machine>:` line:** a machine free with its reserve slot and nothing parked
+    means the next queued item (the plan's `Not started`, a teammate's queue, the backlog) is parked with
+    `park --state queued` that turn, so the next `fill` places it. TEST
+    (`test_case7_a_free_box_with_nothing_parked_prints_a_pull_line`; the fix for 12 ship PRs that waited
+    overnight while priority work was light).
+  - **DO let the log measure every miss:** `place`, `fill` and `status` append one `cap` row per machine
+    (free with the reserve slot, thrashing or overloaded, parked count) and `route`/`ack`/`live-check` one
+    `live` row per item to `state/orchestrator-log.jsonl`. `orchestrator_log.lb_metrics` owns the three SLIs
+    in `KPIS.md` § Units (live queued seconds, idle-capacity minutes while work was parked, overload minutes)
+    and their SLOs; `kpi.py session <sid>` reports this session's window, `kpi.py units` the week's. The
+    end-of-session learning repairs the SLO furthest from target (`references/session-performance.md`
+    § End-of-session learning step 4). TEST (`bin/orchestrator_log.test.py`): the box free for 3 h with 5
+    parked counts 180 idle minutes, the Mac overloaded for 30 min counts 30, a 68-minute live wait fails
+    `liveQueuedSMax`.
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable
@@ -523,7 +573,28 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
 - **DO keep the orchestrator at the top: it never edits product code.** It reads (`herdr-app ls`,
   `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
   to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
-  repair still runs through `/sk:agent-config-update`.
+  repair still runs through `/sk:agent-config-update`. The one exception is a draft visual fix during
+  a live walk (next bullet).
+- **DO route a `Mode: draft` visual fix Simon raises during a live walk to the agent holding Simon's
+  live preview (the walk stack: same machine, hot reload), or make it yourself in the walk stack's
+  local worktree. DON'T send it to a remote or busy worker inside a long-running step** (a build, a
+  suite, a wait loop): a queued message waits behind that step and `hc interrupt` returns
+  `still_working`. It is a live item: send it with `machine_allocator.py route --label <fix> --holder
+  <walk-stack agent>` (§ Place tasks across machines, the one-priority-model bullet), which makes this
+  choice from each agent's current step.
+  - **No acknowledgement within 2 minutes: re-route and make the fix yourself**, then hand the commit
+    to the PR worker or push it to the PR branch. `ack --label <fix>` records the answer; `live-check`
+    and every `fill` print the `reroute:` line when none came.
+  - **On every hand-off of such a fix, start a background PR head watch** (a `run_in_background`
+    loop over `gh pr view <n> --json headRefOid` every 30 s, or Monitor; never a foreground poll). The
+    moment the head moves, pull it into the walk stack's worktree, confirm hot reload served it, and
+    send Simon the re-check link.
+  - **Nudge a worker at 10 minutes** with no push or blocker report. The 10-minute time box and its
+    no-full-build bounds live in `references/workflow-loops.md` § Draft mode.
+  TEST: under 10 minutes from Simon's report to the re-check link; zero draft fixes sent to a worker
+  inside a long-running step; every hand-off has a running head watch (the fix for a one-line spacing
+  fix that sat queued behind a worker's 9-minute build wait, took 68 minutes, and never reached the
+  walk stack after the push).
 - **DO keep the orchestrator's turn free: every wait (CI watch, `hc wait`, build, test, long query,
   sleep) runs with `run_in_background: true` or in a worker, and the turn ends.** The harness re-invokes
   the session when the background call exits; a foreground wait holds the turn and Simon's messages
@@ -1455,7 +1526,7 @@ not experimental. What IS well-supported is the other half: spec quality and dis
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 
 DO give each independent deliverable (one PR each) its own worker in its own isolated worktree,
-dispatched in parallel on the mid tier. The orchestrator edits no product code. After every hand-back
+dispatched in parallel on the mid tier. The orchestrator edits no product code (one exception: § Orchestrate from the top, live-walk draft fix). After every hand-back
 it checks on disk: the branch head equals the reported sha, `git status` is clean, and
 `git diff <base>...<head>` touches only the owned files. Then it builds and captures the real screen
 itself with the committed harness. It removes each worker's worktree and merged ref once that PR lands or is dropped

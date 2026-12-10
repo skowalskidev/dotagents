@@ -393,8 +393,8 @@ DEFAULT: land each finished unit on its own (`references/git-pr-deploy.md` § La
 its own): before landing only the affected criteria run; the full suite runs once after the landing,
 inside `bin/config-land-check.py`, on the landed sha, and reverts it on failure; DON'T run it by hand before landing (main moves, so that pass is rarely the
 landed tree's). The suite re-execs itself at the macOS utility QoS clamp (`taskpolicy -c utility`, below task work), so it takes
-no heavy lease and never slows a task's build: config checks run in the end-of-session learning,
-after the session's tasks, never during them. Run the worktree's copy: the live `~/.agents` copy
+no heavy lease and never slows a task's build: start the land check in the background the moment the
+unit is verified, never held for the session's end. Run the worktree's copy: the live `~/.agents` copy
 tests main, not the draft. On a land-check failure, fix every failure in one batch with `--only` and
 `--last-failed`, then land again. TEST: a session's config change shows at most one full suite run
 outside the land check (the fix for config checks that held build slots for minutes mid-task). A failure is the point of the exercise: fix the

@@ -155,6 +155,12 @@ CRITERIA: list[tuple[str, str]] = [
      "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
      "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
      "work, with no daemon or polling loop."),
+    ("allocator-one-priority-model-routes-live-work",
+     "One priority model (live > high > normal > low) in bin/machine_allocator.py decides placement, preemption and "
+     "resume; a live item is routed to an agent that can read it now, never one inside a long step, and re-routed to "
+     "the orchestrator after 120 s without an ack; timing comparisons run interleaved instead of waiting for a quiet "
+     "box; an ended owner's kept stack frees its slot at the cap; and the log measures live waits, idle capacity "
+     "while work was parked and overload minutes as KPIS.md SLOs each session."),
     ("test-browser-tabs-stay-labelled-and-swept",
      "Every test-browser tab keeps its task, persona and owner label through the page's own title changes and reloads, an unlabelled navigate_page is denied, and sweep closes only blank, unlabelled, ended, idle or own earlier-task tabs while live walks' tabs stay open."),
     ("agent-setups-preserve-provider-choice",
@@ -213,6 +219,13 @@ CRITERIA: list[tuple[str, str]] = [
     ("edge-case-hunt-feeds-every-walk",
      "Every walkthrough of a human-facing change starts from one edge-case hunt over entry points x states x "
      "failure modes, owned by testing-strategy.md; the matrix, co-pilot, ship-report and pre-merge walk point at it."),
+    ("draft-worker-fix-is-time-boxed",
+     "A Mode: draft worker fix keeps its 10-minute time box and its no-full-build bounds in "
+     "references/workflow-loops.md § Draft mode and in bin/draft_mode.py's worker line, and the "
+     "orchestrator's live-walk routing (walk-stack agent or itself, never a worker inside a long-running step, "
+     "2-minute acknowledgement re-route, background PR head watch, 10-minute report-to-re-check target) and "
+     "10-minute nudge stay in references/parallelization.md and its skill (the fix for a one-line visual fix "
+     "that ran a 29-minute static build on a worker, and a spacing fix that took 68 minutes)."),
     ("question-form-asks-stay-open",
      "An agent's answer to Simon's question-form ask stays open-for-Simon until his own words decide it; "
      "reconcile and ship-report never count it covered."),
@@ -2726,6 +2739,32 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
         check(required in skill, "The orchestrator skill no longer states: " + required)
 
 
+def check_allocator_one_priority_model_routes_live_work() -> None:
+    def flat(rel: str) -> str:
+        return " ".join((ROOT / rel).read_text().split())
+    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming"]),
+                       ("orchestrator_log.test.py", []), ("kpi.test.py", []),
+                       ("local-capacity.test.py", ["StackTests"])):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
+        check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    engine = (ROOT / "bin" / "machine_allocator.py").read_text()
+    for key in ("PRIORITIES = ('live', 'high', 'normal', 'low')", "LIVE_ACK_S = 120"):
+        check(key in engine, "bin/machine_allocator.py lost " + key)
+    check("time.sleep" not in engine.split("def cmd_live_check")[1].split("\ndef ")[0],
+          "live-check waits or polls; it must read once and return (no daemon)")
+    kpis = flat("KPIS.md")
+    for required in ("| Load balancing | Seconds a live item", "Idle-capacity minutes", "Overload minutes"):
+        check(required in kpis, "KPIS.md § Units no longer states: " + required)
+    par = flat("references/parallelization.md")
+    for required in ("One priority model", "machine_allocator.py route --label", "`LIVE_ACK_S` (120 s)",
+                     "never wait for a quiet box", "`pull <machine>:` line"):
+        check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
+    check("loadBalancing" in flat("references/session-performance.md"),
+          "session-performance.md § End-of-session learning no longer repairs the loadBalancing SLOs")
+    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    check("machine_allocator.py route --label" in skill, "The orchestrator skill no longer routes live items")
+
+
 def check_agent_setups_preserve_provider_choice() -> None:
     for command in (["python3", str(ROOT / "bin" / "agent_setup.test.py")], ["python3", str(ROOT / "bin" / "worker_launch.test.py")],
                     ["bash", str(ROOT / "bin" / "superspeed-dispatch.test.sh")]):
@@ -3482,6 +3521,8 @@ def check_config_branch_ownership() -> None:
           "settings.json must wire hooks/config-branch-gate.py on Stop and on PostToolUse Bash.")
     check("config_branches.py" in (ROOT / "hooks/config-status.sh").read_text(),
           "hooks/config-status.sh no longer names adoptable branches via bin/config_branches.py.")
+    check("config_branches.py\" --root \"$REPO\" landable" in (ROOT / "hooks/config-status.sh").read_text(),
+          "hooks/config-status.sh no longer lists landable branches to land at the next turn boundary.")
     skill = " ".join((ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text().split())
     check("config_branches.py" in skill, "agent-config-update no longer points at the ownership and adoption flow.")
 
@@ -3618,6 +3659,28 @@ def check_edge_case_hunt_feeds_every_walk() -> None:
                 "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md"):
         text = " ".join((ROOT / rel).read_text().split())
         check(heading in text, rel + " no longer points at § " + heading)
+
+
+def check_draft_worker_fix_is_time_boxed() -> None:
+    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
+    for required in ("time-boxes a draft visual fix at 10 minutes", "commit and push within 10 minutes",
+                     "No full build, static export, measurement pass or screenshot sweep on the worker",
+                     "push what it has and report the one blocker"):
+        check(required in loops, "workflow-loops.md § Draft mode lost: " + required)
+    worker = " ".join((ROOT / "bin/draft_mode.py").read_text().split())
+    for required in ("10-minute time box", "no full build, static export"):
+        check(required in worker, "bin/draft_mode.py worker line lost: " + required)
+    for rel in ("references/parallelization.md",
+                "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md"):
+        text = " ".join((ROOT / rel).read_text().split())
+        check("Simon's live preview" in text and "10 minutes" in text,
+              rel + " lost the draft-fix live-preview routing or 10-minute nudge")
+        for required in ("2 minutes", "head watch", "long-running step"):
+            check(required in text, rel + " lost the live-walk draft-fix rule: " + required)
+    check("under 10 minutes from Simon's report to the re-check link" in loops,
+          "workflow-loops.md § Draft mode lost the 10-minute report-to-re-check target")
+    for required in ("agent holding the walk stack", "no ack in 2 minutes", "PR head watch"):
+        check(required in worker, "bin/draft_mode.py orchestrator line lost: " + required)
 
 
 def check_question_form_asks_stay_open() -> None:
