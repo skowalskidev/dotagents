@@ -355,8 +355,8 @@ Run each, and hand back one pass table, one row per check:
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 7b. **Docker and the local stack** (§ Host platform), from a new ssh login: `docker run --rm hello-world`
    prints `Hello from Docker!` without sudo; `systemctl show docker-cap.slice -p MemoryMax` is set; the
-   repo's local stack starts (`npm run local:up` in pointsgpt) and its status command lists the API URL;
-   stop it after (`npm run local:down`).
+   repo's local stack starts (e.g. `npm run local:up`) and its status command lists the API URL;
+   stop it after (e.g. `npm run local:down`).
 7c. **Android** when the repo has an Android app: `./gradlew testDebugUnitTest` in `android/` ends
    `BUILD SUCCESSFUL` under a heavy lease; with `/dev/kvm`, `emulator -avd agent -no-window -no-audio
    -no-snapshot` boots until `adb shell getprop sys.boot_completed` prints `1`, then `adb emu kill`.
