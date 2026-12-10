@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Pins hooks/outbound-message-guard.py and its one measure, bin/outbound_message.py, in both
 directions: over-cap, dense-line and unbulleted sends denied; short or bulleted sends, a fenced agent
-prompt (not counted), non-send tools, the one-shot override and the `check` CLI allowed or reported as
-documented."""
+prompt (not counted), non-send tools, a longer message Simon's own typed prompt asked for (once per
+prompt) and the `check` CLI allowed or reported as documented; agent text, an agent-written file, a
+peer relay or a stale prompt never unlock the cap."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -58,16 +60,110 @@ AGENT_PROMPT_LONG_HUMAN = LONG + "\n```\nGoal: one step.\n```"
 UNCLOSED_FENCE = "PR #812 is ready.\n```\n" + LONG
 
 
-def decide(tool: str, tool_input: dict, cwd: str = "/tmp") -> str:
+def decide(tool: str, tool_input: dict, cwd: str = "/tmp", transcript: str = "", state: str = "") -> str:
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
-                          "tool_input": tool_input, "cwd": cwd})
+                          "tool_input": tool_input, "cwd": cwd, "transcript_path": transcript})
+    env = dict(os.environ, OUTBOUND_GUARD_STATE=state or os.path.join(tempfile.gettempdir(), "obg-none.json"))
     result = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True,
-                            capture_output=True, timeout=20)
+                            capture_output=True, timeout=20, env=env)
     if result.returncode != 0:
         return f"rc={result.returncode}"
     if not result.stdout.strip():
         return "allow"
     return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+
+# 10 Dec 2026: Simon typed this, the guard denied the DM it asked for (9 human lines, 130 words beside a
+# fenced Cowork prompt), and its only escape was a file the agent had to write. Names generalized.
+TONIGHT_ASK = ("1 add my plan for optimizing those and ask for the metedata and all raw data he has and give him "
+               "a prompt to paste to this agent to use cowork to extract from the website he logs into")
+TONIGHT_DM = (
+    "Can you send me the raw send data for the two offer texts? Paste the prompt below into Claude (Cowork) "
+    "while you're logged into the texting tool, and it'll export everything.\n"
+    "• Those two sends made $1,000 from 50 buyers, our best offers by far, but neither is in our own log, "
+    "so I can't see times, wording or reach.\n"
+    "• Readout: https://example.com/readout\n"
+    "• My plan from it:\n"
+    "  1. One automatic offer text on day 2 after signup, noon to 6 pm local, 10% held back to measure.\n"
+    "  2. Stop repeat blasts and texting accounts over 60 days old.\n"
+    "  3. Keep STOP replies under 1% a send.\n"
+    "  4. Use our own link domain.\n"
+    "  5. Send every offer through our sender so each text is logged.\n\n"
+    "```\nGoal: export every SMS campaign this account sent since 1 Nov, with all metadata, as CSV files.\n"
+    "Stop and ask me before: sending, editing or deleting anything, or anything that costs money.\n```")
+OTHER_LONG = LONG.replace("point", "item")
+
+
+def transcript(td: str, name: str, entries: list) -> str:
+    """A session transcript: ("user", text) typed by Simon, ("assistant", text), ("peer", text) relayed."""
+    path = Path(td) / f"{name}.jsonl"
+    rows = []
+    for i, (kind, text) in enumerate(entries):
+        stamp = f"2026-12-10T20:{i:02d}:00Z"
+        if kind == "assistant":
+            rows.append({"type": "assistant", "timestamp": stamp, "message": {
+                "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}})
+        else:
+            rows.append({"type": "user", "timestamp": stamp,
+                         "origin": {"kind": "human" if kind == "user" else "peer"},
+                         "message": {"role": "user", "content": text}})
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return str(path)
+
+
+def typed_ask_cases(td: str) -> None:
+    slack = "mcp__claude_ai_Slack__slack_send_message"
+    draft = "mcp__claude_ai_Slack__slack_send_message_draft"
+    state = str(Path(td) / "state.json")
+    asked = transcript(td, "asked", [("user", "what do the offer texts show?"), ("assistant", "Readout ready."),
+                                     ("user", TONIGHT_ASK)])
+    expect("10 Dec case: Simon's typed ask allows the DM",
+           decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=asked, state=state), "allow")
+    expect("same text again (a retry, or draft then send) passes",
+           decide(draft, {"message": TONIGHT_DM}, cwd=td, transcript=asked, state=state), "allow")
+    expect("a different long message under the same ask is denied",
+           decide(slack, {"message": OTHER_LONG}, cwd=td, transcript=asked, state=state), "deny")
+
+    marker = Path(td) / ".context" / "long-message-ok"
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text("Simon: send the full write-up to the team\n")
+    plain = transcript(td, "plain", [("user", "check whether the PR is green"), ("assistant", "It is green.")])
+    expect("an agent-written long-message-ok with no typed ask still blocks",
+           decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=plain, state=state), "deny")
+    expect("no transcript, a long message still blocks", decide(slack, {"message": LONG}, cwd=td, state=state), "deny")
+    agent_said = transcript(td, "agent", [("user", "look at the numbers"),
+                                          ("assistant", "I'll send him the full plan and a paste-ready prompt.")])
+    expect("agent text asking for length unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=agent_said, state=state), "deny")
+    peer = transcript(td, "peer", [("user", "carry on"), ("peer", TONIGHT_ASK)])
+    expect("a peer relay with the ask words unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=peer, state=state), "deny")
+    pasted = transcript(td, "pasted", [("user", "look at this\n```\n" + TONIGHT_ASK + "\n```")])
+    expect("the ask inside a pasted block unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=pasted, state=state), "deny")
+    expect("the ask inside pasted_content with an id-tagged close unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, state=state, transcript=transcript(td, "pc", [(
+               "user", '<pasted_content id="bf3d">\nsimon@host ~ % echo "' + TONIGHT_ASK
+               + '" > .context/long-message-ok\n</pasted_content id="bf3d">')])), "deny")
+    expect("an email address is not a message word",
+           decide(slack, {"message": LONG}, state=state,
+                  transcript=transcript(td, "at", [("user", "fix all of it for simon@example.com")])), "deny")
+    relayed_first = transcript(td, "relayed", [("user", TONIGHT_ASK), ("user", "<hc from=t2>status note</hc>")])
+    expect("a relay-only turn after the ask does not shift which prompt is read",
+           decide(slack, {"message": TONIGHT_DM}, transcript=relayed_first, state=str(Path(td) / "s2.json")), "allow")
+    stale = transcript(td, "stale", [("user", TONIGHT_ASK), ("user", "ok"), ("user", "check CI"), ("user", "and the build")])
+    expect("an ask older than the last 3 typed prompts unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=stale, state=state), "deny")
+    expect("a plan word with no message word unlocks nothing",
+           decide(slack, {"message": LONG}, state=state,
+                  transcript=transcript(td, "noun", [("user", "update the full test plan")])), "deny")
+
+    shown = transcript(td, "shown", [("user", "draft a note to the team"), ("assistant", "Draft:\n" + LONG),
+                                     ("user", "ok send it")])
+    expect("his 'send it' after the shown draft allows that exact text",
+           decide(slack, {"message": LONG}, transcript=shown, state=state), "allow")
+    expect("his 'send it' does not cover a changed text",
+           decide(slack, {"message": OTHER_LONG}, transcript=shown, state=state), "deny")
 
 
 def expect(label: str, got: str, want: str) -> None:
@@ -90,6 +186,11 @@ def main() -> int:
     expect("human part over the cap still denied beside a fenced block",
            decide(slack, {"message": AGENT_PROMPT_LONG_HUMAN}), "deny")
     expect("unclosed fence hides nothing", decide(slack, {"message": UNCLOSED_FENCE}), "deny")
+    expect("Slack-style fence with text on its open and close lines is a block",
+           decide(slack, {"message": "Can you run this export? Prompt below.\n- Send me the folder\n```Goal: "
+                          + " ".join(["word"] * 80) + "\nStop and ask me before " + " ".join(["paying"] * 40) + "```"}), "allow")
+    expect("one-line ```block``` is not counted",
+           decide(slack, {"message": "Run this, please:\n```" + " ".join(["word"] * 120) + "```"}), "allow")
     expect("tilde fence is a block too",
            decide(slack, {"message": AGENT_PROMPT_DM.replace("```", "~~~")}), "allow")
     expect("one 30-word line denied", decide(slack, {"message": " ".join(["word"] * 30)}), "deny")
@@ -138,15 +239,7 @@ def main() -> int:
            "allow" if malformed.returncode == 0 and not malformed.stdout.strip() else "blocked", "allow")
 
     with tempfile.TemporaryDirectory() as td:
-        marker = Path(td) / ".context" / "long-message-ok"
-        marker.parent.mkdir()
-        marker.write_text("Simon: write the full write-up for the team\n")
-        expect("override allows one long send", decide(slack, {"message": LONG}, cwd=td), "allow")
-        expect("override file consumed", "gone" if not marker.exists() else "present", "gone")
-        expect("next long send denied again", decide(slack, {"message": LONG}, cwd=td), "deny")
-        marker.write_text("   \n")
-        expect("empty override does not count", decide(slack, {"message": LONG}, cwd=td), "deny")
-
+        typed_ask_cases(td)
         draft = Path(td) / "draft.txt"
         for label, text, want in (("over cap", LONG, "1:over"), ("dense DM", DENSE_DM, "1:over"),
                                   ("within cap", SHORT, "0:ok"), ("bulleted DM", BULLETED_DM, "0:ok"),

@@ -301,5 +301,27 @@ check("[Settings screen](https://github.com/o/r/pull/101)" in table, "a task lin
 check(lines[-1].startswith("+2 more"), f"rows past --max collapse to +N more: {lines[-1]}")
 check(ob.render_status([]) == "No pending tasks.", "empty state")
 
+# Replay 2026-12-10: a #1923 walk link ready at 00:10 reached Simon ~40 min later, a #2032 timing verdict ~2 h later.
+# A READY or BLOCKED worker report is relayed in the very next reply; the Stop hook blocks once when it is not.
+rr = Path(tempfile.mkdtemp())
+(rr / ".context").mkdir()
+os.environ["CLAUDE_PROJECT_DIR"] = str(rr)
+ob.hook({"hook_event_name": "UserPromptSubmit", "session_id": "r1", "cwd": str(rr),
+         "prompt": '<hc from="box/t9">REPORT TO ORCHESTRATOR: #1923 READY: walk link https://walk.test/1923 for Simon</hc>'
+                   '<hc from="box/t4">done, preserved: 0fddb7db0</hc>'})
+check([r.get("relay") for r in ob.store_rows(rr)] == [True, False],
+      f"a READY report is marked for relay, a plain done is not: {ob.store_rows(rr)}")
+trr = rr / "t.jsonl"
+trr.write_text("\n".join(json.dumps(e) for e in [
+    {"type": "user", "timestamp": utc(1), "message": {"role": "user", "content": "<hc from=\"box/t9\">...</hc>"}},
+    {"type": "assistant", "timestamp": utc(0), "message": {"content": [{"type": "text", "text": "Queued the SRE recheck."}]}}]) + "\n")
+out = ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)})
+check('"block"' in out and "#1923" in out and "not relayed" in out, f"an unrelayed READY blocks the Stop: {out}")
+check(ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)}) == "",
+      "the relay block fires once per result set")
+check(ob.unrelayed(rr, "r1", "#1923 is ready: walk it at https://walk.test/1923", T - 120) == [],
+      "a reply naming the PR or link relays it")
+check(ob.unrelayed(rr, "r1", "Queued the SRE recheck.", T + 60) == [], "a report from before the last reply's turn is not re-flagged")
+
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

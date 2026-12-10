@@ -20,6 +20,15 @@ applies to the block itself. An unclosed fence is not a block: its lines count. 
 - at most MAX_LINES non-blank lines and MAX_WORDS words in all;
 - at most MAX_LINE_WORDS words on any one line, its bullet marker excluded; a URL-only line is exempt;
 - a message of BULLETS_FROM_LINES lines or more carries its facts on bullets or numbered steps.
+A Slack-style fence counts as a block too: "```Goal: ..." opening with content, "...```" closing at a
+line's end, and a one-line "```text```".
+
+asks_for_length(text) is the one rule for when Simon's OWN typed prompt asked for a message the cap
+cannot hold: a content word (plan, prompt, script, write-up, full, detailed, all, every, paste-ready,
+steps, checklist, spec, template, instructions, everything) plus a message word (send, DM, message,
+tell, ask, reply, email, Slack, draft, post, him, her, them, the team). The hook feeds it only text the
+harness recorded as typed by him (hooks/git-commit-guard.py typed_messages); agent text never reaches
+it. send_approval(text) is his short "send it" to a draft already shown.
 """
 
 from __future__ import annotations
@@ -38,6 +47,18 @@ SIGNOFF = re.compile(r"^(thanks|thank you|cheers|best|regards|kind regards|best 
 GREETING = re.compile(r"^(hi|hey|hello|dear|morning|good (morning|afternoon|evening))\b", re.I)
 BULLET = re.compile(r"^([-*•‣◦]|\d{1,2}[.)])\s+")
 FENCE = re.compile(r"^(`{3,}|~{3,})")  # CommonMark fence: 3+ backticks or tildes
+LONG_ASK = re.compile(
+    r"\b(?:plans?|prompts?|scripts?|write-?ups?|full|in full|detailed|details|everything|every"
+    r"|all(?!\s+(?:ok|okay|good|done|set|fine|right|green|clear|passing|merged|clean)\b)"
+    r"|paste(?:-?ready|able)?|steps?|step[- ]by[- ]step|checklist|spec|template|instructions|long(?:er)?)\b", re.I)
+MESSAGE_ASK = re.compile(
+    r"\b(?:send|dm|message|msg|tell|ask|reply|respond|email|e-mail|slack|draft|post|him|her"
+    r"|(?:give|send|tell|ask|show) them|the team|channel)\b|(?<!\S)@\w", re.I)
+# Pasted material in a typed prompt is not his ask, closing tag with or without attributes.
+PASTED = re.compile(r"<(pasted_content|hc)\b[^>]*>[\s\S]*?(?:</\1\b[^>]*>|\Z)"
+                    r"|^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\2[ \t]*$|^[ \t]*>.*$", re.I | re.M)
+SEND_APPROVAL = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|go|great|perfect|looks good|lgtm)\W+)*"
+                           r"(?:send|post|ship)(?:\s+(?:it|that|this|the draft|as is|now))*\W*$", re.I)
 URL_ONLY = re.compile(r"^(<?https?://\S+>?|<https?://[^>]+>|\[[^\]]*\]\(\S+\))$")
 
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "
@@ -49,6 +70,12 @@ FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \")
        "Cut it; do not split it into several messages.")
 
 
+def _closes(line: str, fence: str) -> bool:
+    """A line ending in the open fence's run (alone, CommonMark; or after text, as Slack writes it)."""
+    tail = re.search(r"(`{3,}|~{3,})$", line)
+    return bool(tail and tail.group(1)[0] == fence[0] and len(tail.group(1)) >= len(fence))
+
+
 def human_lines(text: str) -> list[str]:
     """Stripped lines outside closed fenced code blocks (``` or ~~~); fence lines are dropped."""
     kept, held, fence = [], [], ""
@@ -56,14 +83,17 @@ def human_lines(text: str) -> list[str]:
         ln = raw.strip()
         mark = FENCE.match(ln)
         if fence:
-            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) \
-                    and not ln[len(mark.group(1)):].strip():
+            if _closes(ln, fence):
                 fence, held = "", []
             else:
                 held.append(ln)
             continue
         if mark:
+            rest = ln[len(mark.group(1)):]
+            if rest.strip() and _closes(rest, mark.group(1)):
+                continue  # a one-line block: ```text```
             fence = mark.group(1)
+            held = [ln] if rest.strip() and " " in rest.strip() else []  # Slack "```Goal: ..." counts if unclosed
             continue
         kept.append(ln)
     return kept + held  # an unclosed fence hides nothing
@@ -99,6 +129,18 @@ def problems(text: str) -> list[str]:
     if len(lines) >= BULLETS_FROM_LINES and not any(BULLET.match(ln) for ln in lines[1:]):
         found.append(f"{len(lines)} lines with no bullets; put each fact after line 1 on its own bullet")
     return found
+
+
+def asks_for_length(text: str) -> str:
+    """The words of Simon's typed prompt that ask for a message the cap cannot hold, else ""."""
+    text = PASTED.sub("", text or "")
+    content, target = LONG_ASK.search(text), MESSAGE_ASK.search(text)
+    return f"{content.group(0)} / {target.group(0)}" if content and target else ""
+
+
+def send_approval(text: str) -> bool:
+    """Simon's short typed go-ahead to send a draft he was shown ("send", "ok send it")."""
+    return bool(SEND_APPROVAL.match((text or "").strip()))
 
 
 def main(argv: list[str]) -> int:

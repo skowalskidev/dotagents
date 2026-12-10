@@ -32,9 +32,18 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
      dashboard files, under the dashboard's flock.
   4. generated caches under .context (Xcode derived data, node_modules, .next): deleted when nothing under
      them changed for 24 h and no process cwd sits in their top folder under .context; never inside a worktree.
+  5. obligations.jsonl, under the flock obligations.store_add takes: rows older than 14 days whose item is closed
+     or superseded move to the archive; store_state() of the kept file must equal the old one or nothing is written.
+  An ask entry that holds no word Simon typed (a worker relay `<hc ...>`, a task notification, a pasted block:
+  git-commit-guard.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
+  exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
-(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies past 30 days, and
-Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process inside.
+(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies past 30 days,
+Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process inside, and transcript indexes
+(bin/transcript_index.py): a session idle a day has its typed-message stream copied to
+state/ledger-archive/typed/<project>/<session>.typed.jsonl.gz (Simon's words outlive Claude Code's transcript sweep);
+idle SCRATCH_IDLE_D days, its rebuildable index files (fold state, assistant-text corpus) are deleted, the typed
+stream kept.
 Archives are never deleted (soft archive); measure reports their size.
 Wired: bin/session-reaper.py sweep calls compact() on every repo sweep (SessionStart, SessionEnd, a PR merge or
 close, hourly at most), on every machine, the remote ones through its merge trigger. No cron, no daemon.
@@ -57,6 +66,7 @@ import time
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
+AGENTS_CODE = BIN.parent
 sys.path.insert(0, str(BIN))
 
 HOME = Path(os.path.expanduser("~"))
@@ -158,6 +168,25 @@ def _learned_at(sid: str, cache: dict) -> float:
     return cache[sid]
 
 
+_OWN_TEXT: list = []
+
+
+def _relay_only(text: str) -> bool:
+    """True when an ask entry holds no word Simon typed: its body (fences unwrapped) is all relay, notification or
+    pasted text by hooks/git-commit-guard.py own_text(), the one home of that rule. False when unsure."""
+    try:
+        if not _OWN_TEXT:
+            spec = importlib.util.spec_from_file_location("_guard_own", AGENTS_CODE / "hooks" / "git-commit-guard.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _OWN_TEXT.append(mod.own_text)
+        body = text.split("\n", 1)[1] if "\n" in text else ""
+        body = "\n".join(line for line in body.splitlines() if not FENCE.match(line))
+        return bool(body.strip()) and not _OWN_TEXT[0](body).strip()
+    except Exception:
+        return False
+
+
 RECEIPT_KEY = re.compile(r"^(receipt|gate): (\S+)(?: (\S+))?", re.M)
 OPEN_CLAUSE = re.compile(r"^\s*[-*]?\s*(.+?)\s*->\s*open\s*:", re.I | re.M)
 
@@ -183,9 +212,11 @@ def ledger_keep(entries: list, tight: bool, cache: dict) -> list:
                     first_open.add(i)
                     break
     protected = set(last_key.values()) | first_open | set(newest.values())
+    last_reconcile = newest.get("reconcile", -1)
     keep = []
     for i, e in enumerate(entries):
-        if e["kind"] == "ask" and e["ts"] >= _learned_at(e["sid"], cache):  # unlearned, or asked after the learning
+        relay = e["kind"] == "ask" and i < last_reconcile and _relay_only(e["text"])
+        if e["kind"] == "ask" and not relay and e["ts"] >= _learned_at(e["sid"], cache):  # unlearned, or asked after the learning
             keep.append(True)
             continue
         if e["kind"] == "design" or i in protected:
@@ -494,6 +525,7 @@ def _machine(cwds, dry: bool = False) -> dict:
             shutil.rmtree(d, ignore_errors=True)
     out["remote_evidence_removed"] = [d.name for d in old_ev]
     out["scratch"] = prune_scratch(cwds, dry)
+    out["transcript_indexes"] = compact_transcript_indexes(dry)
     return out
 
 
@@ -532,6 +564,107 @@ def prune_scratch(cwds, dry: bool = False) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ obligations.jsonl
+OBLIGATION_WINDOW_D = 14
+
+
+def compact_obligations(root: Path, dry: bool = False) -> dict:
+    path = root / ".context" / "obligations.jsonl"
+    if not path.is_file():
+        return {}
+    ob = _load("_obligations", "obligations.py")
+    before = path.stat().st_size
+    with ob.store_lock(root):  # the lock store_add appends under, so no row lands mid-rewrite
+        lines = path.read_text(encoding="utf-8").splitlines()
+        items, overrides = ob.store_state(root)
+        t, out, gone = now(), [], []
+        open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}
+        live = set(open_before) | {"#" + str(items[k].get("pr")) for k in open_before if items[k].get("pr")}
+        live |= overrides_kept(overrides, t)
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                out.append(line)  # never drop what cannot be read
+                continue
+            old = t - float(r.get("ts") or t) > OBLIGATION_WINDOW_D * DAY
+            if old and str(r.get("id", "")) not in live:
+                gone.append(line)
+            else:
+                out.append(line)
+        if not gone:
+            return {"bytes": before, "archived": 0}
+        probe = root / ".context" / ".obligations-probe"
+        (probe / ".context").mkdir(parents=True, exist_ok=True)
+        (probe / ".context" / "obligations.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
+        after_items, _ = ob.store_state(probe)
+        shutil.rmtree(probe, ignore_errors=True)
+        if {k: o["state"] for k, o in after_items.items() if o["state"] in ("open", "blocked")} != open_before:
+            return {"bytes": before, "archived": 0, "skipped": "replay differs"}
+        if not dry:
+            archive_append(root, "obligations", "".join(x + "\n" for x in gone))
+            tmp = path.with_name(".obligations.jsonl.compact")
+            tmp.write_text("".join(x + "\n" for x in out), encoding="utf-8")
+            os.replace(tmp, path)
+        return {"bytes": before, "archived": len(gone), "kept": len(out)}
+
+
+def overrides_kept(overrides: dict, t: float) -> set:
+    """Close/block rows of the window still apply in collect() (to ledger threads, orders, scheduled tasks)."""
+    return {k for k, r in overrides.items() if t - float(r.get("ts") or t) <= OBLIGATION_WINDOW_D * DAY}
+
+
+# ------------------------------------------------------------------ transcript indexes
+TYPED_IDLE_D = 1
+
+
+def index_dirs() -> list:
+    """Every transcript index on this machine: <projects>/<project>/<session>/index (bin/transcript_index.py)."""
+    found = []
+    projects = Path(os.environ.get("AGENT_CLAUDE_PROJECTS") or HOME / ".claude" / "projects")  # tests: a temp dir
+    for d in projects.glob("*/*/index") if projects.is_dir() else []:
+        if d.is_dir() and not d.is_symlink():
+            found.append(d)
+    return found
+
+
+def compact_transcript_indexes(dry: bool = False) -> dict:
+    """Archive each idle session's typed-message stream (gzip, replaced when the stream grew) and delete the
+    rebuildable files of sessions idle SCRATCH_IDLE_D days. The typed stream itself is never deleted here."""
+    out = {"typed_archived": 0, "caches_removed": 0, "bytes": 0}
+    dest_root = ARCHIVE / "typed"
+    for d in index_dirs():
+        session = d.parent
+        transcript = session.parent / f"{session.name}.jsonl"
+        try:
+            idle = now() - (transcript.stat().st_mtime if transcript.exists() else d.stat().st_mtime)
+        except OSError:
+            continue
+        typed = d / "typed.typed"
+        if typed.is_file() and idle >= TYPED_IDLE_D * DAY:
+            dest = dest_root / session.parent.name / f"{session.name}.typed.jsonl.gz"
+            if not dest.exists() or dest.stat().st_mtime < typed.stat().st_mtime:
+                out["typed_archived"] += 1
+                if not dry:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = dest.with_suffix(".tmp")
+                    with open(typed, "rb") as src, gzip.open(tmp, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    os.chmod(tmp, 0o600)
+                    os.replace(tmp, dest)
+        if idle >= SCRATCH_IDLE_D * DAY:
+            for f in d.iterdir():
+                if f.name == "typed.typed" or not f.is_file():
+                    continue
+                if f.name.endswith(".lock"):
+                    continue
+                out["caches_removed"] += 1
+                out["bytes"] += f.stat().st_size
+                if not dry:
+                    f.unlink()
+    return out
+
+
 # ------------------------------------------------------------------ measure, compact, log
 def measure(root: Path) -> dict:
     ctx = root / ".context"
@@ -544,6 +677,7 @@ def measure(root: Path) -> dict:
     out = {"root": str(root),
            "intent_ledger": size(ctx / "intent-ledger.md"),
            "decisions": size(ctx / "decisions.jsonl"),
+           "obligations": size(ctx / "obligations.jsonl"),
            "plans": sum(size(p) for p in plans), "plan_files": len(plans),
            "dashboards": sum(size(p) for p in ctx.glob("*-dashboard.html")) if ctx.is_dir() else 0,
            "session_ledgers": sum(size(p) for p in ctx.glob("intent-ledger.*.md")) if ctx.is_dir() else 0}
@@ -566,6 +700,7 @@ def compact(root: Path, cwds="snapshot", dry: bool = False, machine_wide: bool =
     for name, fn in (("ledger", lambda: compact_ledger(root, dry)),
                      ("decisions", lambda: compact_decisions(root, dry)),
                      ("plans", lambda: compact_plans(root, dry)),
+                     ("obligations", lambda: compact_obligations(root, dry)),
                      ("caches", lambda: prune_caches(root, cwds, dry))):
         try:
             report[name] = fn()

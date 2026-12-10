@@ -688,6 +688,15 @@ class FillFreeCapacity(unittest.TestCase):
         picks, _, _ = self.decide(self.FREE_BOX, parked + [self.row('t62', 'normal')], window, 1200, held)
         self.assertEqual([p['label'] for p in picks], ['t62'])
 
+    def test_fill_skips_mac_only_running_and_waiting_rows_on_the_server(self):
+        parked = [dict(self.row('#1923 walk', 'high', state='queued', machine=None), where='mac'),
+                  dict(self.row('#2032', 'high', state='running', machine=None)),
+                  dict(self.row('#2036', 'high', state='waiting-human', machine=None), on="Simon's look"),
+                  self.row('pip', 'low', state='queued', machine=None)]
+        _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
+        picks, _, _ = self.decide(self.FREE_BOX, parked, window, 1200)
+        self.assertEqual([p['label'] for p in picks], ['pip'])  # the queue's other states belong to work_queue.py
+
     def test_cli_park_then_fill_twice_prints_the_resume_line_and_charges_the_box(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp) / 'machines.json'

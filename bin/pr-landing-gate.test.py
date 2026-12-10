@@ -582,6 +582,19 @@ check(not any("Verification runs" in m for m in gate.check_body(ordered, HTML, 0
 check(any("order scenarios" in m for m in gate.check_body(ordered.replace("| AFFECTED |", "| UNCHANGED |").replace("| Happy path | UNCHANGED |", "| Happy path | AFFECTED |"), HTML, 0)),
       "unordered comparison passed")
 
+# A lock-in PR (a shipped switch removed) has no changed surface: a reasoned "Not covered: CHANGED: <why>"
+# excuses the missing CHANGED row; a missing or bare exclusion still blocks.
+lockin = PASSING.replace("| Phone settings | CHANGED |", "| Phone settings | AFFECTED |")
+lockin_ok = lockin.replace("Not covered: AFFECTED: isolated static fixture only.",
+                           "Not covered: CHANGED: lock-in removes the switch, no screen changes.")
+check(not any("Verification runs" in m for m in gate.check_body(lockin_ok, HTML, 0)),
+      f"lock-in with a reasoned CHANGED exclusion failed: {gate.check_body(lockin_ok, HTML, 0)}")
+check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin, HTML, 0)),
+      "no CHANGED row and no CHANGED exclusion passed")
+lockin_bare = lockin_ok.replace("CHANGED: lock-in removes the switch, no screen changes.", "CHANGED")
+check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin_bare, HTML, 0)),
+      "a bare Not covered: CHANGED with no reason passed")
+
 # Regression check: one row per modified pre-existing file, each PASS or INTENDED, none FAIL.
 MODIFIED = ["src/settings/Limit.tsx", "src/auth/Gate.tsx"]
 check(gate.check_body(PASSING, HTML, 0, MODIFIED) == [],
