@@ -1268,6 +1268,18 @@ test fixture token caught only by CI, for a hand-picked list that passed while C
 failed on its i18n coverage script, and for fix workers' pushes that ran a repo-wide duplicate scan and
 skipped the scripts group, so CI failed on the PR's own duplicate test and a migration's reset scan).
 
+**DO run the project's full verification as the gate list on a repo with no CI workflow** (no
+`.github/workflows/*.yml`; `bin/ci-gate-list.py` exits 1): every check the project's `CLAUDE.md`,
+manifest or Makefile names (the whole test suite, analyze or typecheck, lint, the build when the diff
+touches native code), each bounded per `references/dev-server-hygiene.md` § Waiting on a background job.
+Record it on the exact head with `~/.agents/hooks/intent-ledger.sh note gatelist <scratch.md>`: one
+`head: <sha>` line, then one row per command with PASS, FAIL or `skipped: <reason>`. That note stands in
+for CI: `gate PASS` reads it when `bin/pr-ci-wait.py --once` exits 7 (no workflow) and records "no CI
+workflows: local gate list passed at <sha>". DON'T record BLOCKED "no CI" on such a repo.
+TEST: every PASS on a no-CI repo has a gatelist note for its sha with zero FAIL rows (the fix for a
+no-CI app repo whose every head recorded BLOCKED "no CI" after the full suite, analyze and the landing
+gate passed).
+
 **DO scope the local pass on a base-merge-only head to the rows the merge touches.** A head qualifies
 when it differs from its last fully gated head (a full local pass or green CI on that sha) only by a
 merge of the base plus mechanical renames: migration restamps (pure renames, similarity 100%) and
