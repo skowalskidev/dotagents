@@ -48,6 +48,14 @@ AGENT_HOME="$DOT" bash "$DOT/bin/agents-link.sh" install
 #    3.11+ (tomllib) and stops at an existing ~/.codex/AGENTS.md, so it never aborts the setup.
 python3 "$DOT/bin/agent_runtime.py" install 2>&1 || echo "skip: native Codex instructions (see README section Native Codex setup)"
 
+# 3b. Hourly gated cleanup of merged worktrees, refs and finished worker terminals: a systemd user timer on a
+#     Linux agent box (bin/session-reaper.py install-timer; macOS runs it from the nightly LaunchAgent). Simon
+#     asked for cleanup to run automatically on every machine (2026-12-10). Never fatal; needs `loginctl
+#     enable-linger $USER` to run while no one is logged in.
+if [ "${AGENT_SKIP_TIMER:-}" != 1 ] && [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1; then
+  python3 "$DOT/bin/session-reaper.py" install-timer || echo "cleanup timer: not installed (see README section Agent setup)"
+fi
+
 # 4. Identity overlay (untracked). Scaffolded from the template so the work/personal guard has a file;
 #    EDIT ~/.agents/identity.local.json with your real accounts. NEVER commit real accounts/secrets.
 [ -f "$DOT/identity.local.json" ] || cp "$DOT/identity.example.json" "$DOT/identity.local.json"
