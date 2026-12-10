@@ -7,15 +7,18 @@ injects the line printed. Nothing printed means no draft trigger. (2026-12-08: S
 overlay" on an open PR was briefed to the PR worker with a pixel diff, two screen sizes and full proof,
 because the routing context named only the quick path's gate list and no brief carried the mode.)
 
-A prompt is draft feedback when it names open work (a PR, preview, screenshot, mockup, or this/the
+A prompt is draft feedback when its author's own text names open work (a PR, preview, screenshot, mockup, or this/the
 screen, page or design) AND a visible change (move, overlay, padding, colour, size, position, copy...), or says "draft
-mode"; an exit word ("done", "implement", "ship it", "implementation mode") wins and prints nothing.
+mode" as a request. A direct exit word ("done", "implement", "ship it", "implementation mode") wins.
+Silence means this prompt adds no draft instruction. It never releases an existing hold.
 A worker brief is draft when it carries a `Mode: draft` line. A restore ask ("original", "as it was", "keep
 the design") adds the BASELINE clause: the before image is the earliest approved one, never a prior head.
 """
 
 import re
 import sys
+
+from decision_ledger import typed_only
 
 WORK = re.compile(
     r"(#\d+|\bpr\b|pull request|\bpreview|screenshot|mock-?up|on my phone|\blooks?\b|"
@@ -24,10 +27,19 @@ VISUAL = re.compile(
     r"\b(move|moved|overlay|padding|spacing|margin|gap|align|aligned|cent(?:er|re)d?|bigger|smaller|larger|"
     r"wider|narrower|taller|shorter|colou?r|font|bold|icon|button|the x|close x|position|sticky|fixed|hide|"
     r"show|layout|copy|wording|label|rounded|radius|shadow|border|top|bottom|left|right|overlap|clipped|"
-    r"cut off|too (?:big|small|long|close)|order)\b", re.I)
+    r"cut off|too (?:big|small|long|close))\b", re.I)
+# "Order" describes both workflow and layout. Look for the requested rearrangement or a UI element.
+VISUAL_ORDER = re.compile(
+    r"\b(?:(?:swap|reverse|change|flip) the order\b|(?:tab|display|visual|reading|card|button) order\b|"
+    r"order (?:of )?(?:the |these |those )?(?:cards|buttons|tabs|items|fields|sections|rows)\b)", re.I)
 RESTORE = re.compile(r"\b(original(?:ly)?|as it was|as before|keep the design|restore|put it back|revert the design)\b",
                      re.I)
-EXPLICIT = re.compile(r"\bdraft mode\b", re.I)
+EXPLICIT = re.compile(
+    r"^\s*(?:please\s+)?draft mode\b|"
+    r"\b(?:use|enter|enable|start|switch to|go (?:back )?to|stay in|remain in|"
+    r"(?:keep|hold)\b[^.!?;\n]*?\bin|(?:do not|don['’]t|never) (?:leave|exit)) draft mode\b", re.I | re.M)
+# A quoted label can be the subject of a visual edit, but its words cannot switch modes.
+INLINE_QUOTE = re.compile(r'''"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)|‘[^’\n]*’''')
 EXIT = re.compile(r"(^\s*(done|implement\b|ship it)|implementation mode|\bi'?m done\b|\bthat'?s all\b)", re.I | re.M)
 WORKER = re.compile(r"^\s*mode:\s*draft\b", re.I | re.M)
 
@@ -57,16 +69,19 @@ BASELINE = ("BASELINE (Simon asked for the original; references/screenshot-revie
 
 
 def is_draft(text):
-    if EXIT.search(text):
-        return False
-    return bool(EXPLICIT.search(text) or (WORK.search(text) and (VISUAL.search(text) or RESTORE.search(text))))
+    return bool(line(text))
 
 
 def line(text, worker=False):
     if worker:
         found = WORKER_LINE if WORKER.search(text) else ""
     else:
-        found = LINE if is_draft(text) else ""
+        text = typed_only(text)
+        commands = INLINE_QUOTE.sub(" ", text)
+        if EXIT.search(commands):
+            return ""
+        visual = VISUAL.search(text) or VISUAL_ORDER.search(text) or RESTORE.search(text)
+        found = LINE if EXPLICIT.search(commands) or (WORK.search(text) and visual) else ""
     if found and RESTORE.search(text):
         found += " " + BASELINE
     return found

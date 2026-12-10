@@ -16,6 +16,32 @@ spec.loader.exec_module(dm)
 
 
 class TriggerTests(unittest.TestCase):
+    def test_handoff_and_parent_status_are_not_visual_feedback(self):
+        # Reduced from the three worker ledgers, with generic addresses.
+        for prompt in (
+            'PR#2123. No merge order.',
+            'PR#2048. No merge order. Reuse existing captures.',
+            '<hc from="t1">#2122 queued now, main will move again</hc>',
+            '<hc from="t1">Identify/quote the latest actual feedback/hold that puts #2123 in draft mode.</hc>',
+            '<hc from="t1">#2048 status, not a merge order</hc>',
+            'The report mentioned "draft mode" on PR #42.',
+            'The log says "stay in draft mode".',
+            'Which PR is next in the queue order?',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(dm.line(prompt), "")
+
+    def test_human_feedback_and_exit_are_classified_without_peer_text(self):
+        feedback = "Hold #42 in draft mode."
+        for peer in ("Ship it.", "implementation mode", "restore the original header"):
+            with self.subTest(peer=peer):
+                self.assertEqual(dm.line(f'<hc from="t1">{peer}</hc>\n{feedback}'), dm.LINE)
+        self.assertEqual(dm.line("On #42 change the order of the cards"), dm.LINE)
+        self.assertEqual(dm.line("On #42 the tab order is wrong"), dm.LINE)
+        self.assertEqual(dm.line("Do not leave draft mode."), dm.LINE)
+        self.assertEqual(dm.line('Stay in draft mode. The log says "implementation mode".'), dm.LINE)
+        self.assertEqual(dm.line('<hc from="t1">hold #42 in draft mode</hc>\nship it'), "")
+
     def test_visual_feedback_on_open_work_starts_draft_mode(self):
         for prompt in ("on #1938 move the X to an overlay on the photo",
                        "the close button on the preview is too close to the edge",
@@ -71,6 +97,12 @@ class IntakeTests(unittest.TestCase):
         context = self.intake("on #1938 move the X to an overlay")
         self.assertTrue(context.startswith("DRAFT MODE"), context[:200])
         self.assertNotIn("DRAFT MODE", self.intake("build a new billing export job"))
+
+    def test_relay_is_routed_without_a_human_draft_instruction(self):
+        prompt = '<hc from="t1">#42 is in draft mode. No merge order.</hc>'
+        context = self.intake(prompt)
+        self.assertIn("TASK ROUTING", context)
+        self.assertNotIn("DRAFT MODE", context)
 
     def test_a_draft_worker_brief_gets_the_draft_bounds(self):
         context = self.intake("Mode: draft\nPR #1938: move the X to an overlay.", AGENT_DELEGATED_WORKER="1")
