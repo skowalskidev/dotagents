@@ -102,12 +102,20 @@ def _digest(*parts: str) -> str:
 
 
 def _assistant_texts(path: str) -> list:
+    """Every main-thread assistant text in the transcript, read line by line with the guard's own entry parser
+    (only lines naming an assistant are parsed)."""
     g = _guard()
     said = []
-    for line in g._transcript(path):
-        e = g._entry(line)
-        if e and e.get("type") == "assistant" and not e.get("isSidechain"):
-            said.append(_norm(g.part_text((e.get("message") or {}).get("content"))))
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                if b'"assistant"' not in line:
+                    continue
+                e = g._entry(line)
+                if e and e.get("type") == "assistant" and not e.get("isSidechain"):
+                    said.append(_norm(g.part_text((e.get("message") or {}).get("content"))))
+    except OSError:
+        return []
     return said
 
 
@@ -119,27 +127,11 @@ def _shown(text: str, said: list) -> bool:
 
 
 def recent_typed(transcript: str) -> list:
-    """[(text, when)] for Simon's last ASK_WINDOW typed prompts, oldest first, read by typed_messages.
-    Its echo strip rescans every reply for every prompt (11 s on a 155 MB transcript, past this hook's
-    timeout), so the scan runs with the strip deferred and the real strip_echoes runs on the last few
-    only, against the replies written before each, exactly as typed_messages would."""
-    g = _guard()
-    seen, real = [], g.strip_echoes
-    # typed_messages keeps a message only when the strip returns text, so record exactly those
-    g.strip_echoes = lambda text, said: (seen.append((said, len(said))) if text else None) or text
-    try:
-        msgs, _ = g.typed_messages(transcript)
-    finally:
-        g.strip_echoes = real
-    out = []
-    for k in range(len(msgs) - 1, -1, -1):
-        if len(out) == ASK_WINDOW:
-            break
-        said, n = seen[k]
-        text = real(msgs[k][0], said[:n])
-        if text:
-            out.append((text, msgs.times[k]))
-    return out[::-1]
+    """[(text, when)] for Simon's last ASK_WINDOW typed prompts, oldest first, from typed_messages (which strips
+    pasted replies once per assistant message, so a long transcript reads inside this hook's timeout)."""
+    msgs, _ = _guard().typed_messages(transcript)
+    start = max(0, len(msgs) - ASK_WINDOW)
+    return [(msgs[k][0], msgs.times[k]) for k in range(start, len(msgs))]
 
 
 def typed_allowance(transcript: str, text: str) -> str:
