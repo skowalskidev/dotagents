@@ -914,6 +914,13 @@ something has gone wrong.
 
 **DO hand him a production-equivalent stack, proved by one preflight before step 1.** Check every axis
 the journey touches and fix each miss before he starts:
+0. Before building or seeding anything, list every external provider the journey reaches (payments,
+   bank linking, maps, model, search) and run `python3 ~/.agents/bin/connector_registry.py resolve
+   <provider>` for each, from the repo. A provider with no route, or no test/sandbox key on its route,
+   goes into the session's ONE front-loaded block (`rules/process.md` § Front-load everything you need from me) at once, and the
+   stack waits for it; the walk never starts setup it cannot finish. TEST: the preflight record lists one
+   resolve line per provider, timed before the first setup command (the fix for a local stack built and
+   seeded for a walk that then stopped on a bank-linking provider with no sandbox key route, 2026-12-11).
 1. Provider keys come from the source the project's launch path reads (its vault or secret store). Run
    `dev-server-hygiene.md` § Dependency handshake; a 401 or 403 is a stale override to fix, not a finding.
 2. Every flag, experiment and split on the path deals what production deals (§ Live variants).
