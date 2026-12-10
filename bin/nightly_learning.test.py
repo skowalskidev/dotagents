@@ -106,8 +106,9 @@ check(nl.finished({"processed": ["nope"]}, agent) == set(), "unknown ids ignored
 sl = nl._session_learning()
 sl.record(mid.stem, "done", "test")
 check(nl.learned_after(mid.stem, NOW - 10 * DAY), "record after last write = covered")
-os.utime(mid, (NOW + 60, NOW + 60))
-check(not nl.learned_after(mid.stem, NOW + 60), "write after the record = read again")
+later = time.time() + 3600  # after the record's real-clock recordedAt, whatever NOW is fixed to
+os.utime(mid, (later, later))
+check(not nl.learned_after(mid.stem, later), "write after the record = read again")
 
 # A delegated worker's transcript (recorded empty at its first prompt) passes whatever its last write.
 sl.record(old.stem, "empty", "delegated worker")
@@ -134,7 +135,7 @@ check("held until" not in nl.gate({"notBefore": "2026-12-09T03:00:00"}, "launchd
 nl.write_summary({"at": nl.iso(NOW), "status": "ok", "line": "OK: two fixes landed", "landed": ["abc1234"]})
 line = nl.session_line()
 check(line.startswith("NIGHTLY LEARNING: OK: two fixes landed"), f"summary line: {line}")
-check(nl.session_line() == "", "summary shown once")
+check(not nl.session_line().startswith("NIGHTLY LEARNING:"), "summary shown once")
 
 # The plist runs the calendar slot and at load, at background priority, and names this script.
 pl = nl.plist_text()
@@ -147,6 +148,148 @@ for needle in ("Config only", "Never touch", "production", "Hold, do not land", 
                "/sk:work-does-this-make-sense-to-build", "Waste finder", "re-shoot after a merge order",
                "KPIS.md"):
     check(needle in nl.PROMPT, f"prompt has {needle}")
+
+# ---------------------------------------------------------------- replay of the 10 Dec 2026 backlog
+# Measured that day: claude-local 3 weeks behind, the remote source (worker-box, herdr box-herdr)
+# never processed because the item cap was spent on older local items, a long-lived session holding its
+# source, a day-time catch-up making the 03:30 run skip ("already succeeded 16.9 h ago"), empty sessions
+# never recorded (so the reaper retained them), and remote Codex sessions never pulled.
+R = TMP / "replay"
+os.environ["NIGHTLY_LEARNING_HOME"] = str(R)
+os.environ["AGENT_SESSION_LEARNING_DIR"] = str(R / ".agents/state/session-learning")
+os.environ["CLAUDE_PROJECTS_DIR"] = str(R / ".claude/projects")
+os.environ["AGENT_MACHINE_REGISTRY"] = str(R / "machines.json")
+spec = importlib.util.spec_from_file_location("nl2", HERE / "nightly_learning.py")
+nl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(nl)
+sl = nl._session_learning()
+sl.STORE = R / ".agents/state/session-learning"
+sl.PROJECTS = R / ".claude/projects"
+R.mkdir(parents=True)
+(R / "machines.json").write_text(json.dumps({"machines": [
+    {"name": "here", "local": True, "ssh": None},
+    {"name": "worker-box", "herdr": "box-herdr", "ssh": "worker-box", "local": False}]}))
+lp = R / ".claude/projects/-proj"
+rp = R / ".agents/state/remote-evidence/worker-box/claude/projects/-home-proj"
+rc = R / ".agents/state/remote-evidence/worker-box/codex/sessions/2026/12/05"
+for d in (lp, rp, rc):
+    d.mkdir(parents=True)
+
+
+def put(path, age_days, text="always link every PR with its full URL"):
+    rows = [{"type": "user", "message": {"role": "user", "content": text}, "origin": {"kind": "human"}}]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    t = NOW - age_days * DAY
+    os.utime(path, (t, t))
+    return path
+
+
+local = [put(lp / f"bbbbbbbb-0000-0000-0000-00000000000{i}.jsonl", 21 - i) for i in range(6)]
+silent = lp / "bbbbbbbb-0000-0000-0000-000000000009.jsonl"
+silent.write_text(json.dumps({"type": "assistant", "message": {"content": "hi"}}) + "\n")
+os.utime(silent, (NOW - 19 * DAY, NOW - 19 * DAY))
+longlived = put(lp / "bbbbbbbb-0000-0000-0000-00000000000a.jsonl", 0)
+os.utime(longlived, (NOW - 60, NOW - 60))
+remote = [put(rp / f"cccccccc-0000-0000-0000-00000000000{i}.jsonl", 10 - i) for i in range(3)]
+codex = rc / "rollout-1.jsonl"
+codex.write_text("\n".join(json.dumps(r) for r in [
+    {"type": "session_meta", "payload": {"cwd": "/home/user/dev/x", "originator": "codex_tui"}},
+    {"type": "event_msg", "payload": {"type": "user_message", "message": "keep the dashboard current"}}]) + "\n")
+os.utime(codex, (NOW - 5 * DAY, NOW - 5 * DAY))
+
+srcs = nl.source_files()
+check("remote:worker-box" in srcs and "remote-codex:worker-box" in srcs, f"remote sources: {sorted(srcs)}")
+check("box-herdr" in nl.remote_names().get("remote:worker-box", []), f"herdr name maps: {nl.remote_names()}")
+bm = {"version": 1, "sources": {"claude-local": {"through": NOW - 22 * DAY}, "remote:worker-box": {"through": 0},
+                                 "remote-codex:worker-box": {"through": 0}}}
+
+# The lag SLI sees 21 days and the SessionStart line alarms on it.
+lg = nl.lag(bm)
+check(lg["lagDays"] >= 20 and lg["sources"].get("remote:worker-box", {}).get("items") == 3, f"lag: {lg}")
+nl._write_json(nl.BOOKMARK, bm)
+check(nl.slo_warning(bm).startswith("LEARNING LAG:"), f"lag warning: {nl.slo_warning(bm)}")
+
+# Fair share: with room for 3 agent items, the remote and remote Codex sources each get one.
+nl.CAPS["catch-up"]["items"] = 3
+m = nl.collect(R / "r1", "catch-up", bm)
+agent = [i for i in m["items"] if i["status"] == "agent"]
+srcs_taken = {i["source"] for i in agent}
+check({"remote:worker-box", "remote-codex:worker-box", "claude-local"} <= srcs_taken,
+      f"every source advances in a capped batch: {srcs_taken}")
+
+# A live session is skipped, not a wall: items after it are still taken; the mark stays below it.
+nl.CAPS["catch-up"]["items"] = 50
+m = nl.collect(R / "r2", "catch-up", bm)
+paths = {Path(i["path"]).name for i in m["items"]}
+check(longlived.name not in paths and local[-1].name in paths, "live session skipped, later items taken")
+agent = [i for i in m["items"] if i["status"] == "agent"]
+skip = next(i for i in agent if Path(i["path"]).name == local[2].name)
+done_ids = {i["id"] for i in agent if i is not skip}
+bm2 = nl.advance(json.loads(json.dumps(bm)), m, done_ids)
+cl = bm2["sources"]["claude-local"]
+check(cl["through"] < skip["mtime"] and str(local[4]) in cl.get("done", {}), f"mark waits at the gap: {cl}")
+m2 = nl.collect(R / "r3", "catch-up", bm2)
+again = {Path(i["path"]).name for i in m2["items"] if i["source"] == "claude-local"}
+check(local[2].name in again and local[4].name not in again, f"done items are not re-read: {again}")
+
+# Coverage: empty sessions get a record (the reaper may clean them); remote records queue a write-back.
+nl.record_sessions(m, done_ids, "test")
+check(sl.covered(silent.stem), "an empty session is recorded covered")
+check(sl.covered(remote[0].stem) and nl.WRITEBACK.exists(), "a remote session is recorded and queued for its machine")
+queued = [json.loads(l) for l in nl.WRITEBACK.read_text().splitlines()]
+check(all(q["host"] == "worker-box" for q in queued) and len(queued) == 3, f"write-back queue: {queued}")
+
+# A remote session its own machine already learned passes as covered.
+pulled = R / ".agents/state/remote-evidence/worker-box/agents/state/session-learning"
+pulled.mkdir(parents=True)
+(pulled / "cccccccc-0000-0000-0000-00000000000z.json").write_text(json.dumps({"verdict": "done", "recordedAt": nl.iso(NOW)}))
+check(nl.learned_after("cccccccc-0000-0000-0000-00000000000z", NOW - DAY, "remote:worker-box"), "remote record covers")
+
+# The same-day gate never holds a lagging backlog (the 10 Dec 03:30 skip).
+recent = {"lastSuccess": nl.iso(NOW - 16.9 * 3600)}
+why = nl.gate(recent, "launchd", lagging=True)
+check("already succeeded" not in why, f"lagging run not held: {why}")
+
+# The drain loop runs until 07:00 for a night start, one batch for a day start.
+night = time.mktime(time.strptime("2026-12-10 03:30", "%Y-%m-%d %H:%M"))
+noon = time.mktime(time.strptime("2026-12-10 12:00", "%Y-%m-%d %H:%M"))
+check(nl._deadline("launchd", night) - night == 3.5 * 3600, "night batches until 07:00")
+check(nl._deadline("launchd", noon) == noon, "a day-time start runs one batch")
+check(nl._deadline("manual", noon) == noon and nl._deadline("manual", night) == night + 3.5 * 3600,
+      "a manual run follows the same window")
+
+# Parking: an item passed over MAX_ATTEMPTS times goes to parked.jsonl and stops blocking its mark.
+mm = {"items": [dict(skip, chunk="chunk-001.md"), {"id": "x", "source": "claude-local", "path": "/x", "mtime": skip["mtime"] + 1,
+                                                    "status": "agent", "chunk": "chunk-002.md"}], "heldFrom": {}}
+b = {"sources": {"claude-local": {"through": 0}}}
+for _ in range(nl.MAX_ATTEMPTS):
+    b = nl.advance(b, mm, {"x"})
+check(b["sources"]["claude-local"]["through"] >= skip["mtime"] + 1 and nl.PARKED.exists(), f"parked: {b}")
+
+# A record names the transcript version it analysed: a remote append after the pull is read again.
+vr = R / "vrec.json"
+vr.write_text(json.dumps({"verdict": "done", "recordedAt": nl.iso(NOW + DAY), "source": f"analyzed={NOW - DAY:.3f} x"}))
+check(nl._record_after(vr, NOW - DAY) and not nl._record_after(vr, NOW - 3600), "analyzed version bounds coverage")
+check(nl.source_mark({}, "remote-codex:worker-box", [codex]) == 0.0, "a new remote source starts at 0")
+
+# An item alone in the first chunk that the agent never finishes is still parked after 3 runs.
+solo = {"items": [{"id": "s", "source": "herdr-local", "path": "/s", "mtime": 5.0, "status": "agent",
+                   "chunk": "chunk-001.md"}], "heldFrom": {}}
+b3 = {"sources": {"herdr-local": {"through": 1.0}}}
+for _ in range(nl.MAX_ATTEMPTS):
+    b3 = nl.advance(b3, solo, set())
+check(b3["sources"]["herdr-local"]["through"] == 5.0, f"lone failing item parked: {b3}")
+
+# A new source with nothing finished keeps no mark (no crash on an empty prefix).
+fresh = nl.advance({"sources": {}}, {"items": [{"id": "n", "source": "remote-codex:new", "path": "/n", "mtime": NOW,
+                                                "status": "agent"}], "heldFrom": {}}, set())
+check("through" not in fresh["sources"].get("remote-codex:new", {}), f"fresh source: {fresh}")
+
+# Lesson dedupe: the same lesson twice is refused.
+check(nl.lesson_add("Link every pull request with its full URL in hand-backs", "abc1234"), "first lesson recorded")
+check(nl.lesson_match("In hand-backs, link every pull request with its full URL")["sha"] == "abc1234", "duplicate found")
+check(not nl.lesson_add("Link every pull request with its full URL in every hand-back"), "duplicate refused")
+check(nl.lesson_match("Run heavy checks once at convergence") == {}, "a different lesson is new")
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:

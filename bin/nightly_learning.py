@@ -14,20 +14,37 @@ into one run (man launchd.plist); RunAtLoad gives a powered-off night its run at
 backlog, so one run covers any number of missed nights. Simon authorized this one persistent job in the
 words above; rules/self-healing-config.md § Nightly learning records it.
 
-BOOKMARK: state/learning-bookmark.json holds, per evidence source, the mtime of the newest item analysed.
-A run reads every item newer than its source's mark, oldest first, up to a token and time cap; the mark
-advances only over the contiguous prefix of items the run finished, and only on a run that succeeded.
+BOOKMARK: state/learning-bookmark.json holds, per evidence source, a watermark (`through`, the mtime of
+the newest item below which everything is finished) plus `done`, the items finished above it out of order
+(a long-lived session no longer holds its source: it is skipped while live, the items after it are learned,
+and the mark waits below it), as Flink watermarks and Pub/Sub per-message acks do. A run reads items newer
+than the mark, oldest first per source and interleaved across sources (fair share: one backlogged source
+never starves the others), up to a token and time cap; it advances only on a run that succeeded. An item
+the agent passed over MAX_ATTEMPTS times is parked in parked.jsonl (a dead-letter queue: listed, never
+silently dropped) so it cannot block its source.
 Sources: Claude Code transcripts (~/.claude/projects/*/*.jsonl), Codex transcripts (~/.codex/sessions),
-each remote machine's transcripts pulled read-only by bin/config_home.py pull, Herdr logs, and every
-.context/config-lessons.md. A transcript bin/session_learning.py already covers (recorded after its last
-write) is analysed already and passes without agent work.
+each remote machine's Claude transcripts AND interactive Codex sessions pulled read-only by
+bin/config_home.py pull, Herdr logs, and every .context/config-lessons.md. A transcript bin/session_learning.py
+already covers (recorded after its last write, here or on the remote) passes without agent work; a remote
+session the run finishes gets its record written back on that machine so its reaper can clean it.
+
+DRAIN: a run whose oldest unlearned item is over LAG_SLO_DAYS old (lag) runs in catch-up mode, ignores the
+same-day gate, and repeats batches until the backlog is empty, MAX_BATCHES ran or 07:00 local arrives.
+`status` and the SessionStart line report lag and pending against the SLO in KPIS.md.
+
+DEDUPE: lessons.jsonl lists every lesson a run landed; `lesson-check` refuses a near-duplicate before the
+agent lands it and `lesson-add` records it after (idempotent consumer: at-least-once input, one lesson).
 
 Commands:
   init [--force]         create the bookmark at the oldest available log (sessions already learned are skipped)
   collect [--catch-up]   build the next batch manifest and digests into a run dir; prints the dir (no agent)
-  run [--trigger calendar|load|manual] [--catch-up] [--dry-run]
+  run [--trigger calendar|load|manual] [--catch-up] [--dry-run] [--max-batches N]
                          the launchd entry: gate, pull remotes, collect, run the agent, advance on success
-  status                 bookmark, last run, backlog size
+  status                 bookmark, last run, lag and pending against the SLO
+  lesson-check TEXT      exit 1 and print the match when a landed lesson says the same; 0 when new
+  lesson-add TEXT [--sha SHA]
+                         record a landed lesson in lessons.jsonl
+  writeback              flush the queued remote session-learning records (also done by every run)
   session-line           one SessionStart line: an unseen morning summary, or a stale-run warning
   plist                  print the LaunchAgent plist
   install | uninstall    write and load (or unload and remove) the LaunchAgent; the one sanctioned daemon
@@ -62,6 +79,9 @@ RUNS = STATE / "nightly-learning"
 SUMMARY = RUNS / "morning-summary.md"
 HISTORY = RUNS / "history.jsonl"
 PROPOSALS = RUNS / "proposals.md"
+PARKED = RUNS / "parked.jsonl"
+LESSONS = RUNS / "lessons.jsonl"
+WRITEBACK = RUNS / "remote-writeback.jsonl"
 LABEL = "com.agents.nightly-learning"
 PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 RUN_HOUR, RUN_MINUTE = 3, 30
@@ -79,6 +99,12 @@ CHUNK_TOKENS = 80_000        # one subagent reads one chunk
 IDLE_SECONDS = 2 * 3600      # a transcript written in the last 2 h belongs to a live session
 SAME_DAY_HOURS = 20          # a second start within 20 h of a success is a no-op
 STALE_DAYS = 3               # SessionStart warns when the last success is older
+LAG_SLO_DAYS = 2             # KPIS.md: oldest unlearned ended session at most 2 days old
+PENDING_SLO = 50             # KPIS.md: at most 50 ended Claude sessions without a learning record
+RETENTION_WARN_DAYS = 60     # Claude Code deletes transcripts after cleanupPeriodDays (90 here): alarm first
+MAX_BATCHES = 8              # batches per run; a lagging night repeats until the backlog is empty or 07:00
+MAX_ATTEMPTS = 3             # runs that passed an item over before it is parked
+LESSON_SIMILAR = 0.6         # word-set Jaccard at or above which two lessons are the same lesson
 MSG_CHARS = 4000             # one typed message in a digest
 REMOTE_MAX_DAYS = 120
 
@@ -111,7 +137,8 @@ def _write_json(path: Path, data) -> None:
 # ------------------------------------------------------------------ sources
 
 def remote_hosts() -> list:
-    """ssh aliases of every non-local machine in the allocator registry."""
+    """ssh aliases of every non-local machine in the allocator registry (a worker registered as
+    its ssh alias may carry another Herdr name: remote_names maps both)."""
     try:
         import machine_allocator
         reg = json.loads(machine_allocator.registry_path().read_text())
@@ -140,8 +167,31 @@ def source_files() -> dict:
         "config-lessons": [p for g in LESSON_GLOBS for p in _files(str(HOME / g))],
     }
     for host in remote_hosts():
-        out[f"remote:{host}"] = _files(str(STATE / "remote-evidence" / host / "claude/projects/*/*.jsonl"))
+        base = STATE / "remote-evidence" / host
+        out[f"remote:{host}"] = _files(str(base / "claude/projects/*/*.jsonl"))
+        out[f"remote-codex:{host}"] = _files(str(base / "codex/sessions/**/*.jsonl"))
     return out
+
+
+def remote_names() -> dict:
+    """{source: [registered names]}: the machine name and its Herdr name as well as the ssh alias, so a source
+    is found by any name Simon uses for that machine."""
+    try:
+        import machine_allocator
+        reg = json.loads(machine_allocator.registry_path().read_text())
+    except Exception:
+        return {}
+    out = {}
+    for m in reg.get("machines", []):
+        if m.get("local") or not isinstance(m.get("ssh"), str):
+            continue
+        names = sorted({n for n in (m.get("name"), m.get("herdr"), m["ssh"]) if isinstance(n, str) and n})
+        out[f"remote:{m['ssh']}"] = out[f"remote-codex:{m['ssh']}"] = names
+    return out
+
+
+def host_of(source: str) -> str:
+    return source.split(":", 1)[1] if ":" in source else ""
 
 
 def _mtime(p: Path) -> float:
@@ -181,7 +231,10 @@ def source_mark(bm: dict, name: str, files: list) -> float:
     entry = (bm.get("sources") or {}).get(name)
     if entry and "through" in entry:
         return float(entry["through"])
-    # A source that appeared after init (a new remote machine) starts at its oldest file.
+    # A remote source with no entry starts at 0, so a first pull's history is all read; a local source that
+    # appeared after init starts at its oldest file.
+    if name.startswith("remote"):
+        return 0.0
     return min((_mtime(p) for p in files), default=now()) - 1
 
 
@@ -192,11 +245,27 @@ def _session_learning():
     return session_learning
 
 
-def learned_after(sid: str, mtime: float) -> bool:
-    """True when a session-learning record exists and was written after the transcript's last write."""
-    rec = _read_json(_session_learning().STORE / f"{sid}.json", None)
+def learned_after(sid: str, mtime: float, source: str = "claude-local") -> bool:
+    """True when a session-learning record exists and was written after the transcript's last write. A remote
+    transcript also counts covered by the record its own machine wrote (pulled with its evidence)."""
+    stores = [_session_learning().STORE]
+    if source.startswith("remote:"):
+        stores.insert(0, STATE / "remote-evidence" / host_of(source) / "agents/state/session-learning")
+    return any(_record_after(store / f"{sid}.json", mtime) for store in stores)
+
+
+ANALYZED = re.compile(r"analyzed=(\d+(?:\.\d+)?)")
+
+
+def _record_after(path: Path, mtime: float) -> bool:
+    """A record covers the transcript version it names (`analyzed=<mtime>` in its source, written by this
+    run), else any version written before its recordedAt."""
+    rec = _read_json(path, None)
     if not rec:
         return False
+    seen = ANALYZED.search(str(rec.get("source") or ""))
+    if seen and rec.get("verdict") != "empty":
+        return float(seen.group(1)) >= mtime - 0.001
     if rec.get("verdict") == "empty":
         # A delegated worker (this job's own agent and judges included) or an automated pipeline:
         # nothing Simon typed, whenever it was last written.
@@ -292,7 +361,7 @@ def digest(source: str, path: Path, mtime: float) -> tuple:
         body = "".join(f"\n### typed {i + 1}\n{t[:MSG_CHARS]}\n" for i, t in enumerate(typed))
         sig = json.dumps(claude_signals(path), sort_keys=True)
         return f"{head}- signals: {sig}\n{body}", len(typed)
-    if source == "codex-local":
+    if source == "codex-local" or source.startswith("remote-codex:"):
         typed, cwd = codex_typed(path)
         if not typed:
             return "", 0
@@ -318,35 +387,47 @@ def caps_for(mode: str, at: float) -> dict:
     return caps
 
 
+def _done(bm: dict, name: str) -> dict:
+    return ((bm.get("sources") or {}).get(name) or {}).get("done") or {}
+
+
+def _queue(bm: dict, files: dict) -> dict:
+    """{source: [(mtime, path)]} oldest first: items above the mark not already finished at this mtime."""
+    out = {}
+    for name, paths in files.items():
+        mark, done = source_mark(bm, name, paths), _done(bm, name)
+        rows = sorted((m, p) for p in paths for m in (_mtime(p),)
+                      if m > mark and done.get(str(p)) != m)
+        if rows:
+            out[name] = rows
+    return out
+
+
 def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = None) -> dict:
-    """Write the batch manifest and chunked digests. Items are taken oldest first across all sources until a
-    cap is reached; covered or empty items ride along with no agent work. Each source stops at its first
-    live (recently written) item, so its mark never passes a session still running."""
+    """Write the batch manifest and chunked digests. Each source's items are taken oldest first, and the
+    sources are interleaved (rank within its source, then age), so a capped batch still advances every
+    source. Covered or empty items ride along with no agent work. A live (recently written) item is skipped,
+    not a wall: the items after it are taken and the mark waits below it (`heldFrom`)."""
     bm = bm if bm is not None else load_bookmark()
     files = files if files is not None else source_files()
     t = now()
     caps = caps_for(mode, t)
-    queue = []
-    for name, paths in files.items():
-        mark = source_mark(bm, name, paths)
-        for p in paths:
-            m = _mtime(p)
-            if m > mark:
-                queue.append((m, name, p))
-    queue.sort(key=lambda x: (x[0], x[1], str(x[2])))
-    blocked, items, tokens = set(), [], 0
+    per_source = _queue(bm, files)
+    queue = sorted(((rank, m, name, p) for name, rows in per_source.items() for rank, (m, p) in enumerate(rows)),
+                   key=lambda x: (x[0], x[1], x[2], str(x[3])))
+    capped_sources, held, items, tokens = set(), {}, [], 0
     chunk, chunk_tokens, chunks = [], 0, []
     (run_dir / "chunks").mkdir(parents=True, exist_ok=True)
     capped = False
-    for m, name, p in queue:
-        if name in blocked:
+    for _, m, name, p in queue:
+        if name in capped_sources:
             continue
         if t - m < IDLE_SECONDS:
-            blocked.add(name)
+            held[name] = min(held.get(name, m), m)
             continue
         item = {"id": f"{name}|{p}", "source": name, "path": str(p), "mtime": m}
         sid = p.stem
-        if name == "claude-local" and learned_after(sid, m):
+        if (name == "claude-local" or name.startswith("remote:")) and learned_after(sid, m, name):
             item["status"] = "covered"
             items.append(item)
             continue
@@ -358,7 +439,8 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
         cost = len(text) // 4
         if items and (tokens + cost > caps["tokens"] or sum(1 for i in items if i.get("status") == "agent") >= caps["items"]):
             capped = True
-            blocked.add(name)
+            capped_sources.add(name)
+            held[name] = min(held.get(name, m), m)
             continue
         item.update(status="agent", tokens=cost, typed=typed)
         items.append(item)
@@ -378,7 +460,7 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
     backlog = len(queue) - len(items)
     manifest = {"runDir": str(run_dir), "mode": mode, "caps": caps, "createdAt": iso(t), "tokens": tokens,
                 "chunks": len(chunks), "items": items, "backlogAfter": backlog, "capped": capped,
-                "liveSourcesHeld": sorted(blocked)}
+                "heldFrom": held, "liveSourcesHeld": sorted(held)}
     _write_json(run_dir / "manifest.json", manifest)
     return manifest
 
@@ -386,23 +468,66 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
 # ------------------------------------------------------------------ advance
 
 def advance(bm: dict, manifest: dict, processed: set) -> dict:
-    """Move each source's mark over the contiguous, oldest-first prefix of finished items. An item counts
-    finished when it was covered or empty at collection, or the agent listed it in result.processed."""
+    """Move each source's mark over the contiguous, oldest-first prefix of finished items below its first
+    held (live or capped) item; record finished items above that in the source's `done` set. An item counts
+    finished when it was covered or empty at collection, the agent listed it, or it was parked. An agent
+    item the agent passed over (a later chunk finished, its own not) gains an attempt; MAX_ATTEMPTS parks it
+    in parked.jsonl so it never blocks its source."""
+    parked = _park(bm, manifest, processed)
     by_source = {}
     for item in manifest.get("items", []):
         by_source.setdefault(item["source"], []).append(item)
     sources = bm.setdefault("sources", {})
+    held = manifest.get("heldFrom") or {}
     for name, items in by_source.items():
         items.sort(key=lambda i: i["mtime"])
-        mark = None
+        entry = dict(sources.get(name) or {})
+        done = dict(entry.get("done") or {})
+        mark = float(entry.get("through", float("-inf")))
+        limit = held.get(name, float("inf"))
+        gap = False
         for item in items:
-            if item.get("status") in ("covered", "empty") or item["id"] in processed:
-                mark = item["mtime"]
+            ok = item.get("status") in ("covered", "empty") or item["id"] in processed or item["id"] in parked
+            if not ok:
+                gap = True
+            elif not gap and item["mtime"] < limit:
+                mark = max(mark, item["mtime"])
             else:
-                break
-        if mark is not None and mark > float(sources.get(name, {}).get("through", float("-inf"))):
-            sources[name] = {"through": mark, "throughIso": iso(mark)}
+                done[item["path"]] = item["mtime"]
+        if mark == float("-inf"):  # a new source with nothing finished yet keeps source_mark's default
+            if done:
+                entry["done"] = done
+                sources[name] = entry
+            continue
+        done = {k: v for k, v in done.items() if v > mark}
+        entry.update(through=mark, throughIso=iso(mark))
+        if done:
+            entry["done"] = done
+        else:
+            entry.pop("done", None)
+        sources[name] = entry
     return bm
+
+
+def _park(bm: dict, manifest: dict, processed: set) -> set:
+    agent = [i for i in manifest.get("items", []) if i.get("status") == "agent"]
+    done_chunks = {i.get("chunk") for i in agent if i["id"] in processed}
+    last = max((c for c in done_chunks if c), default="chunk-001.md")  # nothing finished: the first was tried
+    attempts = bm.setdefault("attempts", {})
+    parked = set()
+    for item in agent:
+        if item["id"] in processed:
+            attempts.pop(item["id"], None)
+        elif item.get("chunk") and item["chunk"] <= last:
+            n = attempts[item["id"]] = int(attempts.get(item["id"], 0)) + 1
+            if n >= MAX_ATTEMPTS:
+                parked.add(item["id"])
+                attempts.pop(item["id"], None)
+                PARKED.parent.mkdir(parents=True, exist_ok=True)
+                with PARKED.open("a") as fh:
+                    fh.write(json.dumps({"at": iso(now()), "id": item["id"], "path": item["path"],
+                                         "reason": f"passed over by {MAX_ATTEMPTS} runs"}) + "\n")
+    return parked
 
 
 def finished(result: dict, agent_items: list) -> set:
@@ -413,15 +538,134 @@ def finished(result: dict, agent_items: list) -> set:
 
 
 def record_sessions(manifest: dict, processed: set, note: str) -> int:
-    """Record a session-learning verdict for every Claude transcript the run learned from, so the cleanup
-    gates and `session_learning.py pending` see it covered."""
+    """Record a session-learning verdict for every Claude transcript the run covered: `done` for one it
+    learned from, `empty` for one with no typed message, so the cleanup gates and `session_learning.py
+    pending` see it covered. A remote transcript's record is also queued for its own machine."""
     sl, n = _session_learning(), 0
+    queued = []
     for item in manifest.get("items", []):
-        if item["source"] != "claude-local" or item["id"] not in processed:
+        name = item["source"]
+        if name != "claude-local" and not name.startswith("remote:"):
             continue
-        if sl.record(Path(item["path"]).stem, "done", note):
+        if item["id"] in processed:
+            verdict = "done"
+        elif item.get("status") == "empty":
+            verdict = "empty"
+        else:
+            continue
+        sid = Path(item["path"]).stem
+        stamp = f"analyzed={item['mtime']:.3f}"
+        if sl.record(sid, verdict, (f"{stamp} " + (note if verdict == "done" else "nightly learning: no typed message"))):
             n += 1
+        if name.startswith("remote:"):
+            queued.append({"host": host_of(name), "sid": sid, "verdict": verdict, "analyzed": item["mtime"]})
+    if queued:
+        RUNS.mkdir(parents=True, exist_ok=True)
+        with WRITEBACK.open("a") as fh:
+            fh.writelines(json.dumps(q, sort_keys=True) + "\n" for q in queued)
     return n
+
+
+def writeback() -> dict:
+    """Write queued learning records on their remote machines (one ssh per host); keep any that failed."""
+    try:
+        rows = [json.loads(l) for l in WRITEBACK.read_text().splitlines() if l.strip()]
+    except (OSError, ValueError):
+        return {}
+    by_host, out, keep = {}, {}, []
+    for r in rows:
+        by_host.setdefault(r["host"], []).append(r)
+    script = ('while read sid verdict analyzed; do python3 ~/.agents/bin/session_learning.py record "$sid" '
+              '--verdict "$verdict" --source "analyzed=$analyzed home nightly learning" || exit 1; done')
+    for host, rs in by_host.items():
+        lines = "".join(f"{r['sid']} {r['verdict']} {float(r.get('analyzed') or 0):.3f}\n" for r in rs
+                        if _session_learning().SID_RE.match(r["sid"]) and r["verdict"] in ("done", "empty"))
+        try:
+            p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, script],
+                               input=lines, capture_output=True, text=True, timeout=600)
+            ok = p.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        out[host] = len(rs) if ok else "failed"
+        if not ok:
+            keep += rs
+    _rewrite_lines(WRITEBACK, keep)
+    return out
+
+
+def _rewrite_lines(path: Path, rows: list) -> None:
+    if not rows:
+        path.unlink(missing_ok=True)
+        return
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------ lag SLO
+
+def lag(bm: dict = None, files: dict = None) -> dict:
+    """The freshness SLI (Google SRE workbook: "the oldest data is no older than Y"; SQS
+    ApproximateAgeOfOldestMessage): per source, the age in days of its oldest ended item that no record or
+    run covers, plus the count of such items. Reads mtimes and small records only."""
+    bm = bm if bm is not None else load_bookmark()
+    files = files if files is not None else source_files()
+    t = now()
+    per, oldest, count = {}, None, 0
+    for name, rows in _queue(bm, files).items():
+        n, first = 0, None
+        for m, p in rows:
+            if t - m < IDLE_SECONDS:
+                continue
+            if (name == "claude-local" or name.startswith("remote:")) and learned_after(p.stem, m, name):
+                continue
+            n += 1
+            first = m if first is None else min(first, m)
+        if n:
+            per[name] = {"items": n, "lagDays": round((t - first) / 86400, 1)}
+            count += n
+            oldest = first if oldest is None else min(oldest, first)
+    return {"lagDays": round((t - oldest) / 86400, 1) if oldest else 0.0, "unlearned": count, "sources": per}
+
+
+def pending_count() -> int:
+    try:
+        return len(_session_learning().pending())
+    except Exception:
+        return 0
+
+
+# ------------------------------------------------------------------ lesson dedupe
+
+def _words(text: str) -> set:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 3}
+
+
+def lesson_match(text: str) -> dict:
+    """The landed lesson that says the same (word-set Jaccard >= LESSON_SIMILAR), or {}."""
+    mine = _words(text)
+    best, score = {}, 0.0
+    try:
+        rows = [json.loads(l) for l in LESSONS.read_text().splitlines() if l.strip()]
+    except (OSError, ValueError):
+        rows = []
+    for r in rows:
+        theirs = _words(r.get("text", ""))
+        if not mine or not theirs:
+            continue
+        j = len(mine & theirs) / len(mine | theirs)
+        if j > score:
+            best, score = r, j
+    return dict(best, similarity=round(score, 2)) if score >= LESSON_SIMILAR else {}
+
+
+def lesson_add(text: str, sha: str = "") -> bool:
+    if lesson_match(text):
+        return False
+    RUNS.mkdir(parents=True, exist_ok=True)
+    with LESSONS.open("a") as fh:
+        fh.write(json.dumps({"at": iso(now()), "text": text[:600], "sha": sha}, sort_keys=True) + "\n")
+    return True
 
 
 # ------------------------------------------------------------------ the agent
@@ -448,7 +692,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    `references/session-performance.md` § End-of-session learning steps 1-2 (correction, preference,
    how-it-should-work, repeated ask or trigger gap) and waste findings (step 4 below), each with the session
    path as evidence. Learnings are generic mechanisms, never private text.
-2. Merge and dedupe across chunks. A mechanism seen in 2+ sessions outranks a one-session sample.
+2. Merge and dedupe across chunks. A mechanism seen in 2+ sessions outranks a one-session sample. Drop a
+   candidate an earlier night already landed: `python3 ~/.agents/bin/nightly_learning.py lesson-check
+   "<learning>"` exits 1 and prints the landed lesson when it says the same (count it in `dropped`).
 3. Gate every candidate: `python3 ~/.agents/bin/learning_durability.py classify "<learning>" ...`; keep
    PERMANENT only. Then judge each survivor with `/sk:work-does-this-make-sense-to-build` (already-done in the
    config, refuted or a decision only Simon makes = no change). Judge against `~/.agents/KPIS.md`.
@@ -458,7 +704,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    convergence; the same command repeated 3+ times; a question whose answer the config or transcript held.
    Each confirmed class gets a fix at its owning source, through the same gates.
 5. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per
-   commit, a `KPI:` line in each). Nothing durable = no change; that is a good night.
+   commit, a `KPI:` line in each), then record each landed lesson:
+   `python3 ~/.agents/bin/nightly_learning.py lesson-add "<learning>" --sha <sha>`. Nothing durable = no
+   change; that is a good night.
 6. Write `{result}` as JSON, then stop:
    {{"status": "ok" | "failed", "processedChunks": ["chunk-001.md", ...], "processed": [<item ids>],
      "landed": [<sha>], "learnings": <n landed>, "dropped": <n gated out>, "waste": [<one line each>],
@@ -509,8 +757,9 @@ def run_agent(run_dir: Path, manifest: dict) -> dict:
 
 # ------------------------------------------------------------------ run
 
-def gate(bm: dict, trigger: str) -> str:
-    """'' to run, else the reason to skip."""
+def gate(bm: dict, trigger: str, lagging: bool = False) -> str:
+    """'' to run, else the reason to skip. A lagging backlog (oldest unlearned item past LAG_SLO_DAYS) is
+    never held by the same-day rule: a day-time catch-up must not cost the next night's run."""
     try:
         import config_home
         home, why = config_home.is_home()
@@ -527,7 +776,7 @@ def gate(bm: dict, trigger: str) -> str:
         if now() < nb:
             return f"held until {not_before} (the first run is scheduled; install's RunAtLoad must not start it)"
     last = bm.get("lastSuccess")
-    if trigger != "manual" and last:
+    if trigger != "manual" and last and not lagging:
         try:
             age = now() - dt.datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
         except ValueError:
@@ -542,7 +791,9 @@ def pull_remotes(bm: dict) -> dict:
     where it is, so the next run retries it."""
     out = {}
     for host in remote_hosts():
-        mark = float((bm.get("sources") or {}).get(f"remote:{host}", {}).get("through", 0) or 0)
+        # The window reaches the older of the host's two marks (Claude, Codex); a missing mark is 0.
+        mark = min(float(((bm.get("sources") or {}).get(f"{kind}:{host}") or {}).get("through", 0) or 0)
+                   for kind in ("remote", "remote-codex"))
         days = min(REMOTE_MAX_DAYS, max(1, int((now() - mark) / 86400) + 1)) if mark else REMOTE_MAX_DAYS
         p = subprocess.run([sys.executable, str(CODE / "bin" / "config_home.py"), "pull", "--host", host,
                             "--days", str(days)], capture_output=True, text=True, timeout=900)
@@ -562,7 +813,35 @@ def write_summary(entry: dict) -> None:
                        f"- backlog left: {entry.get('backlog', 0)} items\n")
 
 
-def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) -> int:
+def _deadline(trigger: str, start: float) -> float:
+    """When a run stops starting batches: 07:00 local for a start between 22:00 and 07:00, after the first
+    batch for a day-time start (so a catch-up never eats the day's subscription); --max-batches bounds both."""
+    local = dt.datetime.fromtimestamp(start)
+    if local.hour in DAY_HOURS:
+        return start
+    stop = local.replace(hour=DAY_HOURS.start, minute=0, second=0, microsecond=0)
+    if stop <= local:
+        stop += dt.timedelta(days=1)
+    return stop.timestamp()
+
+
+def run_batch(run_dir: Path, mode: str, bm: dict) -> tuple:
+    """One collect, agent run and advance. Returns (bookmark, result, manifest, processed)."""
+    manifest = collect(run_dir, mode, bm)
+    agent_items = [i for i in manifest["items"] if i["status"] == "agent"]
+    result = run_agent(run_dir, manifest) if agent_items else {
+        "status": "ok", "processed": [], "landed": [], "learnings": 0, "waste": [],
+        "summary": "nothing new since the last run"}
+    processed = finished(result, agent_items)
+    if result.get("status") == "ok":
+        bm = advance(bm, manifest, processed)
+        record_sessions(manifest, processed, f"nightly learning {run_dir.name}: "
+                        + (", ".join(result.get("landed") or []) or "no change"))
+        _write_json(BOOKMARK, bm)
+    return bm, result, manifest, processed
+
+
+def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, max_batches: int = MAX_BATCHES) -> int:
     RUNS.mkdir(parents=True, exist_ok=True)
     lock = (RUNS / "run.lock").open("w")
     try:
@@ -571,42 +850,58 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) 
         print("nightly learning: another run holds the lock")
         return 0
     bm = load_bookmark() if BOOKMARK.exists() else init_bookmark()
-    why = gate(bm, trigger)
+    before = lag(bm)
+    lagging = before["lagDays"] > LAG_SLO_DAYS
+    why = gate(bm, trigger, lagging)
     if why:
         print(f"nightly learning: skipped ({why})")
         return 0
-    mode = "catch-up" if catch_up or bm.get("nextMode") == "catch-up" else "normal"
-    run_dir = RUNS / "runs" / dt.datetime.fromtimestamp(now()).strftime("%Y%m%dT%H%M%S")
-    pulls = {} if dry_run else pull_remotes(bm)
-    manifest = collect(run_dir, mode, bm)
-    agent_items = [i for i in manifest["items"] if i["status"] == "agent"]
-    at = iso(now())
+    mode = "catch-up" if catch_up or lagging or bm.get("nextMode") == "catch-up" else "normal"
+    start = now()
+    stamp = dt.datetime.fromtimestamp(start).strftime("%Y%m%dT%H%M%S")
     if dry_run:
+        manifest = collect(RUNS / "runs" / f"{stamp}-dry", mode, bm)
+        agent_items = [i for i in manifest["items"] if i["status"] == "agent"]
         print(json.dumps({k: manifest[k] for k in ("runDir", "mode", "caps", "tokens", "chunks", "backlogAfter")}
-                         | {"agentItems": len(agent_items), "passItems": len(manifest["items"]) - len(agent_items)}))
+                         | {"agentItems": len(agent_items), "passItems": len(manifest["items"]) - len(agent_items),
+                            "lag": before}))
         return 0
-    result = run_agent(run_dir, manifest) if agent_items else {
-        "status": "ok", "processed": [], "landed": [], "learnings": 0, "waste": [],
-        "summary": "nothing new since the last run"}
-    ok = result.get("status") == "ok"
-    processed = finished(result, agent_items)
+    pulls = pull_remotes(bm)
+    wb = writeback()
+    deadline = _deadline(trigger, start)
+    landed, waste, proposals, summaries, total, done_n = [], [], 0, [], 0, 0
+    ok, run_dir, batches = True, RUNS / "runs" / stamp, 0
+    while batches < max(1, min(max_batches, MAX_BATCHES)):
+        run_dir = RUNS / "runs" / (stamp if batches == 0 else f"{stamp}-b{batches + 1}")
+        bm, result, manifest, processed = run_batch(run_dir, mode, bm)
+        batches += 1
+        agent_n = sum(1 for i in manifest["items"] if i["status"] == "agent")
+        total += agent_n
+        done_n += len(processed)
+        landed += result.get("landed") or []
+        waste += result.get("waste") or []
+        proposals += int(result.get("proposals") or 0)
+        summaries.append(result.get("summary", ""))
+        ok = result.get("status") == "ok"
+        if not ok or not agent_n or not manifest["backlogAfter"] or now() >= deadline:
+            break
+    wb2 = writeback()
+    at = iso(now())
     if ok:
-        bm = advance(bm, manifest, processed)
         bm["lastSuccess"] = at
         bm["nextMode"] = "normal"
         bm.pop("notBefore", None)
-        record_sessions(manifest, processed, f"nightly learning {run_dir.name}: "
-                        + (", ".join(result.get("landed") or []) or "no change"))
+    after = lag(bm)
     bm["lastRun"] = {"at": at, "status": "ok" if ok else "failed", "trigger": trigger, "mode": mode,
-                     "runDir": str(run_dir), "pulls": pulls}
+                     "runDir": str(run_dir), "pulls": pulls, "batches": batches,
+                     "writeback": {**wb, **wb2}, "lagBefore": before["lagDays"], "lagAfter": after["lagDays"]}
     _write_json(BOOKMARK, bm)
-    left = manifest["backlogAfter"] + len(agent_items) - len(processed)
-    line = (f"{'OK' if ok else 'FAILED'}: {result.get('summary', '')} "
-            f"({len(processed)}/{len(agent_items)} sessions, {len(result.get('landed') or [])} landed, "
-            f"{left} left)")
+    line = (f"{'OK' if ok else 'FAILED'}: {' / '.join(x for x in summaries if x)[:300]} "
+            f"({done_n}/{total} sessions in {batches} batch(es), {len(landed)} landed, "
+            f"{after['unlearned']} left, lag {before['lagDays']}d -> {after['lagDays']}d)")
     write_summary({"at": at, "status": "ok" if ok else "failed", "line": line, "runDir": str(run_dir),
-                   "landed": result.get("landed"), "waste": result.get("waste"),
-                   "proposals": result.get("proposals", 0), "backlog": left, "mode": mode})
+                   "landed": landed, "waste": waste, "proposals": proposals, "backlog": after["unlearned"],
+                   "mode": mode, "batches": batches})
     print(f"nightly learning: {line}")
     return 0 if ok else 1
 
@@ -615,10 +910,29 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) 
 
 def status() -> dict:
     bm = load_bookmark()
-    return {"bookmark": str(BOOKMARK), "sources": {k: v.get("throughIso") for k, v in (bm.get("sources") or {}).items()},
+    names = remote_names()
+    return {"bookmark": str(BOOKMARK),
+            "sources": {k: v.get("throughIso") for k, v in (bm.get("sources") or {}).items()},
+            "machines": {k: v for k, v in names.items()},
+            "lag": lag(bm), "pending": pending_count(),
+            "slo": {"lagDays": LAG_SLO_DAYS, "pending": PENDING_SLO},
+            "parked": sum(1 for _ in PARKED.open()) if PARKED.exists() else 0,
             "lastSuccess": bm.get("lastSuccess"), "lastRun": bm.get("lastRun"), "nextMode": bm.get("nextMode"),
             "notBefore": bm.get("notBefore"),
             "installed": PLIST.exists(), "nextRun": f"{RUN_HOUR:02d}:{RUN_MINUTE:02d} local, or at wake/login after a miss"}
+
+
+def slo_warning(bm: dict) -> str:
+    """The lag SLO alarm (KPIS.md): oldest unlearned ended session over LAG_SLO_DAYS, or over PENDING_SLO
+    ended Claude sessions without a record, or a lag nearing Claude Code's transcript deletion."""
+    lg, pend = lag(bm), pending_count()
+    if lg["lagDays"] <= LAG_SLO_DAYS and pend <= PENDING_SLO:
+        return ""
+    worst = max(lg["sources"].items(), key=lambda kv: kv[1]["lagDays"], default=("-", {}))[0]
+    urgent = " Transcripts near Claude Code's 90-day deletion." if lg["lagDays"] > RETENTION_WARN_DAYS else ""
+    return (f"LEARNING LAG: oldest unlearned session {lg['lagDays']}d old (SLO {LAG_SLO_DAYS}d, worst source "
+            f"{worst}), {pend} ended sessions pending (SLO {PENDING_SLO}).{urgent} The next nightly run catches "
+            f"up; to start one now: nice -n 15 python3 ~/.agents/bin/nightly_learning.py run --catch-up")
 
 
 def session_line() -> str:
@@ -631,6 +945,9 @@ def session_line() -> str:
             seen.touch()
             return f"NIGHTLY LEARNING: {lines[0] if lines else 'ran'} Full: {SUMMARY}"
         bm = load_bookmark()
+        warn = slo_warning(bm)
+        if warn:
+            return warn
         if PLIST.exists() and bm.get("lastSuccess"):
             age = now() - dt.datetime.strptime(bm["lastSuccess"], "%Y-%m-%dT%H:%M:%SZ").replace(
                 tzinfo=dt.timezone.utc).timestamp()
@@ -695,8 +1012,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("run")
     p.add_argument("--trigger", default="manual", choices=("launchd", "manual"))
     p.add_argument("--catch-up", action="store_true"); p.add_argument("--dry-run", action="store_true")
-    for name in ("status", "session-line", "plist", "install", "uninstall"):
+    p.add_argument("--max-batches", type=int, default=MAX_BATCHES)
+    for name in ("status", "session-line", "plist", "install", "uninstall", "writeback"):
         sub.add_parser(name)
+    sub.add_parser("lesson-check").add_argument("text")
+    p = sub.add_parser("lesson-add"); p.add_argument("text"); p.add_argument("--sha", default="")
     p = sub.add_parser("schedule-catch-up")
     p.add_argument("--not-before", default="", help="local ISO time; launchd starts before it are no-ops")
     a = ap.parse_args(argv)
@@ -708,13 +1028,23 @@ def main(argv=None) -> int:
         m = collect(d, "catch-up" if a.catch_up else "normal")
         print(d, m["tokens"], m["chunks"], m["backlogAfter"])
     elif a.cmd == "run":
-        return run(a.trigger, a.catch_up, a.dry_run)
+        return run(a.trigger, a.catch_up, a.dry_run, a.max_batches)
     elif a.cmd == "status":
         print(json.dumps(status(), indent=2))
     elif a.cmd == "session-line":
         line = session_line()
         if line:
             print(line)
+    elif a.cmd == "lesson-check":
+        hit = lesson_match(a.text)
+        if hit:
+            print(f"already landed ({hit['similarity']}): {hit.get('text')} [{hit.get('sha') or '-'}]")
+            return 1
+        print("new lesson")
+    elif a.cmd == "lesson-add":
+        print("recorded" if lesson_add(a.text, a.sha) else "already recorded")
+    elif a.cmd == "writeback":
+        print(json.dumps(writeback()))
     elif a.cmd == "plist":
         print(plist_text(), end="")
     elif a.cmd == "install":

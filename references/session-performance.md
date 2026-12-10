@@ -194,7 +194,8 @@ daemon still needs his yes (`rules/process.md` § Clean up after yourself).
 ~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.
 launchd runs a calendar job missed during sleep at the next wake and coalesces missed nights into one
 run ([man launchd.plist](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)); `RunAtLoad` covers
-a powered-off night at the next login; `run` skips a start within 20 h of a success. Rejected, by the
+a powered-off night at the next login; `run` skips a start within 20 h of a success unless lag is past
+the SLO. Rejected, by the
 owners' pages: Claude Code cloud scheduled tasks have no local files ("fresh clone"), Desktop local tasks
 skip a sleeping Mac and need the app open, session `/loop` tasks die with the session and never catch up
 ([scheduled tasks](https://code.claude.com/docs/en/scheduled-tasks), [Desktop
@@ -203,15 +204,32 @@ tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks)); a server syste
 cannot read the Mac's transcripts while it is off, nor land config (§ End-of-session learning). Two
 independent judges (one Claude, one Codex) picked the same LaunchAgent, 2026-12-08.
 
-**Bookmark:** `~/.agents/state/learning-bookmark.json` holds one mark per source (Claude Code and Codex
-transcripts, each remote machine's pulled transcripts, Herdr logs, `.context/config-lessons.md` files).
-A run takes items newer than the mark oldest first, stops at the token, item and time caps
-(`CAPS`; a run starting 07:00-22:00 takes a quarter so a login catch-up never eats the day's
-subscription), holds a source at its first transcript written in the last 2 h, and advances each mark
-only over the contiguous prefix the agent finished, only on success. A failed remote pull leaves that
-mark in place. A backlog continues the next night; `schedule-catch-up` gives the next run bigger caps.
-A transcript `bin/session_learning.py` covered after its last write passes with no agent work, and every
-transcript the run finishes gets a `done` record, so `pending` drains.
+**Bookmark:** `~/.agents/state/learning-bookmark.json` holds one watermark per source (Claude Code and
+Codex transcripts, each remote machine's pulled Claude transcripts and interactive Codex sessions, Herdr
+logs, `.context/config-lessons.md` files) plus a `done` set of items finished above it, as [Flink
+watermarks](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/) and per-message
+acks do. A remote source is named by its registry ssh alias; `status` → `machines` maps it to the machine
+and Herdr names (a ssh alias and a different Herdr name are one machine). A run takes items newer than the mark, oldest first per
+source and interleaved across sources, so a backlogged source never starves another; it stops at the
+token, item and time caps (`CAPS`; a run starting 07:00-22:00 takes a quarter). A transcript written in
+the last 2 h is skipped, not a wall: later items are learned and the mark waits below it. Marks move
+only on success. An item the agent passes over 3 times goes to `parked.jsonl` (a dead-letter queue,
+listed, never silently dropped). A transcript `bin/session_learning.py` covered after its last write,
+here or on its own machine, passes with no agent work; every Claude transcript the run covers gets a
+`done` or `empty` record, and a remote one's record is written back on its machine
+(`remote-writeback.jsonl`, retried each run) so that machine's reaper can clean it.
+
+**Drain and lag SLO:** the SLI is the age of the oldest ended item no learning covers (`status` → `lag`),
+as [Google SRE: data processing](https://sre.google/workbook/data-processing/) ("the oldest data is no
+older than Y") and [SQS ApproximateAgeOfOldestMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html)
+measure it; SLO 2 days, pending at most 50 (`KPIS.md` § Units). Past either, `hooks/config-status.sh`
+prints `LEARNING LAG`, the run takes catch-up caps, ignores the 20 h same-day gate and repeats batches
+until the backlog is empty, 8 batches ran or 07:00 local arrives. Pub/Sub's rule for a growing backlog
+is more consumer capacity ([monitoring](https://docs.cloud.google.com/pubsub/docs/monitoring)): here, more
+batches per night.
+
+**Dedupe:** input is at-least-once (a resumed session is read again), so the output is made idempotent:
+`lesson-check` refuses a lesson `lessons.jsonl` already holds and `lesson-add` records each landed one.
 
 **The run** (`run`): home machine only, one at a time (flock), under `caffeinate -i`, through
 `bin/claude-launch.py -p --permission-mode auto --permission-prompts none` as a delegated worker. It
@@ -224,8 +242,8 @@ PR or message. It holds every hook, settings, permission or guard change in
 transcript text. No durable finding means no change.
 
 **Morning summary:** `state/nightly-learning/morning-summary.md` (history in `history.jsonl`);
-`hooks/config-status.sh` prints it once at the next SessionStart, or a STALE line when the last success
-is over 3 days old. Relay that line to Simon in the first reply.
+`hooks/config-status.sh` prints it once at the next SessionStart, else a `LEARNING LAG` line past the
+SLO, else a STALE line when the last success is over 3 days old. Relay that line to Simon in the first reply.
 TEST: `bin/nightly_learning.test.py`; `nightly_learning.py status` names the bookmark, last run and
 next slot; a missed night leaves the mark unmoved until a run succeeds.
 

@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import socket
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -74,15 +75,49 @@ def _remote_files(host: str, root: str, rels: tuple, days: float) -> list:
     return [line for line in p.stdout.splitlines() if line.strip()]
 
 
+# Lists interactive Codex sessions under ~/.codex/sessions written in the last N days. Exec and subagent
+# sessions (workers; nothing Simon typed) are left on the machine: they are ~95% of the files and bytes.
+CODEX_LIST = r"""import json, os, sys, time
+root = os.path.expanduser(sys.argv[2])
+cut = time.time() - float(sys.argv[1]) * 86400
+for d, _, names in os.walk(os.path.join(root, "sessions")):
+    for n in names:
+        p = os.path.join(d, n)
+        if not n.endswith(".jsonl") or os.path.getmtime(p) < cut:
+            continue
+        try:
+            meta = json.loads(open(p, errors="replace").readline()).get("payload") or {}
+        except ValueError:
+            continue
+        src = meta.get("source")
+        if meta.get("originator") == "codex_exec" or (isinstance(src, dict) and src.get("subagent")):
+            continue
+        print(os.path.relpath(p, root))
+"""
+
+
+def _remote_codex_files(host: str, root: str, days: float) -> list:
+    n = str(max(1, int(days)))
+    cmd = [sys.executable, "-c", CODEX_LIST, n, root]
+    if host != "local":
+        cmd = ["ssh", "-o", "BatchMode=yes", host, f"python3 - {n} {shlex.quote(root)}"]
+    p = subprocess.run(cmd, input=None if host == "local" else CODEX_LIST, capture_output=True, text=True,
+                       timeout=120)
+    if p.returncode:
+        raise SystemExit(f"listing Codex sessions on {host} failed: {p.stderr.strip()[:200]}")
+    return [line for line in p.stdout.splitlines() if line.strip()]
+
+
 def pull(host: str, days: float = 7, remote_agents: str = "~/.agents", remote_claude: str = "~/.claude",
-         dest_root: Path = None) -> dict:
+         dest_root: Path = None, remote_codex: str = "~/.codex") -> dict:
     home, why = is_home()
     if not home:
         raise SystemExit(f"{REFUSAL}: pull runs there ({why})")
     dest_root = dest_root or AGENT_HOME / "state" / "remote-evidence" / host
     copied = {}
-    for root, rels, sub in ((remote_agents, AGENT_EVIDENCE, "agents"), (remote_claude, (), "claude")):
-        files = _remote_files(host, root, rels, days)
+    for root, rels, sub in ((remote_agents, AGENT_EVIDENCE, "agents"), (remote_claude, (), "claude"),
+                            (remote_codex, None, "codex")):
+        files = _remote_codex_files(host, root, days) if rels is None else _remote_files(host, root, rels, days)
         if not files:
             copied[sub] = 0
             continue
