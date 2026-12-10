@@ -592,6 +592,35 @@ TEST: at every hand-off each cell names the part the ask named and carries a see
 a walk on the current build that reached that target's last stage (the fix for an ask naming a new flow on two platforms, where the
 second kept its old final screens as a default and three hand-offs each failed at a later stage).
 
+## Port parity: mirror the source state by state
+
+DO apply this to every port, counterpart, clone or "same as X" build: a platform port ("port to
+Android", "the iPhone app's counterpart"), a redesign that keeps a flow's behaviour, a copy of another
+product's flow. The source's behaviour is the spec; the port reproduces it, never a new design.
+1. **Inventory the source first:** before any port code, write `.context/<slug>-parity.md`, one row per
+   state and path the source handles (happy path, empty, loading, error and retry, offline, signed
+   out, already owns it, decline then back), each with the source's `file:line` and what the person
+   sees and can do there. Read the source's code; a ticket or a summary never replaces it.
+2. **Accept the build on the parity table:** `| State | Source | Port | Test | Verdict |`, Source and
+   Port each a `file:line`, one row per inventory row, Verdict `MATCH` or `CANT`, and a test per row
+   that drives that state on the port. Post it in the PR body as `## Parity`; `bin/pr-landing-gate.py`
+   fails a PR whose title or brief names a port without it.
+3. **List every deviation under `### Can't match, why`:** one line per `CANT` row naming the state and
+   the platform policy or API that forbids the source's behaviour, with the owner's link (e.g. a store's
+   billing policy page). Inside that limit keep the source's behaviour and change only the forbidden
+   piece (§ Every named part on every named target). A design preference, a "cleaner" flow or a
+   simpler fallback is never a reason.
+4. **DO write every fix brief for a port as "mirror the source at `<file:line>` for state X",**
+   naming the source row; DON'T propose new behaviour in a brief, a plan or a review reply. A gap with
+   no source answer is a question for Simon, asked with the source's nearest behaviour as the
+   recommended pick.
+NUMBER: zero rows without a test; zero `CANT` rows without a policy link; zero source states missing
+from the inventory.
+TEST: the PR's `## Parity` table has one row per inventory row, every row MATCH or a linked CANT, and no
+brief in the run proposes a state the source lacks (the fix for an Android port whose pay sheet showed
+only an error line in a state the iPhone app handles differently, and whose first fix brief invented a new fallback
+instead of mirroring the iPhone states, 10 Dec 2026).
+
 ## Runtime asks
 
 Owned by `rules/process.md` § Prove every point. A runtime clause asks what a deployed system does when

@@ -189,12 +189,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "references/usage-limits.md": {
         "mission": "Long and unattended runs stop before the plan's usage limit and continue at its reset, with Simon never finding a run dead on a limit or a reset spent.",
-        "purpose": "Reads the claude.ai usage meter through Claude in Chrome and paces agents against it.",
+        "purpose": "The quota soft stop and resume method: the status line's rate_limits reading (claude.ai/settings/usage through Claude in Chrome as fallback), checkpoint at the threshold, one-shot resume after the reset.",
         "criteria": [
-            "Check at task boundaries, before a heavy agent or walk, and every 30 to 60 minutes of agent work.",
-            "At 90 to 95 percent of the session, stop launching, send each agent PAUSE, wait once to the shown reset, then resume.",
-            "Treat the weekly meter and the Heads up warning the same way, and narrow scope as they climb.",
-            "Never click Reset for free or Buy usage credits, and never turn on usage credits.",
+            "Check at task boundaries, before a heavy agent or walk, and every 30 to 60 minutes of agent work when no status-line reading exists.",
+            "At 95 percent of either window (guidance 90 to 95 percent) every session finishes its atomic step, commits and pushes, checkpoints and launches nothing new; an orchestrator sends PAUSE to a worker outside the hooks.",
+            "A checkpoint or a StopFailure rate_limit arms one self-removing timer per machine that resumes each checkpoint once after the reset, with one hand-back line per machine.",
+            "Never click Reset for free or Buy usage credits, never turn on usage credits and never fall back to API billing.",
             "Name that a crashed or network-stopped session is no longer resumed hourly.",
         ],
     },
@@ -637,6 +637,7 @@ CONTRACTS: dict[str, dict] = {
             "Fail a Deploy TLDR whose text holds a second-approval phrase (SECOND_APPROVAL: 'only on/after/with <someone>\'s word/yes/go-ahead', 'not part of this merge', 'separate approval'); a stated trigger condition and Simon's quoted keep-it-off pass.",
             "At any tier, fail a PR changing a backfill, replay, reprocess, resync, reindex or bulk-import route (LONG_RUN_PATH, tests excluded) whose body holds no 'Platform limit:' line with two durations (run time at production volume and the platform limit), chunking with a concurrency number, or a reasoned does-not-apply (Deploy safety check 5).",
             "With Simon's logged merge order for the PR (merge_ordered) and a 'Walked by Simon: <where, when, what>' line (SIMON_WALK) or a Screenshots no-visible-surface line with no image, evidence_waiver prints each Verification runs and Screenshots row as WAIVED and drops it from the failures; every other row still fails, and with no order or no walk nothing is waived (bin/pr-landing-gate.test.py merge-order waiver).",
+            "Owe a Parity section when the PR title or a --brief file (ticket or brief text) names a port, counterpart or 'same as' another app, platform or flow (PORT_CLAIM; a port number, 'same as before' or 'Ported the fix' never match); fail a missing section, a table lacking State, Source, Port, Test and Verdict columns or rows, a row with no test or no Source or Port file:line, a verdict other than MATCH or CANT, and a CANT row with no '### Can't match, why' line naming it with a link (references/planning-and-tracking.md § Port parity; bin/pr-landing-gate.test.py port parity cases).",
             "Python 3.9+, standard library only; keep bin/pr-landing-gate.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -1251,6 +1252,7 @@ CONTRACTS: dict[str, dict] = {
             "required, not what it looks like.",
             "Every ticket the plan names is a full clickable Linear link, never a bare id.",
             "Before the first push of a build, adopt or rebuild, every ticket criterion and raw-ask clause gets MET or GAP against the diff and each in-scope GAP is built; the end ship report proves, it does not discover.",
+            "Owns port parity: a port, counterpart, clone or 'same as X' build starts from a source-behaviour inventory with file:line per state, is accepted on a ## Parity table with a test per row and MATCH or a policy-linked CANT, and every fix brief mirrors a named source row instead of proposing new behaviour.",
             "Owns the parts x targets grid: each named part sits in every named target's cell, never a default substitute, and each cell is ticked from Claude's own walk to that target's last stage before any step, link or ready reaches Simon.",
             "Owns runtime asks: a deployed system's runtime clause is Met only by evidence from a production run that started after its deploy, tracked on a live acceptance list re-checked event-driven after each deploy and scheduled run, never a cron or tight poll; it stops early only on 2 identical failures, a Simon-only step or a flake, and an open row blocks the archive line.",
             "§ Close the session puts the end-of-session learning before the archive line: a finished session whose newest reconcile holds no open or blocked verdict and nothing for Simon runs references/session-performance.md § End-of-session learning unasked over N from intent-ledger.sh learning-count, records note learning with 'needs Simon: none' and closes its Herdr space; an item for Simon holds the learning and ends on 'Action needed: <it>'; a go or skip still runs or records it, and a message after the learning re-arms it.",
@@ -1636,6 +1638,35 @@ CONTRACTS: dict[str, dict] = {
             "opening TLDR and the Deploy-TLDR are confirmed on EVERY FETCHED PR, not just produced in-session.",
         ],
     },
+    "skills/sk/skills/meta-subscription-load-balance/SKILL.md": {
+        "mission": "Simon names his subscriptions and reset times once, and every sub is spent to its floor before it resets, with no run dead on a limit and nothing billed.",
+        "purpose": "Front door for subscription balancing: records subs locally, verifies provider rules online, reads live usage and applies bin/subscription_balance.py.",
+        "criteria": [
+            "Records subs only in ~/.config/agents/subscriptions.local.json and copies it to every Herdr machine; never commits it.",
+            "Cites each provider's own limits page and flags a live reset over an hour off the stated one.",
+            "Never clicks Use reset or Add more, buys credits, turns on reload or usage credits, or moves to API billing; names a needed login or plan change as Action needed.",
+            "Hands back a live reading per sub (status --refresh) or names the meter it could not read.",
+            "On a switch moves every machine: the overlays flip on their own, and the orchestrator runs subscription_switch.py migrate --include-orchestrator to move every running agent.",
+        ],
+    },
+    "bin/subscription_balance.py": {
+        "mission": "Workers always spend the subscription whose quota would expire unused first, and a sub at its floor keeps only its reserve role.",
+        "purpose": "Decides and writes workerProviderOrder from subscriptions.local.json and the live readings.",
+        "criteria": [
+            "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
+            "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
+            "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
+        ],
+    },
+    "bin/subscription_switch.py": {
+        "mission": "A subscription switch moves every running agent on every machine, the orchestrator included, with no PR losing its owner.",
+        "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",
+        "criteria": [
+            "Checkpoints every running agent of the other provider at once; skips the caller, finished agents and agents already on the target; moves the orchestrator only with --include-orchestrator, through agent_roles.py start.",
+            "Relaunches one agent at a time on its own machine from its resume note, and closes the old terminal only after the successor creates <note>.picked-up; no ack or no pickup leaves the old agent running and is reported.",
+            "Keeps per-agent progress in state/quota/migrations.jsonl so a re-run repeats nothing. bin/subscription_switch.test.py covers each case with a fake hc.",
+        ],
+    },
     "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
         "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
@@ -1717,6 +1748,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a Skill call, a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
+            "A port, counterpart or 'just as the iOS app' ask raises the port-parity signal naming references/planning-and-tracking.md § Port parity; a Read, Write or Edit of a *-parity.md inventory or a command naming Port parity honours it; a port number ask never matches (bin/skill_match.test.py test_d).",
         ],
     },
     "bin/obligations.py": {
@@ -1745,6 +1777,8 @@ CONTRACTS: dict[str, dict] = {
             "check lists a slot idle IDLE_MIN (10) minutes or more beside a fitting item, a running row with no worker after 10 minutes and a waiting row with no named step, exit 1 on any; --apply hands each idle slot its item in the same call (bin/work_queue.test.py IdleFinding).",
             "A queue that ran empty is not the end: with nothing queued or running, open_work rebuilds it from this account's open PRs that are DIRTY, behind, failing a check or still draft and from open obligations not owned by Simon; check flags every worker done beside that work (QUEUE EMPTY WITH OPEN WORK, exit 1) and --apply queues it and hands it to idle workers whose machine's load per core is under 1.0 (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
             "hook: UserPromptSubmit turns each <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; Stop runs check --apply and blocks once per finding set, only in a session whose transcript uses the queue; no daemon, no polling loop.",
+            "check flags a machine running no Claude or Codex agent (hc ls, Herdr names mapped to registry names) while an item fits it (IDLE MACHINE) and --apply hands it out; the only exemption is quota_hold, every subscription past its floor or soft stop (bin/work_queue.test.py IdleFinding).",
+            "check, the Stop hook and a UserPromptSubmit carrying a Herdr note flag a worker at done or idle whose PR (a number in its name) still has open work (STALLED) and with apply nudge it once per 30 minutes to continue or arm a background wait; quota_hold exempts it (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
         ],
     },
     "bin/orchestrator_log.py": {
@@ -3780,6 +3814,18 @@ CONTRACTS: dict[str, dict] = {
             "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "
             "is never logged, bound or read as an order.",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
+        ],
+    },
+    "bin/quota_resume.py": {
+        "mission": "Simon can leave every session on every machine spending the plan to its limit and find all of it resumed after the reset, with no lost work and nothing billed.",
+        "purpose": "Event-driven quota soft stop (status-line reading, Codex session log, hooks) plus a one-shot self-removing resume timer per machine (launchd on macOS, systemd-run on Linux) and a Herdr fan-out.",
+        "criteria": [
+            "Past the threshold (default 95) the first PostToolUse per session and window says to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes.",
+            "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
+            "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",
+            "resume resumes each due checkpoint exactly once under a lock, skips one Claude Code already continued, defers one whose window is still full to that reset, strips API-key variables from every child and removes the timer after the last.",
+            "read takes both meters with zero model calls (claude -p /usage, Codex app-server account/rateLimits/read), sends no other app-server method, and never uses a reset credit or buys credits; prompts refresh meters older than 30 minutes in a detached child.",
+            "SessionStart shows the last resume report once, one line per machine, and tells a resumed session to re-read its checkpoint, plan and obligations and re-check PRs and CI. bin/quota_resume.test.py covers each of these with no scheduler or hc call.",
         ],
     },
     "bin/scheduled_tasks.py": {
