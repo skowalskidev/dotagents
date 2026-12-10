@@ -41,9 +41,10 @@ machine as a `DATA REQUEST:` (`references/connectors-setup.md` § Remote data re
 
 ## Step 3 · Verify and hand back
 
-Run the reference's § Verify before calling it ready, every row, in a Herdr space on the machine.
-Hand back the pass table, the task kinds that stay on the local machine and why, and the space and
-terminal names. Remove throwaway commits, scratch files and `vmstat`; close the verify space once
-its rows are recorded (`references/parallelization.md` § Herdr spaces).
+Run the reference's § Verify before calling it ready, every row, in a child terminal on the machine
+(`worker_launch.py --on <machine>`, reference § 2), so it nests under the launching agent in Herdr.
+Hand back the pass table, the task kinds that stay on the local machine and why, and the terminal
+address. Remove throwaway commits, scratch files and `vmstat`; end the verify terminal (`hc kill`)
+once its rows are recorded (`references/parallelization.md` § Herdr spaces).
 TEST: the hand-back has one row per verify check with its evidence; nothing was called ready on a
 row without evidence.

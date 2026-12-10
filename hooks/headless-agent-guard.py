@@ -18,6 +18,11 @@ A plain `claude -p ...` at the start of a command passes: it is the launcher fun
 It also denies `hc run` of a role agent (a role in contracts/agent_roles.json with a space: --name or a
 `role=` label naming it, a template named for it, or a brief naming its skill): hc run parents the agent to
 the caller, so it shows as a child row and dies with it. bin/agent_roles.py start|send is the one way.
+It also denies a parentless agent launch: `herdr-app do space.new|tab.new` whose argv starts claude or
+codex, and `hc run --no-parent` of one. Both give the terminal `parent: null`, so Herdr's Agents sidebar
+shows it as a top-level row instead of under the agent that launched it (2026-12-11: the asus machine
+verify started with space.new sat under Working, then Done). bin/worker_launch.py is the launch path;
+HERDR_TOP_LEVEL=simon-asked in the command lets through a space Simon asked to work in himself.
 Scripts under this config's own bin/ pass: each sets the marker or runs with hooks off.
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -140,6 +145,37 @@ def role_launch(command):
     return ""
 
 
+AGENT_WORD = re.compile(r"(?:^|[/\s\"'\[,])(?:claude|codex)(?:-launch\.py)?(?=$|[\s\"',\]])")
+HERDR_NEW = re.compile(r"(?:^|[;&|(`]\s*|\s)herdr-app\s+do\s+(space\.new|tab\.new)\b")
+TOP_LEVEL_OK = "HERDR_TOP_LEVEL=simon-asked"
+
+
+def parentless_launch(command):
+    """How this command starts a claude/codex terminal with no parent, or ""."""
+    if TOP_LEVEL_OK in command:
+        return ""
+    m = HERDR_NEW.search(command)
+    if m and '"argv"' in command.replace("'", '"') and AGENT_WORD.search(command[m.end():]):
+        return f"`herdr-app do {m.group(1)}` starts the agent in a new space or tab"
+    if not HC_RUN.search(command):
+        return ""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    for i in range(len(tokens) - 1):
+        if tokens[i] != "hc" or tokens[i + 1] != "run":
+            continue
+        args = []
+        for a in tokens[i + 2:]:
+            if a in (";", "&&", "||", "|"):
+                break
+            args.append(a)
+        if "--no-parent" in args and any(AGENT_WORD.search(a) for a in args):
+            return "`hc run --no-parent` starts the agent with no parent"
+    return ""
+
+
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                              "permissionDecisionReason": reason}}))
@@ -162,6 +198,14 @@ def main() -> int:
                 f"`python3 ~/.agents/bin/agent_roles.py send {role} --cwd <repo> \"<message>\"` instead: it sends "
                 "to the live one, or starts it top-level in its own tab of its role's space "
                 "(references/parallelization.md § Agent roles).")
+        how = parentless_launch(command)
+        if how:
+            return deny(
+                f"Blocked: {how}, so its terminal has `parent: null` and Herdr's Agents sidebar shows it as a "
+                "top-level row, not under the agent that launched it. Start it as your child instead: "
+                "`python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute dir> [--on <machine>] "
+                "--boundary <b> \"<brief>\"` (references/parallelization.md § Herdr spaces). Only for a space "
+                "Simon asked to work in himself, prefix the command with HERDR_TOP_LEVEL=simon-asked.")
         if MARKER in command:
             return 0
         cwd = payload.get("cwd") or os.getcwd()

@@ -594,7 +594,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
 
 - **DO keep the orchestrator at the top: it never edits product code.** It reads (`herdr-app ls`,
   `hc read <terminal>`, `gh`, the plan), dispatches, answers and decides placement. Every code change goes
-  to a worker: a Herdr space (`hc send`, or `space.new` per § Herdr spaces) or a subagent. A config
+  to a worker: a child terminal (`worker_launch.py`, or `hc send` to a live one, § Herdr spaces) or a subagent. A config
   repair still runs through `/sk:agent-config-update`. The one exception is a draft visual fix during
   a live walk (next bullet).
 - **DO route a `Mode: draft` visual fix Simon raises during a live walk to the agent holding Simon's
@@ -1033,8 +1033,10 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   TEST: a finished worker with merged work and a learning record is ended on its done report; one with
   no learning record runs its learning first; one with unpushed work is kept with its reason in the plan; `hc ls` shows no finished worker older than its done
   report.
-  Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon opens to work in
-  himself; it has no parent. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
+  Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon asked for to work
+  in himself; it has no parent, so `hooks/headless-agent-guard.py` denies an agent-typed `space.new` or
+  `tab.new` that starts claude or codex, and `hc run --no-parent` of one, unless the command carries
+  `HERDR_TOP_LEVEL=simon-asked`. Role agents start through `bin/agent_roles.py`, top-level by design. An absolute folder such as `/home/<user>/...` is required, since `~` fails to
   start. Bare `ssh` stays for one-off machine admin: installs, version and config checks. DON'T run an
   audit, build or review through `ssh` or `claude -p`: Simon cannot see or steer it.
   TEST: every dispatched worker appears in `hc ls` with `parent` set to its dispatcher (2026-12-03: the
