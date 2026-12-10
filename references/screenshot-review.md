@@ -392,6 +392,15 @@ its free substitute.
 DON'T record before every scenario has a step script and a seed.
 TEST: every posted run maps to a plan row whose steps all appear in it, in order.
 
+DO prove each CHANGED scenario's change is visible before recording it: capture one base and one head
+still of the changed step at the plan's viewport and theme, then run `python3 ~/.agents/bin/pr-evidence.py
+visible --before base.png --after head.png --width <compare --width>`. It exits 1 when nothing differs or
+the changed box is under 24 px a side or 0.1% of the frame at the video's size; then change the viewport
+(narrower, zoomed), the theme (where the change contrasts) or the region (crop), record the choice in
+the plan row, and re-run until it exits 0. Use its printed box as the callout. TEST: every CHANGED row
+in plan.md carries a `visible:` line from this run (the fix for several evidence videos recorded at a
+size where the change could not be seen, 2026-12-11).
+
 ### Seed so every screen shows its success state
 
 DO seed only what a real user would find already there: the catalog, prices and offers so every

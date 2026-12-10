@@ -4,6 +4,8 @@
   pr-evidence.py shots --before B.png --after A.png --before-sha <merge-base> --before-caption TEXT --after-caption TEXT
                        --pr N [--base main] [--context TEXT] [--before-callout x0,y0,x1,y1 ...]
                        [--after-callout x0,y0,x1,y1 ...] [--layout auto|side|stack] --out OUT.png
+  pr-evidence.py visible --before B.png --after A.png [--width 780] [--min-px 24] [--min-share 0.001]
+                       before recording: is the change visible at the composed size? exit 1 when not
   pr-evidence.py video --before B.mp4 --after A.mp4 --before-caption TEXT --after-caption TEXT
                        --pr N [--base main] [--context TEXT] [--target 12] [--hold 4.5]
                        [--layout auto|side|stack] [--fps 30] --out OUT.mp4
@@ -181,6 +183,50 @@ def ink_share(img: Image.Image) -> float:
     r, g, b = ImageChops.difference(img, Image.new("RGB", img.size, common)).split()
     peak = ImageChops.lighter(ImageChops.lighter(r, g), b)
     return peak.point(lambda v: 255 if v > INK_DELTA else 0).histogram()[255] / (img.width * img.height)
+
+
+# A change is visible in the composed evidence when the box around its changed pixels is at least MIN_VISIBLE_PX on
+# each side once the frame is scaled to the side width `compare` draws (its --width, default 780), and the changed pixels cover MIN_VISIBLE_SHARE of the
+# frame. Below either, a viewer of the video cannot find it (2026-12-11: several evidence videos were recorded at a
+# size where the change could not be seen, and were re-recorded).
+MIN_VISIBLE_PX = 24
+MIN_VISIBLE_SHARE = 0.001
+
+
+def change_box(before: Image.Image, after: Image.Image):
+    """(box, changed share): the bounding box of pixels differing by more than INK_DELTA on any channel, in source
+    pixels, or None when nothing differs."""
+    a, b = before.convert("RGB"), after.convert("RGB")
+    if a.size != b.size:
+        die(f"visible: BEFORE {a.size} and AFTER {b.size} differ; capture both at the same viewport")
+    r, g, bl = ImageChops.difference(a, b).split()
+    mask = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v > INK_DELTA else 0)
+    return mask.getbbox(), mask.histogram()[255] / (a.width * a.height)
+
+
+def visibility(before: Image.Image, after: Image.Image, min_px=MIN_VISIBLE_PX, min_share=MIN_VISIBLE_SHARE,
+               width=780):
+    """(visible, message). Scales to `width`, the side width the comparison video draws each frame at."""
+    box, share = change_box(before, after)
+    if not box:
+        return False, "no pixel differs between BEFORE and AFTER: this view does not show the change"
+    scale = width / after.width
+    w, h = (box[2] - box[0]) * scale, (box[3] - box[1]) * scale
+    where = f"changed box {box} (source px), {w:.0f}x{h:.0f} px composed, {share * 100:.3f}% of the frame"
+    if min(w, h) < min_px or share < min_share:
+        return False, (f"too small to see: {where}; need at least {min_px} px a side and {min_share * 100:.1f}%. "
+                       "Record at a narrower viewport or larger zoom, switch to the theme where it contrasts, or "
+                       "crop to the region; then check again before recording.")
+    return True, f"visible: {where}; callout {box[0]},{box[1]},{box[2]},{box[3]}"
+
+
+def cmd_visible(args) -> int:
+    for p in (args.before, args.after):
+        if not Path(p).is_file():
+            die(f"missing input image: {p}")
+    ok, msg = visibility(Image.open(args.before), Image.open(args.after), args.min_px, args.min_share, args.width)
+    print(msg)
+    return 0 if ok else 1
 
 
 HANDOFF_FIX = ("If the journey left for a page the recorder cannot capture (a hosted checkout, an OS sheet, "
@@ -815,6 +861,13 @@ def main(argv=None) -> int:
     common(s)
     s.add_argument("--before-callout", action="append", default=[], metavar="x0,y0,x1,y1")
     s.add_argument("--after-callout", action="append", default=[], metavar="x0,y0,x1,y1")
+    q = sub.add_parser("visible", help="before recording: is the change visible at the composed size? exit 1 if not")
+    q.add_argument("--before", required=True)
+    q.add_argument("--after", required=True)
+    q.add_argument("--min-px", type=int, default=MIN_VISIBLE_PX)
+    q.add_argument("--min-share", type=float, default=MIN_VISIBLE_SHARE)
+    q.add_argument("--width", type=int, default=780, help="the side width the comparison video will use (compare --width)")
+    q.set_defaults(fn=cmd_visible)
     v = sub.add_parser("video", help="before/after clips -> one side-by-side MP4")
     common(v)
     v.add_argument("--target", type=float, default=12.0, help="seconds each side plays before the hold (10-15)")
@@ -868,6 +921,8 @@ def main(argv=None) -> int:
             die(f"invalid comparison manifest or file: {exc}")
     if args.cmd == "size-images":
         return cmd_size_images(args)
+    if args.cmd == "visible":
+        return cmd_visible(args)
     if args.cmd == "video" and not (10 <= args.target <= 15 and 4 <= args.hold <= 5):
         die("--target must be 10-15 s and --hold 4-5 s")
     if args.cmd in ("shots", "video"):
