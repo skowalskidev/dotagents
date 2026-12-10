@@ -945,10 +945,18 @@ def skill_merge_order(text: str) -> str:
     return f"merge {' '.join('#' + n for n in numbers)} (typed /{m.group(1)})" if numbers else ""
 
 
+# The arguments of a slash command Simon typed are his words ("/sk:ship-full-detailed-workflow merge when ready <url>",
+# 2026-12-10): unwrapped, never dropped with the command's tags. A skill Claude calls writes an isMeta entry, which
+# typed_messages never reads.
+COMMAND_ARGS_RE = re.compile(r"<command-args>([\s\S]*?)</command-args>", re.I)
+
+
 def own_text(text: str) -> str:
-    """Simon's own words in a typed turn: system blocks and pasted material removed; "" for a relayed note."""
+    """Simon's own words in a typed turn: system blocks and pasted material removed, a typed slash command's
+    arguments kept; "" for a relayed note."""
     order = skill_merge_order(text or "")
-    text = PASTED_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text or ""))).strip()
+    text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
+    text = PASTED_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text))).strip()
     if order:
         return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) else text
@@ -976,12 +984,32 @@ def strip_echoes(text: str, said: list, corpus: list = None) -> str:
     # the joined corpus is a match inside one text.
     corpus = corpus if isinstance(corpus, str) else "\n".join(corpus)
     keep = []
+    alone = len([x for x in text.split("\n") if x.strip()]) == 1
     for line in text.split("\n"):
         core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
-        if len(core) >= ECHO_MIN_CHARS and core in corpus:
+        if len(core) >= ECHO_MIN_CHARS and core in corpus and not asked_order(line, core, corpus, alone):
             continue
         keep.append(line)
     return "\n".join(keep).strip()
+
+
+ORDER_LINE_MAX_WORDS = 10
+ASKED_TO_TYPE_RE = r'(?:\b(?:say|type|reply|send|write|answer)\W{0,3}|")'
+
+
+def asked_order(line: str, core: str, corpus: str, alone: bool = True) -> bool:
+    """True when a typed line that repeats assistant text is still Simon's own order: it is an explicit merge order
+    (explicit_order) and either the whole message and short (at most ORDER_LINE_MAX_WORDS words) or quoted by the
+    assistant as words for him to type ('say "merge #2116 when ready"'). A short order line inside a pasted
+    multi-line reply stays an echo. 2026-12-10: the hand-back said `Action needed: say "merge #2116
+    when ready"`, he typed exactly that, and strip_echoes dropped it as a pasted reply, so neither the decision
+    ledger nor this guard saw the order. A pasted status sentence ("#1830, #1834 ... then merge once their checks
+    pass.") is longer and unquoted, so it stays an echo."""
+    flat = line.translate(APOSTROPHES)
+    if not any(explicit_order(flat, (a or b).lstrip("0")) for a, b in PR_NUMBERS_RE.findall(flat)):
+        return False
+    return ((alone and len(core.split()) <= ORDER_LINE_MAX_WORDS)
+            or bool(re.search(ASKED_TO_TYPE_RE + re.escape(core), corpus)))
 
 
 def typed_origin(entry: dict) -> bool:
@@ -2405,6 +2433,11 @@ def bare_cause(text: str) -> str:
             "merge: ask the user which PR (one AskUserQuestion listing the PRs in question)")
 
 
+# PR refs written before the verb ("#2116 merge when ready", "<url> merge if ready", "2116 and 2128 merge").
+LEADING_REFS_RE = re.compile(r"(?:https?://\S+/pull/\d+\S*|(?:\bprs?\s*)?#\d+|(?<![\w.])\d{3,6}(?![\w.])|,|&|\band\b)",
+                             re.I)
+
+
 def explicit_order(text: str, number: str) -> str:
     """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
     opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
@@ -2426,8 +2459,9 @@ def explicit_order(text: str, number: str) -> str:
             before, after = s[:m.start()], s[m.end():]
             if not _verb_orders(s, m) or NOT_AN_ORDER_AFTER_RE.match(after):
                 continue
-            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before)):
-                continue
+            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before)
+                    or (named and ORDER_LEAD_RE.match(LEADING_REFS_RE.sub(" ", before)))):
+                continue  # "#2116 merge when ready", "<url> merge it": the PR named first, then the verb
             if named or (only_this and REFERENT_AFTER_RE.match(after)):
                 return " ".join(raw.split())
     return ""
@@ -2475,15 +2509,19 @@ def standing_order(number: str, window: list, pr: dict, where, session: str = ""
         hits = hits or ([-1] if session and logged.get("session") and logged.get("session") != session else [])
         if hits and (not found or hits[-1] >= found["at"]):
             found = {"at": hits[-1], "quote": logged.get("quote", ""), "head": str(logged.get("head") or ""),
-                     "logged_at": str(logged.get("ts") or ""),
+                     "logged_at": str(logged.get("carried_at") or logged.get("ts") or ""),
+                     "carried_from": list(logged.get("carried_from") or []),
                      "conditional": str(logged.get("condition") or "now").lower() not in ("now", "")
                      or bool(CONDITIONAL_RE.search(str(logged.get("quote") or "")))
                      or bool(order_conditions(str(logged.get("quote") or "")))}
     if not found:
         return {}
-    held = _held_after(number, window, found["at"])
-    if held:
-        return {"hold": held}
+    # A carried order (decision_ledger.py carry: the PR it named was closed and replaced) is held by a typed hold on
+    # the replacement or on any PR it was carried from.
+    for n in [number] + found.get("carried_from", []):
+        held = _held_after(n, window, found["at"])
+        if held:
+            return {"hold": held}
     times = getattr(window, "times", [])
     found["when"] = times[found["at"]] if 0 <= found["at"] < len(times) else found.get("logged_at", "")
     return found
@@ -2605,9 +2643,10 @@ def logged_merge(number: str, window: list, pr: dict, where) -> tuple:
                     return False, f"the user's message (\"{' '.join(text.split())[:80]}\") holds merging"
             return True, ""
         quote = " ".join(found["quote"].lower().split())
-        at = max(i for i, (t, _, _) in enumerate(window) if quote in " ".join(t.lower().replace("\u2019", "'").split()))
+        hits = [i for i, (t, _, _) in enumerate(window) if quote in " ".join(t.lower().replace("\u2019", "'").split())]
+        at = max(hits) if hits else -1  # an order logged in another session holds no message here
         for text, asked, _ in window[at + 1:]:
-            if holds(text, number) and _hold_scope_covers(text, asked, number):
+            if any(holds(text, n) and _hold_scope_covers(text, asked, n) for n in [number] + list(found.get("carried_from") or [])):
                 return False, f"the user's later message (\"{' '.join(text.split())[:80]}\") holds merging"
         return True, ""
     except Exception:
