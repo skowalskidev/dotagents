@@ -41,9 +41,14 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
 
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
   `hc machine ls`.
-- **DO create each task's space with the machine set and an absolute folder:**
-  `herdr-app do space.new '{"name":"<task> (server)","folder":"/home/<user>/...","machine":"<name>","argv":["/home/<user>/.local/bin/claude"],"focus":false}'`.
-  A `~/...` folder fails with "cannot start sh".
+- **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
+  runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
+  /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
+  `hc run --bg --on`, whose parent defaults to the launching terminal, so the row nests under that agent
+  in Herdr's Agents sidebar. An absolute folder is required: `~/...` fails with "cannot start sh".
+  DON'T start an agent with `herdr-app do space.new`: a space's terminal has `parent: null`, so it lands
+  as a top-level row (the fix for "verify asus (server)", 2026-12-11, which sat under Working, then
+  Done, instead of under the Orchestrator; `hooks/headless-agent-guard.py` denies it).
 - **DO read the new terminal's screen before sending the task** (`hc read <name>/t<N>`): a new
   folder shows the folder-trust prompt and a repo with project MCP servers shows the MCP prompt.
   Answer both, then `hc send` the task; resend it when the prompts swallowed it.
@@ -55,7 +60,7 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
 - **DO give a burstable VPS its provider CPU budget at registration** (`--cpu-budget`, § CPU budget on a
   burstable VPS below), then cap the box to the same number.
-TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
+TEST: `hc ls` shows the `<name>/t<N>` terminal with `parent` set to the launching agent, at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
 
 ## CPU budget on a burstable VPS
@@ -217,10 +222,10 @@ line names a capability above.
 
 Run each, and hand back one pass table, one row per check:
 1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
-2. **An agent end-to-end check**, in a Herdr space: `gh` reads a PR, a throwaway commit passes the
+2. **An agent end-to-end check**, in a child terminal on the box (`worker_launch.py --on`, § 2): `gh` reads a PR, a throwaway commit passes the
    repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
    Chromium saves a screenshot. Drop the throwaway commit after.
-3. **Online research proof**, in an interactive Herdr session: one WebSearch result URL and one
+3. **Online research proof**, in that interactive child terminal: one WebSearch result URL and one
    WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
 4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from

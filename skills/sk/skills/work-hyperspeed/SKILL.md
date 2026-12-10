@@ -209,8 +209,8 @@ fallback he pastes if the orchestrator reports a part's status file never arrive
 Before handing blocks over, run `python3 ~/.agents/bin/machine_allocator.py place --boundary
 <work|personal> --kind <general|ios|android> --size <small|big> --count <parts>` and give part i the
 i-th placement (`references/parallelization.md` § Place tasks across machines). For each placement,
-start the part in its own named Herdr space on that machine (`herdr-app do space.new` with `machine`
-set for a remote one, § Herdr spaces) with the block as its task, read the screen to confirm it
+start the part as a child terminal on that machine (`worker_launch.py --name <part> --on <machine>`,
+§ Herdr spaces, so it nests under the orchestrator) with the block as its task, read the screen to confirm it
 started, and name the space in the plan. The paste-by-hand blocks stay as the fallback when Herdr is
 unavailable. Exit 3 names the machines refused and why; exit 75 means every eligible machine is busy:
 start only the parts placed, queue the rest and say so. TEST: every part names its machine and Herdr

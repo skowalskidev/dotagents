@@ -3628,7 +3628,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every headless claude or codex session an agent starts is recorded as a worker, so none is counted as one of Simon's sessions or left behind unlearned.",
         "purpose": "PreToolUse Bash guard: denies a command that reaches the claude/codex binary in print or exec "
                    "mode outside the launcher function, or runs a script that spawns one, unless "
-                   "AGENT_DELEGATED_WORKER is set; and an hc run that would start a role agent as the caller's child.",
+                   "AGENT_DELEGATED_WORKER is set; an hc run that would start a role agent as the caller's child; and an agent launch with no Herdr parent.",
         "criteria": [
             "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
             "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
@@ -3636,6 +3636,7 @@ CONTRACTS: dict[str, dict] = {
             "path, scripts under this config's bin/, and text that only mentions the words.",
             "Fails open on a malformed payload.",
             "Denies hc run of a role agent (a --name or role= label naming a role with a space, a template named for it, or a brief naming its skill) and points to agent_roles.py send; passes task workers and the helper itself.",
+            "Denies a parentless agent launch (herdr-app do space.new or tab.new whose argv starts claude or codex, and hc run --no-parent of one) and points to worker_launch.py, so every agent-launched terminal nests under its launcher in Herdr; passes hc run without --no-parent, worker_launch.py, shell-only spaces and HERDR_TOP_LEVEL=simon-asked.",
         ],
     },
     "hooks/ready-claim-guard.py": {
