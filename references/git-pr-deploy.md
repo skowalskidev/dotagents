@@ -369,13 +369,12 @@ the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested
 that the command pins its head, and that Simon's newest word on it is no hold.
 DO merge a PR on Simon's own personal tooling repos at its bar with no merge word and no stated line, the
 same standing authority his `~/.agents` config repairs have. The list is `SCANNED_REPOS` in
-`bin/public_repo_scan.py` (today `skowalskidev/dark-night-herdr`, his public Herdr theme and mods; the
-handle is already public in this repo); add a repo there only on Simon's word, never a work repo. It
-covers one the theme sync opened or one a session opened. Work there on a branch plus a PR, never a direct
-push or force push to its main. The bar, in order:
+`bin/public_repo_scan.py`; add a repo there only on Simon's word, never a work repo. Each listed repo's
+own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps only the shared bar the
+guard enforces. Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
+in order:
 1. Close every review finding on the head (no open blocker, no changes-requested review).
-2. Install the head live and check it: `bash scripts/install.sh --check` exits 0 (or the repo's own
-   install check).
+2. Run the repo's own checks from its `CLAUDE.md`.
 3. Run `python3 ~/.agents/bin/public_repo_scan.py --repo <owner/name> --pr <N>`. It runs the repo's
    tests (every tracked `*.test.py` and `*.test.mjs`) on the head in a throwaway worktree, the secret
    and identity scan over its commits, and checks for this machine's home path and hostname, every
