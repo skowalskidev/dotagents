@@ -68,6 +68,16 @@ with tempfile.TemporaryDirectory() as d:
         ("the role helper itself", "python3 ~/.agents/bin/agent_roles.py send reviewer --cwd /r 'walk #1922'"),
         ("the config's own bin script", f"python3 {GUARD.parent.parent / 'bin' / 'haiku_judge.py'} --help"),
     ]
+    must_fire += [
+        ("the incident: base64 piped into hc exec with no -i", "base64 f | hc exec --on asus -- sh -c 'base64 -d > /tmp/f'"),
+        ("a redirect into hc exec with no -i", "hc exec --on asus -- sh -c 'cat > /tmp/f' < local.txt"),
+    ]
+    must_pass += [
+        ("a pipe into hc exec -i", "cat f | hc exec -i --on asus -- tee /tmp/f"),
+        ("a pipe into hc exec --stdin", "cat f | hc exec --stdin --on asus -- tee /tmp/f"),
+        ("hc exec with no stdin, piped onward", "hc exec --on asus -- cat /tmp/f | head -3"),
+        ("hc exec whose program takes -i", "hc exec --on asus -- grep -i foo /tmp/f"),
+    ]
     for name, cmd in must_fire:
         check("fires: " + name, decision(cmd, d) == "deny")
     for name, cmd in must_pass:

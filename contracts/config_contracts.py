@@ -3628,8 +3628,10 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every headless claude or codex session an agent starts is recorded as a worker, so none is counted as one of Simon's sessions or left behind unlearned.",
         "purpose": "PreToolUse Bash guard: denies a command that reaches the claude/codex binary in print or exec "
                    "mode outside the launcher function, or runs a script that spawns one, unless "
-                   "AGENT_DELEGATED_WORKER is set; and an hc run that would start a role agent as the caller's child.",
+                   "AGENT_DELEGATED_WORKER is set; an hc run that would start a role agent as the caller's child; "
+                   "and a pipe or redirect into hc exec without -i/--stdin, which hc exec would drop.",
         "criteria": [
+            "Denies text piped or redirected into `hc exec` without `-i`/`--stdin` (the program would read an empty stdin and a staged file lands empty) and passes `hc exec -i`, `--stdin`, an hc exec piped onward and a program's own -i flag (hooks/headless-agent-guard.test.py).",
             "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
             "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
             "Passes the plain `claude -p` launcher function, the marker in the command or script, the launchers by "

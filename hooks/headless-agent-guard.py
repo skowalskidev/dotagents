@@ -18,6 +18,9 @@ A plain `claude -p ...` at the start of a command passes: it is the launcher fun
 It also denies `hc run` of a role agent (a role in contracts/agent_roles.json with a space: --name or a
 `role=` label naming it, a template named for it, or a brief naming its skill): hc run parents the agent to
 the caller, so it shows as a child row and dies with it. bin/agent_roles.py start|send is the one way.
+It also denies piping or redirecting into `hc exec` without `-i`/`--stdin`: hc exec feeds the program an empty
+stdin unless told, so `base64 f | hc exec --on box -- sh -c 'base64 -d > f'` writes an empty file and exits 0
+(2026-12-11, a file staged on a remote box came out empty). Use `-i`, or `hc file write --on <machine> <abs path>`.
 Scripts under this config's own bin/ pass: each sets the marker or runs with hooks off.
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
@@ -140,6 +143,24 @@ def role_launch(command):
     return ""
 
 
+HC_EXEC = re.compile(r"(?:^|[;&|(`]\s*|\s)hc\s+exec\b([^;&|`]*)")
+
+
+def hc_exec_without_stdin(command):
+    """True when text is piped or redirected into an `hc exec` that lacks -i/--stdin (it would read nothing)."""
+    flat = unquoted(command)
+    for m in HC_EXEC.finditer(flat):
+        args = m.group(1).split(" -- ")[0]
+        if re.search(r"(?:^|\s)(?:--stdin|-[A-Za-z]*i[A-Za-z]*)(?:\s|$)", args):
+            continue
+        before = flat[:m.start() + (1 if flat[m.start()] in ";&|(`" else 0)].rstrip()
+        piped = before.endswith("|") and not before.endswith("||")
+        redirected = re.search(r"(?:^|\s)<(?!<)\s*\S", m.group(1)) is not None or "<<" in m.group(1)
+        if piped or redirected:
+            return True
+    return False
+
+
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                              "permissionDecisionReason": reason}}))
@@ -154,6 +175,12 @@ def main() -> int:
         command = payload.get("tool_input", {}).get("command", "")
         if not isinstance(command, str) or not command.strip():
             return 0
+        if hc_exec_without_stdin(command):
+            return deny(
+                "Blocked: `hc exec` gives the program an empty stdin unless it has `-i`/`--stdin`, so this pipe or "
+                "redirect delivers nothing (a staged file lands empty, exit 0). Add `-i` (`... | hc exec -i --on <m> "
+                "-- <cmd>`), or copy the file with `hc file write --on <machine> <absolute path>` "
+                "(references/parallelization.md § Herdr spaces).")
         role = role_launch(command)
         if role:
             return deny(
