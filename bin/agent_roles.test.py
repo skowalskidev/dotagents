@@ -19,6 +19,22 @@ def check(cond, msg):
 
 
 roles = ar.load()
+
+# An orchestrator handover re-points the old one's live workers (Herdr cannot re-parent a live terminal).
+_fleet = [{"address": "t1", "agent": "claude-code", "state": "live"},
+          {"address": "t62", "agent": "claude-code", "parent": "t1", "state": "live", "status": "done"},
+          {"address": "box/t4d", "agent": "claude-code", "parent": "t1", "state": "live", "status": "working"},
+          {"address": "t3", "agent": "zsh", "parent": "t1", "state": "live"},
+          {"address": "t70", "agent": "codex", "parent": "t1", "state": "finished"},
+          {"address": "t6q", "agent": "codex", "parent": "t6g", "state": "live"}]
+_sent = []
+_res = ar.repoint("t1", "t6g", _fleet, lambda a, text: _sent.append((a, text)) or True)
+check([a for a, _ in _res] == ["t62", "box/t4d"],
+      f"repoint must reach every live agent child of the old orchestrator, remote ones included, no shells: {_res}")
+check(all("hc send t6g" in text and "t1" in text for _, text in _sent),
+      "the repoint message must name the new address to hc send to and the old one to stop using")
+check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62", True), ("box/t4d", False)],
+      "a failed send must be reported, not dropped")
 check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")
