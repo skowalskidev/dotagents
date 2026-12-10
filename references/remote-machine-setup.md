@@ -321,12 +321,12 @@ Run each, and hand back one pass table, one row per check:
    burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
    (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
-6d. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
-   prints five paths, `codex` as `/usr/local/bin/codex` (the launcher; §§ 4, 6).
 6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
    `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).
 6d. **Console asks for a password:** `loginctl list-sessions` has no `tty1` row and `ps -t tty1` shows
    `agetty`; `grep TMOUT /etc/profile.d/99-console-tmout.sh` prints the scoped line (§ 1b).
+6e. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
+   prints five paths, `codex` as `/usr/local/bin/codex` (the launcher; §§ 4, 6).
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
