@@ -109,7 +109,7 @@ DO use the batch's final verification evidence before the completion commit (`ru
   TEST: a push whose range omits a file the change modified is stopped before `git push` runs.
 - Apply `references/project-instructions.md` before project docs. When allowed, read the project's CLAUDE.md AND CLAUDE.local.md and relevant plan docs at the start of the task — the
   local file carries machine-local setup, test accounts and secrets-by-reference the committed one omits.
-- Merge/rebase the latest default branch in before working, and re-evaluate the plan against what changed (e.g., redesigns that must now be used).
+- Read what the default branch changed before working (`git log HEAD..origin/<default>`) and re-evaluate the plan against it (e.g., redesigns that must now be used); merge it in only per § Refresh a PR branch only for a reason.
 - Resolve all merge conflicts by merging the default branch into the feature/base branch before merging the PR.
 - Fix all PR review comments: fix the code, reply inline, and resolve the threads.
 - **Keep the ticket, branch, and PR in lockstep — the routine is `references/ticket-lifecycle.md`.**
@@ -255,8 +255,29 @@ change (the fix for a two-PR stack whose base, 13 merges in a day with 6 new mig
 in four times mid-review, each time renumbering migrations and rerunning all nine stages and CI on a
 PR whose own diff had not changed).
 
-**DO bring the default branch into a stack through its bottom:** merge it into the bottom PR's
-branch, then each PR's branch into its child, in stack order. A child merged with the default branch
+### Refresh a PR branch only for a reason
+
+**DO merge the default branch or a parent branch into a PR branch only for one of three reasons:**
+the merge conflicts (`git merge-tree --write-tree --name-only <branch> <source>` exits 1, or the PR
+reads DIRTY/CONFLICTING), the PR's own fix needs a change that landed there, or merge prep. A source
+that moved, a BEHIND state or green CI on an older base is no reason: the merge queue builds and tests
+the real merge result itself ([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
+and git's own workflow guide forbids merging upstream into a topic "habitually"
+([gitworkflows](https://git-scm.com/docs/gitworkflows)).
+**DO run `python3 ~/.agents/bin/refresh_merges.py check <source>` before every such merge** and skip
+the merge when it prints REFUSE. When a parent moves several times, merge it once, at the point the
+child needs it, never once per parent push; once a child targets the default branch, it stops taking
+its old parent's updates except for the three reasons above.
+**DON'T fold churn by rebasing or force-pushing a pushed branch** (§ Force-pushing a shared PR branch).
+GitHub's stacked PRs, Graphite, ghstack and Sapling restack by rebase; git-town defaults to merge.
+Allowing a rebase on a branch nobody has reviewed yet is Simon's call, not a default.
+NUMBER: at most 2 clean refresh merges per PR branch per day while its CI is green.
+TEST: `python3 ~/.agents/bin/refresh_merges.py audit --day <date> <branch>...` exits 0 for every
+PR branch the run touched (the fix for a 9-PR stack that gained 70 merge commits in one day, 5 clean
+parent re-merges per branch at every parent push, each restarting full CI).
+
+**DO bring the default branch into a stack through its bottom, when a reason above holds:** merge it into the bottom PR's
+branch, then each PR's branch into its child, in stack order, once per stack. A child merged with the default branch
 directly carries every default-branch commit its base PR's branch lacks in its own PR diff.
 **DON'T merge `origin/main` straight into a stacked child**, even when only the child's CI needs it.
 TEST: after a default-branch merge in a stack, `git diff <base-branch>...<child>` lists only the

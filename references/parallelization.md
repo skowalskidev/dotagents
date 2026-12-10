@@ -1469,8 +1469,9 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   for five ship workers that ended their turn after the built-in review's report, two after the
   earlier reference line).
 - **DO carry `references/git-pr-deploy.md`'s one-base-merge rule into every ship or fix worker's brief:**
-  the worker merges the default branch only at merge prep, once, or for a named conflict or needed
-  change. **DON'T write "if main moved, merge it first" or "fetch and merge if behind" into a brief:** a
+  the worker merges the default branch or a parent branch only at merge prep, once, or for a named conflict or needed
+  change, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+  **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
   merge the base on its own judgement (the fix for two Deep PRs rerun through all nine stages five more
   times after briefs said "merge main first if it moved").

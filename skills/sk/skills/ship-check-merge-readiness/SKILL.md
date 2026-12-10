@@ -38,8 +38,9 @@ and flagged as blocking.**
   `git merge-tree --write-tree --name-only origin/<default> HEAD` (conflicts listed, nothing
   committed), plus the migration-order and object checks below run against `origin/<default>`'s
   migrations. Record the verdict (clean / conflicts in files X) in the plan and the PR's Deploy TLDR.
-  **DON'T merge or rebase the base into the branch because it moved or the PR reads BEHIND:** the one
-  real base merge happens at merge prep, per `references/git-pr-deploy.md` § CI runs once, at merge prep.
+  **DON'T merge or rebase the base or a parent branch into the branch because it moved or the PR reads BEHIND:** the one
+  real base merge happens at merge prep, per `references/git-pr-deploy.md` § CI runs once, at merge prep
+  and § Refresh a PR branch only for a reason (`bin/refresh_merges.py check` before each merge).
   TEST: between two review rounds the branch gains no base-merge commit without a named conflict in a
   file the PR changes or a base change the fix needs (the fix for a PR whose base was merged in seven
   times in one day, each forcing a migration renumber and a rerun of every stage and CI while the PR's

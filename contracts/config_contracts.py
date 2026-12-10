@@ -3803,6 +3803,15 @@ CONTRACTS: dict[str, dict] = {
             "sweep without --apply changes nothing; --apply ends with git fetch --prune; check-push exits 1 for a merged or closed PR's branch and 0 for an open or new one.",
         ],
     },
+    "bin/refresh_merges.py": {
+        "mission": "Simon's PR branches carry their own commits, not a merge each time main or a parent branch moves.",
+        "purpose": "Count clean refresh merges per PR branch per day and refuse a clean refresh merge past the daily limit.",
+        "criteria": [
+            "A refresh merge is a first-parent merge whose two parents merge with no conflict (git merge-tree); a conflicting merge never counts.",
+            "audit exits 1 when a branch with green CI holds more than 2 clean refresh merges on the given day; check exits 1 before a third clean merge today and 0 for a conflicting merge or red CI.",
+            "bin/refresh_merges.test.py replays the 10 Dec 2026 stack history and a passing control in a temporary repository.",
+        ],
+    },
     "bin/session_park.py": {
         "mission": "Simon's machine keeps the memory for live work: finished or idle sessions step aside under pressure and come back on demand.",
         "purpose": "Under memory pressure, park done or idle agent sessions oldest idle first, record their resume commands, measure the effect and tune the policy.",
