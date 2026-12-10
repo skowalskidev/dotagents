@@ -5,6 +5,7 @@
 #   bash ~/.agents/dotfiles/remote-box-sudo.sh
 #
 # Installs gh from GitHub's apt repository, dotfiles/apt-packages.txt, Playwright's Chromium
+# libraries, Docker Engine (memory-capped; the user joins docker and kvm), the Android emulator's
 # libraries, keeps the box from ever sleeping (screen blanks, box stays up), and puts claude, codex (the config launcher with the native binary pinned) and any
 # user-installed gitleaks on the non-login PATH in /usr/local/bin. Idempotent.
 set -euo pipefail
@@ -77,4 +78,39 @@ sudo sysctl -q -p /etc/sysctl.d/90-quiet-console.conf
 # Full-speed CPU on a box with power-profiles-daemon (a laptop); it keeps the profile across reboots.
 command -v powerprofilesctl >/dev/null && powerprofilesctl set performance
 
-echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), printk $(cut -f1 /proc/sys/kernel/printk), profile $(powerprofilesctl get 2>/dev/null || echo none), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"
+# Docker Engine from Docker's own apt repository (docs.docker.com/engine/install/ubuntu), for a repo's
+# local Supabase stack. Every container runs in docker-cap.slice (MemoryHigh 40%, MemoryMax 55% of RAM),
+# so a stack cannot starve the agents and suites beside it; container logs rotate. The user joins docker
+# and kvm (Android emulator acceleration on /dev/kvm), effective at the next login.
+for p in docker.io docker-compose docker-compose-v2 docker-doc docker-buildx podman-docker containerd runc; do
+  if dpkg -s "$p" >/dev/null 2>&1; then sudo apt-get remove -y -q "$p"; fi
+done
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' \
+  "$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")" "$(dpkg --print-architecture)" \
+  | sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null
+sudo apt-get update -q
+sudo apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+printf '[Unit]\nDescription=Memory cap for all Docker containers\n\n[Slice]\nMemoryHigh=40%%\nMemoryMax=55%%\n' \
+  | sudo tee /etc/systemd/system/docker-cap.slice >/dev/null
+sudo python3 - <<'DJ'
+import json, os
+p = "/etc/docker/daemon.json"
+d = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+d.update({"cgroup-parent": "docker-cap.slice", "log-driver": "local",
+          "log-opts": {"max-size": "10m", "max-file": "3"}, "live-restore": True})
+os.makedirs("/etc/docker", exist_ok=True)
+json.dump(d, open(p, "w"), indent=2)
+DJ
+sudo systemctl daemon-reload
+sudo systemctl enable --now containerd docker >/dev/null 2>&1
+sudo systemctl restart docker
+getent group kvm >/dev/null || sudo groupadd --system kvm
+sudo usermod -aG docker,kvm "$USER"
+# The Android emulator's runtime libraries (a headless -no-window boot still links them).
+sudo apt-get install -y -q libpulse0 libnss3 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxtst6 libgl1 libegl1 >/dev/null
+hello="$(sudo docker run --rm hello-world 2>&1 | grep -q 'Hello from Docker' && echo ok || echo FAIL)"
+
+echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), printk $(cut -f1 /proc/sys/kernel/printk), profile $(powerprofilesctl get 2>/dev/null || echo none), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), docker $(sudo docker version --format '{{.Server.Version}}') hello-world $hello cap $(systemctl show docker-cap.slice -p MemoryMax --value) groups $(id -nG "$USER" | tr ' ' '\n' | grep -xE 'docker|kvm' | sort | paste -sd,), $(ls /usr/local/bin | tr '\n' ' ')"

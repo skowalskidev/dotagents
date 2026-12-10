@@ -3655,20 +3655,22 @@ CONTRACTS: dict[str, dict] = {
     },
     "dotfiles/remote-box-userspace.sh": {
         "mission": "A remote box gets every runtime and agent CLI that needs no sudo without Simon doing anything.",
-        "purpose": "No-sudo installs for a remote agent box: Node and Deno from a repo's pins, Codex, Claude Code, Bun, Playwright Chromium, and the .bashrc PATH block.",
+        "purpose": "No-sudo installs for a remote agent box: Node and Deno from a repo's pins, Codex, Claude Code, Bun, Playwright Chromium, the .bashrc PATH block, and for a repo with an Android app the JDK, Android SDK and an agent emulator.",
         "criteria": [
             "The PATH block sits above the interactive guard and its last line puts /usr/local/bin first again after fnm env, so a bare codex runs the config launcher.",
             "Deno is sha256-checked against the release's checksum file; idempotent on rerun.",
+            "With android/gradlew in the repo (or REMOTE_BOX_ANDROID=1) it installs a sha256-checked Temurin JDK at the app's jvmToolchain, sha1-checked cmdline-tools, the emulator and an x86_64 image at compileSdk, and creates the AVD agent.",
         ],
     },
     "dotfiles/remote-box-sudo.sh": {
         "mission": "Simon types one sudo password for a remote box, once.",
-        "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
+        "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, Docker Engine with its memory cap, the docker and kvm groups, the emulator libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
         "criteria": [
             "/usr/local/bin/codex execs bin/codex-launch.py with the native binary found under the npm root pinned in AGENT_CODEX_BIN.",
             "Keeps a dedicated box awake: a logind drop-in ignoring suspend, hibernate, lid and idle, masked sleep targets, consoleblank=60, and a logind reload to apply it.",
             "A woken console asks for a password: readonly TMOUT=60 in /etc/profile.d/99-console-tmout.sh, scoped to /dev/tty[0-9]* so ssh, tmux and Herdr shells keep running, and an open console login is ended.",
             "The screen stays off across logouts: a getty@tty1 drop-in re-applies setterm --blank 1 --powerdown 1, and kernel.printk 3 keeps kernel messages from waking the console.",
+            "Installs Docker Engine from download.docker.com, runs every container in docker-cap.slice (MemoryHigh 40%, MemoryMax 55%) via cgroup-parent, adds the user to docker and kvm, and its done line reports hello-world.",
         ],
     },
     "dotfiles/remote-box-login.sh": {

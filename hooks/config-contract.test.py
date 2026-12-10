@@ -487,6 +487,12 @@ CRITERIA: list[tuple[str, str]] = [
      "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
      "TEST over both listings, and the setup skill names the default (the fix for a box registered as "
      "simon-lan while its hostname was asus)."),
+    ("remote-box-runs-docker-and-android",
+     "A Linux agent box gets every capability Linux has: remote-box-sudo.sh installs Docker Engine from "
+     "Docker's apt repository with every container in a memory-capped docker-cap.slice and the user in "
+     "docker and kvm; remote-box-userspace.sh installs the JDK, Android SDK and an agent AVD for a repo "
+     "with an Android app; § 7 verifies hello-world, the local stack, a Gradle unit run and an emulator "
+     "boot (the fix for asus handed back with no Docker or Android, 2026-12-11)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -4275,6 +4281,27 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     tps = read("bin/install-third-party-skills.sh")
     check("--setup-gstack" in tps and "checkout -- \"$settings\"" in tps,
           "install-third-party-skills.sh --setup-gstack must restore the tracked settings.json.")
+
+
+def check_remote_box_runs_docker_and_android() -> None:
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    for key in ("https://download.docker.com/linux/ubuntu", "docker-ce ", "docker-cap.slice", "MemoryMax=55%%",
+                '"cgroup-parent": "docker-cap.slice"', "usermod -aG docker,kvm", "hello-world"):
+        check(key in sudo, f"remote-box-sudo.sh must install capped Docker and the kvm group: {key} is missing.")
+    user = read("dotfiles/remote-box-userspace.sh")
+    for key in ("android/gradlew", "REMOTE_BOX_ANDROID", "api.adoptium.net", "sha256sum --check",
+                "repository2-3.xml", "sha1sum --check", "avdmanager", "-n agent"):
+        check(key in user, f"remote-box-userspace.sh must install the JDK and Android SDK: {key} is missing.")
+    ref = read("references/remote-machine-setup.md")
+    sec = ref.split("## 7 · Verify before calling it ready", 1)[-1]
+    for key in ("7b.", "docker run --rm hello-world", "local:up", "7c.", "testDebugUnitTest",
+                "sys.boot_completed"):
+        check(key in sec, f"§ 7 must verify Docker and Android: {key} is missing.")
+    check("user@$(id -u).service" in ref and "id -nG" in sec,
+          "references/remote-machine-setup.md must restart the user manager after a group change and verify "
+          "the groups inside hc exec.")
+    check("base64" in ref and "sha256sum" in ref,
+          "references/remote-machine-setup.md must stage box scripts as base64 over hc exec with a sha256sum check.")
 
 
 def check_remote_machine_named_after_its_hostname() -> None:
