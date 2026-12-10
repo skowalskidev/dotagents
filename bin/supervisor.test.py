@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Tests for bin/supervisor.py: run `/usr/bin/python3 bin/supervisor.test.py`."""
+import importlib.util
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import supervisor as sv  # noqa: E402
+
+SID = "11111111-2222-4333-8444-555555555555"
+OTHER = "99999999-8888-4777-8666-555555555555"
+
+
+def procs(*rows):
+    return {r[0]: {"pid": r[0], "ppid": r[1], "pgid": r[2], "tpgid": r[3], "name": r[4]} for r in rows}
+
+
+# claude 100 (group 100) -> zsh 200 (own group 200, the task's shell) -> python 201 (group 200, holds the file)
+TREE = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200, 0, "zsh"),
+             (201, 200, 200, 0, "Python"))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="sup-"))
+        self.env = mock.patch.dict(os.environ, {
+            "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
+            "AGENT_SUPERVISOR_TASKS_ROOT": str(self.tmp / "tasks"),
+            "AGENT_SUPERVISOR_CAPACITY_DIR": str(self.tmp / "cap"),
+            "AGENT_CLAUDE_SESSIONS_DIR": str(self.tmp / "sessions"),
+            "AGENT_SUPERVISOR_PROJECTS": str(self.tmp / "projects"),
+            "AGENT_SUPERVISOR_REAPER_LOG": str(self.tmp / "reaper.jsonl"),
+            "HERDR_WAITS_DIR": str(self.tmp / "waits"),
+            "AGENT_SUPERVISOR_CONFIG_GIT": str(self.tmp / "no-config-git"),
+        })
+        self.env.start()
+        os.environ.pop("AGENT_SUPERVISOR", None)
+        os.environ.pop("AGENT_SUPERVISOR_NOW", None)
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def item(self, age_min=45, sid=SID, task="babc123"):
+        t = time.time()
+        return {"path": f"/x/{sid}/tasks/{task}.output", "sid": sid, "task": task, "changed": t - age_min * 60}
+
+
+class Classify(Base):
+    def test_phases(self):
+        t = time.time()
+        it = self.item(45)
+        self.assertEqual(sv.classify(it, {}, TREE, {}, t)["phase"], "finished")
+        self.assertEqual(sv.classify(self.item(5), {self.item(5)["path"]: [201]}, TREE, {}, t)["phase"], "working")
+        stale = sv.classify(it, {it["path"]: [201]}, TREE, {}, t)
+        self.assertEqual(stale["phase"], "stale")
+        self.assertEqual(stale["group"]["pgid"], 200)
+
+    def test_a_live_beacon_makes_it_queued_until_its_until(self):
+        t = time.time()
+        it = self.item(120)
+        b = {201: {"what": "config suite", "reason": "lock", "since": t - 600, "until": t + 600}}
+        self.assertEqual(sv.classify(it, {it["path"]: [201]}, TREE, b, t)["phase"], "queued")
+        b[201]["until"] = t - 1
+        self.assertEqual(sv.classify(it, {it["path"]: [201]}, TREE, b, t)["phase"], "stale")
+        b[201].update(until=0, since=t - 7 * 3600)
+        self.assertEqual(sv.classify(it, {it["path"]: [201]}, TREE, b, t)["phase"], "stale")
+
+    def test_live_beacons_need_a_running_pid_and_a_fresh_beat(self):
+        d = self.tmp / "waits"
+        d.mkdir()
+        t = time.time()
+        (d / "201.json").write_text(json.dumps({"pid": 201, "beat": t - 10, "every": 60}))
+        (d / "202.json").write_text(json.dumps({"pid": 202, "beat": t - 10, "every": 60}))
+        (d / "200.json").write_text(json.dumps({"pid": 200, "beat": t - 1000, "every": 60}))
+        self.assertEqual(set(sv.live_beacons(TREE, t)), {201})
+
+
+class Ownership(Base):
+    def test_owned_group_is_a_claude_child_leading_its_own_group(self):
+        g = sv.owned_group([201], TREE)
+        self.assertEqual((g["pgid"], g["leader"], g["parent"], g["orphan"]), (200, 200, 100, False))
+
+    def test_never_claudes_own_group(self):
+        tree = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 100, 0, "zsh"))
+        self.assertEqual(sv.owned_group([200], tree), {})
+
+    def test_a_shell_simon_types_in_has_no_claude_parent_and_is_never_owned(self):
+        tree = procs((1, 0, 1, 0, "launchd"), (50, 1, 50, 0, "herdr"), (60, 50, 60, 60, "zsh"), (61, 60, 61, 60, "vim"))
+        self.assertEqual(sv.owned_group([61], tree), {})
+
+    def test_orphan_after_claude_ended(self):
+        tree = procs((1, 0, 1, 0, "launchd"), (200, 1, 200, 0, "zsh"), (201, 200, 200, 0, "Python"))
+        g = sv.owned_group([201], tree)
+        self.assertTrue(g["orphan"])
+        self.assertEqual(g["pgid"], 200)
+
+
+class Decide(Base):
+    def stale(self, sid=SID, tree=TREE):
+        it = self.item(sid=sid)
+        return sv.classify(it, {it["path"]: [201]}, tree, {}, time.time())
+
+    def test_own_session_stops_other_live_session_is_due(self):
+        live = {SID: 100}
+        self.assertEqual(sv.decide(self.stale(), SID, live, TREE, set(), []), "stop")
+        self.assertTrue(sv.decide(self.stale(), OTHER, live, TREE, set(), []).startswith("due"))
+        self.assertTrue(sv.decide(self.stale(), "", live, TREE, set(), []).startswith("due"))
+
+    def test_an_orphan_is_reported_never_proposed(self):
+        tree = procs((1, 0, 1, 0, "launchd"), (200, 1, 200, 0, "zsh"), (201, 200, 200, 0, "Python"))
+        it = self.stale(tree=tree)
+        self.assertTrue(sv.decide(it, "", {}, tree, set(), []).startswith("orphan"))
+        self.assertTrue(sv.decide(it, SID, {}, tree, set(), []).startswith("orphan"))
+        self.assertTrue(sv.decide(it, "", {SID: 5}, tree, set(), []).startswith("kept"))
+
+    def test_interactive_foreground_is_kept(self):
+        tree = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200, 200, "zsh"),
+                     (201, 200, 200, 200, "Python"))
+        self.assertIn("interactive", sv.decide(self.stale(tree=tree), SID, {SID: 100}, tree, set(), []))
+
+    def test_a_heavy_lease_holder_is_kept(self):
+        self.assertIn("lease", sv.decide(self.stale(), SID, {SID: 100}, TREE, {201}, []))
+
+    def test_a_leased_stack_workspace_is_kept(self):
+        ws = str(self.tmp)
+        self.assertIn("stack", sv.decide(self.stale(), SID, {SID: 100}, TREE, set(), [os.path.realpath(ws)],
+                                         cwd=lambda pid: ws + "/sub"))
+        self.assertEqual(sv.decide(self.stale(), SID, {SID: 100}, TREE, set(), [os.path.realpath(ws)],
+                                   cwd=lambda pid: "/elsewhere"), "stop")
+
+    def test_lease_guard_reads_lease_pids_and_stack_workspaces(self):
+        cap = self.tmp / "cap"
+        cap.mkdir()
+        (cap / "lease.json").write_text(json.dumps({"pid": 7, "child": {"pid": 8, "pgid": 8, "pid_start": "x"}}))
+        (cap / "lease-3.json").write_text("")
+        (cap / "stacks.json").write_text(json.dumps({str(self.tmp): {"owner": "a", "created": 1}}))
+        pids, ws = sv.lease_guard()
+        self.assertEqual(pids, {7, 8})
+        self.assertEqual(ws, [os.path.realpath(str(self.tmp))])
+
+
+class Stop(Base):
+    G = {"pgid": 200, "leader": 200, "name": "zsh", "parent": 100, "orphan": False, "tpgid": 0}
+
+    def test_sigterm_then_gone(self):
+        calls, seen = [], [TREE, TREE, {}]
+        out = sv.stop_group(self.G, 5, observe=lambda: seen.pop(0) if len(seen) > 1 else seen[0],
+                            kill=lambda g, s: calls.append((g, s)), sleep=lambda s: None)
+        self.assertEqual(out, "stopped")
+        self.assertEqual(calls, [(200, signal.SIGTERM)])
+
+    def test_sigkill_after_the_grace_period(self):
+        calls = []
+        out = sv.stop_group(self.G, 1, observe=lambda: TREE, kill=lambda g, s: calls.append((g, s)),
+                            sleep=lambda s: None)
+        self.assertEqual(out, "killed")
+        self.assertEqual(calls, [(200, signal.SIGTERM), (200, signal.SIGKILL)])
+
+    def test_a_reused_pid_is_never_signalled(self):
+        calls = []
+        moved = procs((100, 1, 100, 0, "claude"), (200, 100, 200, 0, "node"))
+        out = sv.stop_group(self.G, 1, observe=lambda: moved, kill=lambda g, s: calls.append((g, s)),
+                            sleep=lambda s: None)
+        self.assertEqual((out, calls), ("changed", []))
+
+
+@unittest.skipUnless(shutil.which("lsof") and Path("/bin/sh").exists(), "needs lsof and /bin/sh")
+class RealProcesses(Base):
+    """End to end on real processes: a fake `claude` (a symlink to /bin/sh) starts two background tasks in groups of
+    their own, each holding its session's output file open."""
+
+    def start(self, sid, task):
+        tasks = self.tmp / "tasks" / "-proj" / sid / "tasks"
+        tasks.mkdir(parents=True, exist_ok=True)
+        out = tasks / f"{task}.output"
+        out.write_text("")
+        old = time.time() - 3600
+        os.utime(out, (old, old))
+        bindir = self.tmp / "bin"
+        bindir.mkdir(exist_ok=True)
+        claude = bindir / "claude"
+        if not claude.exists():
+            claude.symlink_to("/bin/sh")  # ps names it claude; a copied /bin/sh is killed by macOS code signing
+        child = (f"import os,time; os.setpgid(0,0); f=open({str(out)!r},'a'); "
+                 f"open({str(self.tmp / (task + '.ready'))!r},'w').close(); time.sleep(120)")
+        p = subprocess.Popen([str(claude), "-c", f"{sys.executable} -c \"{child}\" & wait"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if (self.tmp / f"{task}.ready").exists():
+                break
+            time.sleep(0.05)
+        return p
+
+    def group_alive(self, task):
+        rows = sv.ps_table()
+        return any(p["name"] == "claude" and p["pid"] == self.procs[task].pid for p in rows.values()) and any(
+            r["ppid"] == self.procs[task].pid for r in rows.values())
+
+    def cleanup(self):
+        for p in self.procs.values():
+            for pid in [r["pid"] for r in sv.ps_table().values() if r["ppid"] == p.pid]:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            p.kill()
+            p.wait()
+
+    def test_a_pass_signals_nothing_and_proposes_only_its_own_task_then_apply_stops_it(self):
+        self.procs = {"bmine": self.start(SID, "bmine"), "btheirs": self.start(OTHER, "btheirs")}
+        try:
+            with mock.patch.object(sv, "live_sessions", return_value={SID: 1, OTHER: 2}), \
+                    mock.patch.object(sv, "reaper_turn", return_value="x"), \
+                    mock.patch.object(sv.os, "killpg", side_effect=AssertionError("a pass never signals")):
+                r = sv.run_pass(session=SID, event="turn")
+            acts = {a["target"]: a["action"] for a in r["actions"]}
+            self.assertEqual((acts.get("bmine"), acts.get("btheirs")), ("proposed", "due"), r)
+            self.assertTrue(self.group_alive("bmine"), "a pass only proposes")
+            lines = sv.proposal_lines(SID)
+            self.assertEqual(len(lines), 2)
+            self.assertIn("supervisor.py apply", lines[1])
+            self.assertEqual(sv.proposal_lines(OTHER), [])
+            pid_ = next(iter(sv.read_proposals()))
+            with mock.patch.object(sv, "GRACE_S", 2.0):
+                code, line = sv.apply(pid_)
+            self.assertEqual(code, 0, line)
+            time.sleep(0.3)
+            self.assertFalse(self.group_alive("bmine"))
+            self.assertTrue(self.group_alive("btheirs"), "another live session's task must keep running")
+            self.assertEqual(sv.read_proposals(), {})
+            self.assertEqual(sv.apply(pid_)[0], 1, "a proposal applies once")
+            self.assertEqual(json.loads((self.tmp / "state" / "kpi.json").read_text())["stale_over_1h"], 2)
+        finally:
+            self.cleanup()
+
+    def test_apply_refuses_when_the_task_wrote_output_since(self):
+        self.procs = {"bmine": self.start(SID, "bmine")}
+        try:
+            with mock.patch.object(sv, "live_sessions", return_value={SID: 1}), \
+                    mock.patch.object(sv, "reaper_turn", return_value="x"):
+                sv.run_pass(session=SID, event="turn")
+            out = next(iter(sv.read_proposals().values()))["proof"]["path"]
+            os.utime(out, None)
+            code, line = sv.apply(next(iter(sv.read_proposals())))
+            self.assertEqual(code, 1)
+            self.assertIn("changed", line)
+            self.assertTrue(self.group_alive("bmine"))
+        finally:
+            self.cleanup()
+
+    def test_off_switch_proposes_nothing_and_apply_refuses(self):
+        self.procs = {"bmine": self.start(SID, "bmine")}
+        try:
+            with mock.patch.dict(os.environ, {"AGENT_SUPERVISOR": "off"}), \
+                    mock.patch.object(sv, "live_sessions", return_value={SID: 1}):
+                r = sv.run_pass(session=SID, event="turn")
+                self.assertEqual(sv.apply("anything")[0], 1)
+            self.assertEqual([a["action"] for a in r["actions"]], ["would propose"])
+            self.assertEqual(sv.read_proposals(), {})
+            self.assertTrue(self.group_alive("bmine"))
+        finally:
+            self.cleanup()
+
+
+class Workers(Base):
+    def setUp(self):
+        super().setUp()
+        import machine_allocator as alloc
+        self.alloc = alloc
+        self.parked = self.tmp / "parked.json"
+        self.p1 = mock.patch.object(alloc, "parked_path", return_value=self.parked)
+        self.p1.start()
+        alloc._write_rows(self.parked, [
+            {"label": "pr-1234 fix", "state": "running", "worker": "t7", "brief": "fix it"},
+            {"label": "simon session", "state": "running", "worker": "remote/t2", "brief": "#55"},
+            {"label": "no pr", "state": "running", "worker": "t8", "brief": "research"}])
+        (self.tmp / "sessions").mkdir()
+        for pid, sid in ((70, SID), (80, OTHER)):
+            (self.tmp / "sessions" / f"{pid}.json").write_text(json.dumps({"sessionId": sid}))
+            f = self.tmp / "projects" / "p" / f"{sid}.jsonl"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("{}\n")
+            os.utime(f, (time.time() - 3600, time.time() - 3600))
+
+    def tearDown(self):
+        self.p1.stop()
+        super().tearDown()
+
+    def hc_get(self, *args):
+        if args[0] == "kill":
+            self.killed.append(args[1])
+            return 0, None
+        return 0, {"status": "working", "pid": {"t7": 70, "t8": 80}.get(args[1]), "name": args[1], "cwd": "",
+                   "parent": self.parent}
+
+    killed = []
+    parent = "t1"
+
+    def stalled(self, is_open=lambda n, c: n == 1234, beacons=None, terminal="t1"):
+        return sv.stalled_workers(time.time(), False, beacons or {}, {}, SID, terminal, hc_get=self.hc_get,
+                                  is_open=is_open)
+
+    def test_a_pass_proposes_the_requeue_and_apply_does_it_then_the_dead_set(self):
+        self.killed = []
+        with mock.patch.object(sv, "hc", side_effect=self.hc_get):
+            for n in range(sv.RESTART_MAX):
+                out = self.stalled()
+                self.assertEqual([(o["target"], o["action"]) for o in out], [("pr-1234 fix", "proposed")])
+                self.assertEqual(self.killed, ["t7"] * n, "a pass never ends a terminal")
+                row = dict(out[0], id="w%d" % n, created=time.time())
+                sv.write_proposals({row["id"]: row})
+                code, line = sv.apply(row["id"])
+                self.assertEqual(code, 0, line)
+                rows = self.alloc.read_parked()
+                r = next(r for r in rows if r["label"] == "pr-1234 fix")
+                self.assertEqual((r["state"], r["worker"]), ("queued", None))
+                self.assertIn("Continue PR #1234", r["brief"])
+                r.update(state="running", worker="t7")
+                self.alloc._write_rows(self.parked, rows)
+            self.assertEqual(self.killed, ["t7"] * sv.RESTART_MAX)
+            out = self.stalled()
+        self.assertEqual([o["action"] for o in out], ["dead"])
+        self.assertTrue((sv.state_dir() / "dead.jsonl").exists())
+
+    def test_another_sessions_worker_is_never_proposed(self):
+        self.assertEqual(self.stalled(terminal="t99"), [])
+        self.assertEqual(sv.stalled_workers(time.time(), False, {}, {}, "", "", hc_get=self.hc_get), [])
+
+    def test_remote_workers_and_workers_without_an_open_pr_are_left_alone(self):
+        self.assertEqual(self.stalled(is_open=lambda n, c: False), [])
+
+    def test_a_worker_with_a_live_beacon_waits_on_purpose(self):
+        out = self.stalled(is_open=lambda n, c: True, beacons={70: {}})
+        self.assertNotIn("pr-1234 fix", [o["target"] for o in out])
+
+
+class HookAndReadouts(Base):
+    def test_hook_debounces_and_prints_this_sessions_lines(self):
+        sv.append(sv.inbox(SID), {"ts": 1, "line": "Supervisor stopped x"})
+        sv.append(sv.inbox(OTHER), {"ts": 1, "line": "not mine"})
+        with mock.patch.object(sv.subprocess, "Popen") as popen:
+            out = sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit", "cwd": "/"})
+            again = sv.hook({"session_id": SID, "hook_event_name": "Stop", "cwd": "/"})
+        self.assertEqual(out, "Supervisor stopped x")
+        sv.write_proposals({"abc": {"id": "abc", "sid": SID, "kind": "task", "target": "b1", "reason": "quiet",
+                                    "created": time.time()}})
+        with mock.patch.object(sv.subprocess, "Popen"):
+            shown = sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit", "cwd": "/"})
+        self.assertIn("supervisor.py apply abc", shown)
+        self.assertEqual(again, "")
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(sv.take_inbox(OTHER), ["not mine"])
+
+    def test_a_delegated_worker_does_not_take_the_fleet_lines(self):
+        sv.append(sv.inbox(sv.FLEET), {"ts": 1, "line": "fleet"})
+        with mock.patch.object(sv.subprocess, "Popen"), mock.patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
+            self.assertEqual(sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit"}), "")
+        with mock.patch.object(sv.subprocess, "Popen"):
+            self.assertEqual(sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit"}), "fleet")
+
+    def test_session_line_and_summary(self):
+        t = time.time()
+        self.assertEqual(sv.session_line(t), "")
+        st = sv.state_dir()
+        st.mkdir(parents=True)
+        (st / "kpi.json").write_text(json.dumps({"ts": t, "stale_over_1h": 0}))
+        self.assertEqual(sv.session_line(t), "")
+        (st / "kpi.json").write_text(json.dumps({"ts": t, "stale_over_1h": 2}))
+        self.assertIn("2 stale item(s) older than 1 h", sv.session_line(t))
+        (st / "kpi.json").write_text(json.dumps({"ts": t - 4 * 3600, "stale_over_1h": 0}))
+        self.assertIn("no supervisor pass for 4 h", sv.session_line(t))
+        sv.append(st / "actions.jsonl", {"ts": t, "kind": "task", "action": "stopped", "target": "b1", "event": "apply"})
+        sv.append(st / "actions.jsonl", {"ts": t, "kind": "task", "action": "proposed", "target": "b1"})
+        sv.append(st / "actions.jsonl", {"ts": t, "kind": "worker", "action": "requeued", "target": "x"})
+        (self.tmp / "reaper.jsonl").write_text(json.dumps({"ts": t, "workers": {"ended": ["t1"]},
+                                                           "spaces": {"closed": ["s1", "s2"]}}) + "\n")
+        line = sv.summary(t)
+        self.assertIn("1 stop(s) proposed, 1 applied by their owner", line)
+        self.assertIn("1 worker(s) re-queued", line)
+        self.assertIn("1 finished worker(s) ended, 2 space(s) closed", line)
+
+
+class Landers(Base):
+    """(f): stuck and duplicate config landers, by policy (Simon, 2026-12-10)."""
+
+    def setUp(self):
+        super().setUp()
+        self.g = self.tmp / "git"
+        (self.g / "agent-config-land-queue").mkdir(parents=True)
+        for name in sv.LAND_LOCKS:
+            (self.g / name).write_text("")
+        os.environ["AGENT_SUPERVISOR_CONFIG_GIT"] = str(self.g)
+        # session claude 100: task shells 200 (lander 201 holds the suite lock) and 300 (lander 301 waits);
+        # marshal 500 (ppid 1) runs its own lander 501
+        self.tree = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200, 0, "zsh"),
+                          (201, 200, 200, 0, "Python"), (300, 100, 300, 0, "zsh"), (301, 300, 300, 0, "Python"),
+                          (500, 1, 500, 0, "Python"), (501, 500, 500, 0, "Python"))
+        (self.g / "agent-config-suite.lock").write_text(json.dumps({"pid": 201, "branch": "suite"}))
+        self.branches = {201: "config-update/a", 301: "config-update/b", 501: "config-update/c"}
+
+    def run_landers(self, t, session=SID, cpu=0.0, open_pids=(201, 301), dry=False):
+        suite = str(self.g / "agent-config-suite.lock")
+        return sv.landers(t, session, {SID: 100}, self.tree, dry,
+                          holders_fn=lambda paths: {suite: list(open_pids)}, cwd=lambda pid: str(pid),
+                          cpu=lambda tree: cpu, branch=lambda c: self.branches.get(int(c), ""))
+
+    def queue(self, branch):
+        (self.g / "agent-config-land-queue" / (branch.replace("/", "__") + ".json")).write_text(
+            json.dumps({"branch": branch}))
+
+    def test_a_duplicate_of_a_queued_branch_is_proposed_at_once(self):
+        self.queue("config-update/b")
+        out = self.run_landers(time.time())
+        self.assertEqual([(o["target"], o["action"], o["pgid"]) for o in out], [("config-update/b", "proposed", 300)])
+        self.assertIn("duplicate", out[0]["reason"])
+
+    def test_a_stuck_suite_holder_is_proposed_only_after_15_min_without_cpu(self):
+        t = time.time()
+        self.assertEqual(self.run_landers(t - 16 * 60, cpu=5.0), [])
+        out = self.run_landers(t, cpu=5.5)
+        self.assertEqual([(o["target"], o["action"], o["pgid"]) for o in out], [("config-update/a", "proposed", 200)])
+
+    def test_a_holder_making_progress_is_kept(self):
+        t = time.time()
+        self.run_landers(t - 16 * 60, cpu=5.0)
+        self.assertEqual(self.run_landers(t, cpu=60.0), [])
+
+    def test_a_quiet_holder_nobody_waits_for_is_kept(self):
+        t = time.time()
+        self.run_landers(t - 16 * 60, cpu=5.0, open_pids=(201,))
+        self.assertEqual(self.run_landers(t, cpu=5.0, open_pids=(201,)), [])
+
+    def test_the_marshal_and_its_own_lander_are_never_named(self):
+        (self.g / "agent-config-marshal.lock").write_text("500")
+        self.queue("config-update/c")
+        self.assertEqual(self.run_landers(time.time(), open_pids=(501,)), [])
+
+    def test_another_live_sessions_lander_is_due_not_proposed(self):
+        self.queue("config-update/b")
+        out = self.run_landers(time.time(), session=OTHER)
+        self.assertEqual([o["action"] for o in out], ["due"])
+
+    def test_a_detached_lander_of_an_ended_session_is_reported_only(self):
+        self.tree = procs((1, 0, 1, 0, "launchd"), (700, 1, 700, 0, "Python"))
+        self.branches[700] = "config-update/b"
+        self.queue("config-update/b")
+        out = self.run_landers(time.time(), session="", open_pids=(700,))
+        self.assertEqual([o["action"] for o in out], ["orphan"])
+
+    def test_cputime_parsing(self):
+        self.assertEqual(sv.parse_cputime("1-02:03:04"), 86400 + 7384)
+        self.assertEqual(sv.parse_cputime("0:02.50"), 2.5)
+
+
+class LandCheckBeacon(Base):
+    def test_a_blocked_lock_wait_publishes_a_beacon_and_clears_it(self):
+        spec = importlib.util.spec_from_file_location("land", HERE / "config-land-check.py")
+        land = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(land)
+        lock = self.tmp / "suite.lock"
+        import fcntl
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        seen = []
+
+        def peek():
+            time.sleep(0.6)
+            seen.extend(p.name for p in (self.tmp / "waits").glob("*.json"))
+        th = threading.Thread(target=peek)
+        th.start()
+        with redirect_stdout(io.StringIO()), mock.patch.object(land, "note", lambda *a, **k: None):
+            with self.assertRaises(land.LockTimeout):
+                with land.landing_lock(str(lock), 1.2, {"branch": "x"}, what="suite lock"):
+                    pass
+        th.join()
+        os.close(fd)
+        self.assertEqual(seen, [f"{os.getpid()}.json"])
+        self.assertEqual(list((self.tmp / "waits").glob("*.json")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

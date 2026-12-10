@@ -59,7 +59,7 @@ home = tmp / "home"
 shim = tmp / "shim"
 shim.mkdir()
 docker_log = tmp / "docker.log"
-ENV = {**os.environ, "AGENT_STATE_RETENTION": "off", "AGENT_SCRATCH_ROOTS": "", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+ENV = {**os.environ, "AGENT_SUPERVISOR": "off", "AGENT_STATE_RETENTION": "off", "AGENT_SCRATCH_ROOTS": "", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
        "CLAUDE_PROJECTS_DIR": str(home / ".claude" / "projects"),
        "AGENT_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),

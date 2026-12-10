@@ -945,6 +945,14 @@ def render_status(rows, limit=STATUS_MAX):
     return "\n".join(out)
 
 
+def _supervisor_line():
+    """The supervisor's day line (bin/supervisor.py summary) under the status table; '' when it is missing."""
+    try:
+        return _sibling("_supervisor", "supervisor.py").summary()
+    except Exception:  # noqa: BLE001 - the status table never fails on the supervisor
+        return ""
+
+
 def status(root, plan=None, session="", limit=STATUS_MAX):
     wd = _sibling("_workflow_dashboard", "workflow-dashboard.py")
     state = {}
@@ -1225,6 +1233,10 @@ def main(argv):
     if a.cmd == "status":
         rows = status(_root(a.root), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
+        if not a.json:
+            sup = _supervisor_line()
+            if sup:
+                print(sup)
         return 0
     if a.cmd == "index":
         rows = index([m for m in a.remote.split(",") if m])

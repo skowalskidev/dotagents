@@ -71,6 +71,7 @@ LOCK = "agent-config-land.lock"
 KEEP = 20
 LOCK_WAIT_S = 1800
 LOCK_POLL_S = 0.5
+BEACON_EVERY_S = 30  # wait-beacon heartbeat while a lock wait blocks (bin/wait_beacon.py)
 LOCK_NOTE_EVERY_S = 60
 EXIT_LOCK_TIMEOUT = 75
 SUITE_PASS = "agent-config-suite-pass.json"
@@ -159,6 +160,8 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
     holds the landing lock goes ahead of every queued validation (SUITE_FIRST)."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     held = False
+    beacon = None  # a wait beacon while blocked, so a task list shows this landing "queued", never "stale"
+    last_beat = float("-inf")
     try:
         start = time.monotonic()
         next_note = start
@@ -175,6 +178,11 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
                 if waited >= wait_s:
                     raise LockTimeout(f"gave up after {int(waited)} s waiting for the {what} held by "
                                       f"{describe_holder(path)}; land again once it finishes")
+                if beacon is None:
+                    beacon = wait_beacon_for(what, wait_s)
+                if beacon is not None and time.monotonic() - last_beat >= BEACON_EVERY_S:
+                    beacon.beat(f"waiting for the {what}")
+                    last_beat = time.monotonic()
                 if time.monotonic() >= next_note:
                     ahead = " (a landing goes first)" if defer_to and contested(defer_to) else ""
                     note(f"waiting for the {what} held by {describe_holder(path)}{ahead} "
@@ -185,9 +193,23 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
         os.pwrite(fd, json.dumps({**owner, "pid": os.getpid(), "since": now_iso()}).encode(), 0)
         yield
     finally:
+        if beacon is not None:
+            beacon.__exit__(None, None, None)
         if held:
             os.ftruncate(fd, 0)
         os.close(fd)  # closing the descriptor releases the flock; process death does the same
+
+
+def wait_beacon_for(what, wait_s):
+    """A bin/wait_beacon.py beacon for a lock wait (re-beat every BEACON_EVERY_S), or None when the
+    module is missing: a beacon is a hint, never a gate. bin/supervisor.py and Herdr read it as queued, not stale."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import wait_beacon
+    except ImportError:
+        return None
+    return wait_beacon.Beacon(f"config land check: {what}", every=BEACON_EVERY_S,
+                              until=time.time() + wait_s).__enter__()
 
 
 def tree_of(root):

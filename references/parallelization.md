@@ -1624,6 +1624,15 @@ TEST: no message calls a worker running when its transcript shows no hand-back a
 minutes; every stalled worker's checkout ends committed or handed on by the orchestrator (the fix for an
 orchestrator that said "still running" twice after a worker's harness died, the last line "Waiting for
 the test run to finish.", 26 uncommitted files, found only when Simon asked "did you finish everything").
+**DO apply the supervisor's re-queue proposal for a stalled worker of your own terminal; take over every
+other stalled worker yourself.** For a `running` work-queue row (`machine_allocator.py park` /
+`work_queue.py`) whose Herdr parent is this session's terminal, agent `working`, no transcript line for
+30 min, no live wait beacon and an open PR named in its label, brief or name, the next prompt lists
+`python3 ~/.agents/bin/supervisor.py apply <id>`: it ends the terminal (`hc kill`) and re-queues the row
+with a continue-brief, so the next idle worker takes it. Restart intensity, as Erlang/OTP supervisors cap
+it: at most 3 re-queues per label in 6 h, then the row goes to the dead set (`state/supervisor/dead.jsonl`)
+and the day line names it. Terminals outside this session's queue (Simon's sessions, another orchestrator)
+are never named. TEST: no queue row sits `running` behind a worker silent for over 1 h.
 
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 
