@@ -265,6 +265,31 @@ the record covers the branch's later heads until one touches a money, auth, stor
 CI, required hooks, spend approval and read-only production still hold.
 TEST: every waiver record quotes words from the ledger's asks.
 
+### A merge order waives evidence-only rows
+
+Simon, 2026-12-09: "if i told you to merge then you should have waived" (after he walked a PR on his phone,
+CI was green, and the agent asked him to type a separate waiver for the comparison video).
+**DO treat Simon's merge order ("merge", "merge when ready <PR>", the finish-line skill) as the waiver of
+the evidence-only items** (the comparison video, its chapter timestamps and scenario verdicts, the
+screenshot refresh: the `Verification runs` and `Screenshots` rows, the `sk:ship-screenshot-changes`
+stage) **whenever he walked the change himself or the PR has no visible surface.** Record it unasked,
+from his logged words: write `Walked by Simon: <phone or preview>, <when>, <what he walked>` in the PR
+body's Verification runs section, then run `intent-ledger.sh gate <branch> <sha> N/A <tier> "waived by
+Simon: <his merge-order words> [order <id>]"`, the id from `python3 ~/.agents/bin/decision_ledger.py
+list`. The gate checks the quote against that signed decision (`decision_ledger.py quote <id>`, any
+session's, or a verified relay), refuses while any other stage of the tier lacks its receipt, and runs
+the landing gate and CI. `bin/pr-landing-gate.py` prints those rows as WAIVED, never FAIL, once the
+order is logged and the walk line or a no-surface Screenshots line is present.
+**DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
+findings, prod-data checks, value and deploy safety still need their own result. A merge order with no
+walk of his on a visible PR still needs the video.
+The merge guard reads the newest gate record on the head across this session and its gate-owner
+machines by timestamp: a waiver passes unless a gate owner recorded a BLOCKED on that head after it
+(`hooks/git-commit-guard.py` `_gate_pass`).
+TEST: no hand-back asks Simon to waive evidence for a PR he ordered merged and walked; every such waiver
+names `[order <id>]`; a missing safety receipt refuses it (`hooks/config-contract.test.py --only
+ship-gate-blocks-unproven-pushed-branches`, `bin/pr-landing-gate.test.py`, `hooks/git-commit-guard.test.py`).
+
 ## Deep-tier discovery rounds
 
 **DO run a read-only gap hunt on a Deep change that records, reports or attributes data** (telemetry,

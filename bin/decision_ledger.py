@@ -43,7 +43,8 @@ hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order;
 (2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
 
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
-Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id>  [--root DIR].
+Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> | quote <id>  [--root DIR]. `quote` prints a live merge
+order's words (order_quote), the waiver text intent-ledger.sh gate accepts as "[order <id>]".
 Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
 """
 
@@ -59,6 +60,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -606,11 +608,84 @@ def record(root: Path, payload: dict, prs: list | None = None) -> None:
                for d in state.values() if d["status"] == "pending"]
     previous = last_assistant_text(str(payload.get("transcript_path") or ""))
     asked_merge = bool(MERGE_QUESTION.search(previous))
-    got = _haiku("decision-extract", {"message": prompt[:2000], "previous_assistant": previous,
-                                      "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs],
-                                      "pending": pending})
-    heads, logged = {p["number"]: p.get("head", "") for p in prs}, {n for n, _, _ in explicit}
-    prev_merge, logged_merge = _prev_had_merge(root), False
+    data = {"message": prompt[:2000], "previous_assistant": previous,
+            "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs], "pending": pending}
+    got, failed = _extract(data)
+    if failed and MERGE_VERB.search(prompt) and not explicit and not prompt.rstrip().endswith("?"):
+        # The model step timed out or failed on a message that may order a merge: keep it, signed, and extract it
+        # again at the next hook event (retry_unextracted), so a timeout never drops his order (2026-12-09: "ok so
+        # do that ie automerge" for #2043 was never logged, and the merge was refused for hours).
+        append(root, {"t": "unextracted", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                      "data": data, "explicit": sorted({n for n, _, _ in explicit}),
+                      "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge})
+    logged_merge = _log_extracted(root, str(payload.get("session_id") or ""), prompt, got, prs,
+                                  {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge)
+    _set_prev(root, logged_merge or bool(explicit))
+
+
+UNEXTRACTED_TRIES = 6  # hook events a timed-out extraction is retried on before it is surfaced as lost
+
+
+def _extract(data: dict) -> tuple:
+    """(verdict, failed): the decision-extract verdict ({} when it has none), and whether the model step itself
+    timed out or failed (ok None from a call that ran), as opposed to finding no decision or being switched off."""
+    try:
+        import haiku_judge
+        v = haiku_judge.judge("decision-extract", data, timeout=HAIKU_S)
+    except Exception:
+        return {}, True
+    if v.get("ok") is True and isinstance(v.get("data"), dict):
+        return v, False
+    return {}, v.get("ok") is None and v.get("source") not in ("off",)
+
+
+def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
+    """Extract again every signed `unextracted` prompt (a timed-out decision-extract on a message holding a merge
+    verb) that no later `extracted` or `lost` record closes; log its decisions exactly as record() would. After
+    UNEXTRACTED_TRIES failed tries it is marked lost and returned, so the Stop hook names it instead of dropping it.
+    Newest first, and no new try once `budget_s` has passed, so one hook stays inside its settings.json timeout."""
+    try:
+        lines = (root / STORE).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    open_, tries = {}, {}
+    for line in lines:
+        try:
+            e = json.loads(line)
+            if not isinstance(e, dict) or not hmac.compare_digest(str(e.get("sig", "")), _sig(e)):
+                continue
+        except Exception:
+            continue
+        if e.get("t") == "unextracted":
+            open_[e["id"]] = e
+        elif e.get("t") in ("extracted", "lost"):
+            open_.pop(e.get("id"), None)
+        elif e.get("t") == "extract_try":
+            tries[e.get("id")] = tries.get(e.get("id"), 0) + 1
+    lost, started = [], time.monotonic()
+    for i, e in reversed(list(open_.items())):
+        if time.monotonic() - started > budget_s:
+            break
+        data = e.get("data") or {}
+        got, failed = _extract(data)
+        if failed:
+            append(root, {"t": "extract_try", "id": i})
+            if tries.get(i, 0) + 1 >= UNEXTRACTED_TRIES:
+                append(root, {"t": "lost", "id": i})
+                lost.append(str(data.get("message") or "")[:200])
+            continue
+        _log_extracted(root, str(e.get("session") or ""), str(data.get("message") or ""), got,
+                       [{"number": p.get("number"), "head": ""} for p in data.get("open_prs") or []],
+                       set(e.get("explicit") or []), bool(e.get("prev_merge")), bool(e.get("asked_merge")))
+        append(root, {"t": "extracted", "id": i})
+    return lost
+
+
+def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, logged: set, prev_merge: bool,
+                   asked_merge: bool) -> bool:
+    """Append each decision an extract verdict holds whose quote is in the typed prompt and that keep() accepts; True
+    when one is a merge or approve."""
+    heads, logged_merge = {p["number"]: p.get("head", "") for p in prs}, False
     for item in (got.get("data") or {}).get("decisions", []) or []:
         if not isinstance(item, dict) or item.get("action") not in ACTIONS:
             continue
@@ -625,13 +700,13 @@ def record(root: Path, payload: dict, prs: list | None = None) -> None:
         if item["action"] in ("merge", "approve") and binds_nothing(quote):
             continue  # "merge v": names no PR, so it orders none (2026-12-08)
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
-        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session,
                       "action": item["action"], "target": target, "target_text": str(item.get("target_text") or "")[:300],
                       "exclude": [re.sub(r"\D", "", str(x)) for x in (item.get("exclude") or []) if re.sub(r"\D", "", str(x))],
                       "condition": str(item.get("condition") or "now")[:80], "quote": quote[:300],
                       "supersedes": [str(x) for x in (item.get("supersedes") or [])][:10],
                       "open_before": [p["number"] for p in prs], "head": heads.get(target, "")})
-    _set_prev(root, logged_merge or bool(explicit))
+    return logged_merge
 
 
 def bind(root: Path, candidates: list) -> None:
@@ -744,11 +819,14 @@ def parent_order(root: Path, number: str, typed: list) -> dict | None:
     return found
 
 
-def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, bind_ok: bool = True) -> dict | None:
+def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, bind_ok: bool = True,
+                 session: str = "") -> dict | None:
     """The unsuperseded merge decision bound to #N whose quote is in a message Simon typed, or None. A decision
     already bound to #N is found with no model call; only when there is none is the PR being merged offered to the
     bind step (one Haiku call per unbound descriptive decision), and never with bind_ok False (the merge guard's
-    first, fast read)."""
+    first, fast read). With `session` (the session merging), a decision logged in ANOTHER session counts without its
+    quote in `typed`: the signed line, written only from his typed prompt there, is the proof (2026-12-09: an order
+    typed in the orchestrator was refused for hours in the session holding the PR)."""
     flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
 
     def lookup():
@@ -756,7 +834,8 @@ def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, b
         for d in replay(root).values():  # the newest wins; queued counts: a queue run never spends an order
             if (d["status"] in ("pending", "queued") and d["action"] == "merge" and d["pr"] == str(number)
                     and number not in d.get("exclude", []) and not binds_nothing(d["quote"])
-                    and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
+                    and (any(" ".join(d["quote"].lower().split()) in t for t in flat)
+                         or (session and d.get("session") and d.get("session") != session))):
                 found = d
         return found
 
@@ -765,6 +844,32 @@ def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, b
         return found
     bind(root, [{"number": number, "title": str(pr.get("title", ""))[:200], "branch": str(pr.get("headRefName", ""))[:120]}])
     return lookup()
+
+
+def order_quote(root: Path, decision_id: str) -> str:
+    """Simon's words of merge order `decision_id`: a signed merge decision in this ledger that no hold, cancel or
+    retraction superseded (pending, queued or executed), else the newest verified, unexpired relay token with
+    that id that is a merge; "" otherwise. The gate's waiver reads it (intent-ledger.sh gate ... N/A
+    "waived by Simon: <quote> [order <id>]"), so his merge order is the waiver of evidence-only stages."""
+    d = replay(root).get(decision_id)
+    if d and d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not binds_nothing(
+            d.get("quote", "")):
+        return str(d.get("quote", ""))
+    try:
+        lines = (_home() / "decision-relays.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    found, stamp = "", dt.datetime.now(dt.timezone.utc)
+    for line in lines:
+        try:
+            t = json.loads(line)
+            if (t.get("id") == decision_id and t.get("action") == "merge"
+                    and hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
+                    and dt.datetime.fromisoformat(t["expires"]) >= stamp):
+                found = str(t.get("quote", ""))
+        except Exception:
+            continue
+    return found
 
 
 # ------------------------------------------------------------------ hook
@@ -793,6 +898,12 @@ def main(argv: list) -> int:
                     sys.stdout.flush()
                 mark_prompted(root, mine)
             elif event == "Stop":
+                lost = retry_unextracted(root)
+                if lost and not payload.get("stop_hook_active"):
+                    print(json.dumps({"decision": "block", "reason": "Simon's message may order a merge, but its "
+                                      "decision could not be read after %d tries: \"%s\". Read it yourself and carry "
+                                      "it out, or ask him which PR it means." % (UNEXTRACTED_TRIES, lost[0][:120])}))
+                    return 0
                 bind(root, open_prs(root))
                 follow_queue(root, str(payload.get("session_id") or ""))
                 todo = [d for d in ready(root, str(payload.get("session_id") or "")) if d["surfaced"] == 0]
@@ -811,6 +922,13 @@ def main(argv: list) -> int:
     if argv[0] == "list":
         for d in replay(root).values():
             print(f"{d['id']}\t{d['status']}\t{d['action']}\t#{d['pr'] or '-'}\t{d.get('target_text', '')[:50]}\t{d['quote'][:60]}")
+        return 0
+    if argv[0] == "quote" and len(argv) > 1:
+        said = order_quote(root, argv[1])
+        if not said:
+            print(f"no live merge order {argv[1]} in {root / STORE} or the verified relays", file=sys.stderr)
+            return 1
+        print(said)
         return 0
     if argv[0] == "cancel" and len(argv) > 1:
         append(root, {"t": "cancel", "id": argv[1]})

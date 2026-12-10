@@ -84,6 +84,11 @@ per board and state with Board, Report, Failed, Missing, Extra, Unmeasured and V
 row PASS with 0 in each count and a .report.md path, every named board in a row; each exception line
 names its `cause:` from DESIGN_CAUSES. A reasoned does-not-apply passes only when no board was named.
 
+When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered) and the body records his
+own walk (a `Walked by Simon: <where, when, what>` line) or Screenshots states no visible surface, the
+Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
+(evidence_waiver). Every other row still fails.
+
 hooks/intent-ledger.sh `gate <branch> <sha> PASS` runs this for a branch with an open PR and refuses
 to record PASS unless it exits 0. Exit 0: one PASS line. Exit 1: one FAIL line per missing row.
 Exit 2: usage error, or a fetch failed (a fetch failure never passes).
@@ -1234,6 +1239,30 @@ def merge_ordered(repo, pr, root=None):
         return False
 
 
+# references/testing-strategy.md § A merge order waives evidence-only rows: these rows hold evidence for a human
+# reviewer (the comparison video, its chapters, written scenario verdicts, screenshots and their refresh). Simon's
+# logged merge order covers them when he walked the change himself (a SIMON_WALK line) or the PR states no visible
+# surface. Every other row (tests, CI, review threads, prod data, deploy and value safety) is never waived.
+EVIDENCE_ROWS = ("Verification runs", "Screenshots")
+SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
+                        re.I | re.M)
+
+
+def evidence_waiver(missing, body, ordered):
+    """(kept, waived): the missing rows split into those Simon's merge order waives and the rest. Nothing is waived
+    unless `ordered` (merge_ordered) and the body records his own walk (SIMON_WALK) or states no visible surface in
+    Screenshots with no image posted there."""
+    if not ordered:
+        return list(missing), []
+    shots = sections(body)[0].get("Screenshots") or ""
+    no_surface = bool(shots) and (NO_SURFACE.search(shots) or reasoned_na(shots)) and not re.search(
+        r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I)
+    if not (SIMON_WALK.search(prose_mask(body)) or no_surface):
+        return list(missing), []
+    waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS]
+    return [m for m in missing if m not in waived], waived
+
+
 def carry_for(repo, pr, head):
     """carry(named) for check_body, or None when Simon has not ordered the PR merged."""
     if not head or not merge_ordered(repo, pr):
@@ -1342,6 +1371,10 @@ def main():
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head))
+    missing, waived = evidence_waiver(missing, body, bool(missing) and merge_ordered(args.repo, args.pr))
+    for row in waived:
+        print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: Simon's logged merge order, "
+              "and he walked it or it has no visible surface)")
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:

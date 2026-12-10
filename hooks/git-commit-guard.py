@@ -849,14 +849,6 @@ def api_merge(client: str, args: list, cmd: Cmd, raw: str) -> str:
 
 # ---------------------------------------------------------------- Simon's typed messages
 
-def _transcript(path: str) -> list:
-    try:
-        with open(path, "rb") as f:
-            return f.read().splitlines()
-    except Exception:
-        return []
-
-
 def _entry(line: bytes):
     try:
         e = json.loads(line)
@@ -877,7 +869,9 @@ SYSTEM_BLOCK_RE = re.compile(r"<(system-reminder|task-notification|agent-message
 PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*$", re.M)
 # A Herdr relay (`<hc from=...>` another session's or worker's note) and a pasted block are never Simon's words
 # (2026-12-03: a worker's "Merge order: merge #1634" report logged an order he never gave).
-RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1>", re.I)
+# The closing tag may carry attributes too (2026-12-10: pastes closed with `</pasted_content id="...">`, so pasted
+# text counted as Simon's own words).
+RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
 # A turn that opens with another session's attribution is that session's note relayed, not Simon's words.
 PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
                             r"|another claude session sent a message"
@@ -965,14 +959,17 @@ def _flat(text: str) -> str:
     return " ".join(str(text or "").translate(APOSTROPHES).replace("*", "").replace("`", "").lower().split())
 
 
-def strip_echoes(text: str, said: list) -> str:
+def strip_echoes(text: str, said: list, corpus: list = None) -> str:
     """Simon's typed text with every line removed that repeats an earlier assistant message (a reply he pasted back
     to ask about it): a line of at least ECHO_MIN_CHARS characters, quote and bullet marks aside, found inside any
-    assistant text of the session. Only his own new words can order a merge (2026-12-08: a pasted reply, "#1830,
+    assistant text of the session. `corpus` is `said` already flattened: typed_messages builds it once per
+    assistant message, since re-flattening the whole session per typed message took 20 s on a 947 MB transcript
+    and timed the guard out (2026-12-10). Only his own new words can order a merge (2026-12-08: a pasted reply, "#1830,
     #1834, #1833, #1728 and #1655 pass their final check with your waiver", logged five merge orders)."""
-    if not text or not said:
+    if corpus is None:
+        corpus = [_flat(s) for s in said or [] if s]
+    if not text or not corpus:
         return text
-    corpus = [_flat(s) for s in said if s]
     keep = []
     for line in text.split("\n"):
         core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
@@ -1004,28 +1001,64 @@ def typed_messages(path: str) -> tuple:
     typed, oldest first:
     turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
     isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his."""
-    msgs, merge_list, handbacks, replied, said = Typed(), AskList(), 0, True, []
-    for line in _transcript(path):
+    parsed, handbacks, _ = _session(path)
+    msgs = Typed()
+    msgs.extend(parsed)
+    msgs.times = list(parsed.times)
+    return msgs, handbacks
+
+
+# One parse per transcript per hook run: the merge path reads Simon's messages several times and the newest
+# assistant text once, and each full read of a 947 MB transcript took 3-20 s (2026-12-10: three merges
+# declined "did not decide within its time limit"). The fold over complete lines is kept per path; a later read
+# parses only the lines appended since, which gives what a full re-read gives. A transcript whose first or
+# last-read 64 KiB changed, or whose inode did, is read again from the start.
+_SESSIONS = {}
+_EDGE = 1 << 16
+
+
+class _Fold:
+    """typed_messages' left fold over transcript lines."""
+
+    def __init__(self):
+        self.msgs, self.merge_list, self.handbacks, self.replied, self.said, self.flat = Typed(), AskList(), 0, True, [], []
+        self.ino, self.head, self.offset, self.edge = None, b"", 0, b""
+
+    def copy(self):
+        twin = _Fold()
+        twin.__dict__.update(self.__dict__)
+        twin.msgs = Typed()
+        twin.msgs.extend(self.msgs)
+        twin.msgs.times = list(self.msgs.times)
+        twin.said, twin.flat = list(self.said), list(self.flat)
+        return twin
+
+    def result(self) -> tuple:
+        return self.msgs, self.handbacks, next((s for s in reversed(self.said) if s.strip()), "")
+
+    def feed(self, line: bytes):
         e = _entry(line)
         if not e:
-            continue
+            return
         kind, message = e.get("type"), e.get("message") or {}
         if kind == "assistant" and not e.get("isSidechain"):
-            said.append(part_text(message.get("content")))
+            self.said.append(part_text(message.get("content")))
+            if self.said[-1]:
+                self.flat.append(_flat(self.said[-1]))
         if kind == "assistant" and message.get("stop_reason") == "end_turn":
-            handbacks += 1
+            self.handbacks += 1
             found = handback_merge_list(part_text(message.get("content")))
             if found:
                 # Asks since Simon's last typed message add up ("merge #1539" then "merge #1339", then "merge both");
                 # an ask made before his last message is not carried into a new one (it was answered or dropped).
-                merge_list = AskList(found if replied else set(merge_list) | found)
-                replied = False
-            elif merge_list:
+                self.merge_list = AskList(found if self.replied else set(self.merge_list) | found)
+                self.replied = False
+            elif self.merge_list:
                 # A hand-back with no merge ask (a status line) keeps the last ask as the referent of "merge both",
                 # the fix for "merge both" refused after a one-line status reply (2026-12-02).
-                merge_list = AskList(merge_list)
-                merge_list.fresh = False
-            continue
+                self.merge_list = AskList(self.merge_list)
+                self.merge_list.fresh = False
+            return
         text = None
         if kind == "attachment":
             att = e.get("attachment") or {}
@@ -1041,12 +1074,46 @@ def typed_messages(path: str) -> tuple:
             elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
                                                        for x in content):
                 text = part_text(content)
-        text = strip_echoes(own_text(text), said) if text else ""
+        text = strip_echoes(own_text(text), self.said, self.flat) if text else ""
         if text:
-            msgs.append((text, merge_list, handbacks))
-            msgs.times.append(str(e.get("timestamp") or ""))
-            replied = True
-    return msgs, handbacks
+            self.msgs.append((text, self.merge_list, self.handbacks))
+            self.msgs.times.append(str(e.get("timestamp") or ""))
+            self.replied = True
+
+
+def _session(path: str) -> tuple:
+    """(typed messages, hand-backs in all, the assistant's newest non-blank text) for the transcript at `path`."""
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            head = f.read(_EDGE)
+            fold = _SESSIONS.get(path)
+            if fold is not None and fold.ino == st.st_ino and fold.offset <= st.st_size and head.startswith(fold.head):
+                f.seek(fold.offset - len(fold.edge))
+                if f.read(len(fold.edge)) != fold.edge:
+                    fold = None
+            else:
+                fold = None
+            if fold is None:
+                fold = _Fold()
+                fold.ino, fold.head = st.st_ino, head
+            f.seek(fold.offset)
+            data = f.read()
+    except Exception:
+        return Typed(), 0, ""
+    cut = data.rfind(b"\n") + 1
+    for line in data[:cut].splitlines():
+        fold.feed(line)
+    fold.edge = (fold.edge + data[:cut])[-_EDGE:] if cut else fold.edge
+    fold.offset += cut
+    if len(_SESSIONS) >= 8 and path not in _SESSIONS:
+        _SESSIONS.clear()
+    _SESSIONS[path] = fold
+    if data[cut:]:  # a last line with no newline yet: read now, and again once it is complete
+        fold = fold.copy()
+        for line in data[cut:].splitlines():
+            fold.feed(line)
+    return fold.result()
 
 
 # ---------------------------------------------------------------- the default-branch push
@@ -1339,10 +1406,13 @@ def monitoring_shape(command: str) -> tuple:
             return "", "", "", f"`{w}` is outside the monitoring-only merge shape"
     if not number:
         return "", "", "", "the command names no bare PR number"
-    host_slug = re.fullmatch(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", slug)
+    # `-R owner/name` and `-R github.com/owner/name` name the same repository (2026-12-10: the bare form cost a
+    # round trip). GH_HOST in the hook's environment is refused above, and the pinned full head sha fails at any
+    # other host, so the bare form pins nothing less.
+    host_slug = re.fullmatch(r"(?:https?://)?(?:github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?", slug)
     if not host_slug:
-        return "", "", "", ("the command needs `-R github.com/<owner>/<name>` naming the repository once, "
-                            "so the host is pinned whatever GH_HOST the shell sets")
+        return "", "", "", ("the command needs `-R <owner>/<name>` (or `-R github.com/<owner>/<name>`) naming the "
+                            "repository once")
     slug = host_slug.group(1)
     if not FULL_SHA_RE.fullmatch(pinned.lower()):
         return "", "", "", "the command needs `--match-head-commit <full 40-character head sha>` once"
@@ -1366,7 +1436,46 @@ def monitoring_default_branch(slug: str) -> str:
     return name if re.fullmatch(r"[\w./-]+", name) else ""
 
 
-def monitoring_base_moves(slug: str, head: str, base: str, paths: set) -> str:
+def _local_base_moves(where, head: str, base: str):
+    """The base branch's renames, copies and removals since `head` branched, as compare-API file rows, read from the
+    local checkout `where` after fetching both commits; None when they cannot be read. GitHub's compare lists at
+    most 300 files, so a busy base needs this (2026-12-10: an SRE PR waited hours on "300 or more files")."""
+    if not where:
+        return None
+
+    def git(*args, cap=3):
+        return _run(["git", "-C", where, *args], capture_output=True, text=True, timeout=min(cap, time_left()))
+    try:
+        if git("cat-file", "-e", f"{head}^{{commit}}").returncode != 0:
+            git("fetch", "--quiet", "--no-tags", "origin", head, cap=8)
+        if git("fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{base}", cap=8).returncode != 0:
+            return None
+        base_sha = git("rev-parse", "--verify", "-q", "FETCH_HEAD^{commit}").stdout.strip()
+        fork = git("merge-base", head, base_sha).stdout.strip() if FULL_SHA_RE.fullmatch(base_sha) else ""
+        if not FULL_SHA_RE.fullmatch(fork):
+            return None
+        d = git("diff", "--name-status", "-M", "-C", "--diff-filter=RCD", fork, base_sha, cap=5)
+    except OutOfTime:
+        raise
+    except Exception:
+        return None
+    if d.returncode != 0:
+        return None
+    rows = []
+    for line in d.stdout.splitlines():
+        parts = line.split("\t")
+        code = parts[0][:1]
+        if code in ("R", "C") and len(parts) == 3:
+            rows.append({"status": "renamed" if code == "R" else "copied", "previous_filename": parts[1],
+                         "filename": parts[2]})
+        elif code == "D" and len(parts) == 2:
+            rows.append({"status": "removed", "filename": parts[1]})
+        else:
+            return None
+    return rows
+
+
+def monitoring_base_moves(slug: str, head: str, base: str, paths: set, where=None) -> str:
     """Why the base branch's own changes since the PR branched could carry the PR's edit outside the
     bot paths; "" when they cannot. Git applies an edit to a file the base renamed at its new path, so a
     PR whose file list is all bot paths could still change a product file: any base-side rename, copy
@@ -1384,7 +1493,10 @@ def monitoring_base_moves(slug: str, head: str, base: str, paths: set) -> str:
         return "the base branch's changes since the PR branched could not be read"
     files = data["files"]
     if len(files) >= 300:
-        return "the base branch changed 300 or more files since the PR branched, so the list may be cut"
+        files = _local_base_moves(where, head, base)
+        if files is None:
+            return ("the base branch changed 300 or more files since the PR branched and the local checkout could "
+                    "not list its renames: merge the base in and rerun the bar")
     for f in files:
         status = f.get("status") if isinstance(f, dict) else None
         if (status not in ("added", "modified", "removed", "renamed", "copied", "changed", "unchanged")
@@ -1725,7 +1837,8 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
     if method and fail(method):
         return result()
     moved = monitoring_base_moves(slug, head, str(pr.get("baseRefName") or ""),
-                                  {f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)})
+                                  {f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)},
+                                  str(payload.get("cwd") or "") or None)
     if moved and fail(moved):
         return result()
     if session_id(payload) == "unknown":
@@ -1753,13 +1866,15 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
                        "Run the monitoring-only bar on this head and record it with intent-ledger.sh gate")
     else:
         status, tier, reason = mine[-1][2], mine[-1][3] or "", mine[-1][4] or ""
-        if status != "PASS" or tier not in ("standard", "deep") or not reason.rstrip().endswith(mo.BAR_PHRASE):
-            local_cause = (f"the newest gate record at {head[:12]} is not a standard or deep PASS whose reason "
-                           f"ends with \"{mo.BAR_PHRASE}\"")
+        if status != "PASS" or tier not in MONITORING_TIERS or not reason.rstrip().endswith(mo.BAR_PHRASE):
+            local_cause = (f"the newest gate record at {head[:12]} is not a light, standard or deep PASS whose "
+                           f"reason ends with \"{mo.BAR_PHRASE}\"")
     if local_cause:
         # The overlay's gate owner (a remote worker that ran the stages) counts exactly as on the bot fix path, at
-        # the standard floor (2026-12-07: #1918, #1920 and #1921 refused with the PASS sitting on the remote worker).
-        remote_ok, remote_cause = (_remote_gate({"gateOwners": spec["gateOwners"]}, slug, branch, head, gates, "standard")
+        # the light floor and at or above every tier recorded for the branch (2026-12-07: #1918, #1920 and #1921
+        # refused with the PASS sitting on the remote worker; 2026-12-10: a light PASS on a Light-sized SRE PR was
+        # refused as "below standard" and the PR waited for Simon's word, against his standing rule).
+        remote_ok, remote_cause = (_remote_gate({"gateOwners": spec["gateOwners"]}, slug, branch, head, gates, "light")
                                    if spec.get("gateOwners") else (False, ""))
         if not remote_ok and fail(local_cause + (f"; the gate owner: {remote_cause}" if remote_cause else "")):
             return result()
@@ -1768,6 +1883,9 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
         fail("a delegated subagent cannot read the user's answers in the parent's transcript, so it hands "
              "this merge back to the parent session")
     return result()
+
+
+MONITORING_TIERS = ("light", "standard", "deep")  # the gate tiers that pass a monitoring-only PR at its bar
 
 
 def _session_gates(payload: dict) -> tuple:
@@ -1862,6 +1980,7 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
 
 TIER_RANK = {"hotfix": 0, "light": 1, "standard": 2, "deep": 3}
 GATE_HEADING_RE = re.compile(r"\A## (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) .* · gate\Z")
+WAIVER_MARK = "waived by Simon:"
 HC_READ_CAP = 8 * 1024 * 1024  # hc file read gives at most 8 MB: a ledger that fills it may hide newer records
 
 
@@ -1913,12 +2032,48 @@ def _head_committed_at(slug: str, head: str) -> str:
     return when
 
 
-def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None) -> tuple:
+def _waiver(rec) -> bool:
+    """A gate record holding Simon's waiver: an N/A whose reason quotes his words ("waived by Simon: <quote>"),
+    which intent-ledger.sh gate records only after finding the quote in an ask he typed or in a logged merge
+    order ([order <id>], bin/decision_ledger.py quote)."""
+    return rec[2] == "N/A" and WAIVER_MARK in (rec[4] or "")
+
+
+def _vetoes(rec) -> bool:
+    """A record that holds a head against an older PASS or waiver: any non-PASS but Simon's own waiver."""
+    return rec[2] != "PASS" and not _waiver(rec)
+
+
+def _owner_records(hc: str, owner: dict) -> tuple:
+    """(records, cause): every gate record in a gateOwners machine's ledger (_gate_records), read with
+    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole."""
+    machine, path = owner["machine"], owner["ledgerPath"]
+    try:
+        p = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
+                 timeout=min(10, time_left()))
+    except OutOfTime:
+        raise
+    except Exception:
+        p = None
+    if p is None or p.returncode != 0 or not p.stdout:
+        return None, f"the gate ledger on {machine} could not be read"
+    if len(p.stdout.encode()) >= HC_READ_CAP:
+        return None, f"the gate ledger on {machine} fills hc's 8 MB read, so newer records may be cut off"
+    records = _gate_records(p.stdout)
+    if records is None:
+        return None, f"the gate ledger on {machine} ends inside a fence, so its records could not be read"
+    return records, ""
+
+
+def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floor: str = "", found: dict = None,
+                 waiver_ok: bool = False) -> tuple:
     """(ok, cause): a gate PASS for branch at head recorded by a botPrs.gateOwners machine, read by this guard with
     `hc file read --on <machine> <ledgerPath>` from the overlay (never from the command, the transcript or a
     relayed message). The newest record there on that exact head is a PASS at a tier, at or above the highest
     tier any record names for the branch, stamped after the head's commit time, with no later non-PASS on that
-    head there or in this session's ledger. Any read failure declines, as before this path existed."""
+    head there or in this session's ledger. Any read failure declines, as before this path existed. With waiver_ok
+    (Simon's order path only, _gate_pass), a newest record there that is his waiver (_waiver) counts too. A waiver
+    on either side is never a veto: the newest record wins (_vetoes)."""
     owners = bot.get("gateOwners") or []
     if not owners:
         return False, ""
@@ -1927,23 +2082,10 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
         return False, "the hc command is not installed, so no gate owner's ledger could be read"
     causes, committed = [], None
     for owner in owners:
-        machine, path = owner["machine"], owner["ledgerPath"]
-        try:
-            p = _run([hc, "file", "read", "--on", machine, path], capture_output=True, text=True,
-                     timeout=min(10, time_left()))
-        except OutOfTime:
-            raise
-        except Exception:
-            p = None
-        if p is None or p.returncode != 0 or not p.stdout:
-            causes.append(f"the gate ledger on {machine} could not be read")
-            continue
-        if len(p.stdout.encode()) >= HC_READ_CAP:
-            causes.append(f"the gate ledger on {machine} fills hc's 8 MB read, so newer records may be cut off")
-            continue
-        records = _gate_records(p.stdout)
-        if records is None:
-            causes.append(f"the gate ledger on {machine} ends inside a fence, so its records could not be read")
+        machine = owner["machine"]
+        records, cause = _owner_records(hc, owner)
+        if cause:
+            causes.append(cause)
             continue
         on_branch = [r for r in records if r[0] == branch]
         on_head = [r for r in on_branch if r[1] == head]
@@ -1952,11 +2094,19 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
             continue
         last = on_head[-1]
         status, tier, stamp = last[2], last[3] or "", last[5]
+        if waiver_ok and _waiver(last):
+            veto = [x for x in local if x[0] == branch and x[1] == head and _vetoes(x) and x[5] > stamp]
+            if veto:
+                causes.append(f"this session recorded {veto[-1][2]} on {head[:12]} after the waiver on {machine}")
+                continue
+            if found is not None:
+                found["reason"] = last[4]
+            return True, ""
         if status != "PASS" or tier not in TIER_RANK:
             causes.append(f"the newest gate record on {machine} at {head[:12]} is {status} {tier or '(no tier)'}, "
                           "not a PASS at a tier")
             continue
-        later = [r for r in on_head if r[2] != "PASS" and r[5] > stamp]
+        later = [r for r in on_head if _vetoes(r) and r[5] > stamp]
         if later:
             causes.append(f"{machine} recorded {later[-1][2]} on {head[:12]} after its PASS")
             continue
@@ -1974,7 +2124,7 @@ def _remote_gate(bot: dict, slug: str, branch: str, head: str, local: list, floo
         if stamp < committed:
             causes.append(f"the PASS on {machine} ({stamp}) was recorded before the head was committed ({committed})")
             continue
-        veto = [x for x in local if x[0] == branch and x[1] == head and x[2] != "PASS" and x[5] > stamp]
+        veto = [x for x in local if x[0] == branch and x[1] == head and _vetoes(x) and x[5] > stamp]
         if veto:
             causes.append(f"this session recorded {veto[-1][2]} on {head[:12]} after the PASS on {machine}")
             continue
@@ -1992,6 +2142,22 @@ MERGE_VERB_RE = re.compile(r"\b(?:merg\w*|ship\w*|deploy\w*|land\w*|releas\w*|pu
                            r"|roll(?:ing)? (?:it |them )?out)\b", re.I)
 # A short message (4 words at most) opening with one of these holds every merge ("wait", "pause for now").
 BARE_HOLD_RE = re.compile(r"^\W*(?:stop|hold|wait|pause|cancel|halt|freeze|not now|not yet)\b", re.I)
+# What may follow that hold word in a bare hold: nothing, or words that keep it an imperative about the work
+# ("hold on", "wait a sec", "stop it", "pause for now", "hold #12"). Anything else describes something:
+# "cancel clicked" (2026-12-09: Simon tapping Cancel on a browser's open-in-app prompt during a phone walk) is a
+# report of a UI tap, never a hold on merges.
+BARE_HOLD_TAIL_RE = re.compile(
+    r"(?:\s+(?:off|on|up|now|please|pls|plz|it|that|this|them|all|everything|there|those|these|merging|merges?|"
+    r"for now|for a (?:sec|second|moment|minute|bit)|a (?:sec|second|moment|minute|bit)|the (?:merges?|prs?|queue)|"
+    r"(?:pr\s*)?#?\d+)\b)*\W*", re.I)
+
+
+def bare_hold(text: str) -> bool:
+    """A whole message of at most 4 words that is a bare hold: a hold word (BARE_HOLD_RE) followed only by
+    BARE_HOLD_TAIL_RE words. "wait", "hold on", "stop it", "pause for now" hold; "cancel clicked" does not."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    m = BARE_HOLD_RE.match(flat)
+    return bool(m and len(flat.split()) <= 4 and BARE_HOLD_TAIL_RE.fullmatch(flat[m.end():]))
 # A hold aimed at merging: a hold word up to 3 words before a merge verb ("don't merge", "hold off on merging",
 # "wait before merging"), "hold off", or a dequeue. A verb inside a slash command ("/sk:ship-…") is not one.
 HOLD_MERGE_RE = re.compile(r"\b(?:don't|dont|do not|didn't|didnt|did not|never|stop|hold|wait|pause|cancel|halt|freeze|not yet|not now)"
@@ -2084,7 +2250,7 @@ def holds(text: str, number: str) -> bool:
     n = number.lstrip("0") or "0"
     told = " ".join(s for s in SENTENCE_SPLIT_RE.split(text)
                     if s.strip() and not s.rstrip().endswith("?") and not QUESTION_RE.match(s))
-    if (BARE_HOLD_RE.match(told) and len(told.split()) <= 4) or re.search(
+    if bare_hold(told) or re.search(
             rf"\b(?:hold|pause|freeze|stop)\s+(?:off\s+)?(?:on\s+)?(?:pr\s*)?#?0*{n}(?!\d)", told, re.I):
         return True
     return bool(_hold_on_merging(told) and (names_pr(told, number) or not PR_REF_RE.search(told)))
@@ -2120,8 +2286,8 @@ def _hold_scope_covers(text: str, asked: set, number: str) -> bool:
     """A hold covers #N when it names #N, or names no PR and is a short bare hold ("wait") or was given with no
     merge list in view; a hold given against a merge list that lacks #N was scoped to those PRs."""
     if PR_REF_RE.search(text):
-        return names_pr(text, number) or bool(BARE_HOLD_RE.match(text) and len(text.split()) <= 4)
-    return not asked or number in asked or bool(BARE_HOLD_RE.match(text) and len(text.split()) <= 4)
+        return names_pr(text, number) or bare_hold(text)
+    return not asked or number in asked or bare_hold(text)
 
 
 def words_allow(number: str, window: list) -> tuple:
@@ -2258,7 +2424,7 @@ def _held_after(number: str, window: list, at: int) -> str:
     return ""
 
 
-def standing_order(number: str, window: list, pr: dict, where) -> dict:
+def standing_order(number: str, window: list, pr: dict, where, session: str = "") -> dict:
     """Simon's newest standing order for #N: his explicit typed order (explicit_order), or the decision ledger's
     pending or queued decision for #N (bin/decision_ledger.py decision_for, re-found in a typed message). {} when
     there is none; {"hold": cause} when a later typed message holds it. Otherwise {at, quote, when, conditional,
@@ -2278,7 +2444,7 @@ def standing_order(number: str, window: list, pr: dict, where) -> dict:
         # bind=False: a logged order is read with no model call, so it decides before any time runs out (2026-12-08:
         # #1350's re-queue timed out behind decision-bind calls for unrelated descriptive orders).
         logged = decision_ledger.decision_for(decision_ledger.root_of(where or os.getcwd()), number,
-                                              [t for t, _, _ in window], pr, bind_ok=False)
+                                              [t for t, _, _ in window], pr, bind_ok=False, session=session)
     except OutOfTime:
         raise
     except Exception:
@@ -2286,8 +2452,11 @@ def standing_order(number: str, window: list, pr: dict, where) -> dict:
     if logged:
         quote = " ".join(str(logged.get("quote") or "").lower().split())
         hits = [i for i, (t, _, _) in enumerate(window) if quote and quote in " ".join(t.lower().replace("\u2019", "'").split())]
+        # An order typed in another session has no message here: every message here may still hold it (at -1).
+        hits = hits or ([-1] if session and logged.get("session") and logged.get("session") != session else [])
         if hits and (not found or hits[-1] >= found["at"]):
             found = {"at": hits[-1], "quote": logged.get("quote", ""), "head": str(logged.get("head") or ""),
+                     "logged_at": str(logged.get("ts") or ""),
                      "conditional": str(logged.get("condition") or "now").lower() not in ("now", "")
                      or bool(CONDITIONAL_RE.search(str(logged.get("quote") or "")))
                      or bool(order_conditions(str(logged.get("quote") or "")))}
@@ -2297,7 +2466,7 @@ def standing_order(number: str, window: list, pr: dict, where) -> dict:
     if held:
         return {"hold": held}
     times = getattr(window, "times", [])
-    found["when"] = times[found["at"]] if found["at"] < len(times) else ""
+    found["when"] = times[found["at"]] if 0 <= found["at"] < len(times) else found.get("logged_at", "")
     return found
 
 
@@ -2334,7 +2503,7 @@ def judged_merge(number: str, window: list, pr: dict = None) -> tuple:
     if said and said[-1] in bare:
         return False, bare_cause(window[said[-1]][0])
     hit = [i not in bare and (names_pr(t, number) or number in asked or bool(
-        MERGE_VERB_RE.search(t) or BARE_HOLD_RE.match(t) or HOLD_MERGE_RE.search(t)))
+        MERGE_VERB_RE.search(t) or bare_hold(t) or HOLD_MERGE_RE.search(t)))
            for i, (t, asked, _) in enumerate(window)]
     if not any(hit):
         return allowed, cause
@@ -2592,6 +2761,8 @@ def _ci_problems(pr: dict) -> list:
 def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = "", found: dict = None) -> str:
     """"" when a gate PASS at a tier (at least `floor`) is recorded on branch at head: this session's newest record
     there, else a gate owner's (_remote_gate) named by the repo's overlay (monitoringOnly gateOwners); else why not.
+    Simon's waiver (_waiver: an N/A quoting his words, e.g. his merge order) counts as a pass on this path, here or
+    on a gate owner, while it is the newest record on the head across machines (by timestamp).
     `found` receives the PASS record's reason."""
     ok, gates = _session_gates(payload) if session_id(payload) != "unknown" else (False, [])
     mine = [x for x in gates if x[0] == branch and x[1] == head]
@@ -2599,16 +2770,32 @@ def _gate_pass(payload: dict, slug: str, branch: str, head: str, floor: str = ""
         if found is not None:
             found["reason"] = mine[-1][4]
         return ""
-    local = (f"the newest gate record from this session at {head[:12]} is {mine[-1][2]} {mine[-1][3] or '(no tier)'}"
-             if mine else f"no gate record from this session is on {branch} at the full head {head[:12]}")
     try:
         spec, _ = _monitoring_module().spec_for(slug)
     except Exception:
         spec = None
     owners = (spec or {}).get("gateOwners") or []
+    if mine and _waiver(mine[-1]):
+        # Simon's waiver (his merge order's words, intent-ledger.sh gate N/A ... [order <id>]) on this head: the
+        # newest record across machines wins, so only a gate owner's record on this head stamped AFTER it holds the
+        # merge; an older BLOCKED there never overrides it (2026-12-09: a remote worker's older BLOCKED refused a
+        # merge Simon had ordered and waived). An unreadable owner ledger leaves the waiver standing.
+        hc, stamp = _hc() if owners else "", mine[-1][5]
+        for owner in owners if hc else []:
+            records, _ = _owner_records(hc, owner)
+            newer = [r for r in records or [] if r[0] == branch and r[1] == head and r[5] > stamp]
+            if newer and _vetoes(newer[-1]):
+                return (f"{owner['machine']} recorded {newer[-1][2]} on {head[:12]} at {newer[-1][5]}, after "
+                        f"Simon's waiver here at {stamp}")
+        if found is not None:
+            found["reason"] = mine[-1][4]
+        return ""
+    local = (f"the newest gate record from this session at {head[:12]} is {mine[-1][2]} {mine[-1][3] or '(no tier)'}"
+             if mine else f"no gate record from this session is on {branch} at the full head {head[:12]}")
     if not owners:
         return local
-    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor, found)
+    remote_ok, remote_cause = _remote_gate({"gateOwners": owners}, slug, branch, head, gates, floor, found,
+                                           waiver_ok=True)
     return "" if remote_ok else local + (f"; the gate owner: {remote_cause}" if remote_cause else "")
 
 
@@ -2808,13 +2995,7 @@ HOLD_LABEL_RE = re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked
 
 def last_assistant_text(path: str) -> str:
     """The assistant's newest text in this session's transcript (the message the merge call belongs to)."""
-    for line in reversed(_transcript(path)):
-        e = _entry(line)
-        if e and e.get("type") == "assistant" and not e.get("isSidechain"):
-            text = part_text((e.get("message") or {}).get("content"))
-            if text.strip():
-                return text
-    return ""
+    return _session(path)[2]
 
 
 def stated_merge(number: str, window: list, transcript: str, words: list, slug: str, where) -> tuple:
@@ -2940,7 +3121,53 @@ def pinned_head(words: list) -> str:
     return found[0].lower() if len(found) == 1 else ""
 
 
+def gate_lead(payload: dict, words: list) -> str:
+    """The gate cause for a pinned merge, read from this session's ledger before any network read or model step:
+    "" when the newest record at the pinned head is a PASS at the branch's highest recorded tier, or Simon's
+    waiver; else that cause (status, tier, head, record reason). 2026-12-10: for about 2 hours a merge of #2076
+    was declined with "the merge check ran out of time" while the newest record at its head was BLOCKED standard,
+    a cause readable locally in under 5 s; the user repeated himself."""
+    head = pinned_head(words)
+    if not FULL_SHA_RE.fullmatch(head) or session_id(payload) == "unknown":
+        return ""
+    ok, gates = _session_gates(payload)
+    if not ok:
+        return ""
+    mine = [g for g in gates if g[1] == head]
+    if not mine:
+        return f"no gate record from this session is at the pinned head {head[:12]}"
+    rec = mine[-1]
+    if _waiver(rec):
+        return ""
+    ranks = [TIER_RANK[g[3]] for g in gates if g[0] == rec[0] and g[3] in TIER_RANK]
+    top = max(ranks, default=-1)
+    if rec[2] == "PASS" and rec[3] in TIER_RANK and TIER_RANK[rec[3]] >= top:
+        return ""
+    reason = " ".join(rec[4].split())
+    cause = f"the newest gate record at {head[:12]} is {rec[2]} {rec[3] or '(no tier)'}"
+    if rec[2] == "PASS":
+        top_name = next(k for k, v in TIER_RANK.items() if v == top)
+        cause += f", below the {top_name} tier recorded on {rec[0]}"
+    return cause + (f" ({reason[:160]})" if reason else "")
+
+
 def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
+    """The deny text for a merge, or "". The gate record's cause (gate_lead) is read first, from the local ledger,
+    and leads every decline; a timeout or other cause may follow it, never replace it."""
+    try:
+        lead = gate_lead(payload, ["gh", "pr", "merge"] + [w.text for w in margs])
+    except Exception:
+        lead = ""
+    why = _merge_denial(payload, margs, where, scan)
+    if not why or not lead or "gate record" in why:  # no decline, nothing found, or the gate cause already says it
+        return why
+    m = re.match(r"Blocked `gh pr merge[^`]*`: ", why)
+    if not m:
+        return f"Blocked: {lead}. {why}"
+    return f"{m.group(0)}{lead}; {why[m.end():]}"
+
+
+def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     texts = [w.text for w in margs]
     flags = {t.split("=", 1)[0] for t in texts}
     if "--disable-auto" in flags and not flags & MERGING_FLAGS:
@@ -2967,7 +3194,7 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         try:
             msgs, _ = typed_messages(str(payload.get("transcript_path") or ""))
             slug = slug or _monitoring_module().origin_slug(where)
-            order = standing_order(number, msgs, {}, where)
+            order = standing_order(number, msgs, {}, where, "" if session_id(payload) == "unknown" else session_id(payload))
             if order.get("hold"):
                 order_said = (False, order["hold"])
             elif order:
@@ -2990,6 +3217,9 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         except OutOfTime:
             return (f"Blocked `gh pr merge {number}`: checking the user's standing order ran out of time. The order "
                     "stands: rerun the same command once; do not ask him to repeat it.")
+        except subprocess.TimeoutExpired:  # one slow read: the order stands, never voided by a timeout
+            return (f"Blocked `gh pr merge {number}`: a GitHub read timed out while carrying out the user's standing "
+                    "order. The order stands: rerun the same command once; do not ask him to repeat it.")
         except Exception as exc:
             order_said = (None, f"the standing-order check failed ({type(exc).__name__})")
     facts = {}
@@ -3062,9 +3292,16 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         allowed, cause = False, f"the merge check failed ({type(exc).__name__})"
     if allowed:
         return ""
+    # Print only the cause that decided (2026-12-10: denies listed monitoring and bot causes for PRs his order
+    # governed). With his order, the order's bar decides; for a monitoring-only PR, its bar; otherwise his words,
+    # with the monitoring line kept only when it names the file that put the PR outside the class.
     if order and not order.get("hold") and "Say 'merge #" not in cause:
         return (f"Blocked `gh pr merge {number}`: {cause}. The order stands: meet the bar and rerun; do not ask the "
-                f"user to repeat it.{mline}")
+                "user to repeat it.")
+    if order:
+        return f"Blocked `gh pr merge {number}`: {cause}. Say 'merge #{number}' to merge it."
+    if facts.get("monitoring_only") and mline:
+        return f"Blocked `gh pr merge {number}`: the monitoring-only bar is not met.{mline}"
     if not order:
         cause += (f". If the user typed his order in another session or on another machine, hand #{number} to that "
                   "session as a queue request; its guard carries the logged order")
