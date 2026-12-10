@@ -1949,7 +1949,8 @@ def _declared_config_parts() -> set[str]:
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md"}
     for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*"):
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
+                    "dotfiles/remote-box-*.sh"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
                   if p.is_file() and not p.name.endswith(".test.py")}
     for p in (ROOT / "hooks").glob("*"):
