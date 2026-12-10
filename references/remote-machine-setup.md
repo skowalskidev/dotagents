@@ -39,6 +39,11 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
 
 ## 2 · Register it with Herdr
 
+- **DO name the machine after its own short hostname** (`ssh <host> hostname -s`) in Herdr (`--name`),
+  the allocator (`--name`, `--herdr`) and any `~/.ssh/config` alias, unless Simon names it otherwise.
+  A made-up name means three names for one box. Rename a misnamed one with `hc machine rename <old>
+  <hostname>`, then `register` the new name on both registries and drop the old entry (the fix for a box
+  registered as `simon-lan` while its hostname was `asus`, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
   `hc machine ls`.
 - **DO create each task's space with the machine set and an absolute folder:**
@@ -55,7 +60,7 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
 - **DO give a burstable VPS its provider CPU budget at registration** (`--cpu-budget`, § CPU budget on a
   burstable VPS below), then cap the box to the same number.
-TEST: `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
+TEST: `hc machine ls` and `machine_allocator.py status` both list the machine under its `hostname -s`; `herdr-app ls` shows the space with its `<name>/t<N>` terminal and the agent at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
 
 ## CPU budget on a burstable VPS

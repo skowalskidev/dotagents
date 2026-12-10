@@ -316,6 +316,7 @@ CONTRACTS: dict[str, dict] = {
             "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
             "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
             "Cite each third-party tool's official page for every claim about it.",
+            "A new machine is named after its own hostname -s in Herdr, the allocator and any ssh alias unless Simon names it otherwise, with a TEST that both listings show that name.",
             "A burstable VPS gets a provider CPU budget under the credit baseline with margin and a user-slice CPUQuota of the same number, from its registry entry, with the provider's own pages cited (bin/machine_allocator.test.py ProviderCpuBudget).",
         ],
     },

@@ -459,7 +459,11 @@ CRITERIA: list[tuple[str, str]] = [
      "overdue (bin/obligations.test.py replays the Reviewer not started after its skill landed), and a "
      "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
-     "addresses Simon (bin/agent_roles.test.py)."),
+     "addresses Simon (bin/agent_roles.test.py)."),    ("remote-machine-named-after-its-hostname",
+     "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
+     "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
+     "TEST over both listings, and the setup skill names the default (the fix for a box registered as "
+     "simon-lan while its hostname was asus)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -4143,6 +4147,18 @@ def host_platform():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_remote_machine_named_after_its_hostname() -> None:
+    ref = read("references/remote-machine-setup.md")
+    sec = ref.split("## 2 · Register it with Herdr", 1)[-1].split("\n## ", 1)[0]
+    check("hostname -s" in sec and "--name" in sec,
+          "references/remote-machine-setup.md § 2 must default the machine name to its `hostname -s`.")
+    check(re.search(r"TEST:.*hostname -s", sec) is not None,
+          "§ 2's TEST must check both listings show the machine under its `hostname -s`.")
+    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
+    check("hostname -s" in skill,
+          "setup-remote-machine-copilot must name the hostname default when it registers the machine.")
 
 
 def check_host_platform_gates_native_only_work() -> None:

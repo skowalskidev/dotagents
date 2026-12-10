@@ -32,7 +32,7 @@ keep doing every step that does not depend on it.
 
 ## Step 2 · Run the sections in order
 
-Reach it, register it with Herdr, GitHub, both agents, this config, runtimes. Run each section's
+Reach it, register it with Herdr under the box's own `hostname -s` unless Simon names it (reference § 2), GitHub, both agents, this config, runtimes. Run each section's
 TEST right after it; fix and rerun a failing one before the next section. Record each section's
 evidence in the plan.
 
