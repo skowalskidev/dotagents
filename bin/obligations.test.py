@@ -3,6 +3,7 @@
 Replays 2026-12-03: the Reviewer skill landed while 'start it once done' sat open, and nobody started it."""
 import importlib.util
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -317,11 +318,70 @@ trr.write_text("\n".join(json.dumps(e) for e in [
     {"type": "assistant", "timestamp": utc(0), "message": {"content": [{"type": "text", "text": "Queued the SRE recheck."}]}}]) + "\n")
 out = ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)})
 check('"block"' in out and "#1923" in out and "not relayed" in out, f"an unrelayed READY blocks the Stop: {out}")
-check(ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)}) == "",
+check("not relayed" not in ob.hook({"hook_event_name": "Stop", "session_id": "r1", "cwd": str(rr), "transcript_path": str(trr)}),
       "the relay block fires once per result set")
 check(ob.unrelayed(rr, "r1", "#1923 is ready: walk it at https://walk.test/1923", T - 120) == [],
       "a reply naming the PR or link relays it")
 check(ob.unrelayed(rr, "r1", "Queued the SRE recheck.", T + 60) == [], "a report from before the last reply's turn is not re-flagged")
+
+# Heartbeat, one case per cause of 2026-12-11 (Simon: "you really need to fix config because things keep going quiet").
+hb_root = Path(tempfile.mkdtemp())
+(hb_root / ".context").mkdir()
+ob.store_add(hb_root, {"t": "open", "id": "phb1", "source": "promise", "owner": "t1", "item": "land the config train",
+                       "next": "run the land check", "pr": ""})
+TOP = [{"address": "t1", "agent": "claude-code", "parent": None, "status": "working"}]
+
+
+def beat(live, subs="[]", tasks="0", land=""):
+    os.environ.update(OBLIGATIONS_LIVE=json.dumps(live), OBLIGATIONS_SUBAGENTS=subs, OBLIGATIONS_TASKS=tasks,
+                      OBLIGATIONS_LAND=land)
+    return ob.heartbeat(hb_root, "hb", "t1")
+
+
+def kinds(hb):
+    return [re.match(r"[A-Z][A-Z ]*[A-Z]", x).group(0) for x in hb["findings"]]
+
+
+# 5. the orchestrator handed over and stopped driving: open asks, nothing moving
+h = beat(TOP)
+check(kinds(h) == ["NOTHING MOVING"], f"open ask with nothing moving is a finding: {h['findings']}")
+check(ob.heartbeat_gate(hb_root, "hb", "Handed over; all good.") != "", "the Stop is blocked while nothing moves")
+check(ob.heartbeat_gate(hb_root, "hb", "Action needed: approve the prod write for #12\n- rest") == "",
+      "a surfaced human step (line 1 Action needed) lets the turn end")
+check(ob.heartbeat_gate(hb_root, "hb", "No action needed\n- done") != "", "'No action needed' is not a surfaced step")
+check(kinds(beat(TOP, tasks="1")) == [], "a background task writing output counts as moving")
+# 1. workers finished, sat at done, nobody reassigned them
+h = beat(TOP + [{"address": "t2", "agent": "codex", "parent": "t1", "status": "done", "name": "pr-1-ship"},
+                {"address": "t3", "agent": "claude-code", "parent": "t2", "status": "working", "name": "sub"}])
+check(kinds(h) == ["IDLE WORKER"] and "t2 (pr-1-ship)" in h["findings"][0],
+      f"a done child (grandchildren count as movers) beside open asks is IDLE WORKER: {h['findings']}")
+# 4. a subagent stalled waiting on a background job
+h = beat(TOP, subs=json.dumps([{"agent": "abc12345", "verdict": "STALLED", "description": "suite wait", "age_min": 21}]),
+         tasks="1")
+check(kinds(h) == ["STALLED SUBAGENT"], f"a silent subagent is a finding even while other work moves: {h['findings']}")
+# 3. the config land queue stalled behind a hung suite lock
+check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a", "config-update/b"], 3 * ob.SUITE_P95_S])))
+      == ["LAND QUEUE STUCK"], "no landing for over 2x the suite p95 with branches queued is a finding")
+check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a"], ob.SUITE_P95_S]))) == [],
+      "a queue inside 2x p95 is fine")
+# 2. draft mode held every check with the exit word asked only in chat
+(hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
+h = beat(TOP, tasks="1")
+check(kinds(h) == ["DRAFT HOLD"] and "2 change(s)" in h["findings"][0], f"draft rows are a hold: {h['findings']}")
+check(ob.heartbeat_gate(hb_root, "hb", "Moved the X.") != "", "a draft hold not surfaced blocks the Stop")
+check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") == "",
+      "the Action needed line surfaces the hold")
+# the block is bounded: an unchanged finding set blocks at most HEARTBEAT_MAX_BLOCKS times, then is logged
+(hb_root / ".context" / "x-plan.md").unlink()
+os.environ["OBLIGATIONS_TASKS"] = "0"
+got = [ob.heartbeat_gate(hb_root, "cap", "quiet") != "" for _ in range(ob.HEARTBEAT_MAX_BLOCKS + 1)]
+check(got == [True] * ob.HEARTBEAT_MAX_BLOCKS + [False], f"at most {ob.HEARTBEAT_MAX_BLOCKS} blocks per set: {got}")
+# a worker (a Herdr terminal with a parent) is driven, not a driver: no heartbeat for it
+os.environ["OBLIGATIONS_LIVE"] = json.dumps(TOP + [{"address": "t9", "agent": "claude-code", "parent": "t1"}])
+check(ob.heartbeat(hb_root, "w", "t9")["findings"] == [], "a worker session gets no heartbeat findings")
+for k in ("OBLIGATIONS_SUBAGENTS", "OBLIGATIONS_TASKS", "OBLIGATIONS_LAND"):
+    os.environ.pop(k, None)
+os.environ["OBLIGATIONS_LIVE"] = ""
 
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)

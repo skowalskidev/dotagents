@@ -283,6 +283,30 @@ skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to c
 UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
 closed only by a verdict, a blocker pausing its SLA.
 
+### Heartbeat
+
+DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
+ask is open. `bin/obligations.py heartbeat` is the one owner: it runs on every Stop and on every prompt
+carrying a Herdr child-exit or idle note (`<hc`), reads what exists (open obligations, today's ledger asks
+with no DONE or BLOCKED verdict, `hc ls`, `bin/worker_liveness.py`, the config land queue, scheduled
+tasks) and names one fix per stall:
+
+| Finding | Fires when | Act |
+|---|---|---|
+| IDLE WORKER | a child terminal sits at done or idle while asks are open | hand it the next open ask (`hc send`) or close it |
+| STALLED SUBAGENT | a subagent wrote nothing for 20 min with no hand-back | take it over this turn |
+| LAND QUEUE STUCK | this session's branches are queued and nothing landed for over 2x the suite p95 (`AGENT_SUITE_P95_S`, 1 h) | find the lock holder, stop a hung one you own, or land the queue as one train branch |
+| DRAFT HOLD | a plan's `## Draft queue` holds rows | line 1: `Action needed: type implement to run the held checks` |
+| NOTHING MOVING | asks are open and no worker works, no subagent runs, no background task wrote output in 10 min, no timed task is pending | drive one now, or make line 1 `Action needed: <the exact step>` |
+
+Stop blocks while a finding stands; a line-1 `Action needed:` clears DRAFT HOLD and NOTHING MOVING.
+NUMBER: at most 3 blocks per unchanged finding set, then the give-up is logged as an event.
+TEST: `python3 ~/.agents/bin/obligations.test.py` (one case per finding).
+WHY: on 11 Dec 2026 workers sat at done, draft mode held checks with the ask only in chat, the land queue
+stalled 3 h behind a hung suite lock, subagents sat about 20 min on background jobs, and the
+orchestrator stopped driving after a handover. Simon: "you really need to fix config because things keep
+going quiet".
+
 ## Asked-for work ends built
 
 Owned by `rules/process.md` § "Run to completion". This section holds the detail.
