@@ -926,9 +926,9 @@ Owned here; `/sk:ship-full-detailed-workflow` runs it on every PR before hand-ba
 merging and deploying the set, in the intended order, causes no regression and no outage. Each PR's
 green CI proves only that PR against its own base.
 
-**DO run four checks per PR and post each result on the PR**, recording a named doesn't-apply
+**DO run five checks per PR and post each result on the PR**, recording a named doesn't-apply
 reason for a part the diff does not touch (no migration, no traffic move, no surface a shipped app
-build calls). Check 4 runs at every tier, Light included.
+build calls, no long-running route). Checks 4 and 5 run at every tier, Light included.
 
 ### 1. Merge train
 
@@ -1142,6 +1142,24 @@ response properties are backward-compatible),
 (the percentage "won't increase automatically"),
 [Android in-app updates](https://developer.android.com/guide/playcore/in-app-updates) (immediate
 updates block the app until installed).
+
+### 5. Long-running routes fit the platform limit
+
+**DO prove, before merge, that every new or changed admin, backfill, replay or bulk route that walks
+provider data finishes inside the platform's request limit at production volume, or make it chunk.**
+Count the production rows it walks (read-only), time it on a local or preview run, and scale: per-item time
+x count, divided by its concurrency. A route whose estimate passes 50% of the limit takes chunking instead:
+`since`/`until` windows or a cursor, each call well inside the limit, plus a bounded concurrency
+(a fixed number of provider calls in flight, never unbounded `Promise.all` over the whole set). Name the
+limit from the platform's own docs (e.g. a 150 s request idle timeout on an edge-function host).
+Record one line in Deploy safety:
+`Platform limit: <route> <N> s of <limit> s at <count> production <items> (measured|estimated)` or
+`Platform limit: <route> runs in <since/until|cursor> windows, <provider> calls at concurrency <N>`.
+`bin/pr-landing-gate.py` fails a PR changing a backfill, replay, reprocess, resync, reindex or bulk-import
+file with no such line, at every tier; an admin route outside those names carries the line by this rule.
+TEST: every PR adding such a route carries the line, and its first production run ends without a platform
+timeout (the fix for 10 Dec 2026: a backfill route hit the host's 150 s idle timeout on its first real run,
+hours before a deadline, and needed a hotfix PR adding windows and eight-at-a-time provider reads).
 
 ## Release preflight before building or uploading
 

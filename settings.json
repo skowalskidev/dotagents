@@ -71,6 +71,11 @@
           },
           {
             "type": "command",
+            "command": "$HOME/.agents/hooks/ready-claim-guard.py",
+            "timeout": 15
+          },
+          {
+            "type": "command",
             "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
             "timeout": 5
           }
@@ -289,6 +294,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/scenario-handoff-guard.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/ready-claim-guard.py stop",
+            "timeout": 15
           },
           {
             "type": "command",
