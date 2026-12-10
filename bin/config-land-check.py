@@ -125,15 +125,15 @@ def review_digest(root, base):
 
 
 def describe_holder(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            info = json.loads(f.read() or "{}")
-    except (OSError, ValueError):
-        info = {}
+    return describe_holder_info(read_holder(path))
+
+
+def describe_holder_info(info):
     if not isinstance(info, dict) or not info.get("pid"):
         return "an unknown holder"
     return (f"pid {info.get('pid')} ({info.get('branch') or 'unknown branch'} at "
-            f"{info.get('root') or 'unknown root'}) since {info.get('since') or 'an unknown time'}")
+            f"{info.get('root') or 'unknown root'}) since {info.get('since') or 'an unknown time'}"
+            + (f", last progress {info['progress']}" if info.get("progress") else ""))
 
 
 def contested(path):
@@ -152,25 +152,203 @@ def contested(path):
         os.close(fd)
 
 
+# Lease semantics on top of flock (the Kubernetes Lease / etcd / Consul session model: a holder renews its
+# lease while it makes progress; a lease not renewed within its duration is free to take): the kernel still
+# frees the flock when its holder dies, and the lock file carries holderIdentity (pid, branch, root),
+# acquireTime ("since") and renewTime ("progress"), renewed by a heartbeat only while the holder's own process
+# tree burns CPU or it waits on another lock. A waiter that finds the lease expired takes the lock over by
+# atomically replacing the lock file (os.replace, rename(2)), so new openers flock a fresh inode; the stale
+# holder's next heartbeat sees its inode gone and exits 75. No agent ever kills another process for a lock
+# (2026-12-11: a yielding land check held the suite lock 4 h on 1.7 s of CPU and its stop went to Simon).
+# https://kubernetes.io/docs/concepts/architecture/leases/ ; https://etcd.io/docs/v3.5/learning/api/#lease-api ;
+# https://developer.hashicorp.com/consul/docs/dynamic-app-config/sessions ; flock(2), rename(2).
+STALE_DEFAULT_S = 127 * 60  # p95 wall time of 18 post-merge full suites (landing -> result), measured 2026-12-11
+STALE_FLOOR_S = 15 * 60
+SUITE_TIMES = "agent-config-suite-times.jsonl"
+SUITE_TIMES_MIN = 10
+TAKEOVERS = "agent-config-lock-takeovers.jsonl"
+HEARTBEAT_S = 30
+_HELD = 0
+_WAITING = 0
+_LOST = []
+
+
+def stale_after_s(lock_dir):
+    """N: the p95 wall time of the recorded suite runs (SUITE_TIMES, the last 50, once there are 10), else the
+    measured default, never under 15 min. AGENT_LAND_STALE_S sets it exactly (tests)."""
+    fixed = os.environ.get("AGENT_LAND_STALE_S", "")
+    if fixed:
+        return max(0.1, float(fixed))
+    times = []
+    with contextlib.suppress(Exception):
+        with open(os.path.join(lock_dir, SUITE_TIMES), encoding="utf-8") as f:
+            times = sorted(float(json.loads(ln)["s"]) for ln in f.readlines()[-50:] if ln.strip())
+    if len(times) < SUITE_TIMES_MIN:
+        return STALE_DEFAULT_S
+    return max(STALE_FLOOR_S, times[min(len(times) - 1, int(round(0.95 * (len(times) - 1))))])
+
+
+def record_suite_time(root, seconds):
+    with contextlib.suppress(OSError):
+        with open(os.path.join(common_dir(root), SUITE_TIMES), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"s": round(seconds, 1), "at": now_iso()}) + "\n")
+
+
+def _cpu_seconds(text):
+    days, _, rest = text.strip().rpartition("-")
+    total = 0.0
+    for part in rest.split(":"):
+        total = total * 60 + float(part)
+    return total + (int(days) * 86400 if days else 0)
+
+
+def tree_cpu(pid):
+    """CPU seconds of pid and every descendant (ps), the holder's progress signal."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,time="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    kids, cpu = {}, {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            with contextlib.suppress(ValueError):
+                kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+                cpu[int(parts[0])] = _cpu_seconds(parts[2])
+    total, todo = 0.0, [pid]
+    while todo:
+        p = todo.pop()
+        total += cpu.get(p, 0.0)
+        todo.extend(kids.get(p, []))
+    return total
+
+
+def read_holder(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            info = json.loads(f.read() or "{}")
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _epoch(info, key):
+    with contextlib.suppress(Exception):
+        return dt.datetime.fromisoformat(info[key]).timestamp()
+    return None
+
+
+def stale_reason(info, stale_s, now=None):
+    """Why the recorded holder's lease is expired, or None while it is live: its pid is gone, or its last
+    progress (or, for a holder written before leases, its start) is older than stale_s."""
+    pid = info.get("pid")
+    if not pid:
+        return None
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return f"owner pid {pid} is dead"
+    except (PermissionError, ValueError, OverflowError):
+        pass
+    last = _epoch(info, "progress") or _epoch(info, "since")
+    idle = (time.time() if now is None else now) - last if last else None
+    if idle is not None and idle > stale_s:
+        return f"no progress for {int(idle)} s (stale after {int(stale_s)} s)"
+    return None
+
+
+def take_over(path, seen_ino, info, why, owner):
+    """Replace a stale lock file atomically, under a short mutex so two waiters never both take it, and log
+    who took it from whom and why. True when this call replaced it."""
+    mutex = os.open(path + ".takeover", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(mutex, fcntl.LOCK_EX)
+        try:
+            if os.stat(path).st_ino != seen_ino:
+                return False  # another waiter already replaced it
+        except FileNotFoundError:
+            return False
+        tmp = f"{path}.{os.getpid()}.new"
+        os.close(os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600))
+        os.replace(tmp, path)
+    finally:
+        os.close(mutex)
+    row = {"at": now_iso(), "lock": os.path.basename(path), "taker": {**owner, "pid": os.getpid()},
+           "holder": info, "why": why}
+    with contextlib.suppress(OSError):
+        with open(os.path.join(os.path.dirname(path), TAKEOVERS), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    note(f"took over the {os.path.basename(path)} from {describe_holder_info(info)}: {why}")
+    return True
+
+
+def _lose_lock(path):
+    """The heartbeat found this process's lock replaced: stop cleanly with exit 75 (SIGTERM unwinds run_suite)."""
+    _LOST.append(path)
+    note(f"lost {os.path.basename(path)} to a takeover (no progress past the lease); exiting 75 to land again")
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def install_sigterm():
+    """Unwind on SIGTERM, so run_suite stops its suite group; a lease lost to a takeover exits 75 (land again)."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(EXIT_LOCK_TIMEOUT if _LOST else 143))
+
+
+def _heartbeat(fd, path, owner_row, stop):
+    pid = os.getpid()
+    last_cpu = tree_cpu(pid)
+    while not stop.wait(float(os.environ.get("AGENT_LAND_HEARTBEAT_S", HEARTBEAT_S))):
+        try:
+            mine = os.stat(path).st_ino == os.fstat(fd).st_ino
+        except OSError:
+            mine = False
+        if not mine:
+            _lose_lock(path)
+            return
+        cpu = tree_cpu(pid)
+        if _WAITING or (cpu is not None and last_cpu is not None and cpu > last_cpu + 0.05):
+            owner_row["progress"] = now_iso()
+            data = json.dumps(owner_row).encode()
+            with contextlib.suppress(OSError):
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, data, 0)
+        last_cpu = cpu
+
+
 @contextlib.contextmanager
 def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
-    """Hold an exclusive flock on path for the block; wait at most wait_s, then raise LockTimeout.
+    """Hold an exclusive flock on path for the block, as a lease (above); wait at most wait_s, then raise
+    LockTimeout. A stale holder (dead pid, or no progress past stale_after_s) is taken over, never killed.
     With defer_to, give the lock back at once while another process holds defer_to: a landing that already
     holds the landing lock goes ahead of every queued validation (SUITE_FIRST)."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    held = False
+    import threading
+    global _HELD, _WAITING
+    fd = None
+    start = time.monotonic()
+    next_note = start
+    stale_s = stale_after_s(os.path.dirname(path))
+    _WAITING += 1
     try:
-        start = time.monotonic()
-        next_note = start
         while True:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.stat(path).st_ino != os.fstat(fd).st_ino:  # replaced between open and flock: retry
+                    os.close(fd)
+                    fd = None
+                    continue
                 if defer_to and contested(defer_to):
                     fcntl.flock(fd, fcntl.LOCK_UN)
                     raise BlockingIOError
-                held = True
                 break
             except BlockingIOError:
+                info = read_holder(path)
+                why = stale_reason(info, stale_s)
+                seen = os.fstat(fd).st_ino
+                os.close(fd)
+                fd = None
+                if why and take_over(path, seen, info, why, owner):
+                    continue
                 waited = time.monotonic() - start
                 if waited >= wait_s:
                     raise LockTimeout(f"gave up after {int(waited)} s waiting for the {what} held by "
@@ -181,12 +359,28 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
                          f"({int(waited)} s of {int(wait_s)} s)")
                     next_note = time.monotonic() + LOCK_NOTE_EVERY_S
                 time.sleep(max(0.0, min(LOCK_POLL_S, wait_s - waited)))
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, json.dumps({**owner, "pid": os.getpid(), "since": now_iso()}).encode(), 0)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        raise
+    finally:
+        _WAITING -= 1
+    row = {**owner, "pid": os.getpid(), "since": now_iso(), "progress": now_iso()}
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, json.dumps(row).encode(), 0)
+    stop = threading.Event()
+    beat = threading.Thread(target=_heartbeat, args=(fd, path, row, stop), daemon=True)
+    beat.start()
+    _HELD += 1
+    try:
         yield
     finally:
-        if held:
-            os.ftruncate(fd, 0)
+        _HELD -= 1
+        stop.set()
+        beat.join(timeout=5)
+        with contextlib.suppress(OSError):
+            if os.stat(path).st_ino == os.fstat(fd).st_ino:
+                os.ftruncate(fd, 0)
         os.close(fd)  # closing the descriptor releases the flock; process death does the same
 
 
@@ -334,25 +528,36 @@ def run_suite(root, *extra, timeout):
     """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
     there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
     first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
+    if suite_host() is None:
+        yield_to_priority()  # admission before the lock: a yielding process holds no lock
     with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
                       {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
-        host = suite_host()
-        remote = remote_suite(root, host, extra, timeout) if host else None
-        if remote is None:
-            return local_suite(root, *extra, timeout=timeout)
-        skipped = SKIP_LINE.findall(remote.stdout)
-        failed = FAIL_LINE.findall(remote.stdout)
-        if remote.returncode and not failed:
-            return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
-        here = list(dict.fromkeys(skipped + failed))
-        if not here:
-            return remote
-        # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
-        # is decided by its run here (2026-12-03: two criteria failed only on the server and blocked a landing).
-        local = local_suite(root, *[a for c in here for a in ("--only", c)], timeout=timeout)
-        shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
-        return subprocess.CompletedProcess(remote.args, local.returncode,
-                                           shown + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
+        started = time.monotonic()
+        try:
+            return _suite_under_lock(root, extra, timeout)
+        finally:
+            record_suite_time(root, time.monotonic() - started)
+
+
+def _suite_under_lock(root, extra, timeout):
+    """The suite run itself, with the suite lock held by run_suite."""
+    host = suite_host()
+    remote = remote_suite(root, host, extra, timeout) if host else None
+    if remote is None:
+        return local_suite(root, *extra, timeout=timeout)
+    skipped = SKIP_LINE.findall(remote.stdout)
+    failed = FAIL_LINE.findall(remote.stdout)
+    if remote.returncode and not failed:
+        return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
+    here = list(dict.fromkeys(skipped + failed))
+    if not here:
+        return remote
+    # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
+    # is decided by its run here (2026-12-03: two criteria failed only on the server and blocked a landing).
+    local = local_suite(root, *[a for c in here for a in ("--only", c)], timeout=timeout)
+    shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
+    return subprocess.CompletedProcess(remote.args, local.returncode,
+                                       shown + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
 
 
 class Deferred(Exception):
@@ -363,12 +568,17 @@ YIELD_MAX_MIN = 240  # longer than the longest priority grant (local-capacity.py
 
 
 def yield_to_priority():
-    """A config suite is background work: before it starts on this machine it waits, through
+    """Never called with a lock held: a process that yields holds no lock, so its wait queues nobody behind it
+    (2026-12-11: a land check yielding under the suite lock held it 4 h on 1.7 s of CPU). Under a lock it
+    returns at once; the suite runs at low QoS anyway.
+    A config suite is background work: before it starts on this machine it waits, through
     `local-capacity.py background-wait`, while Simon's priority is held or the host is loaded, re-checking every
     few minutes and printing one status line (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
     the wait, then Deferred (exit 75)."""
+    if _HELD:
+        return
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local-capacity.py")
     capacity_root = os.environ.get("AGENT_LAND_CAPACITY_ROOT")
     cmd = ["/usr/bin/python3", script, *(["--root", capacity_root] if capacity_root else []), "background-wait",
@@ -384,9 +594,8 @@ def yield_to_priority():
 
 def local_suite(root, *extra, timeout):
     """Run the suite in its own process group, so a timeout kills its child suites too and returns at
-    once instead of waiting on a grandchild that still holds the output pipes. It first yields to Simon's
-    priority and a loaded host (yield_to_priority)."""
-    yield_to_priority()
+    once instead of waiting on a grandchild that still holds the output pipes. Its caller yields to Simon's
+    priority and a loaded host before taking the suite lock (run_suite)."""
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -628,6 +837,8 @@ def post_merge(root, remote, sha, before, lock_wait):
     """The full suite on the landed tree; on a failure, revert that landing on main and report."""
     import tempfile
     base = f"refs/remotes/{remote}/main"
+    if suite_host() is None:
+        yield_to_priority()  # admission before the lock
     with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
         tree = git(root, "rev-parse", f"{sha}^{{tree}}")
         if recorded_suite_pass(root, tree):
@@ -734,15 +945,29 @@ def main():
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
     mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
+    mode.add_argument("--lock-status", action="store_true",
+                      help="print each lock's holder, last progress and whether its lease is stale (read-only)")
     ap.add_argument("--before", metavar="SHA", help="with --post-merge: main before that landing")
     args = ap.parse_args()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # unwind, so run_suite stops its suite group
+    install_sigterm()
 
     root = os.path.abspath(os.path.expanduser(args.root))
     config = os.path.expanduser("~/.agents")
     if not os.path.isdir(root) or common_dir(root) != common_dir(config):
         fail(f"{root} is not a checkout of the ~/.agents config repository")
     base = f"refs/remotes/{args.remote}/main"
+
+    if args.lock_status:
+        stale_s = stale_after_s(common_dir(root))
+        print(f"stale after {int(stale_s)} s without progress (suite p95, {SUITE_TIMES})")
+        for name in (LOCK, SUITE_LOCK, POST_LOCK):
+            path = os.path.join(common_dir(root), name)
+            info = read_holder(path)
+            held = contested(path)
+            why = stale_reason(info, stale_s) if held else None
+            state = "free" if not held else (f"STALE: {why}" if why else "live")
+            print(f"{name}: {state}" + (f"; holder {describe_holder_info(info)}" if held else ""))
+        return 0
 
     if args.post_merge:
         if not args.before:
@@ -768,6 +993,8 @@ def main():
     git(root, "rev-parse", "--verify", base)
     head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
     note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
+    if suite_host() is None:
+        yield_to_priority()  # admission before the landing lock: its re-check never yields under it
     try:
         with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first(root):
             git(root, "fetch", "--quiet", args.remote, "main")

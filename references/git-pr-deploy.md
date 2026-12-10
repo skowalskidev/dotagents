@@ -749,6 +749,26 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   validation (`agent-config-suite-first.lock`), so it waits for at most the one suite already running.
   Evidence (2026-12-10): a lander held the landing lock 2 h waiting for the suite lock, which flock hands to
   any waiter, while six finished branches validated one by one; nothing landed after 23:09.
+- **A lock is a lease; a stalled holder loses it, nobody kills it:** every lock (landing, suite,
+  post-merge) records holder pid, branch, root, `since` and `progress`; a heartbeat renews `progress` only
+  while the holder's process tree burns CPU or it waits on another lock. A waiter treats the lock as stale
+  when the pid is dead or `progress` is older than N, the p95 suite wall time
+  (`<git-common-dir>/agent-config-suite-times.jsonl`, default 127 min measured 2026-12-11 over 18
+  post-merge runs), takes it over by atomically replacing the lock file, and logs who and why to
+  `agent-config-lock-takeovers.jsonl`; the old holder's heartbeat sees its inode gone and exits 75. Every
+  caller yields to Simon's priority or host load BEFORE it takes a lock, never under one.
+  `config-land-check.py --lock-status` prints each holder, its last progress and the stale verdict.
+  Practice: the Kubernetes Lease ([leases](https://kubernetes.io/docs/concepts/architecture/leases/)),
+  etcd lease TTL ([lease API](https://etcd.io/docs/v3.5/learning/api/#lease-api)) and Consul session
+  ([sessions](https://developer.hashicorp.com/consul/docs/dynamic-app-config/sessions)) model, over
+  flock(2) and an atomic rename(2).
+  Evidence (2026-12-11): two land checks yielding on host load held the suite lock 4 h each on under 2 s of
+  CPU; six landers queued, one gave up after 14,400 s, and the stop went to Simon after an agent's kill was
+  denied. Simon: "the config shouls be handling that not askign me so update the config".
+- **A stalled landing queue is the marshal's incident, never Simon's ask:** when nothing has landed for
+  over 2x the suite p95 while branches queue, run `config-land-check.py --lock-status`; a stale holder is
+  taken over by the next lander on its own, so rerun the queued land checks one at a time. DON'T ask Simon
+  to stop a process and DON'T kill another session's process; a live, progressing holder is waited on.
 - **Land at the next turn boundary, not the session's end:** a branch whose last commit is over 10 min old,
   in a clean worktree, with no lander or process working in it, is landable (`bin/config_branches.py
   landable`). The Stop hook `hooks/config-branch-gate.py` blocks the owner's next turn with its land command,
@@ -757,7 +777,8 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   Simon, 2026-12-08, on a repair in the way of his ask: "act on what I said, and the fix comes as a follow-up".
 TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
 failure leaves a revert on main plus a report (`bin/config-land-check.test.py`); a finished owned branch
-blocks the next turn with its land command (`bin/config_branches.test.py`).
+blocks the next turn with its land command (`bin/config_branches.test.py`); a holder with no progress past
+N loses the lock while a progressing one keeps it (`bin/config-land-check.test.py`).
 
 ### Test a change to Simon's live tools in a throwaway instance
 

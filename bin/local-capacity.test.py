@@ -1542,6 +1542,18 @@ class PriorityTests(unittest.TestCase):
         self.assertIn("config suite waits as background work: Simon's priority", err.getvalue())
         self.assertFalse(gate.background_wait(self.root, "config suite", 3600, sample=(90, 0, 8, None)))
 
+    def test_background_check_rides_out_a_busy_state_lock(self):
+        """Two config landers checking at once only contend for the state lock: the check retries it and
+        answers, never defers a whole recheck interval as "unreadable"."""
+        import threading
+        with gate.locked(self.root):
+            done = []
+            t = threading.Thread(target=lambda: done.append(gate.background_defer_reason(self.root, sample=(90, 0, 8, None))))
+            t.start()
+            time.sleep(0.6)
+        t.join(5)
+        self.assertEqual(done, [None])
+
     def test_background_work_waits_on_a_loaded_host_and_gives_up_with_exit_75(self):
         self.assertIn("CPU idle 5%", gate.background_defer_reason(self.root, sample=(5, 0, 8, None)))
         with self.assertRaisesRegex(gate.Busy, "config suite deferred: .*gave up after 0 min"):

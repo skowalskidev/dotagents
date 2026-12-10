@@ -846,9 +846,13 @@ def background_defer_reason(root, sample=None):
     """Why background work (a config landing suite) must wait now, or None. Simon's priority is front of the line
     for every Mac resource, so a live priority grant defers it before the host is even sampled; then the
     ordinary host gate (CPU idle, load, swap paging) with no priority allowance. An unreadable state defers too."""
-    try:
+    def read():
         with locked(root):
-            priority = read_priority(root)
+            return read_priority(root)
+    try:
+        # Two landers checking at once only contend for the state lock: retry it briefly, never defer a
+        # whole recheck interval for it (config-land-check.py yields before its locks, so callers overlap).
+        priority = retry_state_lock(read, time.monotonic() + 10)
     except GateError as exc:
         return "capacity state unreadable (%s)" % exc
     if priority:

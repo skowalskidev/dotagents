@@ -81,6 +81,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    follow-through) goes before the cosmetic one (theme, sidebar sections, styling). Simon, 2026-12-03: "that's
    all cosmetic but the other things were functional". TEST: with a functional and a cosmetic config change
    queued, the functional one lands first.
+   A config landing queue with no landing for over 2x the suite p95 is an incident you handle, never an ask
+   to Simon: `config-land-check.py --lock-status`, then rerun the queued land checks one at a time; a
+   stalled lock holder loses its lease to the next lander, so nobody kills a process
+   (`references/git-pr-deploy.md` § Land each finished unit on its own). TEST: no message asks Simon to stop
+   a lander or a lock holder.
 4. **Wait on events, never by re-reading, and never in the foreground:** `hc wait --children any|all` or
    `hc wait <t>` (status) for a worker, `gh run watch` or `gh pr checks --watch` for CI, each with
    `run_in_background: true`, then end the turn so Simon's next message is answered at once; `gh pr merge
