@@ -2313,9 +2313,17 @@ def _hold_on_merging(text: str) -> bool:
         verb = re.search(r"(?:merg|ship|deploy|land|releas|enqueue)\w*$", m.group(0), re.I)
         if verb and ASKING_RE.search(m.group(0)) and not re.match(r"(?:didn'?t|didnt|did not|never)\b", m.group(0), re.I):
             continue  # "stop asking to merge": the hold aims at the asking, not the merge
+        if verb and MERGE_MODIFIER_RE.match(text, m.end()):
+            continue  # "those don't need merge word": a noun compound about the order, not a hold on merging
         if not verb or not MERGE_NOUN_RE.search(text[:m.start() + verb.start()]):
             return True
     return False
+
+
+# A merge word used as a modifier of a noun about Simon's order ("merge word", "merge order", "merge approval"):
+# "also ensure to automerge my sre bot fixes prs those don't need merge word" (2026-12-10) widened his orders and
+# was read as a hold on #2104. "pause merge queue" still holds: the queue is the merging itself.
+MERGE_MODIFIER_RE = re.compile(r"\s+(?:words?|orders?|approvals?|asks?|requests?|buttons?|commands?)\b", re.I)
 
 
 ASKING_RE = re.compile(r"\b(?:ask\w*|tell\w*|tellin\w*|prompt\w*|request\w*|making me|make me|bother\w*|repeat\w*)\b",

@@ -1238,6 +1238,11 @@ def standing_order_failures(only: str) -> tuple:
          dict(command=cmd, turn=[("open-human", "merge #1920 #1921 #1186"),
                                  ("open-human", "but i want to go to sleep and not wait for the merge cycle to test")],
               env={**judge, "FAKE_PR": untouched}), False, ""),
+        ("'those don't need merge word' widens orders and holds nothing (2026-12-10: #2104 refused after it)",
+         dict(command=cmd, turn=[("open-human", "merge #1186"),
+                                 ("open-human", "also ensure to automerge my sre bot fixes prs those don't need merge "
+                                                "word")],
+              gates=gate, env={**judge, "FAKE_PR": untouched}), False, ""),
         ("conditional order before the bar: held, naming what is missing",
          dict(command=cmd, turn=[("open-human", "merge if ready https://github.com/acme/web/pull/1186")],
               env={**judge, "FAKE_PR": merged_main}), True, "stands and is carried out once"),
