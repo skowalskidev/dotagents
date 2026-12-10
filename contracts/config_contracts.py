@@ -77,6 +77,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
+            "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Gate simulator probes through host_platform: Linux web admission never invokes xcrun, an explicit simulator run or claim requires ios-simulator and names the Mac handoff, and capable Mac admission still reads simulator state (bin/local-capacity.test.py PlatformProbeTests).",
@@ -170,6 +171,7 @@ CONTRACTS: dict[str, dict] = {
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
             "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
+            "The lander holding agent-config-land.lock holds agent-config-suite-first.lock for its re-check; every other suite caller gives a freed suite lock back while that is held, so a landing waits for at most the suite already running (bin/config-land-check.test.py test_a_landing_takes_the_suite_lock_before_queued_validations).",
             "Two branches that edit one file at different lines both survive the second landing, and a same-line clash exits non-zero and pushes nothing (bin/config-land-check.test.py), so a landing never overwrites another lander's change.",
             "bin/config-land-check.test.py drives serialization, the named holder, the timeout, a killed holder, a conflicting main, a kept review after a main edit elsewhere in a touched file, the same-tree pass reuse, the other-tree and stale passes, and both load-timeout retries against a temp repo with stub checks; hooks/git-commit-guard.test.py drives its refusals.",
         ],
@@ -1738,6 +1740,7 @@ CONTRACTS: dict[str, dict] = {
             "median wait per machine.",
             "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
             "moves exist, else None; summary counts finished moves and those that saved time.",
+            "lb_metrics owns the load-balancing SLIs and SLOs over a time window: live queued seconds (max, median, count over 120 s) from live rows, idle-capacity minutes while work was parked and overload minutes from consecutive cap rows of one machine (a pair counts at most 4 h), each judged against LB_SLOS (liveQueuedSMax 120, idleWhileParkedMin 10, overloadMin 15); summary prints it; AGENT_ORCHESTRATOR_LOG overrides the log path (bin/orchestrator_log.test.py).",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -3124,6 +3127,7 @@ CONTRACTS: dict[str, dict] = {
             "A branch is unlanded until origin/main contains it; activity is the newer of its last commit and its owner's heartbeat.",
             "stop_gate lists only the calling session's own unlanded branches with no blocker or supersede record; block needs the blocker and its next action (at least 4 words) and supersede needs evidence.",
             "adoptable lists unlanded, non-superseded branches idle longer than ADOPT_AFTER_HOURS (4 h: past the longest leased suite run plus queue, and the config fetch cadence); a fresh heartbeat keeps a claim and adopt transfers ownership.",
+            "landable lists unlanded, non-blocked, non-superseded branches whose last commit is over LAND_AFTER_MIN (10) minutes old, in a clean worktree, with no lander running for it and no process working in it, oldest first; another session's branch only once its owner's heartbeat is that old too.",
             "bin/config_branches.test.py pins each of these.",
         ],
     },
@@ -3134,6 +3138,7 @@ CONTRACTS: dict[str, dict] = {
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
+            "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
     },
     "bin/kpi.py": {
@@ -3143,6 +3148,7 @@ CONTRACTS: dict[str, dict] = {
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
             "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
             "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
+            "units and session report loadBalancing from orchestrator_log.lb_metrics: units over the window, session over the transcript's first timestamp to now, so each session measures its own live waits, idle capacity while work was parked and overload minutes against their SLOs (bin/kpi.test.py).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Prints and stores counts only, never command, prompt or tool-input text.",
@@ -3166,10 +3172,10 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/config-branch-gate.py": {
         "mission": "The session that drafted a config change lands it or records why it cannot, so no rule sits unlanded for days.",
-        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks the archive line while the session owns an unlanded branch with no recorded blocker, never a task turn.",
+        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks a task turn while the session owns a landable (finished, no live lander) branch, and the archive line while it owns any unlanded branch with no recorded blocker.",
         "criteria": [
             "Wired in settings.json on Stop and on PostToolUse Bash.",
-            "Blocks only the owning session and only a turn ending with the archive line (a task turn never waits on config landing), names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
+            "Blocks a task turn of the owning session only for a landable branch (bin/config_branches.py landable), so each verified repair lands at the next turn boundary; blocks the archive line for any owned unlanded branch, names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
             "bin/config_branches.test.py drives each direction.",
         ],
     },
@@ -3180,6 +3186,7 @@ CONTRACTS: dict[str, dict] = {
             "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
+            "Lists every landable branch (bin/config_branches.py landable) under LANDABLE with its land command, to land at that turn boundary, oldest first, one at a time.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
@@ -3474,7 +3481,11 @@ CONTRACTS: dict[str, dict] = {
             "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",
             "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
-            "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high ranks every machine under its busy line by headroom, the orchestrator included; --measure places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
+            "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high ranks every machine under its busy line by headroom, the orchestrator included; --measure --quiet places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
+            "One priority model owns placement, preemption and resume: PRIORITIES live, high, normal, low with LEVEL_ORDER ranking live first; live places as high does, holds its machine, resumes first in fill, and classify_priority reads live-walk labels as live; a stack or preview task (--needs docker) and a live task leave a Mac at 1.5 per core and 0% idle for an idle docker worker (bin/machine_allocator.test.py OnePriorityModel).",
+            "route_live sends a live item to the agent holding Simon's live stack when it can read now, else an idle agent on a machine neither thrashing nor overloaded (the orchestrator's machine first), else to the orchestrator itself; it never picks an agent whose step is long or that is working without an interactive step; route records the send, ack records the queued seconds, and live-check and every fill re-route each item unacknowledged after LIVE_ACK_S (120 s) with a reroute: line and a logged rerouted row (bin/machine_allocator.test.py LiveRouting).",
+            "--measure without --quiet places like normal work and prints an interleave: line; ab-plan prints N runs per arm in ABBA blocks with each block's direction seeded; ab-verdict pairs the runs, needs at least 5 pairs and exits 0 when the median B/A ratio is at most 1 + tolerance (default 0.02), passing a 0.5% slower B and failing a 6% slower B under a load drifting 4x (bin/machine_allocator.test.py InterleavedTiming).",
+            "place, fill and status append one cap row per readable machine (free with the reserve slot, thrashing or overloaded, parked count) to the orchestrator log, and fill prints a pull <machine>: line for each machine free with nothing parked for it (bin/machine_allocator.test.py OnePriorityModel case 7).",
             "place --priority low (or a label classify_priority reads as low: SRE, bot upkeep, re-checks of green PRs, backlog, config learning) takes a worker, a full one before the orchestrator, and never the orchestrator while high work is held there or held on a machine past its busy line; a task whose need only the orchestrator meets stays there whatever its priority; high work is not stopped by the orchestrator core cap where low work is held and lists that low work under yield; priority_moves and balance_decision with a priority move held high work off a machine past its busy line and low work off the orchestrator (bin/machine_allocator.test.py PriorityPlacement).",
             "fill names at most one parked (paused or queued) task per machine, highest priority then oldest, only when the "
             "machine stays under every busy, thrash, overload and budget line after charging that task plus "
