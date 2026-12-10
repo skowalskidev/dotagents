@@ -33,6 +33,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import shlex
 import signal
 import stat
@@ -90,6 +91,7 @@ TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 AGENT_WORKTREE = re.compile(r"agent-([A-Za-z0-9_-]{1,64})\Z")
 SIMCTL_FIXTURE = None
 PRESSURE_FIXTURE = None
+DEDICATED_FIXTURE = None  # tests: {"dedicated": bool, "psi_memory_some10": n, "mem_available_gib": n, "ram_gib": n}
 HOST_FIXTURE = None
 DEVICE_PATH = re.compile(r"/CoreSimulator/Devices/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})/")
 TEST_BROWSER = "/Contents/MacOS/Google Chrome for Testing"
@@ -813,12 +815,65 @@ def background_cpu_percent(cores):
         return 0.0
 
 
-def host_reading(priority_allowance=False, sample=None):
+def dedicated_profile():
+    """(dedicated?, memory reading) for this machine. Dedicated = its own registry entry says `dedicated: true`
+    (bin/machine_allocator.py, the one owner of the profile); the memory reading feeds the allocator's thrash_reason.
+    Unreadable registry or probe = (False, None): the conservative profile."""
+    if DEDICATED_FIXTURE is not None:
+        fixture = dict(DEDICATED_FIXTURE)
+        return bool(fixture.pop("dedicated", False)), fixture
+    try:
+        import machine_allocator
+        if not machine_allocator.this_dedicated():
+            return False, None
+        info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
+        return True, {"psi_memory_some10": host_platform._psi_some10("memory"),
+                      "mem_available_gib": host_platform._gib(info.get("MemAvailable")),
+                      "ram_gib": host_platform._gib(info.get("MemTotal"))}
+    except Exception:
+        return False, None
+
+
+def dedicated_heavy_cap():
+    """(heavy leases this dedicated box may hold, why) or None off the dedicated profile: machine_allocator's
+    dedicated_slots from its cores and RAM, never above HEAVY_SLOTS. Each heavy job's memory grows after admission,
+    so the count is fixed up front (2026-12-11: three suites at once OOM-killed npm ci on a 7 GiB box)."""
+    dedicated, memory = dedicated_profile()
+    if not dedicated:
+        return None
+    import machine_allocator
+    cores, ram = os.cpu_count() or 1, (memory or {}).get("ram_gib") or 0
+    cap = min(HEAVY_SLOTS, machine_allocator.dedicated_slots(cores, ram))
+    return cap, "min(%d cores, (%.1f GiB RAM - %.1f reserve) / %.1f GiB per heavy job)" % (
+        cores, ram, machine_allocator.dedicated_reserve_gib(ram), machine_allocator.DEDICATED_HEAVY_JOB_GIB)
+
+
+def dedicated_memory_reason(memory):
+    """The dedicated box's floor, from the allocator's one definition (PSI memory, available RAM), or None."""
+    import machine_allocator
+    return machine_allocator.thrash_reason(memory, {"dedicated": True})
+
+
+def host_reading(priority_allowance=False, sample=None, profile=None):
     """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention only.
     Swap paging is a hard gate even under a priority: a thrashing machine completes less work with every job added
-    (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work)."""
+    (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work). A dedicated machine (registry
+    `dedicated: true`, machine_allocator.py) waives the CPU idle and load lines the way CI runners run flat out,
+    and defers on memory instead: PSI memory stall or available RAM under its floor (machine_allocator.thrash_reason)."""
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
+    dedicated, memory = dedicated_profile() if profile is None else profile
+    if dedicated:
+        reasons = []
+        if swap is not None and swap >= MAX_SWAP_MIB_S:
+            reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
+        floor = dedicated_memory_reason(memory or {})
+        if floor:
+            reasons.append(floor)
+        mem = memory or {}
+        line = "%s dedicated: CPU may run flat out (idle=%.0f%% load=%.1f on %d cores); memory psi=%s avail=%s GiB" % (
+            "DEFER" if reasons else "GO", idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
+        return line, "; ".join(reasons) or None
     reasons = []
     if swap is not None and swap >= MAX_SWAP_MIB_S:
         reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
@@ -2131,6 +2186,10 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         reserve_native = compute_only and legacy_lanes == 1
         free = [name for name, lease in zip(SLOTS, states)
                 if not lease and not ((second_slot_only or reserve_native) and name == LEASE_SLOT)]
+        cap = dedicated_heavy_cap()
+        if cap is not None and len(held) >= cap[0]:
+            raise Busy("dedicated box: %d of %d heavy jobs running (%s); keep editing or wait for one to finish"
+                       % (len(held), cap[0], cap[1]))
         if not free:
             raise Busy("%s: %s; keep editing or inspect and release an exact token" %
                        ("compute slots busy (one native lane reserved)" if reserve_native else
@@ -2420,10 +2479,50 @@ def terminate_group(child):
 HEAVY_NICE = 10  # leased heavy commands run below interactive work (the Orchestrator, Simon's apps): nice(1)
 
 
+SCOPE_PROBE = None  # tests: True/False instead of probing systemd-run --user
+
+
+def user_scope_works():
+    """True when `systemd-run --user --scope` can start a transient scope here (Linux, a user manager with the
+    memory controller delegated: cgroup v2). Probed once per run; any failure means run without a scope."""
+    if SCOPE_PROBE is not None:
+        return SCOPE_PROBE
+    if not sys.platform.startswith("linux") or not shutil.which("systemd-run"):
+        return False
+    try:
+        return subprocess.run(["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=infinity", "--", "true"],
+                              capture_output=True, timeout=10, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def memory_scope(command, ram_gib=None, cap=None):
+    """On Linux, run a leased heavy command inside its own cgroup v2 scope with MemoryHigh/MemoryMax/MemorySwapMax
+    from machine_allocator.job_memory_limits, so a runaway job is throttled and then OOM-killed alone instead of
+    taking the box (2026-12-11: three suites on asus, 7 GiB, OOM-killed npm ci). systemd-run --scope runs the
+    command synchronously in the caller's process (https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
+    so its pid and process group stay the lease's. macOS and a Linux without a user manager run it unchanged."""
+    if not user_scope_works():
+        return command
+    import machine_allocator
+    if ram_gib is None:
+        info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
+        ram_gib = host_platform._gib(info.get("MemTotal")) or 0
+    if cap is None:
+        dedicated = dedicated_heavy_cap()
+        cap = dedicated[0] if dedicated else HEAVY_SLOTS
+    limits = machine_allocator.job_memory_limits(ram_gib, cap)
+    props = []
+    for key in ("MemoryHigh", "MemoryMax", "MemorySwapMax"):
+        props += ["-p", "%s=%dM" % (key, int(limits[key] * 1024))]
+    return ["systemd-run", "--user", "--scope", "-q", "--collect", *props, "--", *command]
+
+
 def launch_granted(command, read_fd, legacy_fds=(), env=None):
     """Start the granted command at nice HEAVY_NICE: full speed on an idle host, behind interactive work on a
     busy one. Not `taskpolicy -b`/utility QoS: those throttle I/O and keep a build on efficiency cores even
-    when the host is idle."""
+    when the host is idle. On Linux it runs inside its own memory-limited scope (memory_scope)."""
+    command = memory_scope(command)
     if os.path.exists("/usr/bin/nice"):
         command = ["/usr/bin/nice", "-n", str(HEAVY_NICE), *command]
     return subprocess.Popen([sys.executable, "-c", GRANT_LAUNCHER, str(read_fd),
@@ -2993,7 +3092,9 @@ def main(argv=None):
                 raise GateError("--max-min must be a finite number at or above 0")
             background_wait(root, args.what, args.max_min * 60)
         elif args.action == "jobs":
-            print(host_platform.build_jobs(sample_host()[0]))
+            cap = dedicated_heavy_cap()
+            print(host_platform.build_jobs(sample_host()[0], dedicated=cap is not None,
+                                           cores=(os.cpu_count() or 1) // cap[0] if cap else None))
         elif args.action == "watchdog":
             reap_dead_leases(root)
             lines = [line for line in watchdog_lines(root) if line != "watchdog: clear"]

@@ -254,6 +254,29 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
+DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
+profile --name <n> --dedicated on`): admission there skips the CPU idle and load lines and defers only on
+memory, the way CI runners and build farms size work (Gradle workers and Bazel jobs default to the core
+count, [Gradle](https://docs.gradle.org/current/userguide/build_environment.html),
+[Bazel](https://bazel.build/reference/command-line-reference) caps concurrent actions by the CPU AND RAM each
+needs). It holds at most min(cores, floor((RAM - reserve) / 2.5 GiB)) heavy leases, never over `HEAVY_SLOTS`,
+and `jobs` splits the cores across them: a 4-core 7 GiB box runs 2 heavy jobs of 2 threads (2026-12-11: three
+suites at once OOM-killed npm ci there; per-job memory measured 1.1-2.5 GiB, a deno matrix 4.4).
+The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](https://docs.kernel.org/accounting/psi.html);
+systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
+or available RAM under max(1 GiB, 10% of RAM) is the second guard behind the slot count; a run queue 1.5x the cores with no idle CPU still queues,
+and a provider `cpu_budget` still binds first. Simon's daily laptop stays conservative.
+DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run` starts it as
+`systemd-run --user --scope -p MemoryHigh= -p MemoryMax= -p MemorySwapMax=` from
+`machine_allocator.job_memory_limits` (MemoryMax = RAM - reserve - the other jobs' 2.5 GiB each, MemoryHigh 85% of
+it, swap 1 GiB), so a runaway job is throttled, then OOM-killed alone, never a neighbour. systemd: "use
+MemoryHigh= as the main control mechanism and use MemoryMax= as the last line of defense"
+([resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
+[systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)). macOS, or a Linux with
+no user manager, runs the job unchanged. A box-wide killer of last resort is systemd-oomd (sudo to enable).
+TEST: `local-capacity.py cpu` on a dedicated box at 0% idle with PSI memory 0 prints `GO dedicated`; at
+PSI memory 25 it exits 75 naming the memory stall; a third heavy lease on a 4-core 7 GiB box exits 75.
+
 DO fill spare capacity beside the primary, waiting and resuming automatically and yielding at safe command
 boundaries (moved from `rules/process.md`; exit 75 and `prioritize` below).
 

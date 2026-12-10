@@ -58,6 +58,14 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
   boundary, each login and the role (a new remote machine is a `worker` unless he names it the
   orchestrator), on both the home machine's registry and the machine's own (`--local` there)
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
+- **DO mark a machine nobody works at `dedicated`** (an agent/build box, a home laptop given to agents):
+  `machine_allocator.py profile --name <name> --dedicated on` on both registries (or `register
+  --dedicated`). It runs flat out the way CI runners and build farms do: heavy slots min(cores, (RAM -
+  reserve) / 2.5 GiB), every core shared across them (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
+  § Machine-wide capacity). Leave Simon's daily laptop off it. On a laptop on mains power, also set
+  `powerprofilesctl set performance` when `power-profiles-daemon` runs; thermald and the firmware keep
+  their own thermal limits either way. Simon, 2026-12-11: "this is a laptop in my house that I have
+  dedicated to doing this ... just max it out".
 - **DO give a burstable VPS its provider CPU budget at registration** (`--cpu-budget`, § CPU budget on a
   burstable VPS below), then cap the box to the same number.
 TEST: `hc ls` shows the `<name>/t<N>` terminal with `parent` set to the launching agent, at its prompt. `machine_allocator.py status` lists the
