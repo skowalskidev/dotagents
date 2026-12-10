@@ -295,6 +295,11 @@ refund" while the support inbox was unread, and "we replied that day" about a re
 request; a gatherer whose failed reads became empty lists had nearly done the same).
 **DO treat a merge or deploy-readiness claim as a timing claim:** re-read its PR state on the same turn,
 per `references/git-pr-deploy.md` § Merging to the default branch.
+**DO name the unit a platform or vendor report counts (device models, installs, active users, sessions),
+read from that report's own definition, before quoting its number to anyone, and quote the people
+affected only from a people metric.** TEST: every count in a sent statement names its unit and source
+metric (the fix for a store's "no longer supports N devices" catalog-model count drafted to a teammate
+as N users losing the app, while the install statistics showed none).
 
 ### Naming — the reader must not have to open the implementation
 
