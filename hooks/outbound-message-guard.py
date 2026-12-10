@@ -101,28 +101,12 @@ def _digest(*parts: str) -> str:
     return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:24]
 
 
-def _assistant_texts(path: str) -> list:
-    """Every main-thread assistant text in the transcript, read line by line with the guard's own entry parser
-    (only lines naming an assistant are parsed)."""
+def _shown(text: str, transcript: str) -> bool:
+    """Every counted line of the message appears in a reply the session showed Simon: matched flattened against
+    the transcript index's assistant corpus (said_corpus; references/session-performance.md § Transcript index)."""
     g = _guard()
-    said = []
-    try:
-        with open(path, "rb") as f:
-            for line in f:
-                if b'"assistant"' not in line:
-                    continue
-                e = g._entry(line)
-                if e and e.get("type") == "assistant" and not e.get("isSidechain"):
-                    said.append(_norm(g.part_text((e.get("message") or {}).get("content"))))
-    except OSError:
-        return []
-    return said
-
-
-def _shown(text: str, said: list) -> bool:
-    """Every counted line of the message appears in a reply the session showed Simon."""
-    lines = [_norm(outbound_message.BULLET.sub("", ln)) for ln in outbound_message.counted_lines(text)]
-    corpus = " ".join(said)
+    lines = [g._flat(outbound_message.BULLET.sub("", ln)) for ln in outbound_message.counted_lines(text)]
+    corpus = g.said_corpus(transcript)
     return bool(lines) and all(ln in corpus for ln in lines if ln)
 
 
@@ -145,7 +129,7 @@ def typed_allowance(transcript: str, text: str) -> str:
     except (OSError, ValueError):
         state = {}
     for typed, when in reversed(recent):
-        if outbound_message.send_approval(typed) and _shown(text, _assistant_texts(transcript)):
+        if outbound_message.send_approval(typed) and _shown(text, transcript):
             return f'Simon typed "{typed.strip()}" after this draft was shown to him'
         words = outbound_message.asks_for_length(typed)
         if not words:
