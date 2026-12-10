@@ -101,8 +101,13 @@ yours) exits after about 61 s; an ssh shell shows `TMOUT` empty.
 - **DO name the machine after its own short hostname** (`ssh <host> hostname -s`) in Herdr (`--name`),
   the allocator (`--name`, `--herdr`) and any `~/.ssh/config` alias, unless Simon names it otherwise.
   A made-up name means three names for one box. Rename a misnamed one with `hc machine rename <old>
-  <hostname>`, then `register` the new name on both registries and drop the old entry (the fix for a box
-  registered as `simon-lan` while its hostname was `asus`, 2026-12-11).
+  <hostname>`, then `hc machine update <hostname>`: the rename is local, and the box keeps the old name
+  in its `~/.local/state/herdr-core/default/peers.json` (`calls_me`) and labels its exit notices with it
+  until its hc restarts (its terminals keep running). Then `register` the new name on both registries
+  and drop the old entry. Check: `ssh <host> 'grep -c <old> ~/.local/state/herdr-core/default/peers.json'`
+  prints `0` and `grep -l <old> ~/.config/agents/machines.json` on both sides prints nothing (the fix for
+  a box registered as `simon-lan` while its hostname was `asus`, whose notices still said
+  `simon-lan/t8` after the rename, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
   `hc machine ls`. With no alias, `--via` takes the whole ssh command
   (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<ip>'`), so no

@@ -4210,6 +4210,9 @@ def check_remote_machine_named_after_its_hostname() -> None:
     sec = ref.split("## 2 · Register it with Herdr", 1)[-1].split("\n## ", 1)[0]
     check("hostname -s" in sec and "--name" in sec,
           "references/remote-machine-setup.md § 2 must default the machine name to its `hostname -s`.")
+    check("hc machine update" in sec and "peers.json" in sec,
+          "§ 2's rename step must restart hc on the box (hc machine update) and check its peers.json, "
+          "or the box keeps labelling its notices with the old name.")
     check(re.search(r"TEST:.*hostname -s", sec) is not None,
           "§ 2's TEST must check both listings show the machine under its `hostname -s`.")
     skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
