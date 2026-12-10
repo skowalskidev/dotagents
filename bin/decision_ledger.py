@@ -21,7 +21,11 @@ WHAT IT DOES (one engine, hook events, no daemon):
   Stop              binds descriptive decisions to PRs that now exist (kind decision-bind) and, once per
                     decision, blocks the stop with "carry out the logged merge". It also follows each queued
                     merge: MERGED marks it executed; a PR the merge queue ejected (open, no queue entry) puts
-                    the order back to pending and blocks once with "re-queue it".
+                    the order back to pending and blocks once with "re-queue it"; CLOSED moves the order to the PR
+                    GitHub reports replacing it (carry: same repo, author and title tickets, body "Replaces #N"),
+                    else cancels it.
+  Re-affirm         "merge the ones that I've asked you to merge" (typed, no numbers) re-arms this session's open
+                    or carried orders (reaffirm); it creates no order and binds to no PR.
   PostToolUse Bash  `gh pr merge N` marks the decisions for N queued, never executed: only a PR GitHub
                     reports MERGED is executed (2026-12-07: orders for #1877 and #1778, given three times each,
                     were spent by queue runs the queue then ejected).
@@ -148,7 +152,8 @@ def replay(root: Path) -> dict:
                 covers = set(e.get("supersedes") or [])
                 for prev in out.values():
                     if prev["status"] in ("pending", "queued") and prev["action"] in ("merge", "approve") and (
-                            "all" in covers or prev["id"] in covers or (d["pr"] and d["pr"] == prev["pr"])
+                            "all" in covers or prev["id"] in covers
+                            or (d["pr"] and (d["pr"] == prev["pr"] or d["pr"] in prev.get("carried_from", [])))
                             or (not d["pr"] and not covers and not e.get("target_text"))):
                         prev["status"] = "superseded"
             out[e["id"]] = d
@@ -171,7 +176,35 @@ def replay(root: Path) -> dict:
                         d["ejected"], d["surfaced"] = d.get("ejected", 0) + 1, 0
         elif t == "cancel" and e.get("id") in out:
             out[e["id"]]["status"] = "cancelled"
+            out[e["id"]]["cancel_reason"] = str(e.get("reason") or "")
+        elif t == "carry" and e.get("id") in out and out[e["id"]]["action"] == "merge" and (
+                out[e["id"]]["status"] in ("pending", "queued")
+                or (out[e["id"]]["status"] == "cancelled" and carriable(out[e["id"]]))) and out[e["id"]]["pr"] == str(
+                e.get("from", "")):
+            # The PR it named was closed and replaced (find_replacement): the order moves, still pending.
+            d = out[e["id"]]
+            d.update(status="pending", pr=str(e.get("to", "")), head=str(e.get("head") or ""), surfaced=0,
+                     carried_at=str(e.get("ts") or ""), carried_from=d.get("carried_from", []) + [str(e["from"])])
+            d.pop("cancel_reason", None)
+        elif t == "rearm" and e.get("id") in out and out[e["id"]]["action"] == "merge" and (
+                out[e["id"]]["status"] in ("pending", "queued")
+                or (out[e["id"]]["status"] == "cancelled" and carriable(out[e["id"]]))):
+            # Simon re-confirmed his earlier orders with no numbers (reaffirm): surfaced again, a cancelled one pending.
+            d = out[e["id"]]
+            if d["status"] == "cancelled":
+                d["status"] = "pending"
+                d.pop("cancel_reason", None)
+            d["surfaced"], d["rearmed"] = 0, d.get("rearmed", 0) + 1
     return out
+
+
+# Cancels a closed PR's order may come back from: retire/follow_queue closing it ("closed"), or a line written
+# before cancels carried reasons (""). A retraction, a CLI cancel or an agent's note never comes back.
+CARRIABLE_REASONS = ("", "closed")
+
+
+def carriable(d: dict) -> bool:
+    return d.get("cancel_reason", "") in CARRIABLE_REASONS
 
 
 # ------------------------------------------------------------------ relay across sessions and machines
@@ -406,6 +439,8 @@ def keep(prompt: str, item: dict, prev_merge: bool, asked_merge: bool = False) -
     quote = " ".join(str(item.get("quote") or "").split())
     if is_question(prompt, quote):
         return False
+    if item.get("action") in ("merge", "approve") and third_party_merge(quote):
+        return False
     if item.get("action") in ("merge", "approve") and not MERGE_VERB.search(quote) and not (prev_merge or asked_merge):
         return False
     return True
@@ -465,8 +500,171 @@ def retire(root: Path, open_numbers: set) -> None:
             state = ""
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
-        elif state == "CLOSED":
-            append(root, {"t": "cancel", "id": d["id"]})
+        elif state == "CLOSED" and not carry(root, d):
+            append(root, {"t": "cancel", "id": d["id"], "reason": "closed"})
+
+
+# ------------------------------------------------------------------ carry an order to a replacement PR
+# A PR closed and replaced by a clean re-cut ("split the Pip PRs clean", 2026-12-10: #2004 -> #2128, #1997 -> #2116)
+# took Simon's typed merge order with it to 'cancelled', and he had to type the new number again. The order moves
+# when GitHub reports exactly one open PR that replaces it: same repo, same author, the same ticket ids in its title,
+# and a body that says "Replaces #N". Only GitHub's record decides, never an agent's text.
+TICKET_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")  # a tracker key in the title ("[TKT-2418]"); a branch
+# name is not read: "pip-2004-clean" names the old PR, not a ticket
+CARRY_WINDOW_H = 72
+CARRY_EVERY_S = 300
+CARRY_STAMP = Path(".context") / "decisions-carry.json"
+
+
+def _gh_pr(root: Path, number: str) -> dict:
+    try:
+        p = subprocess.run(["gh", "pr", "view", str(number), "--json", "number,state,author,title,headRefName,url"],
+                           cwd=root, capture_output=True, text=True, timeout=6)
+        return json.loads(p.stdout) if p.returncode == 0 else {}
+    except Exception:
+        return {}
+
+
+def tickets(pr: dict) -> set:
+    return set(TICKET_RE.findall(str(pr.get("title", ""))))
+
+
+def _repo(url: str) -> str:
+    got = re.search(r"github\.com/([^/]+/[^/]+)/pull/\d+", str(url or ""))
+    return got.group(1).lower() if got else ""
+
+
+def _login(pr: dict) -> str:
+    a = pr.get("author")
+    return str((a or {}).get("login") if isinstance(a, dict) else a or "").lower()
+
+
+def find_replacement(root: Path, closed: dict) -> dict | None:
+    """The one open PR that replaces `closed` (a gh pr view row of a CLOSED, unmerged PR), or None: same repo, same
+    author, the same non-empty ticket set, and a body saying "Replaces #N" (or the PR's URL)."""
+    n, repo, who, want = str(closed.get("number", "")), _repo(closed.get("url", "")), _login(closed), tickets(closed)
+    if closed.get("state") != "CLOSED" or not (n and repo and who and want):
+        return None
+    try:
+        p = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
+                            "number,author,title,headRefName,url,body,headRefOid"], cwd=root, capture_output=True,
+                           text=True, timeout=8)
+        rows = json.loads(p.stdout) if p.returncode == 0 else []
+    except Exception:
+        return None
+    says = re.compile(rf"\breplac(?:es|ing)\s+(?:pr\s*)?(?:#{n}|https://github\.com/{re.escape(repo)}/pull/{n})(?!\d)", re.I)
+    hits = [r for r in rows if isinstance(r, dict) and str(r.get("number")) != n and _repo(r.get("url", "")) == repo
+            and _login(r) == who and tickets(r) == want and says.search(str(r.get("body") or ""))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def carry(root: Path, d: dict, closed: dict | None = None) -> bool:
+    """Move merge order `d` from its closed PR to the PR that replaces it (find_replacement); True when it moved.
+    The carry line names both numbers and the replacement's head, which the merge guard reads as the order's head."""
+    closed = closed if closed is not None else _gh_pr(root, d["pr"])
+    new = find_replacement(root, closed)
+    if not new:
+        return False
+    head = str(new.get("headRefOid") or "").lower()
+    append(root, {"t": "carry", "id": d["id"], "from": d["pr"], "to": str(new["number"]),
+                  "head": head if re.fullmatch(r"[0-9a-f]{40}", head) else ""})
+    return True
+
+
+def carry_sweep(root: Path, force: bool = False, ids: set | None = None) -> list:
+    """Carry every merge order cancelled because its PR closed (CARRIABLE_REASONS) within CARRY_WINDOW_H, when a
+    replacement has opened since; at most once per CARRY_EVERY_S unless forced. Returns the carried ids."""
+    stamp = root / CARRY_STAMP
+    t = _now_s(None)
+    try:
+        if not force and t - float(json.loads(stamp.read_text()).get("at", 0)) < CARRY_EVERY_S:
+            return []
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps({"at": t}))
+    except OSError:
+        pass
+    lines, out = {}, []
+    try:
+        for line in (root / STORE).read_text(encoding="utf-8").splitlines():
+            e = json.loads(line)
+            if e.get("t") == "cancel":
+                lines[e.get("id")] = str(e.get("ts") or "")
+    except (OSError, ValueError):
+        return []
+    for d in replay(root).values():
+        if (d["status"] != "cancelled" or d["action"] != "merge" or not d["pr"] or not carriable(d)
+                or (ids is not None and d["id"] not in ids)):
+            continue
+        when = _instant(lines.get(d["id"], ""))
+        if not when or t - when.timestamp() > CARRY_WINDOW_H * 3600:
+            continue
+        if carry(root, d):
+            out.append(d["id"])
+    return out
+
+
+# ------------------------------------------------------------------ re-affirm earlier orders with no numbers
+# "merge the ones that I've asked you to merge", "merge what I already told you" (2026-12-10): re-arms every merge
+# order he typed this session that is still open or carried. It never creates an order: no PR it did not already name.
+REAFFIRM_RE = re.compile(r"\b(?:auto[- ]?)?merg\w*\b[^.?!\n]{0,40}?\b(?:ones?|what|prs?|those|these|them|everything|all)\b"
+                         r"[^.?!\n]{0,24}?\bi(?:'ve|\s+have|\s+had)?\s+(?:already\s+)?(?:asked|told|said|ordered|requested"
+                         r"|gave|named)\b", re.I)
+
+
+def reaffirms(text: str) -> bool:
+    """A typed sentence re-confirming earlier merge orders with no numbers: REAFFIRM_RE, as an order (not a question,
+    not negated)."""
+    flat = str(text or "").translate(_guard().APOSTROPHES)
+    for s in _guard().SENTENCE_SPLIT_RE.split(flat):
+        m = REAFFIRM_RE.search(s)
+        verb = re.compile(r"(?:auto[- ]?)?merg\w*", re.I).match(s, m.start()) if m else None
+        if verb and not s.rstrip().endswith("?") and not _guard().QUESTION_RE.match(s) and _guard()._verb_orders(s, verb):
+            return True
+    return False
+
+
+def reaffirm(root: Path, prompt: str, session: str) -> list:
+    """Re-arm this session's merge orders on a typed re-confirmation: carry closed ones to their replacement, surface
+    pending and queued ones again, and put back one cancelled for a close whose PR is open again. A retraction or any
+    other cancel stays cancelled, a held (superseded) order stays held, a merged one stays done. Returns the ids."""
+    if not reaffirms(prompt):
+        return []
+    mine = [d for d in replay(root).values() if d["action"] == "merge" and d["pr"] and d.get("session") == session
+            and not orders_nothing(d.get("quote", ""))]
+    carry_sweep(root, force=True, ids={d["id"] for d in mine})
+    out = []
+    for d in replay(root).values():
+        if d["id"] not in {m["id"] for m in mine}:
+            continue
+        if d["status"] == "cancelled" and (not carriable(d) or _gh_pr(root, d["pr"]).get("state") != "OPEN"):
+            continue
+        if d["status"] in ("pending", "queued", "cancelled"):
+            append(root, {"t": "rearm", "id": d["id"], "quote": " ".join(prompt.split())[:200]})
+            out.append(d["id"])
+    return out
+
+
+# "i will tell david to merge his own prs" (2026-12-10, 0b407351): someone else merging their own PRs is no order for
+# us, and binds to no PR.
+THIRD_PARTY_MERGE_RE = re.compile(
+    r"\b(?:tell|ask|let|have|get|remind|ping)\s+(?!you\b|claude\b)[a-z]+\s+(?:to\s+)?(?:auto[- ]?)?merg\w*"
+    r"|\b(?:he|she|they|[a-z]+)\s+(?:will|'ll|can|should|is going to|wants to)\s+(?:auto[- ]?)?merg\w*\s+(?:his|her|their)\b"
+    r"|\b(?:his|her|their)\s+own\s+prs?\b", re.I)
+
+
+def third_party_merge(text: str) -> bool:
+    flat = str(text or "").translate(_guard().APOSTROPHES)
+    return bool(THIRD_PARTY_MERGE_RE.search(flat)) and not re.search(r"\b(?:you|claude)\s+(?:can\s+|should\s+)?merge\b", flat, re.I)
+
+
+def orders_nothing(quote: str) -> bool:
+    """A merge quote that orders no PR of its own: a bare merge word (binds_nothing), a re-confirmation of earlier
+    orders (reaffirms: those orders carry it), or someone else merging their own PRs (third_party_merge)."""
+    named = bool(_guard().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
+    return binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)))
 
 
 def _entered_since(node: dict, since: str):
@@ -516,7 +714,8 @@ def queue_state(root: Path, number: str, since: str = "") -> str:
 
 
 def follow_queue(root: Path, session: str = "") -> list:
-    """Follow every queued merge (this session's, when given): MERGED marks it executed, CLOSED cancels it, and a
+    """Follow every queued merge (this session's, when given): MERGED marks it executed, CLOSED carries it
+    to its replacement (carry) or cancels it, and a
     PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions so the Stop
     hook asks for the re-queue. Simon's order stands across the ejection (hooks/git-commit-guard.py standing_order)."""
     ejected = []
@@ -526,8 +725,8 @@ def follow_queue(root: Path, session: str = "") -> list:
         state = queue_state(root, d["pr"], d.get("queued_at", ""))
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
-        elif state == "CLOSED":
-            append(root, {"t": "cancel", "id": d["id"]})
+        elif state == "CLOSED" and not carry(root, d):
+            append(root, {"t": "cancel", "id": d["id"], "reason": "closed"})
         elif state == "NEVER":  # the run never queued it: no "left the merge queue" demand (2026-12-08, #1924)
             append(root, {"t": "unqueued", "pr": d["pr"]})
         elif state == "OPEN":
@@ -568,6 +767,7 @@ def record(root: Path, payload: dict, prs: list | None = None) -> None:
                                    _guard().said_corpus(str(payload.get("transcript_path") or "")))
     _record_finish_line(root, payload, prompt)
     retract(root, prompt)
+    reaffirm(root, prompt, str(payload.get("session_id") or ""))
     explicit = explicit_orders(prompt)
     prs = open_prs(root) if prs is None else prs  # one `gh pr list` per hook run, not one per step
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
@@ -675,8 +875,8 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         target = re.sub(r"\D", "", str(item.get("target") or ""))
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
-        if item["action"] in ("merge", "approve") and binds_nothing(quote):
-            continue  # "merge v": names no PR, so it orders none (2026-12-08)
+        if item["action"] in ("merge", "approve") and orders_nothing(quote):
+            continue  # "merge v", "merge the ones I asked you to", "tell david to merge his own prs": no PR of its own
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session,
                       "action": item["action"], "target": target, "target_text": str(item.get("target_text") or "")[:300],
@@ -692,7 +892,7 @@ def bind(root: Path, candidates: list) -> None:
     number)."""
     for d in replay(root).values():
         if (d["status"] != "pending" or d["action"] != "merge" or d["pr"] or not d.get("target_text")
-                or binds_nothing(d.get("quote", ""))):
+                or orders_nothing(d.get("quote", ""))):
             continue
         cands = [{**c, "opened_after": c["number"] not in d.get("open_before", [])}
                  for c in candidates if c["number"] not in d.get("exclude", [])]
@@ -710,7 +910,7 @@ def ready(root: Path, session: str = "") -> list:
     store is per project, and another session reading one as its own order is the failure this prevents
     (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
     return [d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
-            and not (session and d.get("session") and d["session"] != session)]
+            and not orders_nothing(d.get("quote", "")) and not (session and d.get("session") and d["session"] != session)]
 
 
 def surface_text(decisions: list) -> str:
@@ -719,7 +919,9 @@ def surface_text(decisions: list) -> str:
          f"(\"{d['quote'][:80]}\") stands. Re-queue it now without asking: merge the base in if it conflicts, wait for "
          f"CI on the new head, then run `gh pr merge {d['pr']} --match-head-commit <new head sha>`. A later "
          "hold supersedes it." if d.get("ejected") else
-         f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\"). "
+         f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\""
+         + (f"; carried from #{', #'.join(d['carried_from'])}, which #{d['pr']} replaces" if d.get("carried_from") else "")
+         + "). "
          f"Carry it out without being told again: when the ship gate passes and CI is green on its head, run "
          f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. A later hold supersedes it.") for d in decisions)
 
@@ -748,7 +950,8 @@ def to_show(root: Path, decisions: list, now_s: float | None = None) -> list:
     """The orders to print in full: new, ejected since last shown, or last shown REPROMPT_S ago."""
     t, seen = _now_s(now_s), _prompted(root)
     return [d for d in decisions if d.get("ejected", 0) > seen.get(d["id"] + ":ejected", 0)
-            or t - float(seen.get(d["id"], 0)) >= REPROMPT_S]
+            or d.get("rearmed", 0) > seen.get(d["id"] + ":rearmed", 0) or d.get("carried_from")
+            and seen.get(d["id"] + ":pr") != d["pr"] or t - float(seen.get(d["id"], 0)) >= REPROMPT_S]
 
 
 def prompt_text(root: Path, decisions: list, now_s: float | None = None) -> str:
@@ -775,6 +978,10 @@ def mark_prompted(root: Path, decisions: list, now_s: float | None = None) -> No
         keep[d["id"]] = t
         if d.get("ejected"):
             keep[d["id"] + ":ejected"] = d["ejected"]
+        if d.get("rearmed"):
+            keep[d["id"] + ":rearmed"] = d["rearmed"]
+        if d.get("carried_from"):
+            keep[d["id"] + ":pr"] = d["pr"]
     try:
         (root / PROMPTED).parent.mkdir(parents=True, exist_ok=True)
         tmp = (root / PROMPTED).with_name(PROMPTED.name + ".tmp")
@@ -792,7 +999,7 @@ def parent_order(root: Path, number: str, typed: list) -> dict | None:
     found = None
     for d in replay(root).values():
         if (d["status"] in ("pending", "queued", "executed") and d["action"] == "merge" and d["pr"] == str(number)
-                and not binds_nothing(d["quote"]) and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
+                and not orders_nothing(d["quote"]) and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
             found = d
     return found
 
@@ -811,7 +1018,7 @@ def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, b
         found = None
         for d in replay(root).values():  # the newest wins; queued counts: a queue run never spends an order
             if (d["status"] in ("pending", "queued") and d["action"] == "merge" and d["pr"] == str(number)
-                    and number not in d.get("exclude", []) and not binds_nothing(d["quote"])
+                    and number not in d.get("exclude", []) and not orders_nothing(d["quote"])
                     and (any(" ".join(d["quote"].lower().split()) in t for t in flat)
                          or (session and d.get("session") and d.get("session") != session))):
                 found = d
@@ -830,7 +1037,7 @@ def order_quote(root: Path, decision_id: str) -> str:
     that id that is a merge; "" otherwise. The gate's waiver reads it (intent-ledger.sh gate ... N/A
     "waived by Simon: <quote> [order <id>]"), so his merge order is the waiver of evidence-only stages."""
     d = replay(root).get(decision_id)
-    if d and d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not binds_nothing(
+    if d and d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not orders_nothing(
             d.get("quote", "")):
         return str(d.get("quote", ""))
     try:
@@ -866,6 +1073,7 @@ def main(argv: list) -> int:
                 prs = open_prs(root)
                 record(root, payload, prs)
                 retire(root, {p["number"] for p in prs})
+                carry_sweep(root)
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
@@ -899,7 +1107,8 @@ def main(argv: list) -> int:
     root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None)
     if argv[0] == "list":
         for d in replay(root).values():
-            print(f"{d['id']}\t{d['status']}\t{d['action']}\t#{d['pr'] or '-'}\t{d.get('target_text', '')[:50]}\t{d['quote'][:60]}")
+            print(f"{d['id']}\t{d['status']}\t{d['action']}\t#{d['pr'] or '-'}"
+                  f"{' (from #' + ', #'.join(d['carried_from']) + ')' if d.get('carried_from') else ''}\t{d.get('target_text', '')[:50]}\t{d['quote'][:60]}")
         return 0
     if argv[0] == "quote" and len(argv) > 1:
         said = order_quote(root, argv[1])
@@ -909,7 +1118,7 @@ def main(argv: list) -> int:
         print(said)
         return 0
     if argv[0] == "cancel" and len(argv) > 1:
-        append(root, {"t": "cancel", "id": argv[1]})
+        append(root, {"t": "cancel", "id": argv[1], "reason": "cli"})
         return 0
     if argv[0] == "forward" and len(argv) > 1 and "--repo" in argv:
         print(json.dumps(forward(root, argv[1], argv[argv.index("--repo") + 1]), ensure_ascii=False))

@@ -3774,7 +3774,7 @@ CONTRACTS: dict[str, dict] = {
             "A merge or approve decision stands only with a merge-family verb in its quote (merge, land, ship, deploy, approve, auto-merge) or inside a merge exchange (the previous message logged a merge, or the previous reply asked a merge question); bin/decision_ledger.test.py case 8b replays the 5 Dec 2026 recording order 'Go ahead: #1298 base, then the heads' and logs nothing.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only the hook writes a decision, from a typed prompt.",
-            "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
+            "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged, bound or returned by decision_for; decision_for finds a bound decision before any decision-bind call; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
             "A decision-extract that timed out or failed on a message holding a merge verb (no explicit order, not a "
@@ -3782,6 +3782,16 @@ CONTRACTS: dict[str, dict] = {
             "first, within HAIKU_S); after UNEXTRACTED_TRIES failed tries it is marked lost and Stop blocks once naming "
             "the message (bin/decision_ledger.test.py order_survives_timeouts: the #2043 'ok so do that ie automerge').",
             "`quote <id>` (order_quote) prints the words of a signed merge decision that is pending, queued or executed and binds a PR, else of a verified unexpired relay token with that id, and exits 1 for anything else (a hold, a superseded or unknown id); intent-ledger.sh gate reads it for a \"[order <id>]\" waiver (bin/decision_ledger.test.py order_quote).",
+            "Simon's merge order is never lost (bin/decision_ledger.test.py merge_orders_not_lost, the 10 Dec 2026 "
+            "words): a typed line that repeats the hand-back is still his order when it is an explicit merge order of at "
+            "most 10 words or one the reply quoted for him to type ('merge #2116 when ready'); bare #N, URL, 'when ready', "
+            "'if safe', a typed slash command's arguments, a trailing /sk: call, '#N merge when ready' and several numbers "
+            "each log one order per PR; an order whose PR GitHub reports CLOSED moves to the one open PR in the same repo "
+            "by the same author with the same title ticket ids whose body says 'Replaces #N' (a carry line names both "
+            "numbers; a typed hold on either number still wins; a retracted order never moves); a typed numberless "
+            "re-confirmation ('merge the ones that I've asked you to merge') re-arms this session's open or carried "
+            "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "
+            "is never logged, bound or read as an order.",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the guard allows it and denies the excluded one, a later hold blocks, a forged line is ignored.",
         ],
     },
