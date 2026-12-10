@@ -38,7 +38,7 @@ device codes in one terminal:
    ```
    ssh -t <host> 'bash ~/.agents/dotfiles/remote-box-sudo.sh && bash ~/.agents/dotfiles/remote-box-login.sh'
    ```
-   Expect `remote-box-sudo: done: ...`, then three logins, each printing a URL and a one-time code he
+   Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, ...`, then three logins, each printing a URL and a one-time code he
    opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
    `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
    `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
@@ -83,6 +83,18 @@ TEST: `ssh -o BatchMode=yes <alias> true` exits 0 twice, 13 hours apart, with no
 TEST: `systemctl is-enabled suspend.target` prints `masked`; `systemd-analyze cat-config
 systemd/logind.conf` shows the seven `ignore` lines; `cat /proc/cmdline` holds `consoleblank=60` after
 the next reboot.
+- **DO make a woken console ask for a password** (`dotfiles/remote-box-sudo.sh`): `readonly TMOUT=60`
+  in `/etc/profile.d/99-console-tmout.sh`, set only when `tty` matches `/dev/tty[0-9]*`, so a console
+  login shell exits after 60 s idle and getty shows the login prompt. This is the CIS "default user
+  shell timeout" control and [DISA STIG V-270680](https://www.stigviewer.com/stigs/canonical_ubuntu_2404_lts/2026-02-06/finding/V-270680)
+  (`TMOUT` in `/etc/profile.d`), scoped to the console: ssh, tmux and Herdr shells run on `/dev/pts`
+  and agent processes never wait at a prompt, so no agent work ends. The script then ends any console
+  login already open (`loginctl terminate-session`), which never read the file. `vlock -a` locks only
+  when someone runs it, so it does not cover an idle console. (Simon, 2026-12-11: "i think password
+  protection is better than no protection".)
+TEST: `loginctl list-sessions` shows no `tty1` session and `ps -t tty1` shows `agetty`; a test login
+shell on tty1 (`systemd-run --user bash -c 'bash --login -i <>/dev/tty1 >&0 2>&0'`, while tty1 is
+yours) exits after about 61 s; an ssh shell shows `TMOUT` empty.
 
 ## 2 · Register it with Herdr
 
@@ -298,7 +310,10 @@ Run each, and hand back one pass table, one row per check:
    burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
    (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
-6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` (§ 1b).
+6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
+   `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).
+6d. **Console asks for a password:** `loginctl list-sessions` has no `tty1` row and `ps -t tty1` shows
+   `agetty`; `grep TMOUT /etc/profile.d/99-console-tmout.sh` prints the scoped line (§ 1b).
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".

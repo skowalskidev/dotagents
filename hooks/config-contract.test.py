@@ -4192,6 +4192,10 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
                 "HandleLidSwitchDocked=ignore", "IdleAction=ignore",
                 "mask sleep.target suspend.target hibernate.target hybrid-sleep.target", "consoleblank=60"):
         check(key in sudo, f"remote-box-sudo.sh must keep the box awake: {key} is missing.")
+    for key in ("/etc/profile.d/99-console-tmout.sh", "readonly TMOUT=60", "/dev/tty[0-9]*", "loginctl terminate-session"):
+        check(key in sudo, f"remote-box-sudo.sh must make a woken console ask for a password: {key} is missing.")
+    check("99-console-tmout.sh" in ref and "6d." in ref,
+          "references/remote-machine-setup.md must verify the console password step (§ 7 row 6d).")
     check("systemctl restart systemd-logind" not in sudo,
           "remote-box-sudo.sh must reload logind to apply the drop-in, not restart it.")
     check("is-enabled suspend.target" in ref and "masked" in ref,

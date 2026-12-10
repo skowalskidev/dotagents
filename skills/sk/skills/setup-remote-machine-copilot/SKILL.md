@@ -23,7 +23,11 @@ first; this file only orders the run.
 
 Follow the reference's § Run order: preflight, config clone and the user-space script first, then
 Simon's two-line block (the sudo + login `ssh -t` line, whose sudo script also keeps the box from ever sleeping per reference § 1b, and the `additionalDirectories` line) plus any
-preflight FIX lines. Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
+preflight FIX lines. Walk the sudo line like the `additionalDirectories` step: the exact
+`ssh -t <user>@<host> 'bash ~/.agents/dotfiles/remote-box-sudo.sh'` line (alone for a box already
+logged in), its expected `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, ...`,
+then your own verify run of the reference's § 7 rows 6c and 6d (never sleeps, screen blanks at 60 s,
+the woken console asks for a password). Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
 kinds) into ONE numbered block with the exact command and its expected result. Verify `ssh <host> 'command -v codex claude'` (non-login) prints both, else install the
 launchers (reference § 4). Always include the
 `additionalDirectories` step from the reference's § 4 (the exact `! ssh <host> ...` line, its expected

@@ -53,4 +53,15 @@ fi
 # Reload logind to apply the drop-in (CanReload=yes on systemd 259); no restart needed.
 sudo systemctl reload systemd-logind 2>/dev/null || sudo systemctl kill -s HUP systemd-logind
 
-echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"
+# Waking the screen asks for a password: a console (tty) login shell exits after 60 s idle and getty
+# shows the login prompt (CIS "default user shell timeout", DISA STIG V-270680: readonly TMOUT in
+# /etc/profile.d). ssh, tmux and Herdr shells run on /dev/pts and keep running.
+printf '%s\n' '# agent box: a console (tty) login ends after 60 s idle; ssh, tmux and Herdr shells (/dev/pts) are untouched.' \
+  'case "$(tty 2>/dev/null)" in /dev/tty[0-9]*) declare -p TMOUT >/dev/null 2>&1 || { readonly TMOUT=60; export TMOUT; } ;; esac' \
+  | sudo tee /etc/profile.d/99-console-tmout.sh >/dev/null
+# A console login already open never read the file: end it, so tty1 shows the login prompt now.
+for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$USER" '$3 == u && $7 ~ /^tty[0-9]+$/ {print $1}'); do
+  loginctl terminate-session "$s"
+done
+
+echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), $(ls /usr/local/bin | tr '\n' ' ')"
