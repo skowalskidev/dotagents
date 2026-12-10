@@ -562,6 +562,22 @@ def write_summary(entry: dict) -> None:
                        f"- backlog left: {entry.get('backlog', 0)} items\n")
 
 
+def quota_soft_stop() -> str:
+    """A reason to skip while the plan sits past the quota soft stop (references/usage-limits.md); the bookmark
+    keeps the backlog, so the next start after the reset catches it up."""
+    saved = os.environ.get("AGENT_HOME")
+    try:
+        sys.path.insert(0, str(CODE / "bin"))
+        import quota_resume  # noqa: PLC0415
+        os.environ["AGENT_HOME"] = str(AGENTS)
+        hit = quota_resume.soft_stop("claude")
+    except Exception:  # noqa: BLE001 - never block the run on a reading error
+        return ""
+    finally:
+        os.environ.pop("AGENT_HOME", None) if saved is None else os.environ.__setitem__("AGENT_HOME", saved)
+    return f"quota soft stop: {hit[0]} at {round(hit[1])}%" if hit else ""
+
+
 def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) -> int:
     RUNS.mkdir(parents=True, exist_ok=True)
     lock = (RUNS / "run.lock").open("w")
@@ -571,7 +587,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False) 
         print("nightly learning: another run holds the lock")
         return 0
     bm = load_bookmark() if BOOKMARK.exists() else init_bookmark()
-    why = gate(bm, trigger)
+    why = gate(bm, trigger) or quota_soft_stop()
     if why:
         print(f"nightly learning: skipped ({why})")
         return 0

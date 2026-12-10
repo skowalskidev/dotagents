@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Pins bin/subscription_balance.py on Simon's 2026-12-11 numbers: Claude 82% used, soft stop at 95%, weekly reset
+Saturday 18:00 Bangkok; Codex 12% used, resets Wednesday 16 Dec 18:06, drained to 10% left then reviews only.
+Workers go to Codex first (its headroom expires fastest per hour), Codex drops out at its floor, the order comes
+back after a reset, and a sub that needs a login is named for Simon instead of used."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parent / 'subscription_balance.py'
+FAILURES: list = []
+NOW = 1796927400             # Fri 11 Dec 2026 01:30 +07
+CODEX_RESET = 1797419199     # Wed 16 Dec 2026 18:06 +07 (5 d 16 h later)
+
+
+def check(ok, msg):
+    if not ok:
+        FAILURES.append(msg)
+        print('FAIL:', msg)
+
+
+def setup(codex_used=None, claude_used=None, extra_sub=None):
+    tmp = Path(tempfile.mkdtemp(prefix='subs-test-'))
+    subs = {'subscriptions': [
+        {'provider': 'anthropic', 'plan': 'Max', 'floor_pct_left': 5, 'reserve_role': 'orchestrator',
+         'weekly_reset': {'weekday': 'Sat', 'time': '18:00', 'tz': 'Asia/Bangkok'},
+         'stated': {'used_pct': 82, 'at': NOW}},
+        {'provider': 'openai', 'plan': 'Pro', 'floor_pct_left': 10, 'reserve_role': 'reviews',
+         'resets_at': CODEX_RESET, 'stated': {'used_pct': 12, 'at': NOW}}] + ([extra_sub] if extra_sub else [])}
+    (tmp / 'subs.json').write_text(json.dumps(subs))
+    (tmp / 'agents').mkdir()
+    (tmp / 'agents' / 'identity.local.json').write_text(json.dumps({'workerProviderOrder': ['anthropic', 'openai'],
+                                                                     'other': 'kept'}))
+    if codex_used is not None:
+        (tmp / 'codex').mkdir()
+        (tmp / 'codex' / 'r.jsonl').write_text(json.dumps({'payload': {'rate_limits': {
+            'primary': {'used_percent': codex_used, 'window_minutes': 10080, 'resets_at': CODEX_RESET},
+            'secondary': None, 'plan_type': 'pro', 'rate_limit_reached_type': None}}}, separators=(',', ':')) + '\n')
+    if claude_used is not None:
+        (tmp / 'agents' / 'state' / 'quota').mkdir(parents=True)
+        (tmp / 'agents' / 'state' / 'quota' / 'reading.json').write_text(json.dumps({'windows': {
+            'seven_day': {'pct': claude_used, 'resets_at': NOW + 2 * 86400}}}))
+    return tmp
+
+
+def run(tmp, *args, now=NOW):
+    env = dict(os.environ, QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'),
+               AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
+               AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
+    env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
+    r = subprocess.run([sys.executable, str(ENGINE), *args], capture_output=True, text=True, env=env, timeout=30)
+    check(r.returncode in (0, 1), 'exit code: ' + r.stderr[-300:])
+    return r.stdout
+
+
+def order(tmp):
+    return json.loads((tmp / 'agents' / 'identity.local.json').read_text())['workerProviderOrder']
+
+
+def test_simons_numbers():
+    tmp = setup()
+    out = run(tmp, 'status')
+    check('worker order: openai > anthropic' in out, 'Codex first: 78%% over 5d16h beats 13%% over 1.7 d:\n' + out)
+    check('stated by Simon' in out and 'Sat 18:00' in out, 'stated figures and the Saturday 18:00 reset show')
+    check('-> openai > anthropic' in run(tmp, 'apply'), 'apply flips the order')
+    data = json.loads((tmp / 'agents' / 'identity.local.json').read_text())
+    check(data['workerProviderOrder'] == ['openai', 'anthropic'] and data['other'] == 'kept',
+          'apply writes only workerProviderOrder')
+    check('unchanged' in run(tmp, 'apply'), 'a second apply changes nothing')
+    check(run(tmp, 'stop-pct', 'openai').strip() == '90.0', 'Codex soft-stops at 90% used (10% kept)')
+    check(run(tmp, 'stop-pct', 'anthropic').strip() == '95.0', 'Claude soft-stops at 95%')
+
+
+def test_codex_floor_then_reviews_only():
+    tmp = setup(codex_used=91.0)
+    out = run(tmp, 'status')
+    check('worker order: anthropic' in out and 'reviews only' in out and 'live codex reading' in out,
+          'Codex past its floor leaves the worker order and keeps reviews:\n' + out)
+    run(tmp, 'apply')
+    check(order(tmp) == ['anthropic'], 'workers move back to Claude')
+
+
+def test_all_at_floor_then_reset():
+    tmp = setup(codex_used=95.0, claude_used=96.0)
+    out = run(tmp, 'status')
+    check('all at floor' in out and 'soft stop until' in out, 'all subs at floor: order kept, soft stop named')
+    run(tmp, 'apply')
+    check(order(tmp) == ['anthropic', 'openai'], 'the order is left alone while everything waits')
+    tmp = setup()
+    out = run(tmp, 'status', now=1797073200 + 3600)     # Sat 12 Dec 19:00 +07, after Claude's weekly reset
+    check('reset since Simon stated it' in out and 'used 0%' in out and 'resets Sat 18:00' in out,
+          'after the Saturday reset Claude counts as 0% used until the next Saturday:\n' + out)
+
+
+def test_sub_needing_simon():
+    tmp = setup(extra_sub={'provider': 'openai', 'plan': 'Plus (second account)', 'floor_pct_left': 10,
+                           'resets_at': NOW + 86400, 'stated': {'used_pct': 0, 'at': NOW},
+                           'needs': 'sign in to the second ChatGPT account with codex login'})
+    out = run(tmp, 'status')
+    check('needs Simon: openai: sign in to the second ChatGPT account' in out, 'a sub needing a login is named:\n' + out)
+
+
+if __name__ == '__main__':
+    for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
+               test_sub_needing_simon):
+        fn()
+    print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
+    sys.exit(1 if FAILURES else 0)

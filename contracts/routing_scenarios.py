@@ -212,6 +212,11 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
     #
+    # meta-subscription-load-balance — which AI subscription the workers spend, floors and resets.
+    {"phrase": "load balance my subscriptions", "expect": "meta-subscription-load-balance"},
+    {"phrase": "we're running out of claude, move to codex", "expect": "meta-subscription-load-balance"},
+    {"phrase": "drain codex to 10% and keep it for reviews", "expect": "meta-subscription-load-balance"},
+    #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
     {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},
@@ -666,4 +671,17 @@ HOOK_ROUTING += [
      'tool_input': {'prompt': 'Inspect our app preview at http://localhost:3000'},
      'decides': {'connector-first-guard.py': 'allow'}}
     for tool in ('Agent', 'Task')
+]
+
+# The quota soft stop and resume (bin/quota_resume.py): every prompt, session start and tool result reads the
+# stored usage reading; PreToolUse on Agent, Task and Bash denies new heavy work past the threshold; StopFailure
+# on rate_limit checkpoints a session that hit the hard limit mid-turn.
+for case in HOOK_ROUTING:
+    if (case['event'] in ('UserPromptSubmit', 'SessionStart', 'PostToolUse')
+            or (case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task', 'Bash'))):
+        case['expect'].append('quota_resume.py')
+HOOK_ROUTING += [
+    {"event": "StopFailure", "tool": "rate_limit", "expect": ["quota_resume.py"]},
+    {"event": "StopFailure", "tool": "server_error", "expect": []},
+    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py"]},
 ]
