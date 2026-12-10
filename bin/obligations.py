@@ -329,11 +329,28 @@ def store_rows(root):
         return []
 
 
+class store_lock:
+    """The store's flock: store_add appends under it, bin/state_retention.py rewrites under it."""
+
+    def __init__(self, root):
+        self.path = Path(root) / STORE.with_name(STORE.name + ".lock")
+
+    def __enter__(self):
+        import fcntl
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(self.path, "a")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
 def store_add(root, row):
     path = Path(root) / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {"ts": _now(), **row}
-    with open(path, "a", encoding="utf-8") as f:
+    with store_lock(root), open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
     return row
 
@@ -631,11 +648,20 @@ def overdue_text(rows):
                                "\"<reason>\" [--owner simon]` (references/planning-and-tracking.md § Open obligations).")
 
 
+def _transcript_index():
+    """bin/transcript_index.py: reads a multi-day transcript from its end or from the last byte read."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_transcript_index", Path(__file__).resolve().parent / "transcript_index.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def turn_window(transcript):
     """(turn start epoch, all assistant text since it) from the transcript tail."""
     start, texts = None, []
     try:
-        lines = Path(transcript).read_text(encoding="utf-8").splitlines()[-3000:]
+        lines = _transcript_index().tail_lines(transcript, 3000)  # read from the end, not the whole file
     except OSError:
         return None, ""
     for line in lines:

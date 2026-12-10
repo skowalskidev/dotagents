@@ -17,6 +17,7 @@ from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="state-retention-"))
 os.environ.update({"AGENT_STATE_ARCHIVE": str(TMP / "archive"), "DECISION_LEDGER_HOME": str(TMP / "keys"),
+                   "AGENT_CLAUDE_PROJECTS": str(TMP / "projects"),
                    "AGENT_SESSION_LEARNING_DIR": str(TMP / "learning"), "AGENT_HOME": str(TMP / "agents")})
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
@@ -233,7 +234,66 @@ def plan_case():
     check(not plan.exists() and (sr.archive_dir(root) / "plans" / plan.name).exists(), "a plan idle 3 days is archived whole")
 
 
+def relay_ask_case():
+    """A multi-day session with no learning record: a worker relay filed as an ask is a note once a reconcile
+    follows it (archived after its window); every ask Simon typed stays, however old."""
+    root = project("relay")
+    sid = "33333333-3333-3333-3333-333333333333"
+    text = (entry(6, f"ask · session {sid}", "```\nmerge #12 once CI is green\n```")
+            + entry(6, f"ask · session {sid}", '```\n<hc from="t4">ready: merge #12 at abc, gate PASS</hc>\n```')
+            + entry(5, "reconcile", '- "merge #12" -> done: #12 merged')
+            + entry(4, f"ask · session {sid}", '```\n<hc from="t5">ready: #13 at def</hc>\n```'))
+    (root / ".context" / "intent-ledger.md").write_text(text)
+    sr.compact_ledger(root)
+    live = (root / ".context" / "intent-ledger.md").read_text()
+    check("merge #12 once CI is green" in live, "relay: an ask Simon typed was archived")
+    check('<hc from="t4">' not in live and '<hc from="t4">' in archived(root, "intent-ledger"),
+          "relay: a relay before the newest reconcile stayed live or was lost")
+    check('<hc from="t5">' in live, "relay: the relay after the newest reconcile left before any reconcile read it")
+
+
+def obligations_case():
+    """Closed obligation rows past 14 days move to the archive; an open item's rows and a recent close stay."""
+    root = project("obligations")
+    rows = [{"ts": NOW - 20 * 86400, "t": "open", "id": "a", "item": "watch the deploy", "next": "x"},
+            {"ts": NOW - 20 * 86400, "t": "open", "id": "b", "item": "re-read prod", "next": "x"},
+            {"ts": NOW - 19 * 86400, "t": "close", "id": "b", "evidence": "#1 merged"},
+            {"ts": NOW - 20 * 86400, "t": "open", "id": "c", "item": "smoke", "next": "x"},
+            {"ts": NOW - 2 * 86400, "t": "close", "id": "c", "evidence": "#2 merged"}]
+    path = root / ".context" / "obligations.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    got = sr.compact_obligations(root)
+    live = path.read_text()
+    check(got.get("archived") == 2, f"obligations: expected the 2 rows of closed item b archived, got {got}")
+    check('"id": "a"' in live and '"id": "c"' in live, "obligations: an open item or a recent close left")
+    check('"id": "b"' in archived(root, "obligations"), "obligations: closed rows were not archived")
+
+
+def transcript_index_case():
+    """An idle session's typed-message stream is archived (gzip) and kept; its rebuildable files go after a week."""
+    proj = TMP / "projects" / "-repo"
+    idx = proj / "sess" / "index"
+    idx.mkdir(parents=True)
+    tr = proj / "sess.jsonl"
+    tr.write_text("{}\n")
+    (idx / "typed.typed").write_text('["merge #5", [], true, 0, ""]\n')
+    (idx / "typed.said").write_text("worker report\n")
+    (idx / "typed.json").write_text("{}")
+    old = NOW - 8 * 86400
+    for f in (tr, idx / "typed.typed", idx / "typed.said", idx / "typed.json"):
+        os.utime(f, (old, old))
+    got = sr.compact_transcript_indexes()
+    dest = TMP / "archive" / "typed" / "-repo" / "sess.typed.jsonl.gz"
+    check(dest.is_file() and b"merge #5" in gzip.open(dest).read(), f"index: typed stream not archived ({got})")
+    check((idx / "typed.typed").is_file(), "index: the typed stream was deleted")
+    check(not (idx / "typed.said").exists() and not (idx / "typed.json").exists(),
+          "index: rebuildable files of a week-idle session stayed")
+
+
 def main():
+    relay_ask_case()
+    obligations_case()
+    transcript_index_case()
     plan_case()
     scratch_case()
     ledger_case()

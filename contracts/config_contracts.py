@@ -604,7 +604,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "Once the decision ledger holds Simon's merge order for the PR (merge_ordered: a pending, queued or executed merge decision, or a verified relay), the Test matrix, Verification runs and Design match head lines written for an earlier head pass when every later commit is catch-up only (evidence_carries: a 2-parent merge, a stamp-only migration rename with MANIFEST.txt, or test, CI and docs files); a commit touching any other file fails, naming it, and with no order the head check is unchanged (bin/pr-landing-gate.test.py evidence carry cases #1830, #1833, #1834).",
-            "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index, Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
+            "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index (each of CHANGED, AFFECTED and UNCHANGED has a row or a reasoned Not covered exclusion, so a lock-in with no changed surface passes on a reasoned CHANGED exclusion and a bare one fails), Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
             "A Deep or Hotfix PR whose changed files touch a payment path fails without a ### Price match table (cohort, displayed, submitted and provider line-item columns, PASS and amounts on every row) or a reasoned does-not-apply (references/testing-strategy.md § Price match on every payment walk).",
             "Own the PR body's section headings and their body order in SECTIONS (Existing accounts and Review named, not gated); /sk:ship-pr, references/tldr-report-formats.md and the ship harness name this file instead of restating them.",
             "Match a heading with any emoji or punctuation prefix and any case; ignore headings inside code fences; a summary row under another heading never counts.",
@@ -2844,6 +2844,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, a monitoring bot's own fix PR at its ship gate, a PR on his own listed tooling repo at its bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
+            "Reads Simon's typed messages from the session's transcript index (bin/transcript_index.py), parsing only bytes appended since the last read, and a gate owner's ledger at most once per run, never from a copy on disk: on a 150 MB transcript it decides a merge in under 5 s, cold and warm, an order typed first in the session still counts and a hold appended at the end still stops it (hooks/git-commit-guard.test.py long-transcript).",
             "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",
             "A stated merge passes without Simon's word only when the session's newest message says 'Merging #N', his newest word on #N is no hold, the PR is the gh user's own, open, not a draft, mergeable CLEAN, with no changes-requested review or hold label, and the command pins its head sha (hooks/git-commit-guard.test.py stated-merge).",
             "A monitoring bot's own PR that reaches past its declared paths merges with no merge word (bot_fix_merge) only when the overlay's monitoringOnly.botPrs author login and branch prefix match, the head is in the same repository, every check is SUCCESS or SKIPPED, the state is CLEAN or HAS_HOOKS, the merge squashes, the command pins the head, this session's newest gate record on that branch and head is a PASS at a named tier, or the guard's own `hc file read --on` of an overlay-listed botPrs.gateOwners ledger shows that head's newest record a PASS at or above every tier recorded for the branch, stamped after the head's commit, with no later non-PASS other than Simon's waiver there or in this session (a failed read declines; nothing in the command or transcript counts), and the session is not delegated; a person's PR or a fork gets no such pass (hooks/git-commit-guard.test.py bot fix, REMOTE).",
@@ -3770,6 +3771,19 @@ CONTRACTS: dict[str, dict] = {
             "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
         ],
     },
+    "bin/transcript_index.py": {
+        "mission": "A session that runs for days costs every hook the same as a fresh one: no hook re-parses the whole transcript, and no order Simon typed early is lost.",
+        "purpose": "Incremental reader of a Claude Code transcript: named folds persisted with the byte offset they "
+                   "consumed in the session's own folder (<session>/index/), plus readers from the file's end; the "
+                   "merge guard, decision ledger, obligations, routing check, skill match, bare-reference and memory "
+                   "guards read through it.",
+        "criteria": [
+            "A fold reads only bytes appended since its last call, up to the last complete line; after any sequence of appends (a partial last line included) its result equals a full parse (bin/transcript_index.test.py incremental).",
+            "A shorter file, a new inode, or a changed first or last-read block rebuilds the fold from byte 0, and a code change to the typed fold (the guard file's hash) rebuilds it (bin/transcript_index.test.py rewrite).",
+            "Each hook reader of a 150 MB transcript answers in under 1 s once the index exists, and four processes folding at once agree (bin/transcript_index.test.py big, concurrent).",
+            "The typed-message stream is the one copy of Simon's words that outlives the transcript: bin/state_retention.py archives it to gzip once the session idles a day and never deletes it; the fold state and assistant-text corpus are rebuildable and go after 7 idle days.",
+        ],
+    },
     "bin/state_retention.py": {
         "mission": "State files stay bounded and every turn re-reads only open records, with nothing unique lost.",
         "purpose": "Compacts a repo's intent ledger, decisions.jsonl and living plan into a gzip archive under "
@@ -3780,6 +3794,7 @@ CONTRACTS: dict[str, dict] = {
             "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
             "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",
             "Event-driven only through the reaper sweep; no cron, daemon or LaunchAgent; logs/state-retention.jsonl records sizes and counts, never ledger text.",
+            "A multi-day session stays bounded with nothing of Simon's lost: an ask entry holding no word he typed (own_text empty: a worker relay, a notification) is archived after its window once a later reconcile exists; every ask he typed stays; closed obligation rows past 14 days are archived only when store_state() replays the same open and blocked items; an idle session's typed-message index is archived to gzip, never deleted (bin/state_retention.test.py relay, obligations, transcript index).",
         ],
     },
     "bin/session-root.test.sh": {
