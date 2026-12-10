@@ -1288,6 +1288,60 @@ def typed_first_failures(only: str) -> tuple:
     return failures, 2
 
 
+def large_transcript_failures(only: str) -> tuple:
+    """A long session decides the same as a short one, inside the hook's budget: Simon's messages are parsed once
+    per run and each assistant message flattened once (the fix for three merges declined "did not decide within
+    its time limit" on a 947 MB transcript, 2026-12-10, where re-flattening every earlier reply per typed message
+    took 20 s)."""
+    if only and only not in "large-transcript":
+        return [], 0
+    import time
+    g = _guard_module()
+    failures = []
+    waiver = "#4243 passes its final check with your waiver and is ready"
+    reply = ("Checked the branch against main; every suite passed and the preview is up. " * 6).strip()
+    tail = [("handback", f"{reply}\n{waiver}"), ("open", f"what does this mean?\n{waiver}"), ("handback", "It means #4243 is green."),
+            ("open", "merge #4242")]
+    bulk = []
+    for k in range(1500):
+        bulk += [("assistant", f"step {k}: {reply}"), ("handback", f"done {k}. {reply}"), ("open", f"next thing {k}, keep going")]
+    for number, deny in (("4242", False), ("4243", True)):
+        small = run(f"{M} {number}", turn=tail, session=f"large-small-{number}")
+        started = time.monotonic()
+        big = run(f"{M} {number}", turn=bulk + tail, session=f"large-big-{number}")
+        took = time.monotonic() - started
+        if bool(small) != deny or bool(big) != bool(small):
+            failures.append(f"large-transcript: #{number} short denied={bool(small)} long denied={bool(big)}, want {deny}")
+        if took > g.MONITORING_BUDGET_S / 2:
+            failures.append(f"large-transcript: #{number} took {took:.1f} s on {len(bulk)} entries")
+    path = TMP / "transcripts" / "large-big-4242.jsonl"
+    first = g.typed_messages(str(path))
+    first[0].append(("mutated", set(), 0))
+    again = g.typed_messages(str(path))
+    if len(again[0]) != len(first[0]) - 1 or again[1] != first[1] or again[0].times != first[0].times[:len(again[0])]:
+        failures.append("large-transcript: a second read in one run differs from the first or shares its list")
+    if g.last_assistant_text(str(path)) != "It means #4243 is green.":
+        failures.append(f"large-transcript: last assistant text {g.last_assistant_text(str(path))[:60]!r}")
+    texts = [t for t, _, _ in again[0]]
+    if texts[-2:] != ["what does this mean?", "merge #4242"]:
+        failures.append(f"large-transcript: the pasted reply line was not stripped: {texts[-2:]!r}")
+    rewritten = transcript("large-big-4242", tail[:2])
+    if [t for t, _, _ in g.typed_messages(str(rewritten))[0]] != ["what does this mean?"]:
+        failures.append("large-transcript: a rewritten transcript was served from the cache")
+    grown = transcript("large-grown", tail[:2])
+    g.typed_messages(str(grown))
+    full = transcript("large-grown-ref", tail)
+    with open(grown, "a") as f:  # the session appends while the hook runs: a later read sees the new lines
+        f.write(full.read_text().split("\n", 3)[3])
+    if g.typed_messages(str(grown))[0] != g.typed_messages(str(full))[0]:
+        failures.append("large-transcript: lines appended since the first read were missed or misread")
+    said = [reply, waiver]
+    line = f"{waiver}\nmy own words here, long enough"
+    if {g.strip_echoes(line, said), g.strip_echoes(line, said, [g._flat(x) for x in said])} != {"my own words here, long enough"}:
+        failures.append("large-transcript: strip_echoes with a precomputed corpus differs")
+    return failures, 7
+
+
 def main() -> int:
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     failures, ran = supersede_failures(only)
@@ -1298,7 +1352,7 @@ def main() -> int:
     failures += more
     ran += n
     for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
-                  typed_first_failures):
+                  typed_first_failures, large_transcript_failures):
         more, n = group(only)
         failures += more
         ran += n

@@ -59,12 +59,10 @@ concrete instance, and name the class and what you checked:
 `references/planning-and-tracking.md` § Fix the class of failure.
 
 ### Front-load everything you need from me — at the START of a session
-Before starting substantial work, survey what the WHOLE task will need from me and ask for it ALL
-in one block up front: auth or logins for any tool or MCP server, credentials, approval for anything
-touching production (a deploy, a data migration, a schema or rules change), and any decision
-that forks the implementation. Then run to completion.
-
-Front-load what is PREDICTABLE; ask later for an unforeseen blocker or fork. Detail:
+Before substantial work, ask in ONE up-front block for ALL the whole task will need from me: logins for
+any tool or MCP server, credentials, approval for anything touching production (a deploy, a data
+migration, a schema or rules change) and any decision that forks the implementation. Then run to
+completion. Front-load what is PREDICTABLE; ask later for an unforeseen blocker or fork. Detail:
 `references/planning-and-tracking.md` § Capture the inputs the code cannot show you.
 
 ### Plan within the authorized scope
@@ -78,6 +76,9 @@ DO apply `rules/living-plan.md` to every request, including a single task and la
 Keep the task list and tickets as views of that one record. Mark work done only with verification
 evidence; name all outstanding work at hand-back. TEST: a tangent cannot remove an earlier obligation.
 DO act on OVERDUE and scheduled-task hook lines first: `references/planning-and-tracking.md` § Open obligations.
+DO launch, bound and check every background job per `references/dev-server-hygiene.md` § Waiting on a
+background job, and check a worker is alive before calling it running; take a stalled one over that
+turn: `references/parallelization.md` § Verify a worker is alive before you call it running.
 
 ### Never go silent on a long wait
 DO post one line (what waits, on what, ETA) once a wait passes 5 min; never queue behind a lease or
