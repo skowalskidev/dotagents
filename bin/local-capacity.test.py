@@ -23,6 +23,7 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("local-capacity.py")
+os.environ["AGENT_HEAVY_HOLD_FILE"] = os.path.join(tempfile.mkdtemp(), "heavy-hold.json")  # never this machine's hold
 spec = importlib.util.spec_from_file_location("local_capacity", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
@@ -3559,6 +3560,37 @@ esac
                               env=env, capture_output=True, text=True, check=True, timeout=10)
         self.assertIn(str(self.nested), rows.stdout)
         self.assertIn("ownership unknown", rows.stderr)
+
+
+class HeavyHoldTests(unittest.TestCase):
+    """A capped machine's hold (machine_allocator.py hold-sync) makes a lower-priority run wait before admission and
+    lets a priority run through; no hold file admits as before (2026-12-10: server over its CPU budget, priority
+    PRs waiting behind ~17 workers' heavy steps)."""
+
+    def hold_file(self, floor, workers=()):
+        path = Path(tempfile.mkdtemp()) / "heavy-hold.json"
+        path.write_text(json.dumps({"v": 1, "machine": "box", "floor": floor, "reason": "provider CPU budget",
+                                    "until": time.time() + 600, "release": {"metric": "load15", "per_core": 0.0},
+                                    "workers": list(workers)}))
+        return path
+
+    def test_no_hold_file_admits_as_before(self):
+        with mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(Path(tempfile.mkdtemp()) / "none.json")}):
+            self.assertEqual(gate.heavy_hold_wait(None, ["npm", "test"]), 0)
+
+    def test_a_priority_step_goes_and_a_lower_one_is_held_then_busy(self):
+        import machine_allocator
+        path = self.hold_file("high", [{"worker": "t5", "cwd": os.getcwd(), "priority": "high"}])
+        with mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(path)}):
+            self.assertEqual(gate.heavy_hold_wait(None, ["--", "npm", "run", "e2e"]), 0)  # this checkout is high
+            seen = []
+            with mock.patch.object(machine_allocator, "hold_wait",
+                                   side_effect=lambda level, what: (seen.append((level, what)),
+                                                                    (gate.BUSY, "held"))[1]), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gate.heavy_hold_wait("normal", ["--", "npm", "run", "e2e"]), gate.BUSY)
+            self.assertEqual(seen, [("normal", "heavy step: npm")])
+            self.assertIn("capacity held", err.getvalue())
 
 
 if __name__ == "__main__":

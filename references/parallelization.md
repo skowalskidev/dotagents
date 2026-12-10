@@ -360,6 +360,28 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     § End-of-session learning step 4). TEST (`bin/orchestrator_log.test.py`): the box free for 3 h with 5
     parked counts 180 idle minutes, the Mac overloaded for 30 min counts 30, a 68-minute live wait fails
     `liveQueuedSMax`.
+  - **DO give every in-flight worker its priority, and let a capped machine run the top priority's heavy steps
+    first.** Placement acts only at dispatch; this is the live half. Launch with `worker_launch.py --priority
+    <p> --label <task>` (the class `place` used); when Simon names a priority later ("prioritise those PRs first")
+    or a PR gets a live merge order, run `machine_allocator.py set-priority --worker <hc address> --machine <m>
+    --priority high [--cwd <checkout>]` for each worker on it (a `--label` naming `#N` with a live merge order
+    classifies high). `fill` runs `hold-sync` every turn boundary: on each machine over its CPU budget,
+    overloaded or thrashing it writes a hold (`~/.local/state/agents/heavy-hold.json`, over the orchestrator's
+    ssh route for a remote box) whose floor is the top priority in flight. Every `local-capacity.py run --owner <id>`
+    (builds, e2e, screenshots, the full matrix) below the floor waits at admission with a wait beacon, so Herdr
+    shows it queued; nothing running is signalled or stopped. The hold lifts on the next `hold-sync` under the
+    line, when the machine's own load falls under the release line, or after 15 min unrefreshed; a step held
+    60 min exits 75 so its worker parks and reports. Act on each `offload:` line: place that top-priority
+    worker's next heavy stage on the named free machine (`place --prefer <it> --priority high`) and run it
+    there from the pushed branch. This is Kubernetes' non-preempting PriorityClass (a pending higher class
+    queues first and waits for room; [Pod Priority and Preemption](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/))
+    with Slurm's suspend-and-resume semantics at the step boundary ([Slurm Preemption](https://slurm.schedmd.com/preempt.html)),
+    never GitHub Actions' `cancel-in-progress` ([concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)).
+    NUMBER: zero hand-sent "hold heavy" messages while `hold-sync` runs; zero priority heavy steps wait behind
+    a lower one on a capped machine. TEST (`PriorityHeavyHolds`, `HeavyHoldTests`): the box at 1.5 per core
+    over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
+    free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
+    PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable

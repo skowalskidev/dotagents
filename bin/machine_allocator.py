@@ -37,6 +37,14 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
+  set-priority --worker ADDR --machine M [--priority P | --label L] [--cwd PATH] [--clear]
+                              a running worker's priority (Simon's word, a merge order, the dispatch class)
+  hold-sync [--dry-run]       on each capped machine (over its CPU budget, overloaded or thrashing) write a hold:
+                              heavy steps below the top priority in flight wait; lift it under the line; print
+                              offload lines for top-priority workers there (fill runs it every turn boundary)
+  hold-wait [--priority P] [--what W] [--max-min 60]
+                              local-capacity.py run calls it before each heavy step: wait with a wait beacon while
+                              the hold applies; exit 0 to go, 75 after --max-min
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
@@ -164,13 +172,23 @@ LOW_WORDS = ('sre', 'upkeep', 'maintenance', 'bot', 'cleanup', 'backlog', 'confi
              'nightly', 'reaper', 'green pr', 'already green', 'verify green', 'recheck', 'housekeeping')
 
 
-def classify_priority(label):
-    """(priority, reason) from a task label when the caller passed no --priority: high words win, then low words,
+def classify_priority(label, merge_prs=()):
+    """(priority, reason) from a task label when the caller passed no --priority: live words, then a PR number with
+    a live merge order of Simon's (merge_order_prs: "#123", "PR 123", "pull/123"), then high words, then low words,
     else normal. A word matches on whole-word boundaries, so 'bot' never matches 'robot'."""
     import re
     text = (label or '').lower()
-    for level, words in (('live', LIVE_WORDS), ('high', HIGH_WORDS), ('low', LOW_WORDS)):
-        hit = next((w for w in words if re.search(r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(w), text)), None)
+
+    def word(words):
+        return next((w for w in words if re.search(r'(?<![a-z0-9])%s(?![a-z0-9])' % re.escape(w), text)), None)
+    hit = word(LIVE_WORDS)
+    if hit:
+        return 'live', 'label names "%s"' % hit
+    pr = next((n for n in sorted(merge_prs) if re.search(r'(?:#|pr ?|pull/)%s(?![0-9])' % re.escape(n), text)), None)
+    if pr:
+        return 'high', 'live merge order on #%s' % pr
+    for level, words in (('high', HIGH_WORDS), ('low', LOW_WORDS)):
+        hit = word(words)
         if hit:
             return level, 'label names "%s"' % hit
     return 'normal', 'no priority word in the label' if text else 'no label and no --priority'
@@ -1036,6 +1054,286 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
     return picks, notes, window
 
 
+# ---------- heavy-step holds: a capped machine runs the top priority's heavy steps first ----------
+# Simon 2026-12-10: the 3-slot server sat over its provider CPU budget with ~17 workers while his priority PRs waited
+# and the Mac idled; placement acts only at dispatch, so every in-flight worker kept its heavy steps there and the
+# orchestrator held them by hand. Mainstream schedulers rank waiting work by priority and let a higher class go
+# first: Kubernetes queues a pending higher PriorityClass pod ahead of lower ones (preemptionPolicy: Never waits for
+# free resources instead of evicting), Slurm's PreemptMode=SUSPEND pauses lower jobs and resumes them when the
+# preemptor ends, and a GitHub Actions concurrency group keeps new runs pending without cancel-in-progress. Here
+# nothing is stopped: a lower-priority worker's NEXT heavy step (build, e2e, screenshots, full matrix: every
+# `local-capacity.py run`) waits at admission behind a hold file the orchestrator writes on the capped machine,
+# shows a wait beacon (Herdr: "queued", not stale), and goes ahead the moment the hold lifts.
+HOLD_TTL_S = 900          # a hold the orchestrator stopped refreshing lifts itself (fail open)
+HOLD_REFRESH_S = 300      # rewrite an unchanged hold this long before it would lapse
+HOLD_RECHECK_S = 30       # a held step re-reads the hold and its own load this often
+HOLD_MAX_WAIT_S = 3600    # then exit BUSY (75) loudly: the worker parks and reports instead of waiting silently
+WORKER_PRIORITY_HOURS = 4
+
+
+def heavy_hold_file():
+    """The hold file on THIS machine: written by the orchestrator's hold-sync (locally or over ssh), read by
+    every heavy step's admission (local-capacity.py run -> hold_wait)."""
+    return Path(os.environ.get('AGENT_HEAVY_HOLD_FILE') or
+                os.path.expanduser('~/.local/state/agents/heavy-hold.json'))
+
+
+def worker_priorities_path():
+    return registry_path().with_name('worker-priority.json')
+
+
+def read_worker_priorities(now_ts):
+    try:
+        rows = json.loads(worker_priorities_path().read_text())
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if r.get('expires', 0) > now_ts and r.get('priority') in PRIORITIES]
+
+
+def set_worker_priority(rows, worker, machine, priority, now_ts, cwd=None, label=None, hours=WORKER_PRIORITY_HOURS,
+                        boundary=None):
+    """rows with this worker's priority set (or cleared with priority None). One row per worker address."""
+    rows = [r for r in rows if r.get('worker') != worker]
+    if priority:
+        rows.append({'worker': worker, 'machine': machine, 'priority': priority, 'cwd': cwd, 'label': label,
+                     'boundary': boundary, 'at': now_ts, 'expires': now_ts + hours * 3600})
+    return rows
+
+
+def merge_order_prs(root):
+    """PR numbers with a live merge order of Simon's in this repo's decision ledger (bin/decision_ledger.py), as
+    strings; empty when the ledger is missing or unreadable (a hint, never a gate)."""
+    try:
+        import decision_ledger
+        return {str(d['pr']) for d in decision_ledger.ready(Path(root)) if d.get('pr')}
+    except Exception:  # noqa: BLE001 - any ledger failure means no merge-order signal
+        return set()
+
+
+def cap_reason(machine, load):
+    """Why a machine is capped for heavy steps, or None: over its provider CPU budget, or past every line
+    (overload or thrash). Plain busy is not a cap: placement already stops sending it new work."""
+    if not load:
+        return None
+    return budget_reason(machine, load) or overload_reason(machine, load) or thrash_reason(load)
+
+
+def release_rule(machine, load):
+    """The load line under which a held step on the machine releases ITSELF, read with os.getloadavg there: the
+    15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line."""
+    if budget_reason(machine, load):
+        return {'metric': 'load15', 'per_core': machine['cpu_budget']}
+    return {'metric': 'load1', 'per_core': BUSY_LOAD_PER_CORE.get((machine.get('audit') or {}).get('os'), 1.0)}
+
+
+def top_level(workers, held, parked):
+    """The highest priority with work in flight or waiting anywhere: worker priorities, held placements and parked
+    queued or paused rows. None when nothing carries a priority."""
+    levels = [w['priority'] for w in workers]
+    levels += [(r.get('task') or {}).get('priority') for r in held]
+    levels += [r.get('priority') for r in parked if r.get('state', 'queued') in FILLABLE]
+    levels = [lv for lv in levels if lv in LEVEL_ORDER]
+    return min(levels, key=LEVEL_ORDER.get) if levels else None
+
+
+def hold_plan(machines, loads, workers, held, parked, now_ts):
+    """(plans, offloads). plans: {machine: hold record or None (no hold: release)}. A capped machine gets a hold
+    whose floor is the top priority in flight; heavy steps of any LOWER priority wait there. offloads: each top
+    priority (live or high) worker on a capped machine, with the first machine free with its reserve slot that may
+    run its boundary: place its next heavy stage there (that machine runs the stage from the pushed branch)."""
+    top = top_level(workers, held, parked)
+    free = [m for m in machines if fill_reason(m, loads.get(m['name']), machines) is None]
+    plans, offloads = {}, []
+    for m in machines:
+        load = loads.get(m['name'])
+        why = cap_reason(m, load)
+        if not why or top is None or top == 'low':
+            plans[m['name']] = None
+            continue
+        mine = [w for w in workers if w.get('machine') == m['name']]
+        plans[m['name']] = {'v': 1, 'machine': m['name'], 'floor': top, 'reason': why, 'since': int(now_ts),
+                            'until': int(now_ts + HOLD_TTL_S), 'release': release_rule(m, load),
+                            'workers': [{k: w.get(k) for k in ('worker', 'cwd', 'priority', 'label')} for w in mine]}
+        for w in mine:
+            if w['priority'] != top or not urgent(top):
+                continue
+            boundary = w.get('boundary') or (m.get('boundary') if m.get('boundary') in ('work', 'personal') else None)
+            target = next((f for f in free if f['name'] != m['name']
+                           and not queue_fits({'boundary': boundary}, f)), None)
+            if target:
+                offloads.append({'worker': w['worker'], 'label': w.get('label') or w['worker'], 'priority': top,
+                                 'from': m['name'], 'to': target['name'], 'boundary': boundary})
+    return plans, offloads
+
+
+def _terminal_short(address):
+    return (address or '').rsplit(':', 1)[-1].rsplit('/', 1)[-1]
+
+
+def step_priority(explicit, hold, cwd, terminal, env):
+    """(level, source) of the heavy step about to run: --priority, then AGENT_TASK_PRIORITY, then this worker's
+    row in the hold file (by Herdr terminal or checkout path), then AGENT_TASK_LABEL's words, else normal."""
+    if explicit in PRIORITIES:
+        return explicit, '--priority'
+    if env.get('AGENT_TASK_PRIORITY') in PRIORITIES:
+        return env['AGENT_TASK_PRIORITY'], 'AGENT_TASK_PRIORITY'
+    for w in (hold or {}).get('workers') or ():
+        if terminal and w.get('worker') and _terminal_short(w['worker']) == _terminal_short(terminal):
+            return w['priority'], 'worker %s' % w['worker']
+        if w.get('cwd') and cwd and (cwd == w['cwd'] or cwd.startswith(w['cwd'].rstrip('/') + '/')):
+            return w['priority'], 'worker %s' % (w.get('worker') or w['cwd'])
+    if env.get('AGENT_TASK_LABEL'):
+        return classify_priority(env['AGENT_TASK_LABEL'])[0], 'AGENT_TASK_LABEL'
+    return 'normal', 'default'
+
+
+def hold_reason(hold, level, now_ts, loadavg, cores):
+    """Why a heavy step of `level` waits now, or None. No hold, a lapsed hold, a step at or above the floor, or a
+    machine whose own load fell under the hold's release line all mean go."""
+    if not hold or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
+        return None
+    if LEVEL_ORDER.get(level, 1) <= LEVEL_ORDER[hold['floor']]:
+        return None
+    rule = hold.get('release') or {}
+    if rule and loadavg and cores:
+        value = loadavg[2] if rule.get('metric') == 'load15' else loadavg[0]
+        if value / cores < rule.get('per_core', 0):
+            return None
+    return '%s heavy step held: %s work goes first on %s (%s)' % (level, hold['floor'], hold.get('machine', 'here'),
+                                                                  hold.get('reason', 'capped'))
+
+
+def read_hold(path=None):
+    try:
+        return json.loads((path or heavy_hold_file()).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _beacon(what, until):
+    """A bin/wait_beacon.py beacon (Herdr shows the step "queued"), or None while that module is absent."""
+    try:
+        import wait_beacon
+    except ImportError:
+        return None
+    return wait_beacon.Beacon(what, every=HOLD_RECHECK_S, until=until)
+
+
+def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
+              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None):
+    """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
+    A cooperative wait at the step boundary: nothing running is signalled or stopped."""
+    import time
+    clock, sleep = clock or time.time, sleep or time.sleep
+    cores = cores or os.cpu_count() or 1
+    log = log or (lambda line: print(line, file=sys.stderr))
+    start = clock()
+    reason = hold_reason(read(), level, start, loadavg(), cores)
+    if not reason:
+        return 0, None
+    b = beacon(what or 'heavy step', start + max_wait_s)
+    if b is not None:
+        b.__enter__()
+    try:
+        while reason:
+            if b is not None:
+                b.beat(reason)
+            if clock() - start >= max_wait_s:
+                return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
+            log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))
+            sleep(recheck_s)
+            reason = hold_reason(read(), level, clock(), loadavg(), cores)
+        log('heavy-release: %s step goes ahead after %ds' % (level, int(clock() - start)))
+        return 0, None
+    finally:
+        if b is not None:
+            b.__exit__(None, None, None)
+
+
+def hold_pushed_path():
+    return registry_path().with_name('hold-pushed.json')
+
+
+def push_hold(machine, plan, run=subprocess.run):
+    """Write (plan) or remove (None) the machine's hold file: locally, or over the orchestrator's existing ssh
+    route. True when it landed. Only the one state file is touched. Under a probe fixture (tests) every machine is
+    fake: its hold goes to hold-<name>.json beside the registry, never to this machine or over ssh."""
+    fixture = bool(os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'))
+    if machine.get('local') or fixture:
+        path = registry_path().with_name('hold-%s.json' % machine['name']) if fixture else heavy_hold_file()
+        if plan is None:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_rows(path, plan)
+        return True
+    target = '~/.local/state/agents/heavy-hold.json'
+    script = ('rm -f %s' % target if plan is None else
+              'mkdir -p ~/.local/state/agents && cat > %s.tmp && mv %s.tmp %s' % (target, target, target))
+    try:
+        out = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'], script],
+                  input='' if plan is None else json.dumps(plan), capture_output=True, text=True, timeout=20,
+                  check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.returncode == 0
+
+
+def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
+    """Push each changed or soon-lapsing hold; returns (lines, pushed). A hold is re-pushed when its floor or
+    worker list changed, when it lifts, or HOLD_REFRESH_S before it would lapse."""
+    lines, pushed = [], dict(pushed)
+    by_name = {m['name']: m for m in machines}
+    for name, plan in plans.items():
+        last = pushed.get(name)
+        if plan is None and last is None:
+            continue
+        same = (plan and last and last.get('floor') == plan['floor'] and last.get('workers') == plan['workers']
+                and last.get('until', 0) - now_ts > HOLD_REFRESH_S)
+        if same:
+            continue
+        if not push(by_name[name], plan):
+            lines.append('heavy-hold %s: could not write the hold file (unreachable); its steps admit as before'
+                         % name)
+            continue
+        if plan is None:
+            pushed.pop(name, None)
+            lines.append('heavy-release %s: under its line again; held heavy steps go ahead' % name)
+        else:
+            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until')}
+            lines.append('heavy-hold %s: %s; heavy steps below %s wait (%d held worker(s) named)' % (
+                name, plan['reason'], plan['floor'],
+                sum(1 for w in plan['workers'] if LEVEL_ORDER.get(w['priority'], 1) > LEVEL_ORDER[plan['floor']])))
+    return lines, pushed
+
+
+def offload_line(o):
+    return ('offload: %s (%s) heavy stage %s -> %s: machine_allocator.py place --prefer %s --priority %s --label '
+            '"%s heavy stage"%s --json, then run the stage there from the pushed branch' % (
+                o['label'], o['priority'], o['from'], o['to'], o['to'], o['priority'], o['label'],
+                ' --boundary %s' % o['boundary'] if o.get('boundary') else ''))
+
+
+def run_hold_sync(data, loads, now_ts, dry_run=False, push=push_hold):
+    """One hold-sync pass over live loads (already charged with reservations): the lines to print."""
+    workers = read_worker_priorities(now_ts)
+    plans, offloads = hold_plan(data['machines'], loads, workers, _held(now_ts), read_parked(), now_ts)
+    try:
+        pushed = json.loads(hold_pushed_path().read_text())
+    except (OSError, ValueError):
+        pushed = {}
+    if dry_run:
+        lines = ['heavy-hold %s (dry run): %s; below %s waits' % (n, p['reason'], p['floor'])
+                 for n, p in sorted(plans.items()) if p]
+    else:
+        lines, pushed = sync_holds(data['machines'], plans, pushed, now_ts, push)
+        _write_rows(hold_pushed_path(), pushed)
+    return lines + [offload_line(o) for o in offloads]
+
+
 # ---------- live items: Simon is waiting on them now ----------
 # A live item never queues behind a long step (Simon 2026-12-09: a one-line UI fix sent to a remote worker in the
 # middle of a 9-minute build loop sat queued, `hc interrupt` could not break in, and it took 68 min). An agent's
@@ -1352,7 +1650,7 @@ def cmd_place(args):
     deadline = time.monotonic() + 60 * (getattr(args, 'wait_min', 0) or 0)
     priority, priority_why = getattr(args, 'priority', None), 'given'
     if not priority:
-        priority, priority_why = classify_priority(getattr(args, 'label', None))
+        priority, priority_why = classify_priority(getattr(args, 'label', None), merge_order_prs(os.getcwd()))
     first = True
     while True:
         data = read_registry()
@@ -1591,6 +1889,7 @@ def cmd_fill(args):
         parked = read_parked()
         picks, notes, window = fill_decision(data['machines'], loads, parked, _held(now_ts), window, now_ts)
         reroutes = [] if args.dry_run else live_reroute(now_ts)
+        hold_lines = run_hold_sync(data, loads, now_ts, dry_run=args.dry_run)
         if not args.dry_run:
             log_rows(capacity_rows(data['machines'], loads, parked))
             _write_rows(fill_window_path(), window)
@@ -1600,8 +1899,10 @@ def cmd_fill(args):
                 if p['state'] == 'paused':  # a queued pick is charged by its own `place`
                     reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
     if args.json:
-        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes}, indent=2))
+        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines}, indent=2))
     else:
+        for line in hold_lines:
+            print(line)
         for r in reroutes:
             print(reroute_line(r))
         for p in picks:
@@ -1705,6 +2006,54 @@ def cmd_live_check(args):
         for r in read_live():
             print('waiting: live item %s at %s for %d s' % (r['label'], r['to'], time.time() - r['sent_at']))
     return 1 if out else 0
+
+
+def cmd_set_priority(args):
+    """Give a running worker a priority (Simon's stated priority, a merge order, the dispatch class) so a capped
+    machine's hold lets its heavy steps go first; --clear drops it. Expires after --hours."""
+    import time
+    now_ts = time.time()
+    level = None if args.clear else (args.priority or classify_priority(args.label, merge_order_prs(os.getcwd()))[0])
+    rows = set_worker_priority(read_worker_priorities(now_ts), args.worker, args.machine, level, now_ts,
+                               cwd=args.cwd, label=args.label, hours=args.hours)
+    path = worker_priorities_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_rows(path, rows)
+    print('worker %s: %s' % (args.worker, 'priority cleared' if level is None else 'priority %s on %s' % (
+        level, args.machine)))
+    print('run machine_allocator.py hold-sync (or fill) to push it to the machine\'s hold')
+    return 0
+
+
+def cmd_hold_sync(args):
+    """Write or lift each machine's heavy-step hold from live load and the priorities in flight; print offload lines
+    for top-priority workers on a capped machine. fill runs it at every turn boundary; no daemon."""
+    import fcntl
+    import time
+    data = read_registry()
+    path = reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loads, _ = live_loads(data)
+        now_ts = time.time()
+        apply_reservations(data, loads, now_ts)
+        lines = run_hold_sync(data, loads, now_ts, dry_run=args.dry_run)
+    for line in lines or ['heavy-hold: no machine capped, or nothing with a priority in flight; no holds']:
+        print(line)
+    return 0
+
+
+def cmd_hold_wait(args):
+    """Run by local-capacity.py before each heavy step: wait while this machine's hold applies to the step's
+    priority, with a wait beacon; exit 0 to go, 75 after --max-min."""
+    hold = read_hold()
+    level, source = step_priority(args.priority, hold, args.cwd or os.getcwd(), os.environ.get('HC_TERMINAL_ID'),
+                                  os.environ)
+    code, reason = hold_wait(level, args.what, max_wait_s=int(args.max_min * 60))
+    if code:
+        print('heavy-hold: %s (priority %s from %s)' % (reason, level, source), file=sys.stderr)
+    return code
 
 
 def cmd_ab_plan(args):
@@ -1866,6 +2215,25 @@ def main(argv=None):
                        'when it re-routed any' % LIVE_ACK_S)
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_live_check)
+    p = sub.add_parser('set-priority', help="give a running worker a priority so a capped machine's hold lets its "
+                       'heavy steps go first (or --clear)')
+    p.add_argument('--worker', required=True, help='its hc address, e.g. server:t12')
+    p.add_argument('--machine', required=True, help='the registry machine it runs on')
+    p.add_argument('--priority', choices=PRIORITIES, help='default: classified from --label (merge orders included)')
+    p.add_argument('--label', help='its task label, e.g. "Pip #2101 merge"')
+    p.add_argument('--cwd', help="its checkout path on that machine (matches steps run outside its terminal)")
+    p.add_argument('--hours', type=float, default=WORKER_PRIORITY_HOURS)
+    p.add_argument('--clear', action='store_true')
+    p.set_defaults(fn=cmd_set_priority)
+    p = sub.add_parser('hold-sync', help="write or lift each capped machine's heavy-step hold; print offload lines")
+    p.add_argument('--dry-run', action='store_true')
+    p.set_defaults(fn=cmd_hold_sync)
+    p = sub.add_parser('hold-wait', help='before a heavy step: wait while this machine holds steps of its priority')
+    p.add_argument('--priority', choices=PRIORITIES)
+    p.add_argument('--what', default='heavy step')
+    p.add_argument('--cwd')
+    p.add_argument('--max-min', type=float, default=HOLD_MAX_WAIT_S / 60)
+    p.set_defaults(fn=cmd_hold_wait)
     p = sub.add_parser('ab-plan', help='interleaved A/B run order (ABBA blocks) for a timing comparison')
     p.add_argument('--runs', type=int, required=True, help='runs per arm')
     p.add_argument('--seed', type=int, default=0)
