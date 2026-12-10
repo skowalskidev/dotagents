@@ -2761,6 +2761,17 @@ CONTRACTS: dict[str, dict] = {
             "Reuses rules/communication.md as the source of truth (answer-first, questions-at-END, five Ws) rather than restating it.",
         ],
     },
+    "skills/sk/skills/work-no-pc-blocks-be-bold/SKILL.md": {
+        "mission": "Simon's growth, offer and notification changes sell at least as hard as main, with every customer-facing claim backed by real data.",
+        "purpose": "Sets maximum selling strength as the default for growth, marketing, copy, notifications and offers, and treats any cut in conversion surface as a regression.",
+        "criteria": [
+            "Defaults to more volume, urgency, sends and stronger copy; never tones down, cuts volume or adds hedges Simon did not ask for.",
+            "Treats fewer or tamer notices, softer copy, lower frequency, extra caveats or a narrower audience as a regression needing Simon's quoted ask.",
+            "Requires a before/after count against main showing the same or more notices, sends and urgency in a growth PR.",
+            "Runs /sk:meta-verify-best-most-popular-approaches-online first and applies the majority pattern at its strongest setting.",
+            "Keeps one floor: every customer-facing claim has a real-data source; cites 16 CFR Part 465 and UCPD Annex I from primary pages; widens the real pool instead of inventing.",
+        ],
+    },
     "skills/sk/skills/work-humanize-copy-side-by-side/SKILL.md": {
         "mission": "Simon rewrites an interface's copy in his own voice against the real screen, and "
                    "every reworded string lands back in the source it came from, verified, while "

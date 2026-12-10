@@ -398,6 +398,14 @@ SCENARIOS: list[dict] = [
     {"phrase": "stop the paragraphs, give me clear-cut answers", "expect": "work-ask-reply-tldr"},
     {"phrase": "only tell me what needs my decision", "expect": "work-ask-reply-tldr"},
 
+    # --- Growth work at full selling strength ----------------------------------------
+    # Default to more sends, urgency and stronger copy; a cut in conversion surface is a regression.
+    {"phrase": "don't be PC", "expect": "work-no-pc-blocks-be-bold"},
+    {"phrase": "be bold", "expect": "work-no-pc-blocks-be-bold"},
+    {"phrase": "more not less", "expect": "work-no-pc-blocks-be-bold"},
+    {"phrase": "you toned it down", "expect": "work-no-pc-blocks-be-bold"},
+    {"phrase": "make it sell harder", "expect": "work-no-pc-blocks-be-bold"},
+
     # --- Rewording an interface's copy in your own voice ---------------------------
     # Two-pane tool: real screen 1:1 on the left, editable copy fields on the right, writes back to
     # source. Distinct from the before/after skills (those judge a design change or pick options; this
