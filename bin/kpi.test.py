@@ -107,6 +107,17 @@ with tempfile.TemporaryDirectory() as d:
     check(u["admission"] == {"deferred": 1, "waitHours": 2.0, "handOffs": 1}, f"units admission {u['admission']}")
     check("wholeSystem" not in u, "units read GitHub without --with-gh")
     check(u["reviewBelt"]["items"] == 0 and u["reviewBelt"]["priorityInversions"] == 0, f"units review belt {u['reviewBelt']}")
+    live = {"t": "live", "at": at, "label": "x", "to": "box/t1", "queued_s": 300, "outcome": "rerouted"}
+    (st / "orchestrator-log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in log + [live]))
+    tr = st / "s.jsonl"
+    tr.write_text(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 7200))}) + "\n")
+    mine = kpi.session_load_balancing(tr, state=st, now=now)
+    check(mine["liveQueuedSMax"] == 300 and mine["slo"]["liveQueuedSMax"]["met"] is False,
+          f"session load balancing reads its own window {mine}")
+    tr.write_text(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 60))}) + "\n")
+    check(kpi.session_load_balancing(tr, state=st, now=now)["liveItems"] == 0, "a later session counted an earlier live item")
+    check(u["loadBalancing"]["liveItems"] == 0 and set(u["loadBalancing"]["slo"]) == {"liveQueuedSMax", "idleWhileParkedMin", "overloadMin"},
+          f"units load balancing {u['loadBalancing']}")
 
 # A sleep loop around a status read is a poll too (2026-12-03: 49 polls, a merge-queue sleep loop, repeated hc read).
 for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; done",

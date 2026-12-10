@@ -77,6 +77,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Bounded foreground scheduling for heavy work, simulators and Docker dev stacks, with ownership checks and a read-only watchdog.",
         "criteria": [
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
+            "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Gate simulator probes through host_platform: Linux web admission never invokes xcrun, an explicit simulator run or claim requires ios-simulator and names the Mac handoff, and capable Mac admission still reads simulator state (bin/local-capacity.test.py PlatformProbeTests).",
@@ -1728,6 +1729,7 @@ CONTRACTS: dict[str, dict] = {
             "median wait per machine.",
             "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
             "moves exist, else None; summary counts finished moves and those that saved time.",
+            "lb_metrics owns the load-balancing SLIs and SLOs over a time window: live queued seconds (max, median, count over 120 s) from live rows, idle-capacity minutes while work was parked and overload minutes from consecutive cap rows of one machine (a pair counts at most 4 h), each judged against LB_SLOS (liveQueuedSMax 120, idleWhileParkedMin 10, overloadMin 15); summary prints it; AGENT_ORCHESTRATOR_LOG overrides the log path (bin/orchestrator_log.test.py).",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -3115,6 +3117,7 @@ CONTRACTS: dict[str, dict] = {
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
+            "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
     },
     "bin/kpi.py": {
@@ -3124,6 +3127,7 @@ CONTRACTS: dict[str, dict] = {
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
             "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
             "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
+            "units and session report loadBalancing from orchestrator_log.lb_metrics: units over the window, session over the transcript's first timestamp to now, so each session measures its own live waits, idle capacity while work was parked and overload minutes against their SLOs (bin/kpi.test.py).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Prints and stores counts only, never command, prompt or tool-input text.",
@@ -3451,7 +3455,11 @@ CONTRACTS: dict[str, dict] = {
             "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",
             "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
-            "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high ranks every machine under its busy line by headroom, the orchestrator included; --measure places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
+            "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high ranks every machine under its busy line by headroom, the orchestrator included; --measure --quiet places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
+            "One priority model owns placement, preemption and resume: PRIORITIES live, high, normal, low with LEVEL_ORDER ranking live first; live places as high does, holds its machine, resumes first in fill, and classify_priority reads live-walk labels as live; a stack or preview task (--needs docker) and a live task leave a Mac at 1.5 per core and 0% idle for an idle docker worker (bin/machine_allocator.test.py OnePriorityModel).",
+            "route_live sends a live item to the agent holding Simon's live stack when it can read now, else an idle agent on a machine neither thrashing nor overloaded (the orchestrator's machine first), else to the orchestrator itself; it never picks an agent whose step is long or that is working without an interactive step; route records the send, ack records the queued seconds, and live-check and every fill re-route each item unacknowledged after LIVE_ACK_S (120 s) with a reroute: line and a logged rerouted row (bin/machine_allocator.test.py LiveRouting).",
+            "--measure without --quiet places like normal work and prints an interleave: line; ab-plan prints N runs per arm in ABBA blocks with each block's direction seeded; ab-verdict pairs the runs, needs at least 5 pairs and exits 0 when the median B/A ratio is at most 1 + tolerance (default 0.02), passing a 0.5% slower B and failing a 6% slower B under a load drifting 4x (bin/machine_allocator.test.py InterleavedTiming).",
+            "place, fill and status append one cap row per readable machine (free with the reserve slot, thrashing or overloaded, parked count) to the orchestrator log, and fill prints a pull <machine>: line for each machine free with nothing parked for it (bin/machine_allocator.test.py OnePriorityModel case 7).",
             "place --priority low (or a label classify_priority reads as low: SRE, bot upkeep, re-checks of green PRs, backlog, config learning) takes a worker, a full one before the orchestrator, and never the orchestrator while high work is held there or held on a machine past its busy line; a task whose need only the orchestrator meets stays there whatever its priority; high work is not stopped by the orchestrator core cap where low work is held and lists that low work under yield; priority_moves and balance_decision with a priority move held high work off a machine past its busy line and low work off the orchestrator (bin/machine_allocator.test.py PriorityPlacement).",
             "fill names at most one parked (paused or queued) task per machine, highest priority then oldest, only when the "
             "machine stays under every busy, thrash, overload and budget line after charging that task plus "
