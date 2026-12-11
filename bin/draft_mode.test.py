@@ -255,6 +255,24 @@ class SharedRecordTests(unittest.TestCase):
         self.hr.log(uid, "exit", "MORNING SWEEP DELIVERED: web rows overnight", str(codex), "codex")
         self.assertEqual(len(self.hr.entries()), 3)
 
+    # The exact worker report that the first backfill recorded as Simon's exit (record id 776b6e4d5cc2, 2026-12-11):
+    # a relayed sweep result that reached the Codex root as a user-role message with no <hc> wrapper.
+    SWEEP = "MORNING SWEEP DELIVERED: .context/regression-sweep-2026-12-11.md.63deploy rows:48exact successes,15successful descendants. Mature early overnight web17/192 vs18/244; iPhone6/65 vs6/86. Eleven later merges lack mature entry cohorts. Full-day web21/286 vs164/1570 pooled; no cause proven, no revert. Ru"
+
+    def test_the_relayed_sweep_report_is_never_a_human_exit(self):
+        self.assertEqual(dm.line(self.SWEEP), "")
+        self.assertEqual(dm.line('<hc from="t75">' + self.SWEEP + "</hc>"), "")
+        self.assertEqual(dm.line('<hc from="t75">' + self.SWEEP), "", "cut off")
+        self.codex("rootS", [self.SWEEP, '<hc from="t75">' + self.SWEEP + "</hc>"])
+        self.at(10)
+        self.assertEqual(self.hook("rootS", self.SWEEP, host="codex"), "")
+        self.assertEqual(self.hr.backfill([self.hr.transcript_for("rootS", "")]), [])
+        self.assertEqual(self.hr.entries(verify=False), [], "neither the hook nor backfill records it")
+        # A line recorded before this rule (the live 776b6e4d5cc2) no longer verifies, so nothing it says releases.
+        self.hr.log("rootS", "exit", self.SWEEP, self.hr.transcript_for("rootS", ""), "codex")
+        self.assertEqual(self.hr.entries(), [])
+        self.assertIsNone(self.hr.release_for("anyone"))
+
 
 class IntakeTests(unittest.TestCase):
     def intake(self, prompt, **env):
