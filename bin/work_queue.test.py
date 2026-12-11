@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / 'work_queue.py'
@@ -165,6 +166,119 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
                                  text=True, env=env)
             self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
             self.assertIn('QUEUE EMPTY WITH OPEN WORK', out.stdout)
+
+
+class StalledOwnership(unittest.TestCase):
+    """A capture helper waits on the source head; it does not own the failing source check."""
+    PRS = [{'number': 2128, 'statusCheckRollup': [{'name': 'audit', 'conclusion': 'FAILURE'}]},
+           {'number': 2400, 'mergeStateStatus': 'BEHIND'}]
+
+    def term(self, address='mac/t7', role='capture', state='waiting', pr='2128', wait='final source head'):
+        return {'address': address, 'name': 'worker-2128', 'status': 'done',
+                'labels': {'queue.pr': pr, 'queue.role': role, 'queue.state': state, 'queue.on': wait}}
+
+    def test_native_list_without_labels_loads_binding_before_escalation(self):
+        helper = {'address': 'mac/t7', 'name': 'worker-2128', 'status': 'done', 'agent': 'codex'}
+        source = {'address': 'box/t2', 'name': 'no-pr-in-name', 'status': 'idle', 'agent': 'codex'}
+        busy = {'address': 'box/t4', 'name': 'worker-2128', 'status': 'working', 'agent': 'codex'}
+        def native(cmd, **kwargs):
+            if cmd[1] == 'ls':
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': [helper, source, busy]}))
+            self.assertEqual(cmd[:2], ['hc', 'get'])
+            self.assertLessEqual(kwargs['timeout'], 5)
+            labels = self.term(role='verifier' if cmd[2] == 'mac/t7' else 'source', state='active', wait='')['labels']
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'labels': labels, 'argv': ['private']}))
+        with patch.object(wq.subprocess, 'run', side_effect=native) as native_call:
+            terms = wq.agent_terminals()
+        self.assertEqual(native_call.call_count, 3)  # list, idle source, done verifier; never busy worker
+        self.assertTrue(all('argv' not in t for t in terms))
+        found = wq.stalled(terms, self.PRS, 100)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('box/t2', found[0])
+
+    def test_slow_native_reads_share_one_budget_and_queued_reads_fall_back(self):
+        terminals = [{'address': 'box/t%s' % i, 'name': 'worker-2128', 'status': 'idle', 'agent': 'codex'}
+                     for i in range(9)]
+        clock = {'now': 0.0, 'lookups': 0}
+        def native(cmd, **kwargs):
+            if cmd[1] == 'ls':
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': terminals}))
+            clock['lookups'] += 1
+            self.assertLessEqual(kwargs['timeout'], 2)
+            clock['now'] += kwargs['timeout']  # this read consumed the available budget
+            raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+        with patch.object(wq, 'LABEL_READ_BUDGET_S', 2, create=True), \
+                patch.object(wq.time, 'monotonic', side_effect=lambda: clock['now']), \
+                patch.object(wq.subprocess, 'run', side_effect=native):
+            terms = wq.agent_terminals()
+        self.assertLessEqual(clock['lookups'], 4, 'queued lookups must not start after the shared deadline')
+        self.assertEqual(len(wq.stalled(terms, self.PRS, 100)), 9, 'all unknown sources retain fallback')
+
+    def test_native_binding_read_failure_keeps_name_fallback(self):
+        terminal = {'address': 'box/t2', 'name': 'worker-2128', 'status': 'idle', 'agent': 'codex'}
+        def native(cmd, **kwargs):
+            if cmd[1] == 'ls':
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': [terminal]}))
+            raise subprocess.TimeoutExpired(cmd, 5)
+        with patch.object(wq.subprocess, 'run', side_effect=native):
+            found = wq.stalled(wq.agent_terminals(), self.PRS, 100)
+        self.assertEqual(len(found), 1, found)
+
+    def test_capture_helper_is_not_sent_a_source_fix_nudge(self):
+        with patch.object(wq.subprocess, 'run') as send:
+            self.assertEqual(wq.stalled([self.term()], self.PRS, 100, apply=True), [])
+            send.assert_not_called()
+
+    def test_source_is_still_nudged_beside_a_working_verifier(self):
+        source = self.term('box/t2', 'source', 'active', wait='')
+        helper = dict(self.term('mac/t7', 'verifier'), status='working')
+        with patch.object(wq.subprocess, 'run') as send:
+            found = wq.stalled([helper, source], self.PRS, 100, apply=True)
+        self.assertEqual(len(found), 1, found)
+        self.assertEqual(send.call_args.args[0][2], 'box/t2')
+        wq.workers_path().with_name('queue-nudges.json').unlink(missing_ok=True)
+
+    def test_explicit_source_holds_and_supersession_are_not_stalls(self):
+        for state in ('paused', 'superseded', 'waiting'):
+            with self.subTest(state=state):
+                self.assertEqual(wq.stalled([self.term(role='source', state=state)], self.PRS, 100), [])
+
+    def test_wait_needs_an_event_and_unknown_role_keeps_escalation(self):
+        for labels in ({'queue.pr': '2128', 'queue.role': 'source', 'queue.state': 'waiting'},
+                       {'queue.pr': '2128', 'queue.role': 'unclassified'}):
+            with self.subTest(labels=labels):
+                self.assertEqual(len(wq.stalled([dict(self.term(), labels=labels)], self.PRS, 100)), 1)
+
+    def test_explicit_pr_binding_overrides_stale_terminal_name(self):
+        found = wq.stalled([self.term(role='source', state='active', pr='2400', wait='')], self.PRS, 100)
+        self.assertEqual(len(found), 1)
+        self.assertIn('PR #2400', found[0])
+
+    def test_released_wait_and_unnamed_pause_resume_source_escalation(self):
+        for state in ('active', 'paused'):
+            with self.subTest(state=state):
+                found = wq.stalled([self.term(role='source', state=state, wait='')], self.PRS, 100)
+                self.assertEqual(len(found), 1, found)
+
+    def test_each_helper_role_is_scoped_to_its_own_terminal(self):
+        for role in ('capture', 'verifier', 'reviewer', 'helper'):
+            with self.subTest(role=role):
+                helper = self.term(role=role, state='active', wait='')
+                source = self.term('box/t2', 'source', 'active', wait='')
+                source['name'] = 'unrelated-name'
+                found = wq.stalled([helper, source], self.PRS, 100)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('box/t2', found[0])
+
+    def test_invalid_binding_keeps_unknown_owner_name_fallback(self):
+        term = dict(self.term(), labels={'queue.pr': 'not-a-pr', 'queue.role': 'verifier'})
+        self.assertEqual(len(wq.stalled([term], self.PRS, 100)), 1)
+
+    def test_known_helper_does_not_hide_an_unknown_idle_source(self):
+        unknown = {'address': 'box/t3', 'name': 'worker-2128', 'status': 'idle'}
+        found = wq.stalled([self.term(), unknown], self.PRS, 100)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('box/t3', found[0])
 
 
 class Reports(unittest.TestCase):
