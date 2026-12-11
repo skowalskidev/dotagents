@@ -70,7 +70,8 @@ def decide(tool: str, tool_input: dict, cwd: str = "/tmp", transcript: str = "",
         return f"rc={result.returncode}"
     if not result.stdout.strip():
         return "allow"
-    return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+    out = json.loads(result.stdout)["hookSpecificOutput"]
+    return out.get("permissionDecision") or ("advise" if out.get("additionalContext") else "allow")
 
 
 # 10 Dec 2026: Simon typed this, the guard denied the DM it asked for (9 human lines, 130 words beside a
@@ -166,6 +167,48 @@ def typed_ask_cases(td: str) -> None:
            decide(slack, {"message": OTHER_LONG}, transcript=shown, state=state), "deny")
 
 
+def thread_cases(td: str) -> None:
+    send = "mcp__claude_ai_Slack__slack_send_message"
+    read = "mcp__claude_ai_Slack__slack_read_thread"
+
+    def tr(name: str, rows: list) -> str:
+        path = Path(td) / f"{name}.jsonl"
+        out = []
+        for i, (kind, a, b) in enumerate(rows):
+            stamp = f"2026-12-10T20:{i:02d}:00Z"
+            if kind == "user":
+                out.append({"type": "user", "timestamp": stamp, "origin": {"kind": "human"},
+                            "message": {"role": "user", "content": a}})
+            else:
+                out.append({"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "t", "name": a, "input": b}]}})
+        path.write_text("\n".join(json.dumps(r) for r in out) + "\n")
+        return str(path)
+
+    msg = {"channel_id": "C1", "thread_ts": "1.5", "message": "Fixed in #812."}
+    none = tr("t_none", [("user", "reply to him", None)])
+    expect("thread send with no read denied", decide(send, msg, transcript=none), "deny")
+    expect("thread draft with no read denied",
+           decide("mcp__claude_ai_Slack__slack_send_message_draft", msg, transcript=none), "deny")
+    ok = tr("t_ok", [("user", "reply to him", None), ("tool", read, {"channel_id": "C1", "message_ts": "1.5"})])
+    expect("thread send after a read passes", decide(send, msg, transcript=ok), "allow")
+    stale = tr("t_stale", [("user", "first", None), ("tool", read, {"channel_id": "C1", "message_ts": "1.5"}),
+                           ("user", "now reply", None)])
+    expect("a read before Simon's latest prompt does not count", decide(send, msg, transcript=stale), "deny")
+    other = tr("t_other", [("user", "reply", None), ("tool", read, {"channel_id": "C1", "message_ts": "9.9"})])
+    expect("a read of another thread does not count", decide(send, msg, transcript=other), "deny")
+    expect("top-level channel post needs no thread read",
+           decide(send, {"channel_id": "C1", "message": "Fixed in #812."}, transcript=none), "allow")
+    expect("no transcript fails open", decide(send, msg), "allow")
+    expect("promise with a verb is advised, not denied",
+           decide(send, {"channel_id": "C1", "message": "I'll bump it to 1.2 in #945."}), "advise")
+    expect("I'll send it once the build finishes passes",
+           decide(send, {"channel_id": "C1", "message": "I'll send it once the build finishes."}), "allow")
+    expect("we'll fix it if QA agrees passes",
+           decide(send, {"channel_id": "C1", "message": "We'll fix it if QA agrees."}), "allow")
+    expect("done-fact wording passes", decide(send, {"channel_id": "C1", "message": "Bumped to 1.2 in #945."}), "allow")
+
+
 def expect(label: str, got: str, want: str) -> None:
     if got != want:
         FAILURES.append(f"{label}: expected {want}, got {got}")
@@ -240,6 +283,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         typed_ask_cases(td)
+        thread_cases(td)
         draft = Path(td) / "draft.txt"
         for label, text, want in (("over cap", LONG, "1:over"), ("dense DM", DENSE_DM, "1:over"),
                                   ("within cap", SHORT, "0:ok"), ("bulleted DM", BULLETED_DM, "0:ok"),
