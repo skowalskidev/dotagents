@@ -33,13 +33,16 @@ from pathlib import Path
 from decision_ledger import explicit_orders, typed_only
 
 WORK = re.compile(
-    r"(#\d+|\bpr\b|pull request|\bpreview|screenshot|mock-?up|on my phone|\blooks?\b|"
+    r"(#\d+|\bpr\b|pull request|\bpreview|screenshot|mock-?up|on my phone|\blooks?\b(?!\s+(?:through|into|at|for|over|around|back|up)\b)|"
     r"\b(?:this|the|that) (?:screen|page|design|sheet|modal|card|header|banner)\b)", re.I)
 VISUAL = re.compile(
     r"\b(move|moved|overlay|padding|spacing|margin|gap|align|aligned|cent(?:er|re)d?|bigger|smaller|larger|"
-    r"wider|narrower|taller|shorter|colou?r|font|bold|icon|button|the x|close x|position|sticky|fixed|hide|"
+    r"wider|narrower|taller|shorter|colou?r|font|bold|icon|button|the x|close x|position|sticky|fixed(?= (?:position|header|footer|bar|nav|width|height|size))|hide|"
     r"show|layout|copy|wording|label|rounded|radius|shadow|border|top|bottom|left|right|overlap|clipped|"
     r"cut off|too (?:big|small|long|close))\b", re.I)
+# "look through/into/at" and "fixed" as in repaired are workflow words, not visual feedback (2026-12-12: a scope note
+# asking to look through past sessions for what should be fixed entered draft mode). "Fixed" counts only as a layout
+# word ("fixed header", "fixed position").
 # "Order" describes both workflow and layout. Look for the requested rearrangement or a UI element.
 VISUAL_ORDER = re.compile(
     r"\b(?:(?:swap|reverse|change|flip) the order\b|(?:tab|display|visual|reading|card|button) order\b|"
