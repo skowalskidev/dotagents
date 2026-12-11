@@ -11,6 +11,8 @@ records nothing.
   invoked(tool_name, tool_input) -> ["sk:<name>", ...]   the skills that tool event ran, in order, no repeats
 """
 # mainstream: Python stdlib shlex (CPython standard library, ships with every Python), https://docs.python.org/3/library/shlex.html
+from pathlib import Path
+import os
 import re
 import shlex
 
@@ -42,6 +44,73 @@ def _shell_reads(command):
             if m:
                 out.append(_name(*m.groups()))
     return out
+
+
+def native_reads(command, cwd, output):
+    """Code mode dispatches a native Bash post-hook per nested command. Its response is the read output."""
+    if not isinstance(command, str) or not isinstance(output, str) or not cwd:
+        return []
+    # Consume a complete literal reader invocation. Shell control flow and embedded commands have
+    # different execution semantics; their text alone cannot establish a read in the hook's cwd.
+    if re.search(r'[$`\\\n\r;&|<>#]', command):
+        return []
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return []
+    # Keep each token's spelling alongside shlex's value. With escapes excluded above, this
+    # retains whether its leading ~ was quoted without interpreting another token's contents.
+    raw_words = re.findall(r'''(?:[^\s'"]+|'[^']*'|"[^"]*")+''', command)
+    if not words or words[0] not in {prefix + reader for prefix in ('', '/bin/', '/usr/bin/')
+                                     for reader in ('cat', 'head', 'sed')}:
+        return []
+    reader, operands = words[0].rsplit('/', 1)[-1], words[1:]
+    if reader == 'head':
+        if len(operands) >= 2 and operands[0] == '-n' and operands[1].isdigit():
+            operands = operands[2:]
+        elif operands and re.fullmatch(r'-[0-9]+', operands[0]):
+            operands = operands[1:]
+        else:
+            return []
+    elif reader == 'sed':
+        if len(operands) < 2 or operands[0] != '-n' or not re.fullmatch(r'1,[0-9]+p', operands[1]):
+            return []
+        operands = operands[2:]
+    if operands[:1] == ['--']:
+        operands = operands[1:]
+    if not operands or any(operand.startswith('-') for operand in operands):
+        return []
+    root = Path.home() / ".agents"
+    names = []
+    for operand, raw_operand in zip(operands, raw_words[-len(operands):]):
+        # A shell expands only an unquoted leading ~. shlex removes quotes, so require the
+        # unquoted prefix on this token before expanding; quoted ~ names a local file.
+        if operand.startswith('~') and not raw_operand.startswith('~/'):
+            continue
+        raw_path = Path(cwd) / Path(operand).expanduser()
+        path = Path(os.path.abspath(raw_path))
+        if path.name != "SKILL.md":
+            continue
+        for plugin, parent in (("sk", root / "skills/sk"), ("sk-work", root / "work/sk-work"),
+                               ("sk-work", root / "skills/sk-work")):
+            name = path.parent.name
+            if not re.fullmatch(r"[a-z0-9-]+", name):
+                continue
+            if path != parent / 'skills' / name / 'SKILL.md':
+                continue
+            try:
+                canonical = (parent / "skills" / name / "SKILL.md").resolve(strict=True)
+                # Resolve before collapsing ..: a symlink/.. follows its target's parent in the
+                # actual reader, not the lexical parent that abspath would select.
+                if raw_path.resolve(strict=True) != canonical or not canonical.is_relative_to(parent.resolve()):
+                    continue
+                with canonical.open(encoding="utf-8") as skill:
+                    header = "".join(skill.readline(4096) for _ in range(3))
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if header.startswith(f"---\nname: {name}\n") and header in output:
+                names.append(_name(plugin, name))
+    return list(dict.fromkeys(names))
 
 
 def invoked(tool_name, tool_input):

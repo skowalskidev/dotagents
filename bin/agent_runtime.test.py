@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -722,6 +723,182 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result['tool_name'], 'Bash')
         self.assertEqual(result['tool_input']['command'], 'true')
         self.assertEqual(runtime.adapted_payloads({'tool_name': 'spawn_agent'})[0]['tool_name'], 'Agent')
+
+    def test_code_mode_nested_bash_receipts_only_a_canonical_read(self):
+        skill = self.home / '.agents/skills/sk/skills/ship-review/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        body = '---\nname: ship-review\ndescription: Review a change.\n---\n# Review\n'
+        skill.write_text(body)
+        payload = {'tool_name': 'Bash', 'hook_event_name': 'PostToolUse', 'tool_use_id': 'exec-test',
+                   'tool_input': {'command': f'cat {skill}'}, 'tool_response': body, 'cwd': str(self.cwd)}
+        events = runtime.adapted_payloads(payload)
+        self.assertEqual([event['tool_name'] for event in events], ['Bash', 'Skill'])
+        self.assertEqual(events[1]['cwd'], str(self.cwd))
+        self.assertEqual(events[1]['tool_input']['skill'], 'sk:ship-review')
+
+        foreign = self.cwd / 'skills/sk/skills/ship-review/SKILL.md'
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text(body)
+        for cmd in [f'cat {foreign}', f'echo "text; cat {skill}; end"', f'cat {skill}.bak',
+                    f'printf "{skill}"', 'cat "$SKILL_FILE"', f'true || cat {skill}',
+                    f"cat <<'END'\ncat {skill}\nEND"]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(len(runtime.adapted_payloads(dict(payload, tool_input={'command': cmd}))), 1)
+        for changed in [{'tool_response': 'no such file'}, {'hook_event_name': 'PreToolUse'},
+                        {'tool_name': 'exec'}, {'tool_name': 'mcp__foreign__Bash'}]:
+            self.assertEqual(len(runtime.adapted_payloads(dict(payload, **changed))), 1)
+
+    def test_native_read_accepts_real_reader_forms_and_rejects_unexecuted_text(self):
+        skill = self.home / '.agents/skills/sk/skills/ship-review/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        body = '---\nname: ship-review\ndescription: Review a change.\n---\n# Review\n'
+        skill.write_text(body)
+        relative = os.path.relpath(skill, self.cwd)
+        for command in (f"cat '{skill}'", f'cat "{skill}"', f'/bin/cat -- {skill}',
+                        f'cat {relative}', 'cat ~/.agents/skills/sk/skills/ship-review/SKILL.md',
+                        f'head -n 40 {skill}', f"sed -n '1,200p' {skill}"):
+            with self.subTest(command=command):
+                read = subprocess.run(command, shell=True, executable='/bin/bash', cwd=self.cwd,
+                                      capture_output=True, text=True, check=True)
+                self.assertEqual(runtime.skill_event.native_reads(command, str(self.cwd), read.stdout),
+                                 ['sk:ship-review'])
+        alias = self.cwd / 'foreign/ship-review/SKILL.md'
+        alias.parent.mkdir(parents=True)
+        alias.symlink_to(skill)
+        escaped = self.home / '.agents/skills/sk/skills/escape/SKILL.md'
+        escaped.parent.mkdir(parents=True)
+        outside = self.base / 'outside.md'
+        outside.write_text('---\nname: escape\ndescription: Foreign.\n---\n')
+        escaped.symlink_to(outside)
+        for command in (f'cat {alias}', f'cat {escaped}', f'cat {skill}.bak', f'cat {skill} > /dev/null',
+                        f'true || cat {skill}', f'echo "text; cat {skill}; end"', f'cat "$SKILL_FILE"',
+                        f'cat $(echo {skill})', f'cat {skill} | head -1', f'sed -i "" s/a/b/ {skill}'):
+            with self.subTest(command=command):
+                self.assertEqual(runtime.skill_event.native_reads(command, str(self.cwd), body), [])
+        for output in ('', body.splitlines()[0], body.replace('name: ship-review', 'name: another'),
+                       {'stdout': body}, None):
+            self.assertEqual(runtime.skill_event.native_reads(f'cat {skill}', str(self.cwd), output), [])
+        work = self.home / '.agents/work/sk-work/skills/local-stage/SKILL.md'
+        work.parent.mkdir(parents=True)
+        work_body = '---\nname: local-stage\ndescription: Local.\n---\n'
+        work.write_text(work_body)
+        (self.home / '.agents/skills/sk-work').symlink_to(work.parents[2], target_is_directory=True)
+        for path in (work, self.home / '.agents/skills/sk-work/skills/local-stage/SKILL.md'):
+            self.assertEqual(runtime.skill_event.native_reads(f'cat {path}', str(self.cwd), work_body),
+                             ['sk-work:local-stage'])
+
+    @unittest.skipUnless(shutil.which('jq'), 'The real ledger hook requires jq')
+    def test_native_entry_records_only_stages_at_actual_cwd_despite_stale_agent_checkout(self):
+        # Run the native dispatcher entry and the unchanged real Skill handler in disposable homes.
+        # Distinct histories expose attribution to the launcher or stale Claude agent checkout.
+        hook_script = SOURCE.parent.parent / 'hooks/intent-ledger.sh'
+        sid, aid = 'native-fixture', 'nested-fixture'
+        state = self.home / '.agents/.intent-ledger'
+        state.mkdir(parents=True)
+        launch = self.base / 'launcher'
+        launch.mkdir()
+        heads = []
+        for repo in (launch, self.cwd):
+            def git(*args):
+                return subprocess.run(['git', '-C', str(repo), '-c', 'core.hooksPath=/dev/null',
+                    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', *args],
+                    check=True, capture_output=True, text=True).stdout.strip()
+            git('init', '-q', '-b', repo.name)
+            (repo / 'file').write_text(repo.name)
+            (repo / 'message').write_text('fixture\n')
+            git('add', 'file')
+            git('commit', '-q', '-F', 'message')
+            (repo / '.git/info/exclude').write_text('.context/\n')
+            heads.append(git('rev-parse', 'HEAD'))
+        self.assertNotEqual(*heads)
+        (state / f'{sid}.agent-{aid}.checkout').write_text(str(launch))
+        self.configure_hook('PostToolUse', {'type': 'command', 'command':
+                            shlex.join(['bash', str(hook_script), 'skill'])}, '^Skill$')
+        entry = self.root / 'bin/agent_runtime.py'
+        entry.write_text('import sys,importlib.util\nfrom pathlib import Path\n'
+            f'sys.path.insert(0,{str(SOURCE.parent)!r})\n'
+            f's=importlib.util.spec_from_file_location("adapter",{str(SOURCE)!r})\n'
+            'm=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n'
+            f'm.ROOT=Path({str(self.root)!r});m.origin=lambda cwd:""\n'
+            'm.main()\n')
+        env = dict(os.environ, PATH=os.defpath + os.pathsep + str(Path(shutil.which('jq')).parent),
+                   AGENT_HOME=str(self.root), AGENT_CODEX_LAUNCH_CWD=str(launch))
+        dispatcher = shlex.split(runtime.native_hooks()['PostToolUse'][0]['hooks'][0]['command'])
+        stages = ['plan-stable-persistent-dynamic-complete-full-plan', 'ship-screenshot-changes',
+                  'ship-resolve-pr-comments', 'ship-report-and-ensure-correct-user-system-journey',
+                  'ship-pr', 'ship-review', 'ship-check-merge-readiness']
+        ledger = self.cwd / '.context/intent-ledger.md'
+        for plugin, name in [('sk', n) for n in stages] + [('sk', 'agent-config-update'), ('sk-work', 'ship-review')]:
+            parent = 'skills/sk' if plugin == 'sk' else 'work/sk-work'
+            skill = self.home / f'.agents/{parent}/skills/{name}/SKILL.md'
+            skill.parent.mkdir(parents=True)
+            body = f'---\nname: {name}\ndescription: Fixture.\n---\n# Skill\n'
+            skill.write_text(body)
+            command = f'cat "{skill}"'
+            read = subprocess.run(command, shell=True, cwd=self.cwd, capture_output=True, text=True, check=True)
+            payload = {'session_id': sid, 'agent_id': aid, 'cwd': str(self.cwd),
+                       'hook_event_name': 'PostToolUse', 'tool_name': 'Bash',
+                       'tool_input': {'command': command}, 'tool_response': read.stdout}
+            result = subprocess.run(dispatcher, input=json.dumps(payload), capture_output=True,
+                                    text=True, cwd=launch, env=env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        receipts = [line for line in ledger.read_text().splitlines() if line.startswith('receipt: ')]
+        self.assertEqual(receipts, [f'receipt: sk:{name} {self.cwd.name} {heads[1]}' for name in stages])
+        baseline = ledger.read_bytes()
+        stage = self.home / '.agents/skills/sk/skills/ship-review/SKILL.md'
+        payload.update(tool_input={'command': f'cat {stage}'}, tool_response=stage.read_text())
+        for change in ({'tool_response': 'cat: no such file'}, {'tool_name': 'exec'},
+                       {'tool_name': 'mcp__foreign__Bash'}, {'tool_input': {'command': f'echo {skill}'}},
+                       {'hook_event_name': 'PreToolUse'}):
+            result = subprocess.run(dispatcher, input=json.dumps(dict(payload, **change)), capture_output=True,
+                                    text=True, cwd=launch, env=env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(ledger.read_bytes(), baseline)
+        result = subprocess.run([*dispatcher[:-1], 'PreToolUse'], input=json.dumps(payload), capture_output=True,
+                                text=True, cwd=launch, env=env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(ledger.read_bytes(), baseline)
+        self.assertFalse((launch / '.context/intent-ledger.md').exists())
+
+    def test_native_read_uses_shell_tilde_and_symlink_semantics(self):
+        skill = self.home / '.agents/skills/sk/skills/ship-review/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        body = '---\nname: ship-review\ndescription: Review.\n---\n'
+        skill.write_text(body)
+        literal = self.cwd / '~/.agents/skills/sk/skills/ship-review/SKILL.md'
+        literal.parent.mkdir(parents=True)
+        literal.write_text(body)
+        padded = self.cwd / ' ~/.agents/skills/sk/skills/ship-review/SKILL.md '
+        padded.parent.mkdir(parents=True)
+        padded.write_text(body)
+        outside = self.base / 'foreign-tree'
+        (outside / 'subdir').mkdir(parents=True)
+        (outside / 'ship-review').mkdir()
+        (outside / 'ship-review/SKILL.md').write_text(body)
+        (skill.parent.parent / 'shortcut').symlink_to(outside / 'subdir', target_is_directory=True)
+        commands = [('cat "~/.agents/skills/sk/skills/ship-review/SKILL.md"', body),
+                    ("cat '~/.agents/skills/sk/skills/ship-review/SKILL.md'", body),
+                    (f'cat {skill.parent.parent}/shortcut/../ship-review/SKILL.md', body),
+                    ('cat "~/.agents/skills/sk/skills/ship-review/SKILL.md" '
+                     '" ~/.agents/skills/sk/skills/ship-review/SKILL.md "', body * 2),
+                    (f'cat {outside}/ship-review/SKILL.md # {skill}', body)]
+        for command, expected in commands:
+            with self.subTest(command=command):
+                read = subprocess.run(command, shell=True, executable='/bin/bash', cwd=self.cwd,
+                                      capture_output=True, text=True, check=True)
+                self.assertEqual(read.stdout, expected)
+                self.assertEqual(runtime.skill_event.native_reads(command, str(self.cwd), read.stdout), [])
+
+    def test_hook_event_mismatch_preserves_ordinary_guard_adaptation(self):
+        for tool, data, matcher, expected in (
+                ('exec_command', {'cmd': 'true'}, '^Bash$', 'Bash'),
+                ('apply_patch', {'patch': '*** Update File: example.py\n'}, '^Edit$', 'Edit')):
+            marker = self.base / (tool + '-guard.json')
+            self.configure_hook('PreToolUse', self.stub_hook(marker=marker), matcher)
+            payload = {'cwd': str(self.cwd), 'hook_event_name': 'PostToolUse',
+                       'tool_name': tool, 'tool_input': data}
+            self.assertEqual(runtime.hook('PreToolUse', payload), ({}, 0))
+            self.assertEqual(json.loads(marker.read_text())['tool_name'], expected)
 
     def test_skill_file_read_maps_to_the_skill_event(self):
         values = runtime.adapted_payloads({'tool_name': 'exec_command', 'tool_input': {'cmd':

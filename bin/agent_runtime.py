@@ -777,6 +777,12 @@ def adapted_payloads(payload):
                'request_user_input': 'AskUserQuestion'}
     result = dict(payload, tool_name=aliases.get(tool, tool))
     data = payload.get('tool_input', {})
+    if tool == 'Bash' and payload.get('hook_event_name') == 'PostToolUse' and isinstance(data, dict):
+        names = skill_event.native_reads(data.get('command'), payload.get('cwd'), payload.get('tool_response'))
+        # Native nested Bash already reports the command's cwd. Claude's per-agent last-checkout
+        # cache describes a different host's reset-cwd semantics and must not override that fact.
+        skill = {key: value for key, value in payload.items() if key != 'agent_id'}
+        return [result] + [dict(skill, tool_name='Skill', tool_input={'skill': name}) for name in names]
     if tool == 'exec_command':
         result['tool_input'] = dict(data, command=data.get('cmd', data.get('command', '')))
         # Codex has no Skill tool: it runs a skill by reading its SKILL.md. Map each own-skill read to
@@ -812,7 +818,12 @@ def hook(event, payload):
         return {'continue': False, 'stopReason': message}, 0
     contexts = [context(cwd)] if event == 'SessionStart' else []
     rules = read_json(ROOT / 'settings.json').get('hooks', {}).get(event, [])
-    for adapted in adapted_payloads(payload):
+    # The entrypoint event is authoritative; inconsistent payloads still reach their ordinary
+    # guards but cannot turn a pre-hook or another event into a successful skill read.
+    adapted_events = adapted_payloads(payload)
+    if payload.get('hook_event_name', event) != event and payload.get('tool_name') in ('Bash', 'exec_command'):
+        adapted_events = [adapted for adapted in adapted_events if adapted.get('tool_name') != 'Skill']
+    for adapted in adapted_events:
         for group in rules:
             matcher = group.get('matcher', '*')
             if event == 'SessionStart' and matcher not in ('', '*'):
