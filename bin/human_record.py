@@ -22,7 +22,13 @@ relay). A line with a bad signature, or whose words are not typed in its transcr
 machine arrive only through `receive`, which checks the signature. As with decision_ledger, an agent that reads the
 key and edits a transcript could still forge one: this blocks a mistake, a relay and a copied line, not an attacker.
 
-CLI: receive (signed lines on stdin) | sync (push verified lines to every registered machine) | list
+BACKFILL: `backfill [--hours H] [TRANSCRIPT ...]` writes lines for mode words Simon typed before a session's hook
+could record them (2026-12-11: his "implement" in the Codex root predated this record, so it held 0 verified exits).
+It reads only the host's own native transcript (a Claude session's typed_messages, a Codex rollout's own user
+messages), classifies each message with bin/draft_mode.py, and stamps the message's own time; with no path it reads
+every transcript changed in the window. It cannot add words that are not typed there, since readers re-verify.
+
+CLI: receive (signed lines on stdin) | sync (push verified lines to every registered machine) | list | backfill
 Env: DECISION_LEDGER_HOME (state dir, tests), HUMAN_RECORD_NOW (ISO clock, tests).
 """
 # mainstream: Python stdlib fcntl.flock + hmac, the store decision_ledger.py already uses, https://docs.python.org/3/library/fcntl.html
@@ -81,13 +87,13 @@ def _append(lines: list) -> None:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
 
 
-def log(session: str, mode: str, quote: str, transcript: str = "", host: str = "", prs=()) -> dict:
-    """Append one signed line. Called only from draft_mode.py's hook path, on text typed_only kept."""
+def log(session: str, mode: str, quote: str, transcript: str = "", host: str = "", prs=(), ts: str = "") -> dict:
+    """Append one signed line. Called only from draft_mode.py's hook path and backfill, on text typed_only kept."""
     if mode not in MODES or not quote.strip():
         return {}
     e = {"t": "mode", "id": uuid.uuid4().hex[:12], "mode": mode, "session": session, "host": host,
          "machine": socket.gethostname(), "transcript": transcript, "quote": quote.strip()[:300],
-         "prs": [str(p) for p in prs], "ts": _now().isoformat(timespec="seconds")}
+         "prs": [str(p) for p in prs], "ts": ts or _now().isoformat(timespec="seconds")}
     e["sig"] = dl._relay_sig(e)
     _append([e])
     return e
@@ -106,14 +112,15 @@ def transcript_for(session: str, given: str) -> str:
     return given if given and Path(given).is_file() else _codex_rollout(session)
 
 
-def _codex_typed(path: str) -> list:
+def _codex_typed(path: str, stamped: bool = False) -> list:
     out = []
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if '"user"' not in line:
                 continue
             try:
-                p = json.loads(line).get("payload") or {}
+                row = json.loads(line)
+                p = row.get("payload") or {}
             except ValueError:
                 continue
             if p.get("type") != "message" or p.get("role") != "user":
@@ -121,15 +128,27 @@ def _codex_typed(path: str) -> list:
             text = "".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict))
             own = dl.typed_only(text)
             if own and not own.lstrip().startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS")):
-                out.append(own)
+                out.append((own, str(row.get("timestamp") or "")) if stamped else own)
     return out
+
+
+def _is_codex(path: str) -> bool:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        head = f.readline()
+    return '"session_meta"' in head or '"response_item"' in head
+
+
+def _typed_stamped(path: str) -> list:
+    """[(text, ISO time)] for each message Simon typed in a native transcript, oldest first."""
+    if _is_codex(path):
+        return _codex_typed(path, stamped=True)
+    msgs, _ = dl._guard().typed_messages(path)
+    return [(m[0], msgs.times[i] if i < len(msgs.times) else "") for i, m in enumerate(msgs)]
 
 
 def _typed_texts(path: str) -> list:
     """Messages Simon typed in a transcript: a Codex rollout's own user messages, else Claude's typed_messages."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        head = f.readline()
-    if '"session_meta"' in head or '"response_item"' in head:
+    if _is_codex(path):
         return _codex_typed(path)
     msgs, _ = dl._guard().typed_messages(path)
     return [m[0] for m in msgs]
@@ -137,6 +156,42 @@ def _typed_texts(path: str) -> list:
 
 def _flat(text: str) -> str:
     return " ".join(str(text or "").lower().split())
+
+
+_ARGV: dict = {}
+
+
+def _launch_args(address: str) -> list:
+    """The flattened launch arguments of a Herdr terminal (`hc get`), cached; [] when hc is unavailable."""
+    if address not in _ARGV:
+        try:
+            got = subprocess.run(["hc", "get", address], capture_output=True, text=True, timeout=5).stdout
+            _ARGV[address] = [_flat(a) for a in (json.loads(got).get("argv") or []) if len(str(a)) > 20]
+        except Exception:
+            _ARGV[address] = []
+    return _ARGV[address]
+
+
+def _all_terminals() -> list:
+    try:
+        got = json.loads(subprocess.run(["hc", "ls", "--all"], capture_output=True, text=True, timeout=10).stdout)
+        rows = got if isinstance(got, list) else got.get("terminals", [])
+        return [r["address"] for r in rows if r.get("address")]
+    except Exception:
+        return []
+
+
+def is_brief(text: str, terminal: str | None = None) -> bool:
+    """True when the text is a launch brief another agent passed as a terminal's first prompt (hc run ... "<brief>"),
+    which a host records as a user message: never Simon's words (2026-12-11: a Codex worker's brief quoting Simon
+    and naming "implement" logged an exit). With no terminal, every Herdr terminal's launch arguments are checked."""
+    flat = _flat(text)
+    if len(flat) < 20:
+        return False
+    for address in ([terminal] if terminal else _all_terminals()):
+        if any(flat in a or a in flat for a in _launch_args(address)):
+            return True
+    return False
 
 
 def typed_in(entry: dict) -> bool:
@@ -173,7 +228,19 @@ def entries(verify: bool = True) -> list:
             continue
         seen.add(e.get("id"))
         out.append(e)
-    return [e for e in out if typed_in(e)] if verify else out
+    return [e for e in out if classifies(e) and typed_in(e)] if verify else out
+
+
+def classifies(entry: dict) -> bool:
+    """True while bin/draft_mode.py still reads the line's quote as its mode, so a rule fix also retires a line
+    recorded under the old rule."""
+    import draft_mode
+    got = draft_mode.line(entry.get("quote") or "")
+    if entry.get("mode") == "exit":
+        return got.startswith(draft_mode.EXIT_LINE)
+    if entry.get("mode") == "merge":
+        return got.startswith("DRAFT MODE ENDED")
+    return got.startswith("DRAFT MODE (")
 
 
 def _recent(es: list, hours: float) -> list:
@@ -198,6 +265,71 @@ def release_for(session: str, since: str = "") -> dict | None:
 def merge_prs(hours: float = MERGE_WINDOW_H) -> set:
     """PR numbers Simon ordered merged in any session, verified, within `hours`."""
     return {p for e in _recent(entries(), hours) if e["mode"] == "merge" for p in e.get("prs") or []}
+
+
+def _session_of(path: str) -> str:
+    stem = Path(path).stem
+    if stem.startswith("rollout-"):
+        return "-".join(stem.split("-")[-5:])  # rollout-<time>-<uuid>: the uuid is the Codex session id
+    return stem
+
+
+def _iso(stamp: str) -> str:
+    at = _at(str(stamp).replace("Z", "+00:00"))
+    if at is None:
+        return ""
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    return at.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def recent_transcripts(hours: float = WINDOW_H) -> list:
+    """Native transcripts changed in the window: Codex rollouts and Claude session files."""
+    floor = _now().timestamp() - hours * 3600
+    codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    found = list(codex.glob("*/*/*/rollout-*.jsonl")) + list(claude.glob("*/*.jsonl"))
+    out = []
+    for f in found:
+        try:
+            if f.stat().st_mtime >= floor:
+                out.append(str(f))
+        except OSError:
+            pass
+    return sorted(out)
+
+
+def backfill(paths: list | None = None, hours: float = MERGE_WINDOW_H) -> list:
+    """Record mode words Simon typed in native transcripts before a hook could: one signed line per exit or merge
+    order inside the window, stamped with the message's own time; a line already recorded is skipped."""
+    import draft_mode
+    have = {(e.get("session"), e.get("quote"), e.get("ts")) for e in entries(verify=False)}
+    floor = (_now() - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
+    out = []
+    for path in paths if paths is not None else recent_transcripts(hours):
+        if not Path(path).is_file():
+            continue
+        session, host = _session_of(path), "codex" if _is_codex(path) else "claude"
+        try:
+            typed = _typed_stamped(path)
+        except Exception:
+            continue
+        for text, stamp in typed:
+            ts = _iso(stamp)
+            if not ts or ts < floor:
+                continue
+            got = draft_mode.line(text)
+            quote = text.strip()[:300]
+            if (session, quote, ts) in have or not got.startswith("DRAFT MODE ENDED") or is_brief(text):
+                continue
+            prs = [n for n, _, _ in dl.explicit_orders(draft_mode.INLINE_QUOTE.sub(" ", text))]
+            if got.startswith(draft_mode.EXIT_LINE) and ts >= (_now() - dt.timedelta(hours=WINDOW_H)).isoformat(
+                    timespec="seconds"):
+                out.append(log(session, "exit", quote, path, host, ts=ts))
+            if prs and got.startswith("DRAFT MODE ENDED"):
+                out.append(log(session, "merge", quote, path, host, prs, ts=ts))
+            have.add((session, quote, ts))
+    return out
 
 
 # ------------------------------------------------------------------ across machines
@@ -249,11 +381,18 @@ def main(argv: list) -> int:
         print(f"kept {receive(sys.stdin.read())}")
     elif cmd == "sync":
         print("\n".join(sync()))
+    elif cmd == "backfill":
+        args, hours = argv[1:], MERGE_WINDOW_H
+        if "--hours" in args[:-1]:
+            k = args.index("--hours")
+            hours, args = float(args[k + 1]), args[:k] + args[k + 2:]
+        for e in backfill(args or None, hours):
+            print(f"{e['ts']} {e['mode']:5} {e.get('host')} {e['session'][:8]} {e['quote'][:80]}")
     elif cmd == "list":
         for e in entries():
             print(f"{e['ts']} {e['mode']:5} {e.get('host') or '?'} {e.get('session', '')[:8]} {e['quote'][:80]}")
     else:
-        print("usage: human_record.py receive|sync|list", file=sys.stderr)
+        print("usage: human_record.py receive|sync|list|backfill [--hours H] [TRANSCRIPT ...]", file=sys.stderr)
         return 2
     return 0
 

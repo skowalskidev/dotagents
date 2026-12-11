@@ -58,6 +58,10 @@ LEAVING = re.compile(r"\b(?:going to (?:bed|sleep)|off to (?:bed|sleep)|good ?ni
                      r"heading (?:out|off)|(?:be )?back (?:tomorrow|later|in the morning)|signing off|logging off|afk|"
                      r"(?:while|when) i(?:'m| am) (?:asleep|away|out|gone)|overnight)", re.I)
 WORKER = re.compile(r"^\s*mode:\s*draft\b", re.I | re.M)
+# A turn that opens with an upper-case report label ("MORNING SWEEP DELIVERED:", "MERGE STATUS:") is a pasted or
+# relayed agent report, never a mode word of Simon's, however many visual, exit or "overnight" words it carries
+# (2026-12-11: a pasted sweep report read as a leaving line). Draft mode only: the merge guard keeps its own rule.
+REPORT_LABEL = re.compile(r"\A\W*[A-Z]{2,}(?:[ /-][A-Z]{2,}){1,5}:\s")
 
 RULE = ("make the visible edit and let his preview show it; run only the affected test file; queue every "
         "other change as a `## Draft queue` row; no gate list, suite, typecheck, scripted walk, pass table, "
@@ -103,6 +107,8 @@ def line(text, worker=False):
         found = WORKER_LINE if WORKER.search(text) else ""
     else:
         text = typed_only(text)
+        if REPORT_LABEL.match(text):
+            return ""
         commands = INLINE_QUOTE.sub(" ", text)
         prs = [n for n, _, _ in explicit_orders(commands)]
         merge = MERGE_LINE.format(prs=", ".join("#" + n for n in prs)) if prs else ""
@@ -187,7 +193,9 @@ def hook(payload, host=""):
     out = line(text) if text else ""
     own = typed_only(text) if text else ""
     transcript = human_record.transcript_for(session, str(payload.get("transcript_path") or "")) if out else ""
-    if session and own and transcript:  # no transcript: a line no reader could verify, so none is written
+    # No transcript: a line no reader could verify. A launch brief another agent passed as this terminal's first
+    # prompt is recorded by the host as a user message, but it is never Simon's.
+    if session and own and transcript and not human_record.is_brief(own, os.environ.get("HC_TERMINAL_ID") or "-"):
         _record(session, own, out, transcript, host)
     if out or not session or not _in_draft(session, str(payload.get("cwd") or "")):
         return out
