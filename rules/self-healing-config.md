@@ -5,9 +5,9 @@ DO run config learning once, at the session's end: unasked when nothing needs Si
 no cron or watcher but `references/session-performance.md` § Nightly learning.
 DO land each verified repair at once, one at a time (`references/git-pr-deploy.md` § Land each finished
 unit on its own).
-DO carry out Simon's instruction first, by any route that works now within the guards; repair the config
-defect in its way in parallel, in the background. A repair never gates his ask. TEST: no instruction of
-his waits on a config landing.
+DO route around a config defect blocking Simon's ask (another route); queue its repair in
+`.context/config-lessons.md` for session end, unless the ask is config, no route exists or he says fix now.
+TEST: no repair runs while his ask waits.
 
 ## Standing authorization
 

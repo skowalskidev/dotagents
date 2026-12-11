@@ -1143,7 +1143,7 @@ every added requirement, preserve unfinished items and the return point, then re
 Keep config learning for the session's end: once all task work is verified and nothing needs Simon, \
 run the end-of-session config learning unasked and close the session's Herdr space; while something \
 needs him, end on it and hold the learning (references/planning-and-tracking.md section Close the session); \
-fix a config defect now only when it blocks the current task. An answer or status question does not cancel \
+route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). An answer or status question does not cancel \
 older work. Recording an ask does not grant approval." \
     '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:$c}}'
   exit 0
@@ -1725,7 +1725,7 @@ a reconcile with nothing open then lets the learning run unasked. This fires at 
 finishing: re-read $LEDGER and the living gauntlet plan, account for every request and remaining \
 item, continue ready authorized work, and append the current outcomes with
   ~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>
-Config learning waits for the session's end (rules/self-healing-config.md); fix now only a config defect blocking this task. \
+Config learning waits for the session's end; route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). \
 Record evidence for completed work and the next action for every real blocker or pause (not hypothetical checks; see rules/communication.md Close the session). An unapproved \
 proposal remains recorded, not permission to implement. Open the final message by answering each question \
 and point of the prompt that started this work, in its order, before any status (rules/communication.md \

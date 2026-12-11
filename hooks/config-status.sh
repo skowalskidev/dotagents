@@ -40,7 +40,7 @@ out_of_sync=0
 { [ -n "$status" ] || [ "${ahead:-0}" -gt 0 ] || [ "${behind:-0}" -gt 0 ]; } && out_of_sync=1
 
 # Even a clean checkout needs the automatic session lifecycle; this hook does not perform repairs.
-msg="CONFIG SELF-REPAIR: apply rules/self-healing-config.md at the session's end, in the end-of-session learning, without a manual skill invocation; never during a task, except a config defect that blocks the task itself. Then repair evidence-backed own-config issues, validate, sync and clean up under standing authorization. Reconcile ownership before resuming pending work; preserve unrelated WIP and report concrete blockers. Do not ask again to commit or merge an in-scope repair."
+msg="CONFIG SELF-REPAIR: apply rules/self-healing-config.md at the session's end, in the end-of-session learning, without a manual skill invocation; never during a task: route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). Then repair evidence-backed own-config issues, validate, sync and clean up under standing authorization. Reconcile ownership before resuming pending work; preserve unrelated WIP and report concrete blockers. Do not ask again to commit or merge an in-scope repair."
 if [ "$out_of_sync" -eq 1 ]; then
   msg="${msg}
 

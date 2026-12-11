@@ -507,6 +507,8 @@ CRITERIA: list[tuple[str, str]] = [
      "external provider the journey reaches with connector_registry.py resolve, before any setup, and puts a "
      "provider with no route or no sandbox key in the front-loaded block (the fix for a walk set up and then "
      "blocked on a provider with no key route, 2026-12-11)."),
+    ("config-repair-timing-has-one-owner",
+     "rules/self-healing-config.md alone says when a config defect is repaired (route around it and queue the repair for the session's end; repair first for a config ask, with no route around, or on his word) and every sibling points at it in the same words, so a prompt-time hook cannot license a foreground fix."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -3211,6 +3213,37 @@ def check_pr_feedback_covers_current_revisions() -> None:
     check('0 unhandled current comment revisions and 0 unresolved review threads' in gate
           and 'no outstanding blocking decision' in gate,
           'Zero unresolved threads can again falsely satisfy the landing gate')
+
+
+def check_config_repair_timing_has_one_owner() -> None:
+    """The rule owns repair timing; no part licenses a foreground fix, and the must-not-block cases stay named."""
+    owner = read("rules/self-healing-config.md")
+    for required in ("route around a config defect blocking Simon's ask", ".context/config-lessons.md",
+                     "unless the ask is config", "he says fix now", "TEST: no repair runs while his ask waits"):
+        check(required in owner, "rules/self-healing-config.md lost its repair-timing clause: " + required)
+    check("config learning once, at the session's end" in owner and "§ Nightly learning" in owner,
+          "rules/self-healing-config.md lost the end-of-session and nightly learning clauses")
+    old_wording = re.compile(
+        r"fix (?:a config defect )?(?:at once |now )?only (?:an evidenced |a )?config defect"
+        r"|fix now only a config defect|fix (?:a config defect )?now only when it blocks"
+        r"|repair at once only a config defect|config defect[^.]{0,80}is fixed\s+at once instead"
+        r"|never during a task, except a config defect"
+        r"|in parallel, in the background", re.I)
+    for folder in ("rules", "references", "skills/sk/skills", "hooks", "bin"):
+        for path in sorted((ROOT / folder).rglob("*")):
+            if path.suffix not in (".md", ".sh", ".py") or not path.is_file() or path.name == "config-contract.test.py":
+                continue
+            text = path.read_text(errors="ignore")
+            hit = old_wording.search(text)
+            if hit and "config defect" in text[max(0, hit.start() - 200):hit.end() + 200]:
+                check(False, f"{path.relative_to(ROOT)} restores a second repair-timing rule: {hit.group(0)!r}")
+    wording = "route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md)"
+    for relative in ("hooks/intent-ledger.sh", "hooks/config-status.sh", "references/session-performance.md",
+                     "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
+                     "skills/sk/skills/agent-config-update/SKILL.md"):
+        check(wording in read(relative), relative + " does not point at rules/self-healing-config.md for repair timing")
+    check(read("hooks/intent-ledger.sh").count(wording) == 2,
+          "hooks/intent-ledger.sh needs the repair-timing wording in both its UserPromptSubmit and Stop texts")
 
 
 def check_automatic_config_repair_lifecycle() -> None:
