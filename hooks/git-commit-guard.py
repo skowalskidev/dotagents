@@ -874,6 +874,10 @@ PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*
 # The closing tag may carry attributes too (2026-12-10: pastes closed with `</pasted_content id="...">`, so pasted
 # text counted as Simon's own words).
 RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
+# A relay pasted without its closing tag (a cut-off paste of a worker's result, an HTML-escaped copy) runs from its
+# opener to the end of the turn (2026-12-11 04:14 UTC: a truncated <hc from=...> paste re-entered draft mode after
+# Simon's exit and held four ordered merges).
+UNCLOSED_RELAY_RE = re.compile(r"(?:<|&lt;)(?:hc|pasted_content)\b[^>&]*(?:>|&gt;)[\s\S]*\Z", re.I)
 # A turn that opens with another session's attribution is that session's note relayed, not Simon's words.
 PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
                             r"|another claude session sent a message"
@@ -961,7 +965,7 @@ def own_text(text: str) -> str:
     arguments kept; "" for a relayed note."""
     order = skill_merge_order(text or "")
     text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
-    text = PASTED_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text))).strip()
+    text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text)))).strip()
     if order:
         return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) else text

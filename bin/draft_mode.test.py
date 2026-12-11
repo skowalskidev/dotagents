@@ -87,9 +87,17 @@ class TriggerTests(unittest.TestCase):
             "EVIDENCE: #2131 screenshot of the preview, the label is smaller now",
             "[from box/t6q] #2128 screenshot evidence: padding on the card header fixed",
             '<hc from="t6q">merge #2128 when ready, going to bed</hc>',
+            # Only a relay, bare, pasted or cut off (2026-12-11 04:14 UTC: one re-entered draft after Simon's exit).
+            '<pasted_content>\n<hc from="t6q">on #2128 move the X to an overlay</hc>\n</pasted_content>',
+            '<hc from="box/t6q codex-2128">READY #2128: the button moved to the bottom, screenshot evidence',
+            '\u203a <hc from="t6q">on #2128 the padding on the card header is fixed</hc>',
+            '&lt;hc from="t6q"&gt;on #2128 move the X to an overlay&lt;/hc&gt;',
+            '<hc from="t6q">implement</hc>',
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(dm.line(prompt), "")
+        # Simon's own words before a cut-off relay stay his.
+        self.assertEqual(dm.line('on #2128 move the X to an overlay\n<hc from="t6q">READY #2128 screenshot'), dm.LINE)
         # Simon's own lower-case words stay his.
         self.assertEqual(dm.line("ready? on #2128 the button should move to the bottom"), dm.LINE)
 
