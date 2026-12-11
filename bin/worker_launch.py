@@ -22,6 +22,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -38,7 +39,26 @@ AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins 
 LOG = 'agent-worker-provider.jsonl'
 
 
-def order():
+# A brief that names one provider ("Codex only", "Claude only", "Provider: openai") is that provider, with no
+# fallback, whatever the standing order (2026-12-11: briefs saying "Codex only" started Mac helpers on Claude).
+ONLY_RE = {
+    'openai': re.compile(r"\b(?:codex|openai|gpt)[ -]only\b|\bonly (?:on )?(?:codex|openai)\b|^\s*provider:\s*(?:openai|codex)\b",
+                         re.I | re.M),
+    'anthropic': re.compile(r"\b(?:claude|anthropic)[ -]only\b|\bonly (?:on )?(?:claude|anthropic)\b"
+                            r"|^\s*provider:\s*(?:anthropic|claude)\b", re.I | re.M),
+}
+
+
+def named_provider(brief):
+    """The one provider a brief names, or None (none, or both named)."""
+    hits = [p for p, rx in ONLY_RE.items() if rx.search(brief or '')]
+    return hits[0] if len(hits) == 1 else None
+
+
+def order(brief=''):
+    named = named_provider(brief)
+    if named:
+        return [named]
     listed = agent_setup.worker_provider_order()
     if listed:
         return listed
@@ -215,7 +235,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     tried = []
-    for provider in order():
+    for provider in order(args.brief):
         problem = login_problem(provider, boundary, ssh_on, ident, run)
         if problem:
             tried.append({'provider': provider, 'reason': problem})
