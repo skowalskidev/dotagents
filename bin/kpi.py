@@ -60,16 +60,16 @@ def check_segments(cmd):
     The one parser both bin/kpi.py and hooks/check-cache-guard.py use."""
     out, cwd = [], ""
     for raw in SEGMENT.split(cmd):
-        seg = ENV_PREFIX.sub("", raw.strip().lstrip("(").strip())
+        seg = ENV_PREFIX.sub("", raw.strip())
         words = seg.split()
         if not words:
             continue
         if words[0] == "cd" and len(words) > 1:
-            cwd = words[1].rstrip(")").strip("'\"")
+            cwd = words[1]
             continue
         if words[0] in READERS or not CHECK.search(seg.split("|")[0]):
             continue
-        out.append((cwd, re.sub(r"\s+", " ", seg.split("|")[0].strip().rstrip(")").strip())))
+        out.append((cwd, re.sub(r"\s+", " ", seg.split("|")[0].strip())))
     return out
 
 
