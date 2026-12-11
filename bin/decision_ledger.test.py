@@ -730,8 +730,12 @@ def main() -> int:
     gh_view.write_text(f"#!/bin/sh\ncase \"$2\" in view) echo '{{\"state\": \"MERGED\"}}';; *) cat {PRS};; esac\n")
     old_path = os.environ['PATH']
     os.environ['PATH'] = f"{TMP / 'bin'}:{old_path}"
+    reaped, real_reap = [], dl.reap
+    dl.reap = lambda root, pr: reaped.append(pr)
     dl.retire(PROJECT, set())
+    dl.reap = real_reap
     os.environ['PATH'] = old_path
+    check("4242" in reaped, f"a PR read MERGED did not start the cleanup of its worktree and worker: {reaped}")
     check(not any(d["pr"] == "4242" and d["status"] == "pending" for d in dl.replay(PROJECT).values()),
           "a merged PR's order is still pending (announced on every prompt)")
     gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")

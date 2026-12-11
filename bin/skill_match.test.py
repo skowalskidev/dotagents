@@ -128,6 +128,19 @@ class SkillMatchTests(unittest.TestCase):
         self.assertIn("/sk:ship-resolve-pr-comments", run("resolve the PR comments on #1700"))
         self.assertEqual(run("post-merge suite passed on 74469b6c76f2"), "")
 
+    # (d) A port ask routes to the parity rule; writing the source inventory honours it.
+    def test_d_a_port_ask_routes_to_the_parity_rule(self):
+        for ask in ("port the iOS app to Android", "make it the iPhone app's counterpart on Google Play",
+                    "it should work just as the iOS app does", "build the checkout like the iPhone app"):
+            self.assertIn("Port parity", sm.required_line(ask), ask)
+        self.assertNotIn("Port parity", sm.required_line("move the dev server to port 3001"))
+        ask = user("port the iOS app to Android")
+        flagged = sm.check(self.transcript([ask, use("Edit", "e1", file_path="/repo/android/Pay.kt", old_string="a",
+                                                     new_string="b"), say("Built the pay sheet.")]))
+        self.assertTrue(any("work-full-detailed-workflow" in r for r in flagged), flagged)
+        self.assertEqual(sm.check(self.transcript([ask, use("Write", "w1", file_path="/repo/.context/android-parity.md",
+                                                            content="| State |"), say("Inventory written.")])), [])
+
 
 if __name__ == "__main__":
     unittest.main()

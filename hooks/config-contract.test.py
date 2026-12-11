@@ -185,6 +185,8 @@ CRITERIA: list[tuple[str, str]] = [
      "The local CI gate list is derived from the workflow files: every pull-request run step counted, container needs marked, an empty list never passes."),
     ("usage-limits-pacing-reads-meter-and-never-spends",
      "Long runs read the plan usage meter at task boundaries and every 30-60 minutes, stop launching and pause agents at 90-95 percent until the shown reset, and never click a reset or buy credits."),
+    ("quota-soft-stop-and-resume-stay-wired",
+     "The status line records the plan reading, the hooks soft-stop every session at the threshold and checkpoint a hard-limit stop, each checkpoint resumes once after the reset through a one-shot timer, and the subscription balancer flips the worker order at each floor."),
     ("daemon-guard-refuses-inline-self-approval",
      "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed AGENT_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
     ("main-commit-guard-refuses-inline-self-approval",
@@ -422,6 +424,13 @@ CRITERIA: list[tuple[str, str]] = [
      "KPIS.md names ask coverage, quality of results and speed of delivery with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+    ("config-changes-corroborate-local-records-and-practice",
+     "Every config change is corroborated against the local record and outside practice, unskippably: "
+     "agent-config-update runs bin/config_evidence.py (typed words, hook refusals, git log with KPI lines, "
+     "ledgers, logs, KPI misses; HELD or RECURRED per prior fix) and the online check on every learning, "
+     "whoever called it; references/session-performance.md § Local evidence for a config change owns the "
+     "method; the nightly run asks for both; and bin/config-land-check.py refuses a landing whose commits "
+     "carry no Evidence: block (a date and a SHA, or none found:) or no Practice: line (a URL or n/a:)."),
     ("agent-roles-have-one-source-and-mark-only-role-spaces",
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
@@ -460,6 +469,44 @@ CRITERIA: list[tuple[str, str]] = [
      "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
      "addresses Simon (bin/agent_roles.test.py)."),
+    ("refresh-merges-replay-stack-churn",
+     "A PR branch takes the default branch or a parent branch only for a conflict, a needed change or "
+     "merge prep: bin/refresh_merges.test.py replays the 10 Dec 2026 stack history (8 clean parent "
+     "re-merges in a day on a green branch) and fails it, passes a one-clean-one-conflict control, and "
+     "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "
+     "ship-check-merge-readiness name the check."),
+    ("remote-box-setup-is-three-scripts-and-two-lines",
+     "A remote box is set up by bin/remote-box-preflight.sh, dotfiles/remote-box-userspace.sh, "
+     "remote-box-sudo.sh and remote-box-login.sh, so Simon's block is one ssh -t line plus the "
+     "additionalDirectories line: the preflight names a changed host key with its ssh-keygen -R fix "
+     "and never edits ~/.ssh, the PATH block puts /usr/local/bin after fnm env, the login script skips "
+     "a done login, gstack setup restores the tracked settings.json, and the sudo script keeps a "
+     "dedicated box from ever sleeping (logind ignores, masked sleep targets, consoleblank) with a "
+     "verify row on suspend.target (the fix for the asus setup's seven separate human steps and its "
+     "accidental suspend, 2026-12-11)."),
+    ("remote-box-one-root-script-covers-every-capability",
+     "dotfiles/remote-box-sudo.sh is the one root script of a Linux box: one `# cap:` section per capability "
+     "row (browser deps, launchers, never-sleep, console password, screen-off, performance, Docker and its "
+     "memory cap, groups, Android libraries, user manager), every root command under sudo, ending with the "
+     "user manager restart when it added a group; the preflight prints Simon's one checksum-pinned line; "
+     "§ Run order says a missing capability is fixed in that script, never a new Simon step; § 7 checks "
+     "the groups through hc exec (the fix for asus taking six separate Simon steps in one night, 2026-12-11)."),
+    ("remote-machine-named-after-its-hostname",
+     "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
+     "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
+     "TEST over both listings, and the setup skill names the default (the fix for a box registered as "
+     "simon-lan while its hostname was asus)."),
+    ("remote-box-runs-docker-and-android",
+     "A Linux agent box gets every capability Linux has: remote-box-sudo.sh installs Docker Engine from "
+     "Docker's apt repository with every container in a memory-capped docker-cap.slice and the user in "
+     "docker and kvm; remote-box-userspace.sh installs the JDK, Android SDK and an agent AVD for a repo "
+     "with an Android app; § 7 verifies hello-world, the local stack, a Gradle unit run and an emulator "
+     "boot (the fix for asus handed back with no Docker or Android, 2026-12-11)."),
+    ("walk-preflight-resolves-providers-before-setup",
+     "The production-equivalent stack preflight in references/testing-strategy.md starts by resolving every "
+     "external provider the journey reaches with connector_registry.py resolve, before any setup, and puts a "
+     "provider with no route or no sandbox key in the front-loaded block (the fix for a walk set up and then "
+     "blocked on a provider with no key route, 2026-12-11)."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -1257,6 +1304,14 @@ def check_intake_reuses_mid_run_plan() -> None:
     check(not (INTAKE_TEST_DIR / "contract-midrun.approved").exists(), "Intake still creates approval state.")
 
 
+def check_refresh_merges_replay_stack_churn() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "refresh_merges.test.py")])
+    check(result.returncode == 0, "bin/refresh_merges.test.py failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
+    for rel in ("references/git-pr-deploy.md", "references/parallelization.md",
+                "skills/sk/skills/ship-check-merge-readiness/SKILL.md"):
+        check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
+
+
 def check_asks_resurface_and_roles_route() -> None:
     for test in ("obligations.test.py", "agent_roles.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
@@ -1936,7 +1991,8 @@ def _declared_config_parts() -> set[str]:
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md"}
     for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*"):
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
+                    "dotfiles/remote-box-*.sh"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
                   if p.is_file() and not p.name.endswith(".test.py")}
     for p in (ROOT / "hooks").glob("*"):
@@ -2230,12 +2286,22 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # A standard or deep PASS or BLOCKED names its unrun stages, so none hides behind the status.
         check(gate("feature/x", "HEAD", "PASS", "deep").returncode == 2,
               "A deep PASS with no stage statement was accepted.")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "base PR not merged").returncode == 2,
+        # An unmerged lower PR in a stack is never a blocker: retarget to main and mark ready instead
+        # (the fix for 9 stacked PRs held "stacked under unmerged #1975 = no CI" for hours).
+        for why in ("stacked under unmerged #1975 = no CI; Not run: x", "base PR not merged; Not run: x",
+                    "stacked PRs wait on #1975 merging; Not run: x", "no CI because stacked; Not run: x",
+                    "full deep stages to run once #1975 lands (stacked); Not run: x"):
+            r = gate("feature/x", "HEAD", "BLOCKED", "deep", why)
+            check(r.returncode == 2 and "gh pr edit <n> --base main" in r.stderr and "gh pr ready" in r.stderr,
+                  "A BLOCKED waiting on a lower stacked PR was accepted or gave no fix: " + why + " / " + r.stderr)
+        check(gate("feature/x", "HEAD", "N/A", "deep", "stacked on unmerged #12, no CI").returncode == 2,
+              "An N/A waiting on a lower stacked PR was accepted.")
+        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down").returncode == 2,
               "A deep BLOCKED naming only its external blocker was accepted (the unrun-stage hole).")
         check(gate("feature/x", "HEAD", "PASS", "standard", "copy change; skipped: matrix").returncode == 2,
               "A standard PASS without 'Not run:' or 'All stages ran' was accepted.")
         # A BLOCKED names every stage with no receipt, and "All stages ran" needs the receipts behind it.
-        r = gate("feature/x", "HEAD", "BLOCKED", "deep", "base PR not merged; Not run: x")
+        r = gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down; Not run: x")
         check(r.returncode == 2 and "omits: sk:plan-stable-persistent-dynamic-complete-full-plan" in r.stderr,
               "A deep BLOCKED omitting unrun stages was accepted: " + r.stderr)
         r = gate("feature/x", "HEAD", "BLOCKED", "deep", "CI red; All stages ran")
@@ -2245,7 +2311,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         unrun = ("sk:plan-stable-persistent-dynamic-complete-full-plan, sk:ship-check-merge-readiness, sk:ship-review, "
                  "sk:ship-report-and-ensure-correct-user-system-journey, sk:test-automated-full-matrix, "
                  "sk:ship-verify-with-prod-data")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "base PR not merged; Not run: " + unrun).returncode == 0,
+        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down; Not run: " + unrun).returncode == 0,
               "A deep BLOCKED naming every unrun stage was not recorded.")
         check(gate("feature/x", "HEAD", "N/A", "deep", "docs-only push").returncode == 0,
               "A deep N/A was held to the stage statement.")
@@ -2274,7 +2340,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
               "A deep BLOCKED with a Not run list was not recorded.")
         tiered = (repo / ".context" / "intent-ledger.md").read_text()
         check("PASS light one-cell style; skipped: matrix, prod data" in tiered
-              and " PASS deep All stages ran\n" in tiered and "BLOCKED deep base PR not merged; Not run: sk:plan-stable" in tiered,
+              and " PASS deep All stages ran\n" in tiered and "BLOCKED deep provider sandbox down; Not run: sk:plan-stable" in tiered,
               "A tiered gate entry did not carry its tier and reason.")
 
         # A newer head re-opens the gate: a record for the older sha no longer counts.
@@ -3382,7 +3448,7 @@ def check_screenshot_refresh_follows_final_batch() -> None:
     for required in ("**PR description first**", "A link to an evidence comment is not description embedding",
                      "capability checks prove description embedding unsupported or blocked",
                      "preserve all unrelated text and automation footers byte-for-byte",
-                     "zero obsolete or upload-only", "saved PR description", "`body_html` unchanged",
+                     "zero live obsolete or upload-only", "pr-evidence.py one-set", "saved PR description", "`body_html` unchanged",
                      "supported Markdown local references", "zero local media refs",
                      "no duplicate appended media", "preserve unrelated text and automation footers"):
         check(required in skill, "Description-first publication lost: " + required)
@@ -3563,6 +3629,36 @@ def check_usage_limits_pacing_reads_meter_and_never_spends() -> None:
     for gone in ("bin/%s.py", "dotfiles/%s.plist", "references/%s.md"):
         check(not (ROOT / (gone % "session-auto-resume")).exists(), (gone % "session-auto-resume") + " is back.")
 
+def check_quota_soft_stop_and_resume_stay_wired() -> None:
+    cfg = settings()
+    check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
+          "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
+    hooks_cfg = cfg.get("hooks", {})
+    for event, matcher in (("PreToolUse", "Agent|Task|Bash"), ("PostToolUse", None), ("UserPromptSubmit", None),
+                           ("SessionStart", None), ("StopFailure", "rate_limit")):
+        wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
+                 and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
+        check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
+    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
+        check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
+    skill = ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md"
+    check(skill.exists(), "The subscription load-balance skill is gone.")
+    skill_text = skill.read_text() if skill.exists() else ""
+    for required in ("subscription_switch.py migrate", "--include-orchestrator", "every machine", "Use reset"):
+        check(required in skill_text, "The load-balance skill lost the all-machine switch step: " + required)
+    switch = read("bin/subscription_switch.py")
+    for required in ("def cmd_migrate", "include_orchestrator", ".picked-up", "hc('kill', address)", "def cmd_overlays"):
+        check(required in switch, "bin/subscription_switch.py lost the live-agent migration piece: " + required)
+    text = read("references/usage-limits.md")
+    for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing", "quota_resume.py read",
+                     "account/rateLimits/read", "Use reset", "Add more"):
+        check(required in text, "references/usage-limits.md lost: " + required)
+    sent = set(re.findall(r"'method': '([^']+)'", read("bin/quota_resume.py")))
+    check(sent == {"initialize", "initialized", "account/rateLimits/read"},
+          f"quota_resume.py may send only the read-only Codex app-server methods, got {sorted(sent)}.")
+
+
 def check_monitoring_only_class_holds() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "monitoring_only.test.py")])
     check(result.returncode == 0, "Monitoring-only class regression: " + result.stdout + result.stderr)
@@ -3591,6 +3687,14 @@ def check_config_branch_ownership() -> None:
           "hooks/config-status.sh no longer lists landable branches to land at the next turn boundary.")
     skill = " ".join((ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text().split())
     check("config_branches.py" in skill, "agent-config-update no longer points at the ownership and adoption flow.")
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_land_queue.test.py")])
+    check(result.returncode == 0, "Config land marshal regression: " + result.stdout[-3000:] + result.stderr[-2000:])
+    status = (ROOT / "hooks/config-status.sh").read_text()
+    check("config_land_queue.py\" --root \"$REPO\" waiting --minutes 60" in status,
+          "hooks/config-status.sh no longer warns at SessionStart about finished branches waiting over 1 h.")
+    sync = " ".join((ROOT / "skills/sk/skills/agent-config-sync/SKILL.md").read_text().split())
+    check("config_land_queue.py enqueue" in sync, "agent-config-sync no longer hands landings to the one marshal.")
+    check("config_land_queue.py lag" in (ROOT / "KPIS.md").read_text(), "KPIS.md lost the config landing lag SLI.")
 
 
 def check_config_landing_serializes_concurrent_landers() -> None:
@@ -3993,6 +4097,31 @@ def check_suite_timeout_scales_with_host_load() -> None:
         RUN_TIMEOUT_S = saved
 
 
+def check_config_changes_corroborate_local_records_and_practice() -> None:
+    skill = read("skills/sk/skills/agent-config-update/SKILL.md")
+    for need in ("bin/config_evidence.py gather", "§ Local evidence for a config change",
+                 "/sk:meta-verify-best-most-popular-approaches-online", "whoever called this skill", "RECURRED"):
+        check(need in skill, f"agent-config-update lost its evidence stage: {need}")
+    ref = read("references/session-performance.md")
+    for need in ("## Local evidence for a config change", "config_evidence.py gather", "state/remote-evidence/",
+                 "Practice:", "none found:", "RECURRED"):
+        check(need in ref, f"references/session-performance.md § Local evidence lost: {need}")
+    check("`Evidence:` block and a `Practice:` line" in read("bin/nightly_learning.py"),
+          "the nightly run no longer asks for an Evidence: block and a Practice: line")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("land_check_ev", ROOT / "bin/config-land-check.py")
+    lc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lc)
+    check(lc.evidence_missing("KPI: quality +") != "", "the land check accepts a body with no Evidence or Practice")
+    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- root cause: guessed\n\nPractice: n/a: local") != "",
+          "the land check accepts an Evidence block with no date, SHA or none found")
+    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- occurrences: 2 typed, 2026-12-01\n- prior fix 06cc1b2e7faa: HELD"
+                              "\n\nPractice: https://sre.google/sre-book/postmortem-culture/") == "",
+          "the land check refuses a complete Evidence block and Practice line")
+    result = run(["/usr/bin/python3", str(ROOT / "bin/config_evidence.test.py")])
+    check(result.returncode == 0, f"bin/config_evidence.test.py failed:\n{result.stdout[-1500:]}")
+
+
 def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "| SLI | SLO |", "bin/kpi.py",
@@ -4143,6 +4272,133 @@ def host_platform():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_remote_box_one_root_script_covers_every_capability() -> None:
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    caps = re.findall(r"^# cap: ([\w-]+)$", sudo, re.M)
+    want = ["apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
+            "performance", "docker", "docker-memory-cap", "groups", "android-libs", "user-manager"]
+    check(caps == want, f"remote-box-sudo.sh must carry one `# cap:` section per capability, in order: {want}; got {caps}")
+    check(caps and caps[-1] == "user-manager" and 'systemctl restart "user@$(id -u).service"' in sudo,
+          "remote-box-sudo.sh must end by restarting the user manager after a group change.")
+    for cmd in ("powerprofilesctl set", "usermod", "systemctl restart docker", "apt-get install"):
+        bare = [l for l in sudo.splitlines() if cmd in l and not l.lstrip().startswith("#") and "sudo" not in l]
+        check(not bare, f"remote-box-sudo.sh runs `{cmd}` without sudo: {bare}")
+    pre = read("bin/remote-box-preflight.sh")
+    check("sha256sum -c" in pre and "Simon's line" in pre,
+          "remote-box-preflight.sh must print Simon's one checksum-pinned ssh -t line.")
+    ref = read("references/remote-machine-setup.md")
+    order = ref.split("## Run order", 1)[-1].split("\n## ", 1)[0]
+    check("ONE root" in order and "never a new sudo step for Simon" in order and "sha256sum -c" in order,
+          "§ Run order must derive the whole capability profile into the one root script, pinned by checksum.")
+    check("set-state --name <name> --state ready" in order,
+          "§ Run order must end with the agent marking the box ready itself after § 7.")
+    check(re.search(r"hc exec --on <name> 'id -nG'", ref) is not None,
+          "§ 7 must check the new groups through hc exec.")
+    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
+    check("ONE root" in skill and "Simon's line" in skill,
+          "setup-remote-machine-copilot must hand Simon the one root-script line the preflight prints.")
+
+
+def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
+    import tempfile
+    scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
+               "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
+    for rel in scripts:
+        check((ROOT / rel).exists(), f"{rel} is missing.")
+        if (ROOT / rel).exists():
+            check(run(["bash", "-n", str(ROOT / rel)]).returncode == 0, f"{rel} fails bash -n.")
+    ref = read("references/remote-machine-setup.md")
+    check("## Run order" in ref and all(Path(r).name in ref for r in scripts),
+          "references/remote-machine-setup.md § Run order must name the four setup scripts.")
+    pre = read("bin/remote-box-preflight.sh")
+    check("ssh-keygen -R $host" in pre and re.search(r">>?\s*\S*\.ssh", pre) is None,
+          "remote-box-preflight.sh must print the ssh-keygen -R fix and never write ~/.ssh.")
+    with tempfile.TemporaryDirectory() as d:
+        stub = Path(d) / "ssh"
+        stub.write_text("#!/bin/sh\necho '@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@' >&2\nexit 255\n")
+        stub.chmod(0o755)
+        r = run(["bash", str(ROOT / "bin/remote-box-preflight.sh"), "u@10.9.9.9"],
+                env={**os.environ, "REMOTE_BOX_SSH": str(stub)})
+        check(r.returncode == 1 and "ssh-keygen -R 10.9.9.9" in r.stdout,
+              f"a changed host key must print the ssh-keygen -R fix and exit 1; got {r.returncode}: {r.stdout!r}")
+    user = read("dotfiles/remote-box-userspace.sh")
+    fnm_at = user.find("fnm env --shell bash)\"'")
+    usr_at = user.find("export PATH=\"/usr/local/bin:$PATH\"")
+    check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
+    check("aliases/default/bin/" in user
+          and "for b in node npm npx" in user,
+          "remote-box-userspace.sh must link node, npm and npx into ~/.local/bin from fnm's default alias.")
+    check("Non-login PATH" in ref and "for b in node npm npx codex claude" in ref,
+          "§ 7 must verify node, npm, npx, codex and claude on the non-login PATH.")
+    login = read("dotfiles/remote-box-login.sh")
+    check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    for key in ("HandleSuspendKey=ignore", "HandleSuspendKeyLongPress=ignore", "HandleHibernateKey=ignore",
+                "HandleLidSwitch=ignore", "HandleLidSwitchExternalPower=ignore",
+                "HandleLidSwitchDocked=ignore", "IdleAction=ignore",
+                "mask sleep.target suspend.target hibernate.target hybrid-sleep.target", "consoleblank=60"):
+        check(key in sudo, f"remote-box-sudo.sh must keep the box awake: {key} is missing.")
+    for key in ("/etc/profile.d/99-console-tmout.sh", "readonly TMOUT=60", "/dev/tty[0-9]*", "loginctl terminate-session",
+                "getty@tty1.service.d/90-blank.conf", "setterm --term linux --blank 1 --powerdown 1", "kernel.printk = 3 4 1 3"):
+        check(key in sudo, f"remote-box-sudo.sh must make a woken console ask for a password: {key} is missing.")
+    check("99-console-tmout.sh" in ref and "6d." in ref,
+          "references/remote-machine-setup.md must verify the console password step (§ 7 row 6d).")
+    check("systemctl restart systemd-logind" not in sudo,
+          "remote-box-sudo.sh must reload logind to apply the drop-in, not restart it.")
+    check("is-enabled suspend.target" in ref and "masked" in ref,
+          "references/remote-machine-setup.md must verify `systemctl is-enabled suspend.target` prints masked.")
+    tps = read("bin/install-third-party-skills.sh")
+    check("--setup-gstack" in tps and "checkout -- \"$settings\"" in tps,
+          "install-third-party-skills.sh --setup-gstack must restore the tracked settings.json.")
+
+
+def check_remote_box_runs_docker_and_android() -> None:
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    for key in ("https://download.docker.com/linux/ubuntu", "docker-ce ", "docker-cap.slice", "MemoryMax=55%%",
+                '"cgroup-parent": "docker-cap.slice"', "usermod -aG docker,kvm", "hello-world"):
+        check(key in sudo, f"remote-box-sudo.sh must install capped Docker and the kvm group: {key} is missing.")
+    user = read("dotfiles/remote-box-userspace.sh")
+    for key in ("android/gradlew", "REMOTE_BOX_ANDROID", "api.adoptium.net", "sha256sum --check",
+                "repository2-3.xml", "sha1sum --check", "avdmanager", "-n agent"):
+        check(key in user, f"remote-box-userspace.sh must install the JDK and Android SDK: {key} is missing.")
+    ref = read("references/remote-machine-setup.md")
+    sec = ref.split("## 7 · Verify before calling it ready", 1)[-1]
+    for key in ("7b.", "docker run --rm hello-world", "local:up", "7c.", "testDebugUnitTest",
+                "sys.boot_completed"):
+        check(key in sec, f"§ 7 must verify Docker and Android: {key} is missing.")
+    check("user@$(id -u).service" in ref and "id -nG" in sec,
+          "references/remote-machine-setup.md must restart the user manager after a group change and verify "
+          "the groups inside hc exec.")
+    check("base64" in ref and "sha256sum" in ref,
+          "references/remote-machine-setup.md must stage box scripts as base64 over hc exec with a sha256sum check.")
+
+
+def check_remote_machine_named_after_its_hostname() -> None:
+    ref = read("references/remote-machine-setup.md")
+    sec = ref.split("## 2 · Register it with Herdr", 1)[-1].split("\n## ", 1)[0]
+    check("hostname -s" in sec and "--name" in sec,
+          "references/remote-machine-setup.md § 2 must default the machine name to its `hostname -s`.")
+    check("hc machine update" in sec and "peers.json" in sec,
+          "§ 2's rename step must restart hc on the box (hc machine update) and check its peers.json, "
+          "or the box keeps labelling its notices with the old name.")
+    check(re.search(r"TEST:.*hostname -s", sec) is not None,
+          "§ 2's TEST must check both listings show the machine under its `hostname -s`.")
+    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
+    check("hostname -s" in skill,
+          "setup-remote-machine-copilot must name the hostname default when it registers the machine.")
+
+
+def check_walk_preflight_resolves_providers_before_setup() -> None:
+    ref = read("references/testing-strategy.md")
+    sec = ref.split("**DO hand him a production-equivalent stack", 1)[-1].split("\n**DON'T blank", 1)[0]
+    first = sec.split("\n1. ", 1)[0]
+    check("connector_registry.py resolve" in first and "Before building or seeding" in first,
+          "testing-strategy.md's stack preflight must open with a connector_registry.py resolve per provider, "
+          "before any setup (step 0), not after the stack is built.")
+    check("front-loaded block" in first and re.search(r"TEST:.*resolve", first, re.S) is not None,
+          "step 0 must send a provider with no route or sandbox key to the front-loaded block and carry a TEST.")
 
 
 def check_host_platform_gates_native_only_work() -> None:

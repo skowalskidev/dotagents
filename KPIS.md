@@ -47,7 +47,9 @@ which is why benchmarking tools prefer counted work to timers.
 | Speed | Output tokens per request, median | down | `bin/kpi.py` (reported; load-independent effort) |
 | Speed | Stop-hook blocks per request | ≤ 0.3 | `hooks/intent-ledger.sh` skips paused turns |
 | Speed | Polls of a background task's output | = 0 | `hooks/check-cache-guard.py` |
+| Speed | Stale items older than 1 h: background tasks with no output and no live wait beacon, stalled queue workers | = 0 | `bin/supervisor.py` (one reconcile pass per turn, reaper tick and Linux timer) proposes each stop or re-queue to its owning session, which applies it with a visible command; its `kpi.json` feeds the SessionStart line `hooks/config-status.sh` prints when missed |
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `hooks/check-cache-guard.py` (input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
+| Speed | Config landing lag: a `config-update/*` branch's last commit to landed on origin/main, p90 minutes over 7 days | ≤ 30 | the one marshal (`bin/config_land_queue.py`) lands enqueued branches serially and records each lag; `config_land_queue.py lag` reports it; `hooks/config-status.sh` warns at SessionStart when a finished branch waits over 1 h |
 | Speed | Subagents per small request (≤ 5 edits) | ≤ 0.1 | quick-path routing in `hooks/task-intake.sh` |
 
 Baseline (7 days to 2026-11-27, 947 requests): turns median 5 and p90 33, Stop blocks 0.98 per request, 79
@@ -77,6 +79,9 @@ never trades one unit's SLI for another's.
 | Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
 | Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
 | Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |
+| Learning | Lag: age of the oldest ended session no learning covers, across every source (local and remote Claude, local and remote Codex, Herdr, config lessons), as [SQS ApproximateAgeOfOldestMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html) | ≤ 2 days | `nightly_learning.py status` → `lag`; SessionStart prints `LEARNING LAG` past it; a lagging run takes catch-up caps and repeats batches until 07:00 |
+| Learning | Pending: ended Claude sessions with no learning record (`session_learning.py pending`) | ≤ 50 | same line; the reaper retains each until it is covered |
+| Learning | Sessions lost unlearned (deleted before a record) | = 0 | every reaper path gates on `session_learning.covered`; `LEARNING LAG` warns at 60 days, before Claude Code's 90-day `cleanupPeriodDays` |
 
 **Flow, not utilization.** The review belt is measured as a flow, as delivery research does. DORA's
 lead time for changes, commit to production, rises when "code waits in review queues"

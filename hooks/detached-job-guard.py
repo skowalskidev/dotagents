@@ -16,11 +16,21 @@ that runs `wait` after its `&` jobs (`a & b & wait`), since the call itself then
 detached launcher (`python3 -c '...start_new_session=True...'`) holds no shell `&` and passes.
 No override: `run_in_background: true` or the launcher plus a Monitor is always possible. Parsing is
 shared with hooks/secret-echo-guard.py. Fails OPEN on anything malformed.
+
+IT ALSO DENIES an unbounded background wait: a `run_in_background: true` call whose shell code loops on
+`sleep` (`until ...; do sleep N; done`, `while ...`) with no bound (a `timeout`/`gtimeout` wrapper, a
+`$SECONDS` or `date +%s` deadline, or a numeric `-lt/-le/-gt/-ge` test), or that waits on `pgrep -f` inside
+such a loop (its pattern also matches the loop's own shell, so it never ends). The same section says every
+run has a wall-clock bound; a background call carries no harness timeout, so the bound has to be in the
+command. Kubernetes bounds every Job the same way (activeDeadlineSeconds). (2026-12-10: four `until` loops
+from subagents that had handed back on 8 Dec still slept 48 h later under the orchestrator, two of them
+`until ! pgrep -f "<their own text>"`.)
 """
 
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -75,13 +85,46 @@ def verdict(command):
             "§ Waiting on a background job). `a & b & wait` in one call stays allowed." % detached)
 
 
+# A heredoc whose body a program reads (python3 - <<EOF, cat > f <<EOF) is data, not shell code.
+HEREDOC = re.compile(r"(?P<head>[^\n]*<<-?\s*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)[^\n]*\n)(?P<body>[\s\S]*?)^\s*(?P=tag)\s*$",
+                     re.M)
+SHELL_READER = re.compile(r"(?:^|[;&|(]\s*|\s)(?:ba|z|da|k)?sh\b(?!\s+-c)[^<]*<<")
+SLEEP_LOOP = re.compile(r"\b(?:until|while)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b")
+BOUND = re.compile(r"(?:^|[\s;&|(])g?timeout\s+-?\S+|\bSECONDS\b|date\s+\+%s|-(?:lt|le|gt|ge)\s+\$?\S")
+SELF_MATCH = re.compile(r"\bpgrep\s+(?:-\w+\s+)*-\w*f")
+
+
+def loop_verdict(command):
+    """Why a background call's sleep loop could run forever, or None."""
+    code = HEREDOC.sub(lambda m: m.group(0) if SHELL_READER.search(m.group("head")) else m.group("head"), command)
+    loop = SLEEP_LOOP.search(code)
+    if not loop:
+        return None
+    if SELF_MATCH.search(code[loop.start():]):
+        return ("this background wait loops on `pgrep -f`, whose pattern also matches this loop's own shell, so "
+                "it never ends (2026-12-10: two such loops still slept 48 h after their agent handed back). Wait "
+                "on a handle the job owns: `wait $pid` in the shell that started it, a `kill -0 $pid` loop on the "
+                "PID recorded at launch, or a done-file the job writes last, inside `timeout <2x expected>` "
+                "(references/dev-server-hygiene.md § Waiting on a background job).")
+    if BOUND.search(code):
+        return None
+    return ("this background wait loops on `sleep` with no bound, so if its condition never comes true it runs "
+            "for days after the agent that started it is gone (2026-12-10: four such loops from finished agents "
+            "were still sleeping 48 h later). Wrap the loop in `timeout <2x the expected minutes>m bash -c '...'` "
+            "and print a timeout line, or add a `$SECONDS` deadline, or use Monitor or `hc wait` "
+            "(references/dev-server-hygiene.md § Waiting on a background job).")
+
+
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         if payload.get("tool_name") != "Bash":
             return 0
-        command = (payload.get("tool_input") or {}).get("command") or ""
+        tool_input = payload.get("tool_input") or {}
+        command = tool_input.get("command") or ""
         reason = verdict(command) if isinstance(command, str) else None
+        if not reason and isinstance(command, str) and tool_input.get("run_in_background") is True:
+            reason = loop_verdict(command)
     except Exception:
         return 0  # fail open: a guard that breaks the session gets switched off
     if reason:

@@ -121,6 +121,39 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
                                   work=wq.open_work('.', prs=[self.PRS[3]], obligation_rows=[self.SIMON_OB]))
         self.assertEqual(found, [])  # a green ready PR and a Simon-owned item are not agent work
 
+    def test_a_machine_running_no_agent_beside_queued_work_is_a_finding_unless_quota_holds(self):
+        rows = [row('fix the pay page'), row('mac walk', where='mac')]
+        found, _, _ = wq.findings(list(rows), {}, ts=0, machines=MACHINES, active={'mac': 1, 'box': 0})
+        self.assertTrue(any(f.startswith('IDLE MACHINE: box') and 'fix the pay page' in f for f in found), found)
+        self.assertFalse(any('IDLE MACHINE: mac' in f for f in found), found)
+        found, _, _ = wq.findings(list(rows), {}, ts=0, machines=MACHINES, active={'mac': 1, 'box': 0}, hold=True)
+        self.assertFalse(any('IDLE MACHINE' in f for f in found), 'the quota rules are the one reason to sit idle')
+        found, rows2, _ = wq.findings([dict(r) for r in rows], {}, ts=0, machines=MACHINES,
+                                      active={'mac': 0, 'box': 0}, apply=True)
+        self.assertEqual(sum('handed out' in f for f in found), 2, found)
+        self.assertTrue(all(r['state'] == 'running' for r in rows2))
+
+    def test_a_done_worker_whose_pr_still_has_work_is_stalled_and_nudged_once(self):
+        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False},
+               {'number': 2200, 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': [], 'isDraft': False}]
+        terms = [{'address': 'vps/t6n', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'},
+                 {'address': 'vps/t6p', 'name': 'codex-2200', 'status': 'done', 'agent': 'codex'},
+                 {'address': 'vps/t6q', 'name': 'codex-2116-b', 'status': 'working', 'agent': 'codex'}]
+        found = wq.stalled(terms, prs, ts=0)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: behind main', found[0])
+        self.assertEqual(wq.stalled(terms, prs, ts=0, hold=True), [], 'the quota rules may hold a worker')
+        calls = []
+        real = wq.subprocess.run
+        wq.subprocess.run = lambda cmd, **kw: calls.append(cmd) or real(['true'])
+        try:
+            first = wq.stalled(terms, prs, ts=100, apply=True)
+            again = wq.stalled(terms, prs, ts=200, apply=True)
+        finally:
+            wq.subprocess.run = real
+        self.assertTrue(first and first[0].endswith('nudged') and not again, (first, again))
+        self.assertEqual([c[:3] for c in calls], [['hc', 'send', 'vps/t6n']])
+
     def test_cli_check_fails_on_tonights_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(tmp) / 'machines.json'), CLAUDE_PROJECT_DIR=tmp,

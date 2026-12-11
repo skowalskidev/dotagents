@@ -5,10 +5,19 @@ message goes).
   agent_roles.py show            every role: space, owns, routes down, escalates to
   agent_roles.py route <role> <topic words...>
                                  which role owns a topic for a message typed in <role>'s space: prints
-                                 "handle", "up <role>" or "down <role>"
+                                 "handle", "up <role>" or "down <role>". A routes_down phrase matches as a
+                                 substring; a routes_down_intent matches a self cue AND an act stem with typos
+                                 fixed per word ("i wqant to test it"), unless an agent-directed cue matches.
+  agent_roles.py walk-setup <text...>
+                                 the phrase that makes an agent brief set up a walk, preview or copilot test for
+                                 Simon (hooks/orchestrator-walk-guard.py denies that spawn in the Orchestrator)
   agent_roles.py find  <role>    the live role agent's address; exit 1 if none
   agent_roles.py start <role> [--cwd DIR] <brief...>
                                  start it TOP-LEVEL in its own tab of the space named for its role
+  agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
+                                 an orchestrator handover: tell every live agent the old terminal launched to
+                                 report to the new one (Herdr cannot re-parent a live terminal); exit 1 if a
+                                 send failed
   agent_roles.py send  <role> [--cwd DIR] <message...>
                                  send to the live one, or start one with the message as its brief; then
                                  show its space. Exit 3, typing nothing, when it is blocked on a dialog.
@@ -18,8 +27,10 @@ section and nests the workers it starts with `hc run`. `hc run` cannot make one 
 to the caller), so every role launch goes through start/send; hooks/headless-agent-guard.py refuses the
 other forms. `--argv '<json list>'` replaces the agent command (default bin/claude-launch.py) for a test.
 """
+import difflib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -33,6 +44,60 @@ def load(path=ROLES_FILE):
     return {r["role"]: r for r in data["roles"]}
 
 
+def _swapped(a, b):
+    """True when a is b with two neighbouring letters swapped ("tset" -> "test")."""
+    diff = [i for i in range(len(a)) if len(a) == len(b) and a[i] != b[i]]
+    return len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]
+
+
+def _normalize(text, vocab):
+    """Lowercased words with each typo of 4+ letters snapped to the closest vocabulary word ("wqant" -> "want")."""
+    out = []
+    for tok in re.findall(r"[a-z0-9#']+", text.lower().replace("\u2019", "'")):
+        if len(tok) >= 4 and tok not in vocab:
+            near = difflib.get_close_matches(tok, [v for v in vocab if abs(len(v) - len(tok)) <= 1], n=1, cutoff=0.8)
+            near = near or [v for v in vocab if _swapped(tok, v)]
+            tok = near[0] if near else tok
+        out.append(tok)
+    return out
+
+
+def intent(rule, text):
+    """True when text is a first-person ask matching rule's self cue and act stem and none of its unless cues."""
+    vocab = {w for key in ("self", "acts", "unless") for cue in rule[key] for w in cue.split() if len(w) >= 4}
+    words = _normalize(text, vocab)
+    padded = f" {' '.join(words)} "
+    if any(f" {cue} " in padded for cue in rule["unless"]):
+        return False
+    return (any(f" {cue} " in padded for cue in rule["self"])
+            and any(w.startswith(stem) for w in words for stem in rule["acts"]))
+
+
+WHO = r"(?:simon|the user|him|he)"
+ACT = r"(?:test|try|walk|click|verify|check|preview|experience|tap)"
+WALK_SETUP = [re.compile(p, re.I) for p in (
+    rf"\b(?:for|so|let|lets|let's|until|while)\s+{WHO}\s+(?:can\s+|could\s+|to\s+|will\s+|may\s+)?{ACT}",
+    rf"\b(?:simon|the user)\s+(?:can|will|could|wants to|is going to|to|then)\s+{ACT}",
+    rf"\b(?:walk|guide|pace|take|step)\s+(?:simon|him|the user)\b",
+    r"\b(?:test-copilot|copilot (?:test|walk)|walkthrough|walk-through|human walk)\b",
+    r"\b(?:his|simon's)\s+(?:walk|test run|preview|phone test)\b",
+    r"\b(?:set ?up|boot|bring up|stand up|spin up|prepare)\b[^.\n]{0,80}\bwalk\b",
+)]
+REVIEWER_ASKED = re.compile(r"\b(?:the )?reviewer (?:asked|requested|wants|needs)\b|\b(?:asked|requested) by the reviewer\b", re.I)
+
+
+def walk_setup(text):
+    """The phrase that makes an agent brief set up a walk for Simon, or '' (also '' when the Reviewer asked for it)."""
+    text = str(text or "")
+    if REVIEWER_ASKED.search(text):
+        return ""
+    for pattern in WALK_SETUP:
+        m = pattern.search(text)
+        if m:
+            return m.group(0)
+    return ""
+
+
 def route(roles, role, topic):
     """'handle' when role owns topic, 'down <r>' when it routes topic to a child role, else 'up <target>'."""
     topic = topic.lower()
@@ -40,6 +105,9 @@ def route(roles, role, topic):
     for key, target in me.get("routes_down", {}).items():
         if key.lower() in topic:
             return f"down {target}"
+    for rule in me.get("routes_down_intent", []):
+        if intent(rule, topic):
+            return f"down {rule['to']}"
     if role == "orchestrator":
         return "handle"
     if any(word in topic for own in me["owns"] for word in _keywords(own)):
@@ -94,6 +162,24 @@ def find(roles, role, terminals=None):
         terminals = labelled + _terminals()
     found = [t for t in terminals if is_role_agent(t, role, space)]
     return found[0] if found else None
+
+
+def repoint_targets(old, terminals):
+    """Live agents (not shells) whose Herdr parent is `old`: the workers whose reports still go to it."""
+    return [t for t in terminals if t.get("parent") == old and t.get("state") == "live"
+            and t.get("agent") not in SHELLS]
+
+
+def repoint(old, new, terminals=None, send=None):
+    """Tell each live child of `old` to report to `new`. Workers report to their parent with hc send, and Herdr
+    has no command that re-parents a live terminal, so a successor orchestrator never hears from the old one's
+    workers until each is told (2026-12-11: remote workers kept reporting to the Claude orchestrator after the
+    Codex one took over). Returns [(address, ok)]."""
+    terminals = _terminals() if terminals is None else terminals
+    send = send or (lambda addr, text: _run(["hc", "send", addr, text]).returncode == 0)
+    text = (f"ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
+            f"from now on with `hc send {new} \"...\"`, not to {old}. Reply `hc send {new} \"ack repoint\"` now.")
+    return [(t["address"], bool(send(t["address"], text))) for t in repoint_targets(old, terminals)]
 
 
 def _select(space_name):
@@ -163,6 +249,10 @@ def _opts(args):
 
 def main(argv):
     roles = load()
+    if argv[:1] == ["walk-setup"]:
+        hit = walk_setup(" ".join(argv[1:]))
+        print(hit)
+        return 0 if hit else 1
     if argv[:1] == ["route"] and len(argv) >= 3:
         print(route(roles, argv[1], " ".join(argv[2:])))
         return 0
@@ -186,6 +276,20 @@ def main(argv):
         code, line = send(roles, role, cwd, text, agent_argv)
         print(line)
         return code
+    if argv[:1] == ["repoint"]:
+        opts = dict(zip(argv[1::2], argv[2::2]))
+        if not opts.get("--from") or not opts.get("--to"):
+            print("agent_roles: repoint needs --from <old address> --to <new address>", file=sys.stderr)
+            return 2
+        if "--dry-run" in argv:
+            for t in repoint_targets(opts["--from"], _terminals()):
+                print(f"would repoint {t['address']} ({t.get('name') or t.get('agent')})")
+            return 0
+        results = repoint(opts["--from"], opts["--to"])
+        for addr, ok in results:
+            print(f"{'repointed' if ok else 'FAILED'} {addr} -> {opts['--to']}")
+        print(f"{len(results)} live worker(s) of {opts['--from']} told to report to {opts['--to']}")
+        return 0 if all(ok for _, ok in results) else 1
     for name, r in roles.items():
         print(f"{name}: space={r['space']} owns={'; '.join(r['owns'])} down={r['routes_down'] or '-'} "
               f"up={r['escalates_to'] or '-'} talks_to_simon={r['talks_to_simon']}")

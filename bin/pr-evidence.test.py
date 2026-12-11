@@ -524,6 +524,52 @@ def test_size_images(tmp: Path):
     check(bad.returncode != 0 and "no body file" in bad.stderr, "a missing body did not fail loudly")
 
 
+def evidence_set(sha: str) -> str:
+    return (f"<!-- sk:screenshot-changes -->\n<!-- evidence-refresh:7-{sha} -->\n## Verification runs (head {sha})\n\n"
+            f"| Scenario | Verdict |\n|---|---|\n| Settings | PASS |\n\n"
+            f"https://github.com/user-attachments/assets/{sha}-video\n\n"
+            f"## Screenshots\n\nBEFORE is main, AFTER is head {sha}.\n\n<!-- point:settings -->\n### Settings, phone\n\n"
+            f'<img src="https://github.com/user-attachments/assets/{sha}-shot" width="600" alt="Settings, phone">\n'
+            f"<!-- /point:settings -->\n\n<!-- /sk:screenshot-changes -->\n")
+
+
+def test_one_set(tmp: Path):
+    """A body whose follow-up pushes stacked 3 evidence sets keeps only the latest; nothing outside them moves."""
+    top = "## TLDR\n\n| Change | Before | After | Why |\n|---|---|---|---|\n| a | b | c | d |\n\n## Review\n\nKept text.\n\n"
+    foot = "<!-- pr-evidence -->\n"
+    body = tmp / "stacked.md"
+    body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + "\n" + evidence_set("ccc3333") + foot)
+    engine("one-set", str(body))
+    out = body.read_text()
+    check(out == top + evidence_set("ccc3333") + foot, f"one-set kept more than the latest set:\n{out}")
+    gate = importlib.util.module_from_spec(spec := importlib.util.spec_from_file_location("g", HERE / "pr-landing-gate.py"))
+    spec.loader.exec_module(gate)
+    check(not [m for m in gate.check_one_evidence_set(out, gate.headings(out)[0]) if m],
+          "the one-set body still fails the landing gate's one-set row")
+    fresh = tmp / "fresh.md"
+    fresh.write_text(evidence_set("ddd4444"))
+    body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + foot)
+    engine("one-set", str(body), "--new", str(fresh))
+    check(body.read_text() == top + evidence_set("ddd4444") + foot, f"one-set --new did not replace in place:\n{body.read_text()}")
+def test_visible(tmp: Path):
+    """A change must be visible at the composed size before it is recorded (2026-12-11)."""
+    base = Image.new("RGB", (1170, 2532), CONTENT)
+    base.save(tmp / "vb.png")
+    tiny = base.copy()
+    tiny.paste(MARK, (500, 1200, 520, 1210))  # a 20x10 px tweak on a 3x phone frame: about 13x7 px composed
+    tiny.save(tmp / "vt.png")
+    big = base.copy()
+    big.paste(MARK, (100, 1200, 1070, 1500))
+    big.save(tmp / "vg.png")
+    run = lambda a: subprocess.run([sys.executable, str(ENGINE), "visible", "--before", str(tmp / "vb.png"),  # noqa: E731
+                                    "--after", str(tmp / a)], capture_output=True, text=True, timeout=60)
+    same, small, clear = run("vb.png"), run("vt.png"), run("vg.png")
+    check(same.returncode == 1 and "no pixel differs" in same.stdout, f"identical frames must fail: {same.stdout}")
+    check(small.returncode == 1 and "too small to see" in small.stdout, f"a tiny change must fail: {small.stdout}")
+    check(clear.returncode == 0 and "callout 100,1200,1070,1500" in clear.stdout,
+          f"a clear change passes and names its callout box: {clear.stdout}{clear.stderr}")
+
+
 def main() -> int:
     for tool in ("ffmpeg", "ffprobe"):
         if subprocess.run(["which", tool], capture_output=True).returncode != 0:
@@ -535,7 +581,9 @@ def main() -> int:
         test_before_comes_from_the_base(tmp)
         test_run_band_look()
         test_size_images(tmp)
+        test_one_set(tmp)
         test_fails_fast(tmp)
+        test_visible(tmp)
         test_shots(tmp)
         test_video(tmp)
         test_compare(tmp)

@@ -4,7 +4,7 @@
 
 The look lives in https://github.com/skowalskidev/dark-night-herdr, cloned to
 `~/dev/dark-night-herdr`. Its source and `scripts/install.sh` own the theme, layout, mods and input.
-Keep it local until Simon explicitly asks to push.
+That repo's own `CLAUDE.md` owns how its changes ship (test, merge, deploy); follow it, not this file.
 
 1. `themes/dark-night.json`: the sole custom theme, displayed as **Dark Night**. Black terminal
    (`#000000`), graphite terminal text (`#d2d4d9`), pastel accents. Theme files accept colours;
@@ -35,8 +35,7 @@ files. `check` reports drift without overwriting live edits.
 
 At session start, `agents-link.sh herdr-theme-sync` captures home-machine look changes, updates the
 palette/previews and commits locally. It never pushes or pulls into the editing checkout. Pending
-commits report `local look commit waiting for push`; publication waits for Simon's explicit push.
-Other machines pull and install the published look.
+commits report `local look commit waiting for push`. Other machines pull and install the published look.
 
 `herdr-capture <config-update worktree>` copies personal-file edits back for review and landing.
 To recreate the look by hand, run `bash ~/dev/dark-night-herdr/scripts/install.sh` with Herdr open.

@@ -118,8 +118,8 @@ DO run these, in order, and no other stage:
 7. The PR body: TLDR; Deploy TLDR whose steps each carry `Check:`, `Smoke:` and `Rollback:`; both
    journeys; `## Test matrix` with `Tier: hotfix (<trigger>)`, the `Fails without the change` column
    and the lines `Root cause:`, `Mainstream practice:` (a primary-source link, or `departs: <why>`) and
-   `Judge:` (provider, verdict, head sha); `## Regression check` with its per-file table and the lines
-   `Happy paths:` and `Paid paths:` (each path and its test, or `none: <why>`); `## Screenshots` (the
+   `Judge:` (provider, verdict, head sha); `## Regression check` with its per-file table and the
+   No-regression block (§ Regression check); `## Screenshots` (the
    pair, or the no-surface line with `Checked outputs:`).
 8. Green CI; `intent-ledger.sh gate <branch> HEAD PASS hotfix "<trigger>; skipped: <stages>"`; merge
    on Simon's word; then `references/git-pr-deploy.md` § Prod check after every production deploy.
@@ -244,6 +244,30 @@ Sources (each opened 2026-11-25): pytest `-x` stops after the first failure only
 physical core (https://pytest-xdist.readthedocs.io/en/stable/distribution.html); Jest
 `--onlyFailures`, `--bail` and `--maxWorkers` (https://jestjs.io/docs/cli); Vitest `--bail` defaults
 to 0 (run everything) and `--changed` runs the tests changed files affect (https://vitest.dev/guide/cli).
+
+## Resource preflight
+
+**DEFAULT: before the first heavy run of a tool on a box in a session (a test suite with workers, a
+build, a simulator or container batch), size it to the box from the tool's own documentation, not by
+waiting for an OOM or a timeout.**
+1. Read the tool's worker default and flag from its docs: Jest `--maxWorkers` defaults to cores minus
+   one and takes a percentage (https://jestjs.io/docs/cli); Playwright `workers` "Defaults to half of the
+   number of logical CPU cores" (https://playwright.dev/docs/api/class-testconfig); pytest-xdist
+   `-n auto` runs one worker per physical core (https://pytest-xdist.readthedocs.io/en/stable/distribution.html).
+2. Read free memory: Linux `free -g` (the `available` column), macOS `memory_pressure` or `vm_stat`.
+3. Know per-worker memory: the tool's documented figure, else one run with 1 worker under
+   `/usr/bin/time -v` (Linux, "Maximum resident set size") or `/usr/bin/time -l` (macOS).
+4. Cap workers at the smallest of the tool default, cores minus one, and
+   `floor(available GB x 0.75 / per-worker GB)`; pass the cap on the command line.
+**NUMBER:** keep 25% of available memory free; on a box under 8 GB of RAM start at 1-2 workers. A
+start-time memory check alone does not hold memory down once jobs grow: GNU parallel's `--memfree`
+kills the youngest job when free memory later drops under half the limit
+(https://www.gnu.org/software/parallel/parallel.html), and a cgroup `MemoryMax=` is "the absolute limit
+on memory usage" of a unit (https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+`references/dev-server-hygiene.md` § Machine-wide capacity owns admission; this step sizes the run it admits.
+TEST: the first heavy command of a session names a worker cap that the arithmetic above gives, and an
+OOM kill or timeout from oversubscription is a missed preflight. `hooks/mainstream-first-guard.py`
+notes the first uncapped `playwright test`, `jest`, `vitest`, `pytest`, `xcodebuild test` or `cargo test`.
 
 ## Follow-up pushes and waivers
 
@@ -914,6 +938,13 @@ something has gone wrong.
 
 **DO hand him a production-equivalent stack, proved by one preflight before step 1.** Check every axis
 the journey touches and fix each miss before he starts:
+0. Before building or seeding anything, list every external provider the journey reaches (payments,
+   bank linking, maps, model, search) and run `python3 ~/.agents/bin/connector_registry.py resolve
+   <provider>` for each, from the repo. A provider with no route, or no test/sandbox key on its route,
+   goes into the session's ONE front-loaded block (`rules/process.md` § Front-load everything you need from me) at once, and the
+   stack waits for it; the walk never starts setup it cannot finish. TEST: the preflight record lists one
+   resolve line per provider, timed before the first setup command (the fix for a local stack built and
+   seeded for a walk that then stopped on a bank-linking provider with no sandbox key route, 2026-12-11).
 1. Provider keys come from the source the project's launch path reads (its vault or secret store). Run
    `dev-server-hygiene.md` § Dependency handshake; a 401 or 403 is a stale override to fix, not a finding.
 2. Every flag, experiment and split on the path deals what production deals (§ Live variants).
@@ -1142,10 +1173,53 @@ touching code that produces results (search, ranking, answers, supply, fares) re
 production cases on base and head through § Production compatibility gates and compares result count,
 best value and time to first result per case. NUMBER: at least 20 recent cases, or all when fewer;
 fewer results, a worse best value or a slower p50 or p95 than base is a regression unless stated
-INTENDED with its ask. Record one `Speed and results:` line under `## Regression check`.
+INTENDED with its ask. Record it as the `Speed and results:` line of the No-regression block below.
 TEST: every added awaited step names its off-path proof or production latency read, and every
 result-producing diff names its replay count and base-vs-head figures (the fix for a 2026-12-09 finish
 line where Simon had to ask, per PR, whether happy and paid paths, load times and results held).
+
+**DO prove no new error stops a person on a path the diff reaches, at every tier.** List every throw,
+reject, error state, error screen and refusal the diff adds or newly reaches on a user path (`git diff`
+for `throw`, `reject`, `Error(`, error copy keys and error components). Each one has a test driving the
+path into that error and showing the person can still go on (a retry, a fallback, the next step
+renders), or is stated INTENDED with the ask that wants the stop. A refusal on a pay path follows
+`rules/engineering-standards.md` § Payment paths. DON'T count a caught error as safe until a test shows
+the screen after it. Record it as the `Errors:` line.
+
+**DO time every loading screen and first paint the diff can slow, base against head, at every tier.**
+Code that runs before first paint or while a loading screen shows counts: app or route boot, layouts,
+providers, middleware, route loaders, a splash or loader screen, and the first request a screen waits
+on. Measure it, never argue it: an e2e trace (Playwright trace or the Performance API's
+first-contentful-paint and the time the loading screen leaves) at least 5 runs each on base and head
+with the same data, or the production p50 and p95 of that step through `/sk:ship-verify-with-prod-data`.
+NUMBER: a head median or p95 slower than base by more than 5% or 50 ms, whichever is larger, is a
+regression unless stated INTENDED. DON'T count "not awaited" or "runs in parallel" as the timing.
+Record it as the `Loading screens:` line with both figures.
+
+**DO run the onboarding steps through the pay-path pass above**, every onboarding screen from first
+open to the first result, sign-up or paywall, for each account state that reaches it: each step has a
+test on base and head showing the person reaches the next step. Record pay and onboarding steps on the
+`Blocked steps:` line.
+
+**DO post one No-regression block under `## Regression check` on every PR at every tier:**
+
+```
+No-regression:
+- Happy paths: <each path and its test on base and head, or none: <why>>
+- Paid paths: <each pay path and its test on base and head, or none: <why>>
+- Speed and results: PASS|INTENDED|N/A <evidence: latency read, replay counts, off-path proof>
+- Errors: PASS|INTENDED|N/A <evidence: each new error and its continue test>
+- Loading screens: PASS|INTENDED|N/A <evidence: base and head median and p95, method>
+- Blocked steps: PASS|INTENDED|N/A <evidence: each onboarding and pay step and its test>
+```
+
+N/A carries the reason the diff reaches no such path; INTENDED names the ask. `bin/pr-landing-gate.py`
+fails a body with no `No-regression:` line, a missing line, a verdict other than PASS, INTENDED or N/A,
+fewer than 3 words of evidence after the verdict, or fewer than 3 words after `Happy paths:` or
+`Paid paths:`. An open PR picks the block up at its next gate run, since the gate reads the live body.
+TEST: every PR body's `## Regression check` holds all six lines with evidence (the fix for Simon
+asking, 2026-12-10, whether anything slows a path or a loading screen, blocks a pay or onboarding step,
+or throws an error that stops a person, on every PR the full ship runs).
 
 **DO check browser support for every web platform API a diff newly reaches on a user path, at every
 tier, before ready.** Newly reached means a new call (a global, static method, DOM or CSS feature) OR a

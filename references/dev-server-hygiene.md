@@ -254,6 +254,29 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
+DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
+profile --name <n> --dedicated on`): admission there skips the CPU idle and load lines and defers only on
+memory, the way CI runners and build farms size work (Gradle workers and Bazel jobs default to the core
+count, [Gradle](https://docs.gradle.org/current/userguide/build_environment.html),
+[Bazel](https://bazel.build/reference/command-line-reference) caps concurrent actions by the CPU AND RAM each
+needs). It holds at most min(cores, floor((RAM - reserve) / 2.5 GiB)) heavy leases, never over `HEAVY_SLOTS`,
+and `jobs` splits the cores across them: a 4-core 7 GiB box runs 2 heavy jobs of 2 threads (2026-12-11: three
+suites at once OOM-killed npm ci there; per-job memory measured 1.1-2.5 GiB, a deno matrix 4.4).
+The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](https://docs.kernel.org/accounting/psi.html);
+systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
+or available RAM under max(1 GiB, 10% of RAM) is the second guard behind the slot count; a run queue 1.5x the cores with no idle CPU still queues,
+and a provider `cpu_budget` still binds first. Simon's daily laptop stays conservative.
+DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run --owner <session-id>` starts it as
+`systemd-run --user --scope -p MemoryHigh= -p MemoryMax= -p MemorySwapMax=` from
+`machine_allocator.job_memory_limits` (MemoryMax = RAM - reserve - the other jobs' 2.5 GiB each, MemoryHigh 85% of
+it, swap 1 GiB), so a runaway job is throttled, then OOM-killed alone, never a neighbour. systemd: "use
+MemoryHigh= as the main control mechanism and use MemoryMax= as the last line of defense"
+([resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
+[systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)). macOS, or a Linux with
+no user manager, runs the job unchanged. A box-wide killer of last resort is systemd-oomd (sudo to enable).
+TEST: `local-capacity.py cpu` on a dedicated box at 0% idle with PSI memory 0 prints `GO dedicated`; at
+PSI memory 25 it exits 75 naming the memory stall; a third heavy lease on a 4-core 7 GiB box exits 75.
+
 DO fill spare capacity beside the primary, waiting and resuming automatically and yielding at safe command
 boundaries (moved from `rules/process.md`; exit 75 and `prioritize` below).
 
@@ -674,6 +697,12 @@ live session or a change in the last 60 minutes is never stopped, and no data vo
 DO never sweep a stack whose lease is held by a live owner or carries a keep-until marker. A lease whose owner label appears in a live session's working directory protects its stack; set the marker with `stack-acquire --keep-hours <n>` or `local-capacity.py stack-keep --workspace <path> --hours <n>` (at most 24, `STACK_KEEP_MAX_HOURS`) whenever you leave a stack running for Simon's walk-through, because your own session's cwd may be elsewhere. Only an unleased stack, or a lease whose owner is gone and whose marker expired, is swept. WHY: a preview stack left for Simon was stopped by another session's `stack-acquire` sweep an hour before his walk. TEST: a leased stack with a live owner or a future `keep_until` is kept; an unleased idle stack with no live session is stopped. **At the cap the keep marker protects a live owner only:** when `stack-acquire` would refuse a new stack (N of N in use), it first stops each kept stack whose owner is proven ended (transcript unchanged for `STACK_HELD_QUIET_MIN`, 120 min, and no live session in the workspace) and whose workspace is quiet as long, keeping its volumes, then admits the new one. Below the cap the marker holds to its end. TEST (`bin/local-capacity.test.py` `test_at_the_cap_a_kept_preview_of_an_ended_owner_gives_its_slot_back`): 2 of 2 with an ended owner's kept preview admits the new stack; a live owner's kept preview still refuses it (the fix for a preview kept for hours by an ended owner that blocked a new preview, 2026-12-09).
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
 
+### Size the run before taking the lease
+DO size every heavy step to the box before its lease admits it: the lease decides whether it starts,
+the worker cap decides how much memory it takes. Apply `references/testing-strategy.md` § Resource
+preflight (the tool's documented worker default, available memory, per-worker peak, a cap on the command
+line). TEST: a heavy step on a box under 8 GB runs with an explicit worker cap.
+
 ### Close what is finished, keep warm only what is queued
 
 Measured on this 8-core Mac, 2026-12-01, idle (no build, no walk):
@@ -810,10 +839,15 @@ leaves an anonymous data volume behind on every run. Stop a local stack with its
 dangling=true` gains nothing from the task (the fix for ten 6 GB anonymous Postgres volumes from runs
 without `--rm`).
 
-**The event-driven net is `bin/session-reaper.py`** (SessionStart, SessionEnd and a PR merge/close
-command, one detached one-shot run; no cron, daemon or LaunchAgent; each machine runs it on its own
-sessions, and the merge/close command also starts it over ssh on every remote machine in the machine
-registry, once more after a merge-queue lag). It removes only what the gates in its header pass: merged, clean,
+**The cleanup net is `bin/session-reaper.py`** (SessionStart, SessionEnd, a PR merge/close command, and a
+merge or close `bin/decision_ledger.py` or `obligations.py event merged` observes (`kick`): one detached one-shot
+run; each machine runs it on its own sessions, and a merge/close also starts it over ssh on every remote
+machine in the machine registry, once more after a merge-queue lag). Events alone never reach a days-long
+session or a PR someone else merged, so `tick` sweeps every repo of the machine with no event: the nightly
+LaunchAgent runs it on macOS, an hourly systemd user timer (`install-timer`) on a Linux agent box. Simon,
+2026-12-10: "I asked you to do it automatically but you haven't". It also ends each finished worker terminal
+whose PRs are merged or closed and whose worktrees are gone (`hc kill`), and closes each Herdr space whose
+folder is gone with no agent working. It removes only what the gates in its header pass: merged, clean,
 idle ordinary worktrees and their merged refs (never Conductor-managed), merged `worktree-agent-*` refs,
 worktrees and branch-only refs at a MERGED or CLOSED PR head (the squash-merge proof, from one cached
 `gh pr list --state all`; anything backing an OPEN PR, by branch, tip or a PR number in the folder name,
@@ -900,10 +934,41 @@ a redirect, never only `| tail`. Record the expected minutes when you launch it.
 A run whose log has not moved for 5 minutes, or that sits on one test past its per-test timeout, is
 hung: kill it, then rerun the file it stopped on alone, or bisect that file, instead of waiting on it.
 NUMBER: wall-clock bound 2x expected; per-test 60 s unless the project sets one; progress check at 1.5x.
+**DO bound every background wait loop too:** a `run_in_background` call carries no harness timeout, so a
+`until/while ... sleep` loop goes inside `timeout <2x expected>m bash -c '...'` or carries a `$SECONDS`
+deadline, and never waits on `pgrep -f` (its pattern matches the loop's own shell). `hooks/detached-job-guard.py`
+denies both (the fix for four loops from agents that handed back on 8 Dec, still sleeping 48 h later).
 TEST: no test or build launch lacks a wall-clock bound, a per-test timeout where the runner has one, and
 a log file; no run passes 1.5x its expected time without a progress reading (the fix for a `flutter test`
 piped through `| tail` that hung 30+ minutes on one test while reported "running", and a dead worker's
 copy that ran 8 hours).
+
+**DO wrap a background wait over 60 s that has no beacon of its own in `bin/wait_beacon.py`:**
+`python3 ~/.agents/bin/wait_beacon.py run --what "<what it waits for, 2-6 words>" -- <wait command>`, as a
+`run_in_background` call. It writes a heartbeat file Herdr's Agents list reads, so the row shows "queued"
+with the reason instead of "stale" after 30 min without output. `what` is a label, never the command
+line. The same pattern as systemd's `WATCHDOG=1`/`EXTEND_TIMEOUT_USEC` keep-alive and Sidekiq's 5 s
+heartbeat with a 60 s expiry. TEST: a background wait row older than 30 min in Herdr reads "queued" or
+"stale" because it truly made no progress, never because it was silent by design (the fix for five
+healthy config landings and six helper waits shown "stale 32 min to 2 h", 2026-12-10).
+
+**DO act on the supervisor's proposals in the turn they appear; Herdr's Stop button is a manual
+override, never the plan.** `bin/supervisor.py` runs one reconcile pass (a Kubernetes-style control
+loop) on each turn (`hook` on UserPromptSubmit and Stop, at most every 5 min per session) and on every
+reaper `tick` (nightly LaunchAgent on macOS, hourly systemd timer on Linux). It never signals anything
+itself. For this session's own work it proposes: stopping a background shell with no output for 30 min
+and no live wait beacon (its group leader a direct child of this session's `claude`, holding the task's
+output file), stopping a config lander whose branch is also in the marshal queue (a duplicate) or that
+holds the suite lock with under 2 CPU s in 15 min while others wait, and re-queueing a stalled queue worker
+of this terminal. The next prompt lists each as `python3 ~/.agents/bin/supervisor.py apply <id>`: run each
+as its own visible command; it re-checks ownership, then sends SIGTERM, 10 s grace, SIGKILL. Another live
+session's item is logged `due` for its own turn; an ended session's orphan is reported only. Never a
+heavy-lease holder, a leased stack workspace or a terminal's foreground group. A stop with no per-kill
+review is a permission rule Simon adds himself; never wire one. `supervisor.py summary` is the day line
+under `obligations.py status`. NUMBER: TTL 30 min, grace 10 s, queued at most 6 h past its beacon's start.
+TEST: `supervisor.py kpi` reads 0 stale items older than 1 h (KPIS.md); every listed proposal is applied
+or answered in the turn it appears (the fix for Herdr rows reading "stale 49m / Stop" that Simon had to
+click, and ten stuck config landers whose kills waited on him, 2026-12-10).
 
 **DO research a faster method at 3x a step's expected time, and reuse what a sibling platform
 proved.** An orchestrator session never waits in the foreground at all (`rules/process.md` § Never go

@@ -76,6 +76,14 @@ Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and requ
 | `src/auth/Gate.tsx` | 1 | Sign-in, Invite | buttons 0 px from the viewport bottom on base and head | PASS |
 | `Gate` newly mounted | - | mirrors `src/invite/Invite.tsx:41` | difference: none | PASS |
 
+No-regression:
+- Happy paths: sign-up then search, search.test.ts passes on base and head.
+- Paid paths: checkout from the paywall, checkout.test.ts passes on base and head.
+- Speed and results: PASS, no awaited step added; 20 replayed searches match base.
+- Errors: PASS, no new throw or error screen on a reached path.
+- Loading screens: N/A, the diff runs nothing before first paint.
+- Blocked steps: PASS, onboarding and pay steps pass onboarding.test.ts on base and head.
+
 ## Prod data
 
 **PASS with unknowns** (read-only).
@@ -595,6 +603,8 @@ lockin_bare = lockin_ok.replace("CHANGED: lock-in removes the switch, no screen 
 check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin_bare, HTML, 0)),
       "a bare Not covered: CHANGED with no reason passed")
 
+# The No-regression block every PR carries under Regression check (references/testing-strategy.md).
+NOREG = PASSING[PASSING.index("No-regression:"):PASSING.index("\n## Prod data")].strip() + "\n"
 # Regression check: one row per modified pre-existing file, each PASS or INTENDED, none FAIL.
 MODIFIED = ["src/settings/Limit.tsx", "src/auth/Gate.tsx"]
 check(gate.check_body(PASSING, HTML, 0, MODIFIED) == [],
@@ -613,7 +623,8 @@ check(any("records FAIL" in m for m in gate.check_body(failed, HTML, 0, MODIFIED
 untabled = section(PASSING, "Regression check", "## Regression check\n\nAll good.\n\n")
 check(any("no table" in m for m in gate.check_body(untabled, HTML, 0, MODIFIED)), "A regression check with no table passed")
 new_only = section(PASSING, "Regression check",
-                   "## Regression check\n\nNo pre-existing file modified: the diff only adds a new script and its test.\n\n")
+                   "## Regression check\n\nNo pre-existing file modified: the diff only adds a new script and its test.\n\n"
+                   + NOREG + "\n")
 check(gate.check_body(new_only, HTML, 0, []) == [], "A stated no-pre-existing-file reason failed")
 check("Regression check" in rows(gate.check_body(new_only, HTML, 0, MODIFIED)),
       "A no-pre-existing-file claim passed while the PR modifies existing files")
@@ -622,7 +633,7 @@ check("Regression check" in rows(gate.check_body(new_only, HTML, 0, MODIFIED)),
 two_col = section(PASSING, "Regression check",
                   "## Regression check\n\n| File | Result |\n|---|---|\n"
                   "| `src/settings/Limit.tsx` | INTENDED: monthly limit wording |\n"
-                  "| `src/auth/Gate.tsx` | PASS |\n\n")
+                  "| `src/auth/Gate.tsx` | PASS |\n\n" + NOREG + "\n")
 check(any("Base-vs-head evidence column" in m for m in gate.check_body(two_col, HTML, 0, MODIFIED)),
       "A regression table with no evidence column passed")
 blank = PASSING.replace("| buttons 0 px from the viewport bottom on base and head | PASS |", "|  | PASS |")
@@ -632,6 +643,32 @@ check(any("no base-vs-head evidence for" in m and "src/auth/Gate.tsx" in m
 dash = PASSING.replace("| buttons 0 px from the viewport bottom on base and head | PASS |", "| - | PASS |")
 check(any("no base-vs-head evidence for" in m for m in gate.check_body(dash, HTML, 0, MODIFIED)),
       "A modified file's row with a dash for evidence passed")
+
+# No-regression block: every tier, the six lines, each verdict line PASS, INTENDED or N/A with evidence.
+no_block = PASSING.replace(NOREG, "")
+check(any("no 'No-regression:' block" in m for m in gate.check_body(no_block, HTML, 0, MODIFIED)),
+      "A body with no No-regression block passed")
+for label in ("Speed and results", "Errors", "Loading screens", "Blocked steps"):
+    gone = PASSING.replace(next(ln for ln in NOREG.splitlines() if ln.startswith("- " + label + ":")) + "\n", "")
+    check(any(f"no '{label}:' line" in m for m in gate.check_body(gone, HTML, 0, MODIFIED)),
+          f"A No-regression block with no {label} line passed")
+no_happy = PASSING.replace("- Happy paths: sign-up then search, search.test.ts passes on base and head.\n", "")
+check(any("'Happy paths:'" in m for m in gate.check_body(no_happy, HTML, 0, MODIFIED)),
+      "A No-regression block with no Happy paths line passed")
+bare_verdict = PASSING.replace("- Errors: PASS, no new throw or error screen on a reached path.", "- Errors: PASS")
+check(any("'Errors:' line needs" in m for m in gate.check_body(bare_verdict, HTML, 0, MODIFIED)),
+      "An Errors line with a verdict and no evidence passed")
+no_verdict = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
+                             "- Loading screens: not awaited so it cannot be slower")
+check(any("'Loading screens:' line needs" in m for m in gate.check_body(no_verdict, HTML, 0, MODIFIED)),
+      "A Loading screens line with no PASS, INTENDED or N/A passed")
+failed_line = PASSING.replace("- Errors: PASS, no new throw", "- Errors: FAIL, a new throw")
+check(any("'Errors:' line needs" in m for m in gate.check_body(failed_line, HTML, 0, MODIFIED)),
+      "A FAIL Errors line passed")
+intended = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
+                           "- Loading screens: INTENDED, the splash waits 120 ms more for the plan read Simon asked for.")
+check(gate.check_body(intended, HTML, 0, MODIFIED) == [],
+      f"An INTENDED Loading screens line with evidence failed: {gate.check_body(intended, HTML, 0, MODIFIED)}")
 
 # Installed native builds (references/git-pr-deploy.md § Deploy safety check 4).
 check(gate.reaches_installed_builds(["site/web/app/page.tsx"], ["ios", "site"]),
@@ -777,6 +814,14 @@ Tier: light (one CSS rule on a static marketing page). Skipped (tier light): ful
 |---|---|
 | `marketing/public/index.html` | INTENDED: the hero gap at 1200 px and wider |
 
+No-regression:
+- Happy paths: sign-up then search, search.test.ts passes on base and head.
+- Paid paths: checkout from the paywall, checkout.test.ts passes on base and head.
+- Speed and results: PASS, no awaited step added; 20 replayed searches match base.
+- Errors: PASS, no new throw or error screen on a reached path.
+- Loading screens: N/A, the diff runs nothing before first paint.
+- Blocked steps: PASS, onboarding and pay steps pass onboarding.test.ts on base and head.
+
 ## Screenshots
 No mobile surface: test fixture, a desktop marketing page.
 <!-- pr-evidence -->
@@ -786,6 +831,9 @@ No mobile surface: test fixture, a desktop marketing page.
 """
 HTML_MIN = '<h2>TLDR</h2><video controls src="review.mp4"></video><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
 LIGHT_MIN = LIGHT_MIN.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
+light_no_block = LIGHT_MIN.replace(NOREG, "")
+check(any("No-regression" in m for m in gate.check_body(light_no_block, HTML_MIN, 0, ["marketing/public/index.html"])),
+      "A Light PR with no No-regression block passed")
 IGNORE = ("marketing/**",)
 ROOTS = ["ios", "site", "marketing"]
 check(not gate.reaches_installed_builds([SITE], ROOTS, IGNORE),
@@ -884,8 +932,13 @@ Judge: OpenAI via Codex, SHIP, head 1234567.
 |---|---|---|---|---|
 | `site/web/app/signup/router.ts` | 1 | sign-up, checkout | router suite passes on base and head | PASS |
 
-Happy paths: sign-up then search, router.test.ts passes on base and head.
-Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.
+No-regression:
+- Happy paths: sign-up then search, router.test.ts passes on base and head.
+- Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.
+- Speed and results: PASS, the allowlist lookup adds no awaited step.
+- Errors: PASS, the 403 is removed and no new throw is added.
+- Loading screens: N/A, the router runs after first paint on a tap.
+- Blocked steps: PASS, sign-up and checkout steps pass router.test.ts on base and head.
 
 ## Screenshots
 
@@ -906,7 +959,7 @@ unlinked = HOTFIX.replace("per [the framework docs](https://example.com/docs/all
 check(any("no primary-source link" in m for m in gate.check_body(unlinked, HOTFIX_HTML, 0, (ACTION,), False,
                                                                   changed=HOTFIX_FILES)),
       "A Hotfix Mainstream practice line with no link and no departs passed")
-no_paid = HOTFIX.replace("Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.\n", "")
+no_paid = HOTFIX.replace("- Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.\n", "")
 check(any("'Paid paths:'" in m for m in gate.check_body(no_paid, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES)),
       "A Hotfix PR with no Paid paths line passed")
 no_rollback = HOTFIX.replace(" Rollback: revert the merge commit.", "")
@@ -993,8 +1046,10 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
     nodes = [{"isResolved": False}] * unresolved + [{"isResolved": True}]
+    # One file answers every graphql query: the review threads, and the issue comments fetch_comments reads.
     (stub / "threads.json").write_text(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
-        "nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
+        "nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}, "author": {"login": "simon"},
+        "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -1481,6 +1536,71 @@ NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible 
                                                      "and the admin page on base and head.\n")
 check(gate.evidence_waiver(EVIDENCE_MISSING, NO_SURFACE_BODY, True)[1] == EVIDENCE_MISSING[:3],
       "merge-order waiver: a no-surface PR with a logged order did not waive its evidence rows")
+
+# One current evidence set (references/screenshot-review.md): a body whose follow-up pushes stacked 3 evidence sets
+# (each a Verification runs section with its own video, then a Screenshots section) fails, naming the stacking.
+EVIDENCE_AT = PASSING.index(RUNS)
+ONE_SET = PASSING[EVIDENCE_AT:]
+STACKED = PASSING[:EVIDENCE_AT] + "\n".join(ONE_SET.replace("abc1234", sha).replace("1111-1111-1111-111111111111", sha + "-1111-1111")
+                                            for sha in ("aaa1111", "bbb2222", "abc1234"))
+stacked_rows = gate.check_body(STACKED, HTML, 0)
+check(any(m.startswith("Evidence set: 3 Screenshots and 3 Verification runs") for m in stacked_rows),
+      f"3 stacked evidence sets passed the one-set row: {stacked_rows}")
+check(any(m.startswith("Evidence set: 3 videos") for m in stacked_rows), f"3 stacked videos passed: {stacked_rows}")
+check(not [m for m in gate.check_body(PASSING, HTML, 0) if m.startswith("Evidence set")], "one evidence set failed")
+# Evidence posted as PR comments beside the body's set fails; minimized ones, other authors and plain review talk pass.
+MEDIA_URL = "https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222"
+COMMENTS = [{"author": "simon", "isMinimized": False, "body": "Screenshots, head ba85802\n\n" + MEDIA_URL},
+            {"author": "simon", "isMinimized": False, "body": "Verification run, head ba85802\n\n" + MEDIA_URL},
+            {"author": "simon", "isMinimized": True, "body": "Evidence, head 1a98201\n\n" + MEDIA_URL},
+            {"author": "reviewer", "isMinimized": False, "body": "Screenshots of the bug I hit\n\n" + MEDIA_URL},
+            {"author": "simon", "isMinimized": False, "body": "Looks good, merging after CI."},
+            {"author": "simon", "isMinimized": False, "body": "Head 8e46e85. Before and after at phone width\n\n" + MEDIA_URL}]
+check(any(m.startswith("Evidence comments: 3 live") for m in gate.check_evidence_comments(COMMENTS, "simon", PASSING)),
+      "two live evidence comments beside the body's set passed")
+check(gate.check_evidence_comments(COMMENTS[2:5], "simon", PASSING) == [], "minimized or other authors' comments failed")
+NO_MEDIA = section(NO_SURFACE_BODY, "Verification runs (head abc1234)", "")
+check(gate.check_evidence_comments(COMMENTS[:1], "simon", NO_MEDIA) == [],
+      "the one fallback evidence comment failed while the body posts no evidence media")
+# Port parity (references/planning-and-tracking.md § Port parity): a PR whose title or brief names a port owes a
+# ## Parity table, one row per source state with a test and MATCH or a policy-linked CANT. The port-shaped fixture
+# mirrors a real Android-port PR body: a before/after ladder table, but no Parity section (10 Dec 2026).
+PORT_TITLE = "Android app: WebView host, store billing with a web pay page in the US, the iPhone port (one PR)"
+LADDER = ("## The pay ladder, iPhone and Android, step by step\n\n| Step | iPhone | Android before | Android after |\n"
+          "| --- | --- | --- | --- |\n| Outside the US | App Store plans | Play plans | Unchanged |\n"
+          "| Error copy | Could not load App Store plans | Could not load Google Play plans | Same line |\n\n")
+PORT_BODY = PASSING.replace("## Verification runs", LADDER + "## Verification runs", 1)
+check("Parity" in rows(gate.check_body(PORT_BODY, HTML, 0, title=PORT_TITLE)),
+      "a port PR with no ## Parity section passed the gate")
+check("Parity" not in rows(gate.check_body(PORT_BODY, HTML, 0, title="Fix the port lane registry")),
+      "a non-port title was held to the Parity section")
+check("Parity" in rows(gate.check_body(PASSING, HTML, 0, title="POI-1 Billing", brief="Build the Android counterpart "
+                                                                                      "of the iPhone app.")),
+      "a port named only in the ticket or brief did not owe the Parity section")
+PARITY = ("## Parity\n\n| State | Source (iPhone) | Port (Android) | Test | Verdict |\n| --- | --- | --- | --- | --- |\n"
+          "| Plans load | `ios/Pay.swift:40` | `android/Pay.kt:31` | `PayTest.plansLoad` | MATCH |\n"
+          "| Store returns no plans | `ios/Pay.swift:88` | `android/Pay.kt:77` | `PayTest.noPlansRetries` | MATCH |\n"
+          "| Alternative billing notice | `ios/Pay.swift:120` | `android/Notice.kt:12` | `NoticeTest.shows` | CANT |\n\n"
+          "### Can't match, why\n\n- Alternative billing notice: the store requires its own dialog before an outside "
+          "payment, https://support.google.com/googleplay/android-developer/answer/15582165\n\n")
+FULL = PORT_BODY.replace("## Verification runs", PARITY + "## Verification runs", 1)
+check(gate.check_body(FULL, HTML, 0, title=PORT_TITLE) == [],
+      f"a port PR with a full parity table failed: {gate.check_body(FULL, HTML, 0, title=PORT_TITLE)}")
+gap = FULL.replace("`PayTest.noPlansRetries` | MATCH", "`PayTest.noPlansRetries` | GAP", 1)
+check(any("unexplained gap" in m for m in gate.check_body(gap, HTML, 0, title=PORT_TITLE)), "a GAP parity row passed")
+untested = FULL.replace("`PayTest.noPlansRetries`", "none", 1)
+check(any("no test" in m for m in gate.check_body(untested, HTML, 0, title=PORT_TITLE)), "a parity row with no test passed")
+unlinked = FULL.replace(", https://support.google.com/googleplay/android-developer/answer/15582165", "", 1)
+check(any("policy link" in m for m in gate.check_body(unlinked, HTML, 0, title=PORT_TITLE)),
+      "a CANT parity row with no policy link passed")
+check(any("no state rows" in m for m in gate.check_body(
+    FULL.replace(PARITY, PARITY.split("| Plans load")[0] + "\n", 1), HTML, 0, title=PORT_TITLE)),
+      "an empty parity table passed")
+check(all(gate.PORT_CLAIM.search(t) for t in ("Port iOS to Android", "porting the iPhone app", "Checkout: same as the "
+      "iOS app", "Make it like the iPhone app", "the Android counterpart"))
+      and not any(gate.PORT_CLAIM.search(t) for t in ("Retry: same as before", "Bump dev port to 3001",
+                                                      "Airport codes", "Ported the fix to main")),
+      "PORT_CLAIM matched a non-port title or missed a port one")
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))

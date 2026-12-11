@@ -11,6 +11,9 @@
 #   (b) NOT SET UP — a registry MCP server genuinely absent from EVERY scope this session -> note it and
 #       point to /sk:setup-connectors. Informational + conditional; it does NOT auto-provision, does NOT
 #       order a restart, and does NOT claim an available server is missing.
+#   (c) BROKEN COMMAND — a stdio MCP server in ~/.claude.json (user scope, or this project's local scope)
+#       whose absolute `command` no longer exists, e.g. a venv python left dangling when Homebrew removed
+#       its python@3.X. Names the one-line fix (bin/mcp-venv-repair.sh for a venv python), then /mcp.
 # See rules/connectors.md (behavior) + references/connectors-setup.md (system).
 set -u
 
@@ -18,20 +21,38 @@ PROVISION="$HOME/.agents/bin/connectors-provision.sh"
 AUTHC="$HOME/.claude/mcp-needs-auth-cache.json"
 
 command -v jq >/dev/null 2>&1 || exit 0
-[ -x "$PROVISION" ] || exit 0
 
 payload="$(cat 2>/dev/null)"
 cwd="$(printf '%s' "$payload" | jq -r '.cwd // empty' 2>/dev/null)"
 [ -n "$cwd" ] || cwd="$PWD"
 
-manifest="$("$PROVISION" --manifest "$cwd" 2>/dev/null)"
-[ -n "$manifest" ] || exit 0
+# (c) BROKEN COMMAND — local file tests only, no process spawn.
+CLAUDE_JSON="${AGENT_CLAUDE_JSON:-$HOME/.claude.json}"
+broken=""
+if [ -f "$CLAUDE_JSON" ]; then
+  while IFS="$(printf '\t')" read -r sname scmd; do
+    [ -n "$sname" ] || continue
+    case "$scmd" in /*) ;; *) continue ;; esac
+    [ -x "$scmd" ] && continue
+    case "$scmd" in
+      */bin/python*) fix="$HOME/.agents/bin/mcp-venv-repair.sh $scmd" ;;
+      *) fix="reinstall the server so $scmd exists" ;;
+    esac
+    broken="${broken}  - ${sname}: ${scmd} is missing. Fix: ${fix} ; then /mcp to reconnect
+"
+  done <<EOF
+$(jq -r --arg cwd "$cwd" '[(.mcpServers // {}), (.projects[$cwd].mcpServers // {})] | add | to_entries[] | select((.value.type // "stdio") == "stdio") | [.key, (.value.command // "")] | @tsv' "$CLAUDE_JSON" 2>/dev/null)
+EOF
+fi
+
+manifest=""
+[ -x "$PROVISION" ] && manifest="$("$PROVISION" --manifest "$cwd" 2>/dev/null)"
 
 auth_step_for() { printf '%s' "$manifest" | jq -r --arg n "$1" '.connectors[]? | select(.name==$n) | (.auth.steps[0] // "run /mcp and re-authenticate")' 2>/dev/null; }
 
 # Classify from --check (availability is all-scopes): which servers are available vs genuinely not set up.
 available=""; notset=""
-while IFS="$(printf '\t')" read -r name kind env status; do
+[ -n "$manifest" ] && while IFS="$(printf '\t')" read -r name kind env status; do
   [ -n "$name" ] || continue
   case "$status" in registered*) available="${available}${name}
 " ;; esac
@@ -43,7 +64,7 @@ EOF
 
 # (a) NEEDS RE-AUTH — only for servers that ARE available this session AND flagged needing auth.
 needs=""
-if [ -f "$AUTHC" ]; then
+if [ -n "$manifest" ] && [ -f "$AUTHC" ]; then
   flagged="$(jq -r 'keys[]?' "$AUTHC" 2>/dev/null)"
   while IFS= read -r n; do
     [ -n "$n" ] || continue
@@ -56,9 +77,15 @@ $(printf '%s' "$manifest" | jq -r '.connectors[]?.name' 2>/dev/null)
 EOF
 fi
 
-[ -z "$needs" ] && [ -z "$notset" ] && exit 0
+[ -z "$needs" ] && [ -z "$notset" ] && [ -z "$broken" ] && exit 0
 
 msg="CONNECTOR PRECHECK for this project."
+if [ -n "$broken" ]; then
+  msg="${msg}
+
+BROKEN MCP SERVER COMMAND (the server fails to start with ENOENT; run the fix, then tell the user to reconnect with /mcp):
+${broken}"
+fi
 if [ -n "$needs" ]; then
   msg="${msg}
 

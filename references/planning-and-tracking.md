@@ -283,6 +283,30 @@ skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to c
 UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
 closed only by a verdict, a blocker pausing its SLA.
 
+### Heartbeat
+
+DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
+ask is open. `bin/obligations.py heartbeat` is the one owner: it runs on every Stop and on every prompt
+carrying a Herdr child-exit or idle note (`<hc`), reads what exists (open obligations, today's ledger asks
+with no DONE or BLOCKED verdict, `hc ls`, `bin/worker_liveness.py`, the config land queue, scheduled
+tasks) and names one fix per stall:
+
+| Finding | Fires when | Act |
+|---|---|---|
+| IDLE WORKER | a child terminal sits at done or idle while asks are open | hand it the next open ask (`hc send`) or close it |
+| STALLED SUBAGENT | a subagent wrote nothing for 20 min with no hand-back | take it over this turn |
+| LAND QUEUE STUCK | this session's branches are queued and nothing landed for over 2x the suite p95 (`AGENT_SUITE_P95_S`, 1 h) | find the lock holder, stop a hung one you own, or land the queue as one train branch |
+| DRAFT HOLD | a plan's `## Draft queue` holds rows | line 1: `Action needed: type implement to run the held checks` |
+| NOTHING MOVING | asks are open and no worker works, no subagent runs, no background task wrote output in 10 min, no timed task is pending | drive one now, or make line 1 `Action needed: <the exact step>` |
+
+Stop blocks while a finding stands; a line-1 `Action needed:` clears DRAFT HOLD and NOTHING MOVING.
+NUMBER: at most 3 blocks per unchanged finding set, then the give-up is logged as an event.
+TEST: `python3 ~/.agents/bin/obligations.test.py` (one case per finding).
+WHY: on 11 Dec 2026 workers sat at done, draft mode held checks with the ask only in chat, the land queue
+stalled 3 h behind a hung suite lock, subagents sat about 20 min on background jobs, and the
+orchestrator stopped driving after a handover. Simon: "you really need to fix config because things keep
+going quiet".
+
 ## Asked-for work ends built
 
 Owned by `rules/process.md` § "Run to completion". This section holds the detail.
@@ -591,6 +615,35 @@ the walk follows `references/testing-strategy.md` § Human-driven sessions.
 TEST: at every hand-off each cell names the part the ask named and carries a seen-on-screen tick from
 a walk on the current build that reached that target's last stage (the fix for an ask naming a new flow on two platforms, where the
 second kept its old final screens as a default and three hand-offs each failed at a later stage).
+
+## Port parity: mirror the source state by state
+
+DO apply this to every port, counterpart, clone or "same as X" build: a platform port ("port to
+Android", "the iPhone app's counterpart"), a redesign that keeps a flow's behaviour, a copy of another
+product's flow. The source's behaviour is the spec; the port reproduces it, never a new design.
+1. **Inventory the source first:** before any port code, write `.context/<slug>-parity.md`, one row per
+   state and path the source handles (happy path, empty, loading, error and retry, offline, signed
+   out, already owns it, decline then back), each with the source's `file:line` and what the person
+   sees and can do there. Read the source's code; a ticket or a summary never replaces it.
+2. **Accept the build on the parity table:** `| State | Source | Port | Test | Verdict |`, Source and
+   Port each a `file:line`, one row per inventory row, Verdict `MATCH` or `CANT`, and a test per row
+   that drives that state on the port. Post it in the PR body as `## Parity`; `bin/pr-landing-gate.py`
+   fails a PR whose title or brief names a port without it.
+3. **List every deviation under `### Can't match, why`:** one line per `CANT` row naming the state and
+   the platform policy or API that forbids the source's behaviour, with the owner's link (e.g. a store's
+   billing policy page). Inside that limit keep the source's behaviour and change only the forbidden
+   piece (§ Every named part on every named target). A design preference, a "cleaner" flow or a
+   simpler fallback is never a reason.
+4. **DO write every fix brief for a port as "mirror the source at `<file:line>` for state X",**
+   naming the source row; DON'T propose new behaviour in a brief, a plan or a review reply. A gap with
+   no source answer is a question for Simon, asked with the source's nearest behaviour as the
+   recommended pick.
+NUMBER: zero rows without a test; zero `CANT` rows without a policy link; zero source states missing
+from the inventory.
+TEST: the PR's `## Parity` table has one row per inventory row, every row MATCH or a linked CANT, and no
+brief in the run proposes a state the source lacks (the fix for an Android port whose pay sheet showed
+only an error line in a state the iPhone app handles differently, and whose first fix brief invented a new fallback
+instead of mirroring the iPhone states, 10 Dec 2026).
 
 ## Runtime asks
 

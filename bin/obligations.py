@@ -56,6 +56,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -602,6 +603,210 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
     return out, old
 
 
+# --- Heartbeat: one owner that will not let a driving session go quiet (Simon, 2026-12-11: "you really need to fix
+# config because things keep going quiet"; "ok it looks like youre not finishing taks again fix the config to do what
+# i asked for today look through chat history"). Five causes that night, one check each:
+#   1. workers finished, sat at done, and nobody reassigned them         -> IDLE WORKER
+#   2. draft mode held every check, the exit word asked for only in chat -> DRAFT HOLD (Action needed line required)
+#   3. the config land queue stalled for hours behind a hung suite lock  -> LAND QUEUE STUCK (> 2x suite p95)
+#   4. subagents sat ~20 min each waiting on background jobs             -> STALLED SUBAGENT (bin/worker_liveness.py)
+#   5. the orchestrator handed over and stopped driving                  -> NOTHING MOVING while asks are open
+# It reads what exists (collect(), the ledger asks, hc ls, worker_liveness, the land queue, scheduled tasks); it adds
+# no daemon. It runs on every Stop and on every prompt carrying a Herdr child-exit or idle note (`<hc`), and only for
+# a DRIVING session: one outside Herdr, or a Herdr terminal with no parent (workers are driven, they do not drive).
+# Practice: a supervisor checks its children on every exit event and restarts or escalates (Erlang/OTP supervision,
+# https://www.erlang.org/doc/system/sup_princ.html); a control loop reconciles desired against actual state on every
+# event (https://kubernetes.io/docs/concepts/architecture/controller/).
+HEARTBEAT_MAX_BLOCKS = 3       # Stop blocks per unchanged finding set; past it the turn ends and the KPI counts it
+SUITE_P95_S = float(os.environ.get("AGENT_SUITE_P95_S", 3600))  # full config suite on the loaded Mac: ~1 h (11 Dec)
+TASK_FRESH_MIN = 10            # a background task that wrote output this recently is moving
+SUBAGENT_WINDOW_H = 2          # subagent transcripts older than this are history, not live work
+ACTION_RE = re.compile(r"^\s*(?:\*\*)?Action needed:(?!\s*none)", re.I | re.M)
+
+
+def _descendants(terms, me):
+    """Terminals whose parent chain reaches terminal `me`."""
+    kids, frontier = [], {me}
+    while frontier:
+        nxt = [t for t in terms or [] if t.get("parent") in frontier and t not in kids]
+        kids += nxt
+        frontier = {t.get("address") for t in nxt}
+    return kids
+
+
+def _drives(terms, me):
+    """True for a session that drives others: not in Herdr, or a Herdr terminal with no parent."""
+    if not me or terms is None:
+        return True
+    row = next((t for t in terms if t.get("address") == me), None)
+    return row is None or not row.get("parent")
+
+
+def _subagents(sid, transcript, now):
+    """[worker_liveness.inspect rows] for this session's subagents written in the last SUBAGENT_WINDOW_H."""
+    stub = os.environ.get("OBLIGATIONS_SUBAGENTS")
+    if stub is not None:
+        return json.loads(stub or "[]")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import datetime as dt
+        import worker_liveness as wl
+        d = wl.subagent_dir(sid, transcript)
+        if not d:
+            return []
+        at = dt.datetime.fromtimestamp(now, dt.timezone.utc)
+        return [wl.inspect(f, wl.QUIET_MIN, at) for f in d.glob("agent-*.jsonl")
+                if now - f.stat().st_mtime < SUBAGENT_WINDOW_H * 3600]
+    except Exception:
+        return []
+
+
+def _fresh_tasks(sid, now):
+    """This session's background shell tasks that wrote output in the last TASK_FRESH_MIN minutes."""
+    stub = os.environ.get("OBLIGATIONS_TASKS")
+    if stub is not None:
+        return int(stub or 0)
+    if not sid:
+        return 0
+    import tempfile
+    roots = {Path("/private/tmp"), Path("/tmp"), Path(tempfile.gettempdir())}
+    n = 0
+    for r in roots:
+        for f in r.glob(f"claude-{os.getuid()}/*/{sid}/tasks/*.output"):
+            try:
+                n += now - f.stat().st_mtime < TASK_FRESH_MIN * 60
+            except OSError:
+                pass
+    return n
+
+
+def _land_queue(sid, now):
+    """(queued branches this session put in the config land queue, seconds since the last landing) or None."""
+    stub = os.environ.get("OBLIGATIONS_LAND")
+    if stub is not None:
+        return tuple(json.loads(stub)) if stub else None
+    import subprocess
+    try:
+        common = Path(subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse",
+                                      "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True,
+                                     timeout=5).stdout.strip())
+    except Exception:
+        return None
+    q = common / "agent-config-land-queue"
+    try:
+        mine = [json.loads(f.read_text()) for f in q.glob("*.json")]
+    except (OSError, ValueError):
+        return None
+    mine = [r.get("branch", "?") for r in mine if r.get("by") in (sid, "", None)]
+    if not mine:
+        return None
+    try:
+        verified = json.loads((common / "agent-config-land.json").read_text()).get("verified", [])
+        last = max(_local(e.get("at", "")) or 0 for e in verified)
+    except (OSError, ValueError):
+        last = 0
+    return mine, now - last if last else float("inf")
+
+
+def _draft_held(root):
+    """Rows under a `## Draft queue` heading in the workspace's plans: checks held for Simon's exit word."""
+    n = 0
+    for plan in (Path(root) / ".context").glob("*-plan.md"):
+        try:
+            text = plan.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        inside = False
+        for line in text.splitlines():
+            if line.startswith("## "):
+                inside = line.strip().lower().startswith("## draft queue")
+            elif inside and re.match(r"\s*(?:[-*]|\d+\.|\|(?!\s*-))\s*\S", line) and "| ---" not in line:
+                n += 1
+    return n
+
+
+def heartbeat(root, sid, terminal="", transcript="", now=None):
+    """{drives, open, moving, findings} for a session. open: its asks and obligations that no verdict closed and
+    that do not wait on Simon; moving: what is progressing now; findings: the five stall causes, each with its fix."""
+    now = _now(now)
+    terms = live_terminals()
+    out = {"drives": _drives(terms, terminal), "open": [], "moving": [], "findings": []}
+    if not out["drives"]:
+        return out
+    text = _ledger_text(root)
+    rows, _ = collect(root, text, sid, now)
+    out["open"] = [f"{r['item'][:90]} (owner {r.get('owner') or 'none'}; next: {(r.get('next') or '?')[:80]})"
+                   for r in rows if r["status"] in ("overdue", "worker", "waiting")]
+    day = now - 86400
+    for r in ask_verdicts([a for a in ledger_asks(text, sid) if a[0] >= day], text, now):
+        if not r["closed"] and r["verdict"] != "blocked":
+            out["open"].append(f"ask \"{r['ask'][:90]}\" has no DONE or BLOCKED verdict"
+                               + (f" (owner {r['owner']})" if r["owner"] else " and no owner: name one"))
+    kids = [t for t in _descendants(terms, terminal) if t.get("agent") in AGENT_APPS] if terminal else []
+    out["moving"] += [f"worker {t['address']} ({t.get('name') or '?'}) working" for t in kids
+                      if t.get("status") == "working"]
+    subs = _subagents(sid, transcript, now)
+    out["moving"] += [f"subagent {s['agent'][:8]} running" for s in subs if s.get("verdict") == "RUNNING"]
+    tasks = _fresh_tasks(sid, now)
+    if tasks:
+        out["moving"].append(f"{tasks} background task(s) writing output")
+    out["moving"] += [f"scheduled task {t.get('id')}" for t, kind, _ in _scheduled(root) if kind == "pending"]
+    f = out["findings"]
+    idle = [t for t in kids if t.get("status") in ("done", "idle")]
+    if idle and out["open"]:
+        f.append("IDLE WORKER: " + ", ".join(f"{t['address']} ({t.get('name') or '?'})" for t in idle[:5])
+                 + (f" +{len(idle) - 5} more" if len(idle) > 5 else "") + f" at done while {len(out['open'])} "
+                 "ask(s) are open: hand each the next open ask (hc send), or close it (hc kill) when none fits")
+    for s in subs:
+        if s.get("verdict") == "STALLED":
+            f.append(f"STALLED SUBAGENT {s['agent'][:8]} \"{s.get('description', '')[:50]}\": silent "
+                     f"{s.get('age_min')} min; take it over now (bin/worker_liveness.py check)")
+    land = _land_queue(sid, now)
+    if land and land[1] > 2 * SUITE_P95_S:
+        hours = "never" if land[1] == float("inf") else f"{land[1] / 3600:.1f} h ago"
+        f.append(f"LAND QUEUE STUCK: {len(land[0])} config branch(es) queued, last landing {hours} (over 2x the "
+                 f"{SUITE_P95_S / 3600:g} h suite p95): find the lock holder (lsof on .git/agent-config-*.lock), "
+                 "stop a hung one you own, or batch the queue into one train branch and land it once")
+    held = _draft_held(root)
+    if held:
+        f.append(f"DRAFT HOLD: {held} change(s) wait in `## Draft queue` for Simon's exit word; line 1 of your "
+                 "reply: `Action needed: type implement to run the held checks`")
+    if out["open"] and not out["moving"]:
+        f.append(f"NOTHING MOVING while {len(out['open'])} ask(s) are open: drive one now (start or re-send a "
+                 "worker, arm a background wait, do it yourself), or when only Simon can unblock it, make line 1 "
+                 "`Action needed: <the exact step>`. Open: " + "; ".join(out["open"][:3]))
+    return out
+
+
+def heartbeat_gate(root, sid, said, terminal="", transcript="", now=None):
+    """The Stop decision: a block reason, or "" to let the turn end."""
+    hb = heartbeat(root, sid, terminal, transcript, now)
+    if not hb["findings"]:
+        return ""
+    surfaced = bool(ACTION_RE.search(said or ""))
+    need = [x for x in hb["findings"] if not (surfaced and x.startswith(("DRAFT HOLD", "NOTHING MOVING")))]
+    if not need:
+        return ""
+    import hashlib
+    mark = LOG.parent / "obligation-gates" / f"{sid or 'nosession'}.heartbeat"
+    digest = hashlib.sha256("\n".join(x.split(":")[0] + x.split(":")[1][:40] for x in need).encode()).hexdigest()
+    try:
+        seen = json.loads(mark.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    count = seen.get("n", 0) + 1 if seen.get("digest") == digest else 1
+    try:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"digest": digest, "n": count, "at": now or time.time()}))
+    except OSError:
+        pass
+    if count > HEARTBEAT_MAX_BLOCKS:
+        event("ready", f"heartbeat gave up after {HEARTBEAT_MAX_BLOCKS} blocks: {need[0][:120]}")
+        return ""
+    return ("HEARTBEAT (bin/obligations.py heartbeat; references/planning-and-tracking.md § Heartbeat):\n"
+            + "\n".join("- " + x for x in need) + f"\nAct on each in this turn. Block {count} of {HEARTBEAT_MAX_BLOCKS}.")
+
+
 def handoffs(prompt):
     """[(sender, text)] for each worker or peer report in a prompt that asks the parent for a next step."""
     out = []
@@ -788,9 +993,14 @@ def hook(payload):
         rows, _ = collect(root, _ledger_text(root), sid)
         text = overdue_text(rows)
         simon = sum(r["status"] == "simon" for r in rows)
-        if text or simon:
+        beat = ""
+        if "<hc" in str(payload.get("prompt") or ""):  # a Herdr child-exit or idle note is a heartbeat event
+            hb = heartbeat(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
+            beat = "\n".join("HEARTBEAT " + x for x in hb["findings"])
+        if text or simon or beat:
             return (text + "\n" if text else "") + (f"NEEDS SIMON: {simon} open item(s); list them with "
-                                                    f"`obligations.py open` in your reply's Action needed block." if simon else "")
+                                                    f"`obligations.py open` in your reply's Action needed block."
+                                                    if simon else "") + ("\n" + beat if beat else "")
         return ""
     if ev == "Stop" and not payload.get("stop_hook_active"):
         start, said = turn_window(str(payload.get("transcript_path") or ""))
@@ -813,6 +1023,10 @@ def hook(payload):
         text = overdue_text(rows)
         if text and _gate_once("overdue", sid, "\n".join(sorted(r["id"] for r in rows if r["status"] == "overdue"))):
             return json.dumps({"decision": "block", "reason": text + "\nFires once per overdue set."})
+        beat = heartbeat_gate(root, sid, said, os.environ.get("HC_TERMINAL_ID", ""),
+                              str(payload.get("transcript_path") or ""))
+        if beat:
+            return json.dumps({"decision": "block", "reason": beat})
     return ""
 
 
@@ -942,6 +1156,14 @@ def render_status(rows, limit=STATUS_MAX):
     if len(rows) > limit:
         out.append(f"\n+{len(rows) - limit} more (`obligations.py status --max {len(rows)}`)")
     return "\n".join(out)
+
+
+def _supervisor_line():
+    """The supervisor's day line (bin/supervisor.py summary) under the status table; '' when it is missing."""
+    try:
+        return _sibling("_supervisor", "supervisor.py").summary()
+    except Exception:  # noqa: BLE001 - the status table never fails on the supervisor
+        return ""
 
 
 def status(root, plan=None, session="", limit=STATUS_MAX):
@@ -1168,6 +1390,11 @@ def main(argv):
         c.add_argument("--owner", default="")
         c.add_argument("--root")
     sub.add_parser("hook")
+    hb = sub.add_parser("heartbeat", help="the five stall checks for a driving session; exit 1 on any finding")
+    hb.add_argument("--root")
+    hb.add_argument("--session", default="")
+    hb.add_argument("--terminal", default=os.environ.get("HC_TERMINAL_ID", ""))
+    hb.add_argument("--json", action="store_true")
     ak = sub.add_parser("asks", help="one row per typed ask with its verdict; --open lists those with no closing verdict")
     ak.add_argument("--root")
     ak.add_argument("--transcript", help="read the asks from a session transcript (backfill), not the ledger")
@@ -1188,6 +1415,14 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.cmd == "event":
         print(json.dumps(event(a.kind, a.text)))
+        if a.kind == "merged":  # the merge is the moment its worktree, refs and worker become removable
+            m = re.search(r"#([0-9]+)", a.text)
+            try:
+                subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "session-reaper.py"), "kick",
+                                "--repo", str(_root(os.getcwd())), "--pr", m.group(1) if m else "0"],
+                               capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+            except Exception:  # noqa: BLE001 - cleanup never fails the event
+                pass
         return 0
     if a.cmd == "hook":
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
@@ -1199,6 +1434,11 @@ def main(argv):
         if out:
             print(out)
         return 0
+    if a.cmd == "heartbeat":
+        out = heartbeat(_root(a.root), a.session, a.terminal)
+        print(json.dumps(out) if a.json else "\n".join(out["findings"]) or
+              f"heartbeat: {len(out['open'])} open, {len(out['moving'])} moving, no stall")
+        return 1 if out["findings"] else 0
     if a.cmd == "asks":
         root = _root(a.root)
         text = _ledger_text(root)
@@ -1216,6 +1456,10 @@ def main(argv):
     if a.cmd == "status":
         rows = status(_root(a.root), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
+        if not a.json:
+            sup = _supervisor_line()
+            if sup:
+                print(sup)
         return 0
     if a.cmd == "index":
         rows = index([m for m in a.remote.split(",") if m])

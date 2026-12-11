@@ -25,6 +25,9 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 FAILS = []
+# Every landing commit carries a KPI line, an Evidence block and a Practice line (config-land-check.py validate).
+FIXTURE_BODY = ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: none found: fixture\n"
+                "- prior fixes: none found: fixture\n\nPractice: n/a: fixture commit")
 STUB_SUITE = """import os, sys, time
 log = os.environ.get("STUB_SUITE_LOG")
 calls = os.environ.get("STUB_SUITE_CALLS")
@@ -80,7 +83,7 @@ class Repo:
         (self.config / "dotfiles").mkdir()
         (self.config / "dotfiles" / "secret-scan.sh").write_text("exit 0\n")
         git(self.config, "add", "-A")
-        git(self.config, "commit", "-q", "-m", "chore: seed", "-m", "KPI: speed =, quality = (fixture)")
+        git(self.config, "commit", "-q", "-m", "chore: seed", "-m", FIXTURE_BODY)
         git(self.config, "remote", "add", "origin", str(self.origin))
         git(self.config, "push", "-q", "origin", "main")
         self.lock = Path(git(self.config, "rev-parse", "--path-format=absolute", "--git-common-dir")) / mod.LOCK
@@ -109,7 +112,7 @@ class Repo:
         git(self.config, "worktree", "add", "-q", "-b", f"config-update/{name}", str(path), "origin/main")
         (path / filename).write_text(f"{name}\n")
         git(path, "add", filename)
-        git(path, "commit", "-q", "-m", f"fix({name}): add {filename}", "-m", "KPI: speed =, quality = (fixture)")
+        git(path, "commit", "-q", "-m", f"fix({name}): add {filename}", "-m", FIXTURE_BODY)
         return path
 
     def run(self, root, *extra, **env):
@@ -197,14 +200,14 @@ def test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock():
         repo = Repo(tmp)
         seed = repo.worktree("omega", "doc.md")
         (seed / "doc.md").write_text("".join(f"rule {i}\n" for i in range(30)))
-        git(seed, "commit", "-q", "-am", "fix(omega): seed", "-m", "KPI: speed =, quality = (fixture)")
+        git(seed, "commit", "-q", "-am", "fix(omega): seed", "-m", FIXTURE_BODY)
         check(repo.run(seed, "--reviewed", repo.digest(seed)).returncode == 0, "overlap: seed landing failed")
         a, b = repo.worktree("psi", "p.txt"), repo.worktree("rho", "r.txt")
         for wt, line in ((a, 3), (b, 25)):
             lines = (wt / "doc.md").read_text().splitlines(keepends=True)
             lines.insert(line, f"{wt.name} line\n")
             (wt / "doc.md").write_text("".join(lines))
-            git(wt, "commit", "-q", "-am", f"fix({wt.name}): add a rule", "-m", "KPI: speed =, quality = (fixture)")
+            git(wt, "commit", "-q", "-am", f"fix({wt.name}): add a rule", "-m", FIXTURE_BODY)
         calls = Path(tmp) / "calls"
         procs = [repo.popen(wt, "--reviewed", repo.digest(wt), "--lock-wait", "60", STUB_SUITE_SLEEP="2",
                             STUB_SUITE_CALLS=str(calls)) for wt in (a, b)]
@@ -428,7 +431,7 @@ def test_main_change_to_the_reviewed_lines_needs_a_new_review():
         a, b = repo.worktree("epsilon", "same.txt"), repo.worktree("zeta", "other.txt")
         (b / "same.txt").write_text("main side\n")
         git(b, "add", "same.txt")
-        git(b, "commit", "-q", "-m", "fix(zeta): touch the same file", "-m", "KPI: speed =, quality = (fixture)")
+        git(b, "commit", "-q", "-m", "fix(zeta): touch the same file", "-m", FIXTURE_BODY)
         check(repo.run(b, "--reviewed", repo.digest(b)).returncode == 0, "overlap: setup landing failed")
         digest, before = repo.digest(a), repo.origin_main()
         result = repo.run(a, "--reviewed", digest)
@@ -443,14 +446,14 @@ def test_main_change_elsewhere_in_a_touched_file_keeps_the_review():
         repo = Repo(tmp)
         seed = repo.worktree("eta", "shared.txt")
         (seed / "shared.txt").write_text("".join(f"line {i}\n" for i in range(40)))
-        git(seed, "commit", "-q", "-am", "fix(eta): seed shared lines", "-m", "KPI: speed =, quality = (fixture)")
+        git(seed, "commit", "-q", "-am", "fix(eta): seed shared lines", "-m", FIXTURE_BODY)
         check(repo.run(seed, "--reviewed", repo.digest(seed)).returncode == 0, "elsewhere: seed landing failed")
         mine, theirs = repo.worktree("theta", "t.txt"), repo.worktree("iota", "i.txt")
         for wt, index, text in ((mine, 2, "mine"), (theirs, 35, "theirs")):
             lines = (wt / "shared.txt").read_text().splitlines(keepends=True)
             lines[index] = f"{text}\n"
             (wt / "shared.txt").write_text("".join(lines))
-            git(wt, "commit", "-q", "-am", f"fix({text}): edit one shared line", "-m", "KPI: speed =, quality = (fixture)")
+            git(wt, "commit", "-q", "-am", f"fix({text}): edit one shared line", "-m", FIXTURE_BODY)
         digest = repo.digest(mine)
         check(repo.run(theirs, "--reviewed", repo.digest(theirs)).returncode == 0, "elsewhere: setup landing failed")
         result = repo.run(mine, "--reviewed", digest)
@@ -458,7 +461,7 @@ def test_main_change_elsewhere_in_a_touched_file_keeps_the_review():
                                       f"{result.stderr!r}")
         check(repo.origin_main() == git(mine, "rev-parse", "HEAD"), "elsewhere: the merged head did not land")
         (mine / "shared.txt").write_text((mine / "shared.txt").read_text().replace("line 5\n", "edited\n"))
-        git(mine, "commit", "-q", "-am", "fix(theta): edit after review", "-m", "KPI: speed =, quality = (fixture)")
+        git(mine, "commit", "-q", "-am", "fix(theta): edit after review", "-m", FIXTURE_BODY)
         late = repo.run(mine, "--reviewed", digest)
         check(late.returncode == 1 and "does not match" in late.stderr,
               f"elsewhere: an edit after the review kept the old hash: {late.stderr!r}")
@@ -470,14 +473,14 @@ def test_two_branches_editing_one_file_both_survive_and_a_clash_stops():
         repo = Repo(tmp)
         seed = repo.worktree("sigma", "doc.md")
         (seed / "doc.md").write_text("# Rules\n" + "".join(f"rule {i}\n" for i in range(30)) + "# End\n")
-        git(seed, "commit", "-q", "-am", "fix(sigma): seed a shared doc", "-m", "KPI: speed =, quality = (fixture)")
+        git(seed, "commit", "-q", "-am", "fix(sigma): seed a shared doc", "-m", FIXTURE_BODY)
         check(repo.run(seed, "--reviewed", repo.digest(seed)).returncode == 0, "survive: seed landing failed")
         first, second = repo.worktree("tau", "t.txt"), repo.worktree("upsilon", "u.txt")
         for wt, line, text in ((first, 3, "FIRST LANDER LINE"), (second, 20, "SECOND LANDER LINE")):
             lines = (wt / "doc.md").read_text().splitlines(keepends=True)
             lines.insert(line, text + "\n")
             (wt / "doc.md").write_text("".join(lines))
-            git(wt, "commit", "-q", "-am", f"fix({text.split()[0].lower()}): add a rule", "-m", "KPI: speed =, quality = (fixture)")
+            git(wt, "commit", "-q", "-am", f"fix({text.split()[0].lower()}): add a rule", "-m", FIXTURE_BODY)
         check(repo.run(first, "--reviewed", repo.digest(first)).returncode == 0, "survive: first landing failed")
         landed = repo.run(second, "--reviewed", repo.digest(second))
         check(landed.returncode == 0, f"survive: the second landing failed: {landed.stderr!r}")
@@ -489,7 +492,7 @@ def test_two_branches_editing_one_file_both_survive_and_a_clash_stops():
             lines = (wt / "doc.md").read_text().splitlines(keepends=True)
             lines[10] = text + "\n"
             (wt / "doc.md").write_text("".join(lines))
-            git(wt, "commit", "-q", "-am", f"fix({text.split()[0]}): reword rule 9", "-m", "KPI: speed =, quality = (fixture)")
+            git(wt, "commit", "-q", "-am", f"fix({text.split()[0]}): reword rule 9", "-m", FIXTURE_BODY)
         check(repo.run(clash_a, "--reviewed", repo.digest(clash_a)).returncode == 0, "clash: first landing failed")
         before = repo.origin_main()
         result = repo.run(clash_b, "--reviewed", repo.digest(clash_b))
@@ -539,6 +542,30 @@ def test_a_landing_without_a_kpi_line_is_refused():
         check(result.returncode != 0 and "KPI:" in result.stderr,
               f"kpi: a landing with no KPI line was not refused: {result.stderr!r}")
         check(repo.origin_main() == before, "kpi: a refused landing still pushed")
+
+
+def test_a_landing_without_evidence_or_practice_is_refused():
+    """Local records and the online check are not skippable: the land check refuses a body missing either."""
+    cases = [("KPI: speed =, quality = (fixture)", "Evidence:"),
+             ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: 3 typed 2026-12-01\n"
+              "- prior fix 06cc1b2e7faa 2026-12-04: RECURRED\n- root cause: a -> b -> c", "Practice:"),
+             ("KPI: q\n\nEvidence:\n- root cause: guessed\n\nPractice: n/a: local preference", "Evidence:")]
+    for body, want in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            wt = repo.worktree("omega", "o.txt")
+            git(wt, "commit", "-q", "--amend", "-m", "fix(omega): add o.txt", "-m", body)
+            before = repo.origin_main()
+            result = repo.run(wt, "--reviewed", repo.digest(wt))
+            check(result.returncode != 0 and want in result.stderr,
+                  f"evidence: a body missing {want} was not refused: {result.stderr!r}")
+            check(repo.origin_main() == before, "evidence: a refused landing still pushed")
+    good = ("KPI: q\n\nEvidence:\n- occurrences: 3 typed, 2026-11-20 to 2026-12-09\n"
+            "- prior fix 06cc1b2e7faa 2026-12-04: RECURRED 6x\n- root cause: a -> b -> c\n\n"
+            "Practice: https://sre.google/sre-book/postmortem-culture/")
+    check(mod.evidence_missing(good) == "", f"evidence: a complete body was refused: {mod.evidence_missing(good)}")
+    dated_no_sha = "Evidence:\n- occurrences: 2 typed 2026-12-01\n\nPractice: n/a: local"
+    check("Evidence:" in mod.evidence_missing(dated_no_sha), "evidence: a block with no prior-fix SHA or none found passed")
 
 
 def test_a_non_home_machine_refuses_to_land():
@@ -724,8 +751,101 @@ def test_the_landing_lock_holder_rechecks_with_suite_priority():
           "landing first: main() no longer takes SUITE_FIRST with the landing lock")
 
 
+LEASE_HOLDER = """import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location('m', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.install_sigterm()
+with m.landing_lock(sys.argv[2], 5, {'root': '/held/root', 'branch': 'config-update/' + sys.argv[3]}):
+    print('held', flush=True)
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        if sys.argv[3] == 'busy':
+            sum(i * i for i in range(200000))  # a live suite burns CPU
+        else:
+            time.sleep(0.2)  # a holder yielding on load: alive, no progress
+"""
+
+
+def _lease_holder(lock, kind, env):
+    p = subprocess.Popen([sys.executable, "-c", LEASE_HOLDER, str(SCRIPT), str(lock), kind], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.stdout.readline().strip() != "held":
+        raise RuntimeError(f"lease holder never took the lock: {p.stderr.read()}")
+    return p
+
+
+def test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it():
+    """Lease semantics: a holder with no progress past N loses the lock to a waiter's atomic takeover (logged,
+    nobody killed) and exits 75 when its heartbeat notices; a holder burning CPU renews its lease and keeps it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        lock = Path(tmp) / "agent-config-suite.lock"
+        env = {**os.environ, "AGENT_LAND_STALE_S": "2", "AGENT_LAND_HEARTBEAT_S": "0.3"}
+        saved = {k: os.environ.get(k) for k in ("AGENT_LAND_STALE_S", "AGENT_LAND_HEARTBEAT_S")}
+        os.environ.update({"AGENT_LAND_STALE_S": "2", "AGENT_LAND_HEARTBEAT_S": "0.3"})
+        try:
+            busy = _lease_holder(lock, "busy", env)
+            try:
+                mod.landing_lock(str(lock), 5, {"root": tmp, "branch": "waiter"}).__enter__()
+                check(False, "lease: a waiter took the lock from a holder that keeps making progress")
+            except mod.LockTimeout:
+                pass
+            finally:
+                busy.kill()
+                busy.wait()
+            check(not (Path(tmp) / mod.TAKEOVERS).exists(), "lease: a progressing holder was taken over")
+            lock.unlink()
+
+            idle = _lease_holder(lock, "idle", env)
+            started = time.monotonic()
+            with mod.landing_lock(str(lock), 20, {"root": tmp, "branch": "waiter"}):
+                took = time.monotonic() - started
+                held = json.loads(lock.read_text())
+                check(held.get("pid") == os.getpid() and held.get("progress"),
+                      f"lease: the waiter's lease record is missing pid or progress: {held}")
+                code = idle.wait(timeout=10)
+            check(took < 10, f"lease: takeover of a stalled holder took {took:.1f} s for N = 2 s")
+            check(code == mod.EXIT_LOCK_TIMEOUT, f"lease: the stalled holder did not exit 75 on noticing: {code}")
+            rows = [json.loads(ln) for ln in (Path(tmp) / mod.TAKEOVERS).read_text().splitlines()]
+            check(len(rows) == 1 and rows[0]["holder"]["pid"] == idle.pid and "no progress" in rows[0]["why"]
+                  and rows[0]["taker"]["pid"] == os.getpid(), f"lease: the takeover log is wrong: {rows}")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def test_a_yielding_process_holds_no_lock():
+    """Admission comes before the lock: yield_to_priority never waits while this process holds a lock, and every
+    caller yields before it takes one (2026-12-11: a land check yielded 4 h under the suite lock)."""
+    calls = []
+    real = mod.subprocess.run
+
+    def fake(cmd, *a, **kw):
+        if "background-wait" in cmd:
+            calls.append(mod._HELD)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real(cmd, *a, **kw)
+    mod.subprocess.run = fake
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            mod.yield_to_priority()
+            with mod.landing_lock(str(Path(tmp) / "x.lock"), 5, {"root": tmp, "branch": "b"}):
+                mod.yield_to_priority()
+    finally:
+        mod.subprocess.run = real
+    check(calls == [0], f"yield: background-wait ran with a lock held or not at all: {calls}")
+    source = SCRIPT.read_text()
+    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "SUITE_LOCK), SUITE_LOCK_WAIT_S"),
+                         ("yield_to_priority()  # admission before the lock\n", "POST_LOCK), lock_wait"),
+                         ("yield_to_priority()  # admission before the landing lock", "LOCK), args.lock_wait, owner)")):
+        check(before in source and source.index(before) < source.index(lock),
+              f"yield: a caller does not yield before taking {lock.split(')')[0]}")
+
+
 def main():
-    tests = [test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
