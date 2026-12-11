@@ -42,6 +42,7 @@ check: no daemon, no polling loop. The fix for workers that sat at 'done' for ho
 Standard library only; Python 3.9+.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -283,6 +284,7 @@ def refill(rows, work, ts):
 
 PR_IN_NAME = re.compile(r'(?<!\d)(\d{3,5})(?!\d)')
 NUDGE_EVERY = 30 * 60   # one nudge per stalled worker and PR per 30 minutes
+LABEL_READ_BUDGET_S = 2  # aggregate added metadata time within the 10-second prompt hook
 
 
 def agent_terminals(timeout=30):
@@ -292,13 +294,57 @@ def agent_terminals(timeout=30):
         terms = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else []
     except Exception:  # noqa: BLE001
         return []
-    return [t for t in terms if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
+    terms = [t for t in terms if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
+    # hc ls omits labels; get only the candidates stalled() can act on. Keep private argv/env out of results.
+    candidates = [t for t in terms if t.get('status') in ('done', 'idle') and not isinstance(t.get('labels'), dict)]
+    deadline = time.monotonic() + LABEL_READ_BUDGET_S
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for terminal, labels in zip(candidates, pool.map(lambda t: terminal_labels(t, deadline), candidates)):
+            terminal['labels'] = labels
+    return terms
+
+
+def terminal_labels(terminal, deadline=None):
+    """Bound all metadata reads together; expired queued reads preserve unknown-owner fallback."""
+    remaining = 5 if deadline is None else min(5, deadline - time.monotonic())
+    if remaining <= 0:
+        return {}
+    try:
+        out = subprocess.run(['hc', 'get', terminal['address'], '--json'], capture_output=True, text=True,
+                             timeout=remaining)
+        labels = json.loads(out.stdout).get('labels') if out.returncode == 0 else None
+        return labels if isinstance(labels, dict) else {}
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        return {}
+
+
+def stalled_prs(terminal):
+    """Derive source escalation from native hc labels, the single explicit task binding.
+
+    Bind with `hc label ADDR queue.pr=N queue.role=source|capture|verifier|reviewer|helper
+    queue.state=active|waiting|paused|superseded queue.on="<event or hold reason>"`.
+    These labels describe work only; they grant no human approval. The owner updates the binding when
+    its role or wait changes. Unknown/unbound owners retain terminal-name fallback. Priority bindings
+    govern capacity, parked rows govern dispatch, and queue-workers records free slots, not PR ownership.
+    """
+    labels = terminal.get('labels') or {}
+    number = str(labels.get('queue.pr') or '')
+    if number.isdigit():
+        role = labels.get('queue.role')
+        state = labels.get('queue.state')
+        if role in ('capture', 'verifier', 'reviewer', 'helper'):
+            return []
+        if state == 'superseded' or (state in ('paused', 'waiting') and
+                                     str(labels.get('queue.on') or '').strip()):
+            return []
+        return [number]
+    return PR_IN_NAME.findall(terminal.get('name') or '')
 
 
 def stalled(terms, prs, ts, apply=False, hold=False, deadline=None):
-    """STALLED findings: a worker at done or idle whose PR (a 3-5 digit number in its name) still has open work
-    (pr_work). With apply each gets one nudge per NUDGE_EVERY: continue the PR, or arm a background wait on what it
-    waits for and say so. The fix for 6 Codex workers on a server sitting at done with open PRs (2026-12-11)."""
+    """Find idle/done PR sources with open work, honoring their explicit role and event hold.
+    With apply each gets one nudge per NUDGE_EVERY. Unbound workers keep name-based escalation.
+    """
     if hold:
         return []
     by_number = {str(p.get('number')): p for p in prs}
@@ -311,7 +357,7 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None):
     for t in terms:
         if t.get('status') not in ('done', 'idle'):
             continue
-        for number in PR_IN_NAME.findall(t.get('name') or ''):
+        for number in stalled_prs(t):
             pr = by_number.get(number)
             why = pr_work(pr) if pr else None
             if not why:
@@ -493,7 +539,7 @@ def hook(payload):
             hold = quota_hold()
             if not hold:  # a quota hold exempts every STALLED finding, so skip the slow reads behind them
                 terms = agent_terminals(timeout=max(0.5, deadline - time.monotonic()))
-                idle = [t for t in terms if t.get('status') in ('done', 'idle') and PR_IN_NAME.search(t.get('name') or '')]
+                idle = [t for t in terms if t.get('status') in ('done', 'idle') and stalled_prs(t)]
                 prs = open_prs(root, timeout=deadline - time.monotonic()) if idle else []
                 out += stalled(terms, prs, now_ts(), apply=True, deadline=deadline)
         if out:
