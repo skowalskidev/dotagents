@@ -177,6 +177,11 @@ DO write it as:
 3. A figure the reader needs gets its own bullet. DON'T pack figures into parentheses or chain two
    facts with "and"/"so" on one line.
 
+**DO before drafting:** read the whole thread (every reply, file and image since the message you
+answer), check the person you address is the one acting now, and state as done only what is done
+(never "I'll …" for work an agent can finish first). Under a draft shown to Simon, add one
+`Covers:` line naming each of their asks the draft answers, and any it leaves open.
+
 **DON'T** open with a greeting run-up or context the reader already has, add the `Action needed`
 line (that shape is for Simon), recap, or close with "let me know if you have questions". Offer
 detail in one clause ("details on request") only when it exists.
@@ -592,7 +597,11 @@ retest", "your call", "after your") under `No action needed` fails; each pending
 step (a merge ask: its `Needs your ok` line, § PR status block); at most 5 one-line bullets and 5 steps of at most 20 words; a message for someone else has at
 most 5 lines, line 1 an ask or verdict; each `?`, "should we" or "correct me" in the prompt is
 answered above any status; a check ask's final reply ends with a `**Yay`/`**Nay` line; in a
-native-app repo each merge or deploy ask holds its app build line (§ App build line). Every `Action needed` item, follow-up and status bullet traces to this
+native-app repo each merge or deploy ask holds its app build line (§ App build line). No closing
+question offers to pause or hand back authorized work ("now, or hold?", "or would you rather do it
+yourself?"); the asks that stay are a production write, a paid call, a send, a destructive step,
+another owner's PR or a teammate's hold, a Deploy TLDR per-write yes, a shared deploy, a merge or
+store release the session holds on Simon's word, and a product or design fork with its pick (the fix for 41 such questions answered "hold" 3 times). Every `Action needed` item, follow-up and status bullet traces to this
 session's own ledger or work, unless Simon asked about the other session (the fix for a session TLDR
 that listed two other sessions' PR conflicts as Simon's actions).
 A message to Simon names each item by the thing itself (the feature, setting, file or check), never by
@@ -602,8 +611,9 @@ for a hand-back whose only noun was a phase code, which Simon could not follow).
 
 ## Close-session TEST (moved from `rules/communication.md`)
 
-A session's last message before the archive line asks for the end-of-session learning go with N, and
-the archive line follows only a recorded `session learning: done|skipped` note. A finished session's
+A session with an item that needs Simon ends on that item and asks for the learning go; one with
+nothing for him runs the end-of-session learning unasked (`rules/communication.md` § Close the session),
+and the archive line follows only a recorded `session learning: done|skipped` note. A finished session's
 last message has the archive line, at most 2 optional follow-ups, and no
 "the next X will confirm", "worth watching" or "keep an eye on" item. No line, or the line with work
 running, an unmerged session PR or an item unverdicted, fails; so does "merged" reported as done

@@ -35,11 +35,11 @@ the pushed head or records why; at most 1 full judge round plus 2 delta passes p
 full runs of a suite per batch.
 
 ### Claims about third parties must come from primary sources
-DO apply `references/research.md` § Claims about third parties to every factual claim about another
-product, or practice you apply (pricing, support, hygiene). TEST: each such claim cites the owner's page.
-DO apply its §§ Attributing behaviour to an outsider and Attributing a defect to a change before
-calling traffic or a failure external, or naming a defect's change.
-TEST: the verdict cites the identifiers or copy key matched.
+DO apply `references/research.md` §§ Claims about third parties, Attributing behaviour to an outsider
+and Attributing a defect to a change to each claim on another product, applied practice, outside cause
+or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product
+or UX pick and "by design" or "not possible" claim put to Simon, pick first.
+TEST: each cites the owner's page or the identifiers matched.
 DO send each money, access or data call, and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.
 
@@ -68,8 +68,9 @@ completion. Front-load what is PREDICTABLE; ask later for an unforeseen blocker 
 ### Plan within the authorized scope
 DO record the approach before large or multi-file work, then continue within explicit or standing
 scope. Ask only when an unresolved consequential choice, missing access, paid call or production write
-needs Simon's decision. Reuse a recorded answer; a plan or tool call does not need a second generic
-confirmation. TEST: authorized work proceeds without a mandatory approval interview.
+needs Simon's decision. Reuse a recorded answer. DON'T offer to hold or hand back authorized work
+("now, or hold?"); asks kept: `references/tldr-report-formats.md` § Answer-first TEST.
+TEST: no closing question offers to pause authorized work.
 
 ### Track every task to completion — don't drop items
 DO apply `rules/living-plan.md` to every request, including a single task and later additions.
@@ -81,11 +82,11 @@ background job, and check a worker is alive before calling it running; take a st
 turn: `references/parallelization.md` § Verify a worker is alive before you call it running.
 
 ### Never go silent on a long wait
-DO post one line (what waits, on what, ETA) once a wait passes 5 min; never queue behind a lease or
-simulator this session holds; at 3x its ETA: `references/dev-server-hygiene.md` § Waiting on a
-background job. **DO give every orchestrator wait `run_in_background: true` or a worker, then end the
+DO end each turn that answers Simon or hands back with one line per running job: what, progress,
+clock-time ETA; act at 3x its ETA (`references/dev-server-hygiene.md` § Waiting on a background job);
+never queue behind a lease or simulator this session holds. **DO give every orchestrator wait `run_in_background: true` or a worker, then end the
 turn; foreground calls stay under 30 s** (`hooks/foreground-wait-guard.py`).
-TEST: no 5 min without a status line; no orchestrator message queued behind a wait.
+TEST: each such turn names every running job and its ETA; no message queued behind a wait.
 
 ### A message that arrives mid-run is a QUEUED task, not an interrupt
 When a new request lands mid-work, add it to the checklist and keep going — never drop the current task
