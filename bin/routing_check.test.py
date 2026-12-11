@@ -26,5 +26,12 @@ if rc.missed(transcript(("Read", {"file_path": f"{home}/README.md"}))):
     FAILS.append("a question-only turn was flagged")
 if rc.missed(transcript(("Edit", {"file_path": "/Users/x/dev/app/src/a.ts"}))):
     FAILS.append("an edit outside the config was flagged by the config route")
+# Codex has no Skill tool: a shell read of the canonical SKILL.md routes the edit (bin/skill_event.py); a path
+# typed into an echo is no read and does not.
+md = f"{home}/skills/sk/skills/agent-config-update/SKILL.md"
+if rc.missed(transcript(("Bash", {"command": f"sed -n 1,200p {md}"}), edit)):
+    FAILS.append("a config edit after a shell read of the skill's SKILL.md was flagged")
+if not rc.missed(transcript(("Bash", {"command": f"echo {md}"}), edit)):
+    FAILS.append("an echo of the skill's path counted as running it")
 print("\n".join("FAIL " + f for f in FAILS) or "routing_check: PASS")
 sys.exit(1 if FAILS else 0)

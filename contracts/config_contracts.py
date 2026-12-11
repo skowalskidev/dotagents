@@ -233,7 +233,7 @@ CONTRACTS: dict[str, dict] = {
             "Disable on-demand connectors and retired registry-owned names; never copy authentication files.",
             "Preserve native hook trust and shared block decisions; map every patch source and destination to the edit guards.",
             "Leave Claude-only hook events (StopFailure) out of the Codex dispatcher; refuse any other event Codex does not support.",
-            "Map a shell read of skills/sk/skills/<name>/SKILL.md to an extra Skill event for sk:<name>, so a Codex run of a ship stage records the same stage receipt as Claude's Skill tool.",
+            "Map a shell read of skills/sk/skills/<name>/SKILL.md to an extra Skill event for sk:<name> through bin/skill_event.py, so a Codex run of a ship stage records the same stage receipt as Claude's Skill tool; a command naming the path without a reader (echo, printf, git add, sed -i) maps to none (bin/agent_runtime.test.py).",
             "Refuse a `review` (or `exec review`) launch with no explicit -C/--cd, a non-git launch directory, or an inline brief naming shas none of which is that checkout's HEAD or its --commit, before Codex starts.",
             "Keep SessionEnd transcript metrics Claude-only until their parser supports Codex.",
             "Reject cross-provider Codex inference from Claude agents; preserve metadata/auth commands and propagate OpenAI provider identity to native child processes.",
@@ -1244,7 +1244,7 @@ CONTRACTS: dict[str, dict] = {
             "A brief numbers its required outputs and the hand-back answers each with evidence or a reason before acceptance; a cause in a brief cites its evidence read or premise verdict, or is labelled `Unverified hypothesis:` with its confirming check, which the worker runs first.",
             "A brief quotes the raw-ask clauses and recorded Simon decisions it serves, per workflow-loops, including a brief built from an investigation's findings.",
             "A dispatch prompt names the one device, port or path a worker may touch, by id, and never the machine-wide form.",
-            "Every brief for a worker that runs a ship stage carries the ship-worker receipt block verbatim: right after each stage's Skill call, run intent-ledger.sh receipt <stage skill> <checkout dir>, and on the final pushed head run stages <tier> <final head sha> and return its output; the contract suite fails a block missing either command or the final head; the ship harness points here and does not restate it.",
+            "Every brief for a worker that runs a ship stage carries the ship-worker receipt block verbatim: right after each stage's skill run (Skill call, or SKILL.md read on Codex), run intent-ledger.sh receipt <stage skill> <checkout dir>, and on the final pushed head run stages <tier> <final head sha> and return its output; the contract suite fails a block missing either command or the final head; the ship harness points here and does not restate it.",
             "A brief holds no literal capacity owner id; the worker passes its own agent id as --owner to local-capacity.py and native-slot.sh.",
             "A worker's outward writes name only the brief's PR or branch; a remark on any other PR, issue or ticket returns to the parent as a Note for parent line.",
             "Never trust a subagent's self-report; verify on disk.",
@@ -1658,7 +1658,7 @@ CONTRACTS: dict[str, dict] = {
             "A capacity or resource request never removes a required stage; it moves the stage per dev-server-hygiene's machine-wide capacity section.",
             "Invoke every stage the tier requires as its own skill before recording the gate, even when an external blocker makes it BLOCKED; every gate reason and hand-back names each unrun stage as 'Not run: <stage>, <stage>' or states 'All stages ran', so a BLOCKED or PASS never hides an unrun stage.",
             "Record a Standard or Deep PASS only with 'All stages ran', never with a 'Not run:' list or a stage that ran on an earlier head; after any new push or base merge, rerun every remaining required stage on the new head unprompted before hand-back and never offer to run them, unless intent-ledger.sh stages reads 'carried from' for a Light-sized follow-up delta, which runs only its own checks, or Simon's waiver is recorded.",
-            "Name every stage hooks/intent-ledger.sh requires for any tier as /sk:<stage>; run intent-ledger.sh stages <tier> HEAD before recording and invoke each listed stage with the Skill tool from the checkout at that head, because the gate refuses a PASS, and any 'All stages ran', without a receipt on the recorded sha for each stage the tier requires.",
+            "Name every stage hooks/intent-ledger.sh requires for any tier as /sk:<stage>; run intent-ledger.sh stages <tier> HEAD before recording and run each listed stage skill (the Skill tool, or on Codex the runtime-mapped read of its SKILL.md) from the checkout at that head, because the gate refuses a PASS, and any 'All stages ran', without a receipt on the recorded sha for each stage the tier requires.",
             "Run the testing-strategy regression check on every PR at every tier, Light included, on the final head, and confirm its ## Regression check rows at the landing gate.",
             "Invoke /sk:work-verify-regressions-against-original on every Standard or Deep PR touching an existing user flow, on the final head, parallel and non-blocking; confirm its Flow walk table, zero regression rows, at the landing gate.",
             "Answer testing-strategy Value safety unprompted on every PR moving money, credits, entitlements, auth or ownership, its replay inside ship-verify-with-prod-data; confirm ## Value safety at the landing gate.",
@@ -1773,7 +1773,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A change Simon asks for runs through the skill its route requires, checked rather than remembered.",
         "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
         "criteria": [
-            "A config edit with no /sk:agent-config-update invocation (Skill tool or a read of its SKILL.md) is flagged; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
+            "A config edit with no /sk:agent-config-update run (bin/skill_event.py: Skill tool, a Read of its SKILL.md, or a shell reader of it as Codex runs skills) is flagged, and so is one after only an echo of its path; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
         ],
     },
     "bin/draft_mode.py": {
@@ -1788,6 +1788,14 @@ CONTRACTS: dict[str, dict] = {
             "A restore ask (original, as it was, as before, keep the design, restore) adds the BASELINE clause to either line: compare to the earliest approved image of the screen, never the previous head or a main that holds the change, captions naming the baseline file (bin/draft_mode.test.py BaselineTests).",
         ],
     },
+    "bin/skill_event.py": {
+        "mission": "A skill Simon's config requires counts as run on Claude and on Codex alike, so no gate or receipt check can pass on one host and never on the other.",
+        "purpose": "The one definition of a skill run: a Skill tool call, a Read of its SKILL.md, or a shell reader (cat, sed without -i, head, ...) of skills/sk|sk-work/skills/<name>/SKILL.md; bin/agent_runtime.py, bin/routing_check.py and bin/skill_match.py read it.",
+        "criteria": [
+            "invoked() returns the skills a recorded tool event ran; a command that names a SKILL.md path without reading it (echo, printf of a receipt line, git add, sed -i) returns none, so no agent-typed text becomes a skill run (bin/agent_runtime.test.py, bin/routing_check.test.py, bin/skill_match.test.py).",
+            "A Codex read of a stage SKILL.md, mapped to the Skill event, earns the same stage receipt in hooks/intent-ledger.sh as Claude's Skill call; a hand-written receipt command earns none (hooks/config-contract.test.py ship-gate-blocks-unproven-pushed-branches).",
+        ],
+    },
     "bin/human_record.py": {
         "mission": "A mode word Simon types in any session, host or machine counts in every session, and no agent can forge one.",
         "purpose": "The one shared record of Simon's typed exit words, merge orders and draft entries, written by the UserPromptSubmit hook (bin/draft_mode.py hook) and read by every session's draft check and bin/obligations.py's heartbeat.",
@@ -1800,7 +1808,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task-bearing prompt runs the skills that fit it, found mechanically rather than remembered.",
         "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py checks the last request at Stop, bin/kpi.py measures the miss rate.",
         "criteria": [
-            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a Skill call, a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
+            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a run of the skill (bin/skill_event.py: a Skill call, or a Read or shell read of its SKILL.md), a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
             "A port, counterpart or 'just as the iOS app' ask raises the port-parity signal naming references/planning-and-tracking.md § Port parity; a Read, Write or Edit of a *-parity.md inventory or a command naming Port parity honours it; a port number ask never matches (bin/skill_match.test.py test_d).",
         ],
@@ -2756,7 +2764,7 @@ CONTRACTS: dict[str, dict] = {
             "Finds or creates one active plan-backed dashboard before routing, returns its canonical link on request and rejects multiple active plans.",
             "Keeps every session on the shared gauntlet record with current execution and independent judgement off by default; custom execution options remain opt-in.",
             "Writes each routed flow's sources, decisions, artifacts, verdicts and remaining actions into the plan, then refreshes the dashboard.",
-            "Defaults the spine of any task that produces a change to /sk:work-full-detailed-workflow and invokes it with the Skill tool before the first edit; every other routed skill runs as a stage inside it.",
+            "Defaults the spine of any task that produces a change to /sk:work-full-detailed-workflow and invokes it with the Skill tool (on Codex, a read of its SKILL.md) before the first edit; every other routed skill runs as a stage inside it.",
             "Routes via references/skill-stack.md and verifies every named skill is installed before "
             "planning on it; never restates the map or a skill's method.",
             "Keeps an always-on progress bar per references/progress-bar.md (harness Task list + compact "

@@ -93,6 +93,15 @@ class SkillMatchTests(unittest.TestCase):
             self.assertEqual(sm.check(path), [], honour)
             self.assertEqual(sm.adherence(path), {"matched": 1, "honored": 1})
 
+    def test_a_read_of_the_skill_file_honours_the_match_on_either_host(self):
+        # Codex has no Skill tool: reading the canonical SKILL.md runs it (bin/skill_event.py).
+        prompt = user("PR #1708 has no mobile screenshots or recordings, add them")
+        md = "~/.agents/skills/sk/skills/ship-screenshot-changes/SKILL.md"
+        for honour in (use("Read", "r1", file_path="/Users/x/.agents/skills/sk/skills/ship-screenshot-changes/SKILL.md"),
+                       use("Bash", "r2", command="sed -n 1,200p " + md)):
+            path = self.transcript([prompt, use("Bash", "g1", command="gh pr view 1708"), honour])
+            self.assertEqual(sm.check(path), [], honour)
+
     def test_writing_the_named_skill_honours_a_create_this_skill_ask(self):
         prompt = user("make a skill /sk:ship-screenshot-changes to capture every screen")
         path = self.transcript([prompt, use("Write", "w1", content="---",

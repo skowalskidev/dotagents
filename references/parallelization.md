@@ -1495,7 +1495,7 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   <!-- ship-worker-receipt-block -->
   ```text
   Stage receipts (required): `cd <checkout dir> && ...` in the Bash call before each stage skill.
-  Right after each stage's Skill call, run
+  Right after each stage's skill run (Skill tool; on Codex, reading its SKILL.md), run
   `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
   A new commit resets every receipt: on the final pushed head, run
   `~/.agents/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
@@ -1511,10 +1511,11 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   final head (the fix for three PRs recorded BLOCKED "Not run" after their workers ran review, judges,
   CI and the landing checker, and for two more whose workers shipped a fix head with no receipt on it).
 - **DO tell a worker to run `intent-ledger.sh receipt <stage> <dir>` only right after invoking that
-  stage with the Skill tool on that head.** The receipt is self-attested; the gate's "All stages ran"
+  stage skill on that head** (the Skill tool, or on Codex the runtime-mapped read of its SKILL.md,
+  `bin/skill_event.py`). The receipt is self-attested; the gate's "All stages ran"
   rests on it. **DO list work done by hand as `Not run: <stage>`.** DON'T receipt a stage whose skill
   was not invoked, however closely the work matched it. TEST: every receipt in the ledger follows a
-  Skill call of that stage in the worker's transcript on that head (the fix for a worker that
+  run of that stage skill (Skill call or SKILL.md read) in the worker's transcript on that head (the fix for a worker that
   receipted three ship stages it did by hand, then reported the receipts overstated what ran).
 - **DO tell a worker that runs several skills in a row to treat each skill's printed report as one
   stage's result and go on to the next stage; its turn ends only with the final report the brief asks

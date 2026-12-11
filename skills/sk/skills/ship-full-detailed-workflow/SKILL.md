@@ -139,13 +139,14 @@ word and the whole queue is built.
    **DO invoke every stage the tier requires as its own skill on the recorded head before recording,
    even when an external blocker already makes the result BLOCKED.** A capacity or resource request
    moves a stage's place and time, never whether it runs: `references/dev-server-hygiene.md`
-   § Machine-wide capacity. Each Skill-tool run of a stage
+   § Machine-wide capacity. Each run of a stage skill (the Skill tool on Claude; on Codex, which has
+   none, the runtime-recorded read of its SKILL.md: `bin/skill_event.py`, mapped by `bin/agent_runtime.py`)
    records a receipt for the HEAD of the checkout the work runs in, so run it from the PR's
    checkout at that head. **A delegated subagent in its own worktree (e.g. `/tmp/<name>`, removed when its job ends per `references/dev-server-hygiene.md` § Track what you started) receipts every stage it runs on that
    checkout; its brief carries the ship-worker receipt block from `references/parallelization.md` § Give every agent
-   a precise, self-contained spec, verbatim**, and the gate then matches the receipt to the PR head. **When the session's own working directory is not the PR's checkout, a Skill-tool run records its receipt against the session cwd's HEAD and the gate reports every stage `Not run`: DO run `~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout dir>` right after each such stage.** **DO record a receipt only right
-   after invoking that stage with the Skill tool on that head; DO list a stage done by hand as `Not run:
-   <stage>`, never receipted.** TEST: each receipt follows its own Skill call. Every PASS names its tier, and the gate refuses it with
+   a precise, self-contained spec, verbatim**, and the gate then matches the receipt to the PR head. **When the session's own working directory is not the PR's checkout, a stage skill run records its receipt against the session cwd's HEAD and the gate reports every stage `Not run`: DO run `~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout dir>` right after each such stage.** **DO record a receipt only right
+   after running that stage skill on that head (Skill tool, or on Codex reading its SKILL.md); DO list a stage done by hand as `Not run:
+   <stage>`, never receipted.** TEST: each receipt follows its own runtime-recorded skill run (a Skill call, or a mapped SKILL.md read on Codex). Every PASS names its tier, and the gate refuses it with
    `Not run: <stage>, ...` until each stage that tier requires has a receipt on the recorded sha;
    "All stages ran" in any record needs the same receipts. Run
    `~/.agents/hooks/intent-ledger.sh stages <tier> HEAD` before recording and invoke every stage it
