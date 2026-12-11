@@ -3684,6 +3684,7 @@ CONTRACTS: dict[str, dict] = {
             "A provider's repoFiles (repo-relative globs that never leave the repo) are reported by resolve as committed, local or main checkout files of the current repo, text and --json.",
             "Resolve returns only the session boundary's routes: unblocked first, open circuits last, routes serving the project before others, proven before untested, then declared order.",
             "Never exclude a same-boundary route for scope; record writes health.json under a lock, mode 600, same boundary only.",
+            "Resolve prints each route's last-success line (date, one sanitized note, expiry, EXPIRED, lifetime unknown or never succeeded here); record accepts --expires or --lifetime for ok only; a route's alsoServes lists it as a related route after the direct ones, exact or prefix match only.",
             "Resolve prints each route's key location (secret.path and secret.var names, text and --json) and never reads or prints a value; secret.var accepts identifiers only.",
             "A route secret is local {path, var} or a vault pointer {store, via, project, name, env}; resolve ranks local before vault unless storeOrder flips it, and blocks a pointer whose via route is undeclared.",
             "run hands a local or vault key only to the child process's environment; errors carry the status, never the token or the value.",
