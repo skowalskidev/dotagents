@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 
+import scenario_preconditions as sp
 from scenario_preconditions import assert_preconditions
 
 NOW = dt.datetime(2026, 12, 3, 12, tzinfo=dt.timezone.utc)
@@ -37,7 +38,7 @@ class ScenarioPreconditions(unittest.TestCase):
 
     def check_state(self, scenario='signed-in-free'):
         return assert_preconditions(self.table, scenario, self.observed, account='fixture-a', step='step-2',
-                                    revision='r2', started_at=START, now=NOW)
+                                    revision='r2', started_at=START, now=NOW, require_observe=False)
 
     def test_brand_new_account_is_not_returning_paid(self):
         self.observed['account_kind'] = 'fresh'
@@ -74,7 +75,7 @@ class ScenarioPreconditions(unittest.TestCase):
         self.observed.update(step='step-3', route='/member-results')
         self.observed['sources']['backend']['state']['search_saved'] = True
         errors = assert_preconditions(self.table, 'signed-in-free', self.observed,
-                 account='fixture-a', step='step-3', revision='r2', started_at=START, now=NOW)
+                 account='fixture-a', step='step-3', revision='r2', started_at=START, now=NOW, require_observe=False)
         self.assertEqual(errors, [])
         self.observed['route'] = '/signup'
         self.assertIn('runtime is not at the expected step route', assert_preconditions(
@@ -208,6 +209,121 @@ class ScenarioPreconditions(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn('STOP:', run.stderr)
         self.assertNotIn('private-fixture', run.stderr)
+
+
+class ObservedRows(unittest.TestCase):
+    """Only rows stamped by `observe` count; the agent cannot write its own proof."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        def reader(name, body):
+            path = self.dir / (name + '.json')
+            path.write_text(json.dumps(body))
+            return {'argv': ['curl', '-s', 'file://' + str(path)]}
+        base = dict(environment='test', complete=True)
+        self.table = {'s': dict(
+            tier='free', account_kind='existing', switches={}, stripe_active=None, state={'ready': True},
+            entry='/e', signed_in=True, onboarding_complete=True, steps={'one': {'route': '/e'}},
+            reads={
+                'runtime': reader('runtime', dict(base, signed_in=True, onboarding_complete=True, route='/e',
+                          mirror='not-applicable', mirror_absence_evidence='no switches', switches={},
+                          account_kind='existing')),
+                'backend': reader('backend', dict(base, state={'ready': True})),
+                'entitlement': reader('entitlement', dict(base, tier='free')),
+                'stripe': {'not_applicable': True, 'absence_evidence': 'src: no billing'},
+            })}
+        self.tpath = self.dir / 'table.json'
+        self.tpath.write_text(json.dumps(self.table))
+
+    def observe(self):
+        return sp.observe(self.table, 's', account='a', step='one', revision='r1')
+
+    def check(self, observed, table=None):
+        return assert_preconditions(table or self.table, 's', observed, account='a', step='one', revision='r1',
+                                    started_at=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)).isoformat())
+
+    def test_observed_rows_pass_and_agent_written_rows_fail(self):
+        observed = self.observe()
+        self.assertEqual(self.check(observed), [])
+        forged = copy.deepcopy(observed)
+        for source in forged['sources'].values():
+            source.pop('observe')
+        errors = self.check(forged)
+        self.assertTrue(any(e.startswith('runtime was not stamped by observe') for e in errors), errors)
+        self.assertTrue(any(e.startswith('entitlement was not stamped by observe') for e in errors), errors)
+
+    def test_edited_or_restamped_values_fail_the_output_hash(self):
+        observed = self.observe()
+        observed['sources']['entitlement']['tier'] = 'paid'
+        self.table['s']['tier'] = 'paid'
+        self.assertIn('entitlement read hash does not match its stamped output', self.check(observed))
+        observed = self.observe()
+        observed['sources']['backend']['observed_at'] = '2099-01-01T00:00:00+00:00'
+        self.assertTrue(self.check(observed))
+
+    def test_swapped_read_command_fails_against_the_table_declaration(self):
+        observed = self.observe()
+        self.table['s']['reads']['entitlement']['argv'][1] = '-sS'
+        self.assertIn('entitlement read is not the one the table declares', self.check(observed))
+
+    def test_top_level_route_must_match_the_stamped_runtime_read(self):
+        observed = self.observe()
+        observed['route'] = '/elsewhere'
+        self.table['s']['entry'] = '/elsewhere'
+        self.table['s']['steps']['one']['route'] = '/elsewhere'
+        self.assertIn('observation route differs from the stamped runtime read', self.check(observed))
+
+    def test_not_applicable_comes_only_from_the_table(self):
+        observed = self.observe()
+        self.assertTrue(observed['sources']['stripe']['not_applicable'])
+        self.table['s']['stripe_active'] = False
+        self.assertTrue(self.check(observed))
+        # An agent-added N/A flag on a read source, or a table row with no declaration, stops.
+        observed = self.observe()
+        observed['sources']['entitlement'].update(not_applicable=True, absence_evidence='x')
+        self.assertTrue(self.check(observed))
+        del self.table['s']['reads']['stripe']
+        with self.assertRaises(ValueError):
+            self.observe()
+
+    def test_reads_that_could_write_are_refused_and_never_run(self):
+        marker = self.dir / 'ran'
+        for argv in (['sh', '-c', 'touch ' + str(marker)], ['touch', str(marker)], ['stripe', 'customers', 'delete', 'x'],
+                     ['curl', '-X', 'POST', 'http://x'], ['curl', '-d', 'a=b', 'http://x'], ['cat', 'get', 'x'], [], 'curl x',
+                     ['gh', 'api', '-X', 'DELETE', '/x'], ['env', 'list', 'x'], ['python3', 'get', 'x']):
+            self.table['s']['reads']['backend'] = {'argv': argv}
+            with self.assertRaises(ValueError, msg=str(argv)):
+                self.observe()
+        self.assertFalse(marker.exists())
+
+    def test_read_output_must_be_a_json_object(self):
+        (self.dir / 'backend.json').write_text('not json')
+        with self.assertRaises(ValueError):
+            self.observe()
+
+    def test_cli_observe_writes_a_passing_observation_and_never_prints_output(self):
+        out = self.dir / 'obs.json'
+        script = str(Path(__file__).with_name('scenario_preconditions.py'))
+        run = subprocess.run([sys.executable, script, 'observe', '--table', str(self.tpath), '--scenario', 's',
+                              '--account', 'a', '--step', 'one', '--revision', 'r1', '--out', str(out)],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn('free', run.stdout + run.stderr)
+        run = subprocess.run([sys.executable, script, '--table', str(self.tpath), '--scenario', 's',
+                              '--observation', str(out), '--account', 'a', '--step', 'one', '--revision', 'r1',
+                              '--started-at', (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)).isoformat()],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        forged = json.loads(out.read_text())
+        forged['sources']['runtime'].pop('observe')
+        out.write_text(json.dumps(forged))
+        run = subprocess.run([sys.executable, script, '--table', str(self.tpath), '--scenario', 's',
+                              '--observation', str(out), '--account', 'a', '--step', 'one', '--revision', 'r1',
+                              '--started-at', (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)).isoformat()],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
 
 
 if __name__ == '__main__':
