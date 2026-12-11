@@ -1834,6 +1834,7 @@ CONTRACTS: dict[str, dict] = {
             "hook: UserPromptSubmit turns each <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; Stop runs check --apply and blocks once per finding set, only in a session whose transcript uses the queue; no daemon, no polling loop.",
             "check flags a machine running no Claude or Codex agent (hc ls, Herdr names mapped to registry names) while an item fits it (IDLE MACHINE) and --apply hands it out; the only exemption is quota_hold, every subscription past its floor or soft stop (bin/work_queue.test.py IdleFinding).",
             "check, the Stop hook and a UserPromptSubmit carrying a Herdr note flag a worker at done or idle whose PR (a number in its name) still has open work (STALLED) and with apply nudge it once per 30 minutes to continue or arm a background wait; quota_hold exempts it (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
+            "The UserPromptSubmit hook finishes inside its 10 s timeout: its gh and hc reads share PROMPT_BUDGET_S (5 s); gh pr list is cached PR_CACHE_TTL_S (300 s) per repo on success and on failure, a read past the budget fails open with the last good list and a line in work-queue-hook.log, and a nudge the budget cannot send is reported as deferred and not marked sent; STALLED verdicts stay the same (bin/work_queue.test.py PromptHookBudget).",
         ],
     },
     "bin/orchestrator_log.py": {
