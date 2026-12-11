@@ -82,6 +82,11 @@ with tempfile.TemporaryDirectory() as tmp:
     sub.mkdir()
     check(run("cd pkg && npx vitest run", repo, state) == "allow", "a check behind cd passes once")
     check(run("cd pkg && npx vitest run", repo, state) == "deny", "and is keyed to its cd target")
+    check(run("(cd pkg && npx vitest run)", repo, state) == "deny", "a subshell cd keys to the same target")
+    check(run("cd $D/bin && npx vitest run", repo, state) == "allow" and
+          run("cd $D/bin && npx vitest run", repo, state) == "allow",
+          "a check behind cd to a variable is never cached: the hook cannot see where it runs")
+    check(run('(cd "$D" && npx vitest run)', repo, state) == "allow", "nor behind a quoted variable in a subshell")
 
     out = "/private/tmp/claude-501/x/tasks/b123abc.output"
     check(run(f"until grep -q done {out}; do sleep 5; done", repo, state) == "deny", "an until-loop on task output is refused")
