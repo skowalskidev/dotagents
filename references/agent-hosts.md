@@ -119,6 +119,12 @@ boundary-scoped; the session hook rejects another boundary or project inside a r
 Start a separate process when switching projects. Keep an explicitly chosen model intact.
 
 Restart the Codex process after changing connector definitions or hook event registrations.
+
+DO keep one human record for both hosts: Codex runs the same `hooks/task-intake.sh` through
+`bin/agent_runtime.py hook UserPromptSubmit`, so Simon's typed exit words and merge orders land in
+`bin/human_record.py` from either host, and each host's draft check reads it. A Codex line is
+re-verified against the session's rollout under `$CODEX_HOME/sessions`. Run `human_record.py sync`
+with `decision_ledger.py relay-key-sync` when a remote machine drives a session.
 An already-running app-server retains its startup configuration; a new thread in that process
 does not reload MCP servers. Restart Conductor when its server process remains alive.
 Existing hook commands are read from `settings.json` on each event, and rule contents on SessionStart.

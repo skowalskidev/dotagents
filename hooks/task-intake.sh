@@ -49,6 +49,19 @@ SESSION_ID="$(printf '%s' "$SESSION_ID" | tr -cd '[:alnum:]._-')"
 [ -n "$SESSION_ID" ] || exit 0
 PROMPT="$(json_field prompt)"
 [ -n "$PROMPT" ] || exit 0
+# Simon's typed exit words, merge orders and draft feedback go to the one shared record every host and session reads
+# (bin/human_record.py), before the short-reply and harness-output exits below, so a bare "ship it" counts; a session
+# in draft mode gets the release line once he ended it in ANY other session (bin/draft_mode.py hook). Codex runs this
+# same hook through bin/agent_runtime.py.
+if [ "${CLAUDECODE:-}" = "1" ]; then DRAFT_HOST=claude; else DRAFT_HOST=codex; fi
+DRAFT_LINE="$(printf '%s' "$INPUT" | /usr/bin/python3 "$CFG_ROOT/bin/draft_mode.py" hook --host "$DRAFT_HOST" 2>/dev/null)"
+# A short reply or harness note stays quiet (its exit word is already recorded above); only a release from another
+# session is news here.
+draft_only_exit() {
+  case "$DRAFT_LINE" in "DRAFT MODE ENDED ELSEWHERE"*) ;; *) exit 0 ;; esac
+  printf '%s' "$DRAFT_LINE" | /usr/bin/python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":sys.stdin.read()}}))'
+  exit 0
+}
 # A prompt that is not Simon's own words opens no plan: a peer's <agent-message> or <cross-session-message>,
 # a <task-notification> completion or a bare <system-reminder> banner is data for the existing record.
 # Strip every such block (the same set hooks/intent-ledger.sh strips); nothing left means the whole
@@ -58,10 +71,10 @@ text=sys.stdin.read()
 for tag in ("agent-message","cross-session-message","task-notification","system-reminder"):
     text=re.sub(r"<"+tag+r"\b[^>]*>.*?</"+tag+r">","",text,flags=re.S|re.I)
 print(text.strip())')"
-[ -n "$STRIPPED" ] || exit 0
+[ -n "$STRIPPED" ] || draft_only_exit
 LOWER="$(printf '%s' "$STRIPPED" | tr '[:upper:]' '[:lower:]')"
-if printf '%s' "$LOWER" | grep -qE 'system notification - not user input|<task-notification>|automated background-task event|stop hook feedback'; then exit 0; fi
-if printf '%s' "$LOWER" | grep -qE '^[[:space:]]*(y|n|yes|no|ok|okay|sure|go|go ahead|do it|proceed|continue|carry on|keep going|next|approved?|confirm(ed)?|sounds good|lgtm|ship it|option [0-9]|[0-9]+|thanks|thank you|ty|please do|yep|yeah|nope|correct|right|exactly|both|all|neither|stop|wait|hold on)[[:space:][:punct:]]*$'; then exit 0; fi
+if printf '%s' "$LOWER" | grep -qE 'system notification - not user input|<task-notification>|automated background-task event|stop hook feedback'; then draft_only_exit; fi
+if printf '%s' "$LOWER" | grep -qE '^[[:space:]]*(y|n|yes|no|ok|okay|sure|go|go ahead|do it|proceed|continue|carry on|keep going|next|approved?|confirm(ed)?|sounds good|lgtm|ship it|option [0-9]|[0-9]+|thanks|thank you|ty|please do|yep|yeah|nope|correct|right|exactly|both|all|neither|stop|wait|hold on)[[:space:][:punct:]]*$'; then draft_only_exit; fi
 TASK_CWD="$(json_field cwd)"
 [ -d "$TASK_CWD" ] || TASK_CWD="${CLAUDE_PROJECT_DIR:-$PWD}"
 if [ -x "$CFG_ROOT/bin/session-root.sh" ]; then
@@ -87,8 +100,8 @@ Apply rules/living-plan.md: initialize the task in this record or reconcile new 
 SKILL_LINE="$(printf '%s' "$STRIPPED" | /usr/bin/python3 "$CFG_ROOT/bin/skill_match.py" prompt 2>/dev/null)"
 [ -n "$SKILL_LINE" ] && CONTEXT="$SKILL_LINE
 $CONTEXT"
-# Design or visual feedback on open work starts draft mode by default (bin/draft_mode.py owns the trigger).
-DRAFT_LINE="$(printf '%s' "$STRIPPED" | /usr/bin/python3 "$CFG_ROOT/bin/draft_mode.py" prompt 2>/dev/null)"
+# Design or visual feedback on open work starts draft mode by default (bin/draft_mode.py owns the trigger; DRAFT_LINE
+# was computed above, before the short-reply exit).
 [ -n "$DRAFT_LINE" ] && CONTEXT="$DRAFT_LINE
 $CONTEXT"
 # Open monitoring-only PRs (bin/monitoring_only.py owns the class): one gh call per session, only in a

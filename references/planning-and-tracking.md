@@ -296,7 +296,9 @@ tasks) and names one fix per stall:
 | IDLE WORKER | a child terminal sits at done or idle while asks are open | hand it the next open ask (`hc send`) or close it |
 | STALLED SUBAGENT | a subagent wrote nothing for 20 min with no hand-back | take it over this turn |
 | LAND QUEUE STUCK | this session's branches are queued and nothing landed for over 2x the suite p95 (`AGENT_SUITE_P95_S`, 1 h) | find the lock holder, stop a hung one you own, or land the queue as one train branch |
-| DRAFT HOLD | a plan's `## Draft queue` holds rows | line 1: `Action needed: type implement to run the held checks` |
+| DRAFT HOLD | a plan's `## Draft queue` holds rows no merge order or exit released | line 1: `Action needed: type implement to run the held checks` |
+| MERGE ORDERED | a draft row names a PR with a logged merge order | drive it to merged now; never ask again, and no `type implement` line for it |
+| DRAFT RELEASED | Simon typed an exit in any session after this one's draft entry (`bin/human_record.py`) | run the queued rows now, in implementation mode |
 | NOTHING MOVING | asks are open and no worker works, no subagent runs, no background task wrote output in 10 min, no timed task is pending | drive one now, or make line 1 `Action needed: <the exact step>` |
 
 Stop blocks while a finding stands; a line-1 `Action needed:` clears DRAFT HOLD and NOTHING MOVING.

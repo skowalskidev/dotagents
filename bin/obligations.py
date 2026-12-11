@@ -708,9 +708,9 @@ def _land_queue(sid, now):
     return mine, now - last if last else float("inf")
 
 
-def _draft_held(root):
+def _draft_rows(root):
     """Rows under a `## Draft queue` heading in the workspace's plans: checks held for Simon's exit word."""
-    n = 0
+    rows = []
     for plan in (Path(root) / ".context").glob("*-plan.md"):
         try:
             text = plan.read_text(encoding="utf-8")
@@ -721,8 +721,41 @@ def _draft_held(root):
             if line.startswith("## "):
                 inside = line.strip().lower().startswith("## draft queue")
             elif inside and re.match(r"\s*(?:[-*]|\d+\.|\|(?!\s*-))\s*\S", line) and "| ---" not in line:
-                n += 1
-    return n
+                rows.append(line)
+    return rows
+
+
+def _draft_held(root):
+    return len(_draft_rows(root))
+
+
+def _merge_ordered(root):
+    """PR numbers with a live merge order: this project's decision ledger (pending or queued) and every session's
+    typed merge orders in the shared record (bin/human_record.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    out = set()
+    try:
+        import decision_ledger
+        out |= {str(d["pr"]) for d in decision_ledger.replay(Path(root)).values()
+                if d["action"] == "merge" and d["status"] in ("pending", "queued") and d.get("pr")}
+    except Exception:
+        pass
+    try:
+        import human_record
+        out |= human_record.merge_prs()
+    except Exception:
+        pass
+    return out
+
+
+def _draft_release(sid):
+    """The shared record's newest exit Simon typed in any session after this session's last draft entry, or None."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import human_record
+        return human_record.release_for(sid)
+    except Exception:
+        return None
 
 
 def heartbeat(root, sid, terminal="", transcript="", now=None):
@@ -767,10 +800,25 @@ def heartbeat(root, sid, terminal="", transcript="", now=None):
         f.append(f"LAND QUEUE STUCK: {len(land[0])} config branch(es) queued, last landing {hours} (over 2x the "
                  f"{SUITE_P95_S / 3600:g} h suite p95): find the lock holder (lsof on .git/agent-config-*.lock), "
                  "stop a hung one you own, or batch the queue into one train branch and land it once")
-    held = _draft_held(root)
-    if held:
-        f.append(f"DRAFT HOLD: {held} change(s) wait in `## Draft queue` for Simon's exit word; line 1 of your "
-                 "reply: `Action needed: type implement to run the held checks`")
+    rows = _draft_rows(root)
+    if rows:
+        # A merge order is the exit for its PR, and an exit typed in any session is the exit here (2026-12-11:
+        # orders for four PRs sat behind this line for hours while every reply asked him to type implement).
+        ordered = _merge_ordered(root)
+        merged = sorted({n for r in rows for n in re.findall(r"#(\d+)", r) if n in ordered}, key=int)
+        held = [r for r in rows if not set(re.findall(r"#(\d+)", r)) & set(merged)]
+        if merged:
+            f.append("MERGE ORDERED: " + ", ".join("#" + n for n in merged) + " have Simon's logged merge order, so "
+                     "their draft rows are released: drive each to merged now (merge main, fix every gate, CI green "
+                     "on the exact head, gh pr merge --match-head-commit <head>); never ask him again")
+        release = _draft_release(sid) if held else None
+        if release:
+            f.append(f"DRAFT RELEASED: Simon typed \"{release['quote'][:60]}\" in {release.get('host') or 'another'} "
+                     f"session {release['session'][:8]} at {release['ts']}: run the {len(held)} queued change(s) "
+                     "now, in implementation mode; never ask him to type implement")
+        elif held:
+            f.append(f"DRAFT HOLD: {len(held)} change(s) wait in `## Draft queue` for Simon's exit word; line 1 of "
+                     "your reply: `Action needed: type implement to run the held checks`")
     if out["open"] and not out["moving"]:
         f.append(f"NOTHING MOVING while {len(out['open'])} ask(s) are open: drive one now (start or re-send a "
                  "worker, arm a background wait, do it yourself), or when only Simon can unblock it, make line 1 "

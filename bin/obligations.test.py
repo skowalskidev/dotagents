@@ -371,6 +371,27 @@ check(kinds(h) == ["DRAFT HOLD"] and "2 change(s)" in h["findings"][0], f"draft 
 check(ob.heartbeat_gate(hb_root, "hb", "Moved the X.") != "", "a draft hold not surfaced blocks the Stop")
 check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") == "",
       "the Action needed line surfaces the hold")
+# 2b. a logged merge order releases its PR's draft rows (2026-12-11: orders for #2116, #2121, #2128 and #2129 sat
+# behind DRAFT HOLD for hours while every reply asked Simon to type implement)
+import decision_ledger as _dl  # noqa: E402
+import human_record as _hr  # noqa: E402
+(hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- #2128 run the gate\n- #2116 pad the card\n")
+_dl.append(hb_root, {"t": "decision", "id": "dm2128", "action": "merge", "target": "2128", "quote": "merge #2128",
+                     "session": "hb"})
+h = beat(TOP, tasks="1")
+check(kinds(h) == ["MERGE ORDERED", "DRAFT HOLD"] and "#2128" in h["findings"][0] and "1 change(s)" in h["findings"][1],
+      f"a merge-ordered PR leaves the draft hold and is driven to merged: {h['findings']}")
+check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") != "",
+      "asking him to type implement does not excuse a merge-ordered PR")
+# 2c. an exit Simon typed in another session (any host) releases the rest
+_tr = hb_root / "simon-a.jsonl"
+_tr.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "implement"},
+                           "origin": {"kind": "human"}, "timestamp": "2026-12-11T10:00:00Z"}) + "\n")
+_hr.log("simonA", "exit", "implement", str(_tr), "claude")
+h = beat(TOP, tasks="1")
+check(kinds(h) == ["MERGE ORDERED", "DRAFT RELEASED"] and "1 queued change(s)" in h["findings"][1],
+      f"an exit typed in another session releases the draft hold: {h['findings']}")
+(hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
 # the block is bounded: an unchanged finding set blocks at most HEARTBEAT_MAX_BLOCKS times, then is logged
 (hb_root / ".context" / "x-plan.md").unlink()
 os.environ["OBLIGATIONS_TASKS"] = "0"
