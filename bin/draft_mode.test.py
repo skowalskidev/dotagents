@@ -48,6 +48,8 @@ class TriggerTests(unittest.TestCase):
                        "the close button on the preview is too close to the edge",
                        "in the screenshot the title looks clipped, make it smaller",
                        "PR 1931: padding on the card header is off",
+                       "the header on this screen looks off, move it up",
+                       "on the preview make it a fixed header",
                        "stay in draft mode"):
             self.assertEqual(dm.line(prompt), dm.LINE, prompt)
         self.assertIn("Mode: draft", dm.LINE)
@@ -56,7 +58,9 @@ class TriggerTests(unittest.TestCase):
 
     def test_new_work_and_questions_do_not(self):
         for prompt in ("build a settings page with a show/hide toggle",
-                       "why did the nightly job fail?"):
+                       "why did the nightly job fail?",
+                       "I'll look through the old logs to find what broke, so it can be fixed in the setup",
+                       "look into the PR checks and get the flaky test fixed"):
             self.assertEqual(dm.line(prompt), "", prompt)
 
     def test_exit_words_merge_orders_and_leaving_end_draft_mode(self):
