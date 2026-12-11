@@ -404,5 +404,49 @@ for k in ("OBLIGATIONS_SUBAGENTS", "OBLIGATIONS_TASKS", "OBLIGATIONS_LAND"):
     os.environ.pop(k, None)
 os.environ["OBLIGATIONS_LIVE"] = ""
 
+# Closing questions (2026-12-09 and 2026-12-10 replays): a go-or-hold or do-it-yourself ask on authorized work, and a fork with
+# no pick, are flagged; asks that must stay, a recommendation, quoted drafts and background turns pass.
+for q in ("Should I install the fa4fc4b build on both phones now, or would you rather install it yourself?",
+          "Run the fold now (yes / not yet)?", "Action needed: say whether I should install the build on both phones",
+          "Action needed: fix the confirmed bugs now, or hold?",
+          "Should I use the bottom sheet or the dialog?"):
+    check(ob.closing_asks("Done.\n" + q) != [], f"flagged: {q}")
+for q in ("Should I uninstall the Play Store app from your Samsung, yes or no?", "Say yes and I run the production migration now, or hold?",
+          "Should I run the 4 paid SELECTs now, or hold?", "Should I send the DM to the reviewer now, or hold?",
+          "Should I merge their PR now, or hold?", "Should I run the Deploy TLDR step now, or hold?",
+          "Should I deploy to the shared TEST env now, or hold?", "Should I log in as the QA user now, or hold?",
+          "Should I delete the branch now, or hold?", "Did the 229 release upload and save, or did you hit an error?",
+          "Action needed: approve the production migration",
+          # a merge or store release can carry a session hold the hook cannot see ("nothing merges without my word")
+          "Should I merge #3295, then #945, and upload build 229 now, or hold?", "Action needed: merge now, or hold?"):
+    check(ob.closing_asks(q) == [], f"exempt or not a question: {q}")
+check(ob.closing_asks("I recommend the weight-only build.\nBuild it, or should we keep weight-only?") == [], "a fork with a recommendation passes")
+check(ob.closing_asks("Should I use A or B? Recommended: A, it is the iPhone behaviour.") == [], "Recommended: passes a fork")
+check(ob.closing_asks("Here is the draft:\n> Should I merge now, or hold?\n```\nShould I merge now, or hold?\n```\nSent.") == [],
+      "quoted drafts and fences are stripped")
+check(ob.closing_asks("Should I fix the bugs now, or hold? I recommend fixing them.") != [], "go-or-hold is flagged even beside a recommendation")
+check(ob.action_surfaced("Action needed: say whether I should install the build") is False, "a flagged Action needed line surfaces nothing")
+check(ob.action_surfaced("Action needed: tap Install on your phone") is True, "a real Action needed line surfaces")
+check(ob.action_surfaced("Action needed: approve the production migration") is True, "an exempt ask stays a surfaced action")
+cq = Path(tempfile.mkdtemp())
+(cq / ".context").mkdir()
+def stop(sid, prompt, reply, **kw):
+    f = cq / f"{sid}.jsonl"
+    f.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "user", "timestamp": utc(1), "message": {"role": "user", "content": prompt}},
+        {"type": "assistant", "timestamp": utc(0), "message": {"content": [{"type": "text", "text": reply}]}}]) + "\n")
+    return ob.hook({"hook_event_name": "Stop", "session_id": sid, "cwd": str(cq), "transcript_path": str(f),
+                    "last_assistant_message": reply, **kw})
+ASK = "Built.\nShould I fix the 5 confirmed bugs now, or hold?"
+out = stop("q1", "go ahead", ASK)
+check('"block"' in out and "fix the 5 confirmed bugs" in out, f"the Stop hook flags a go-or-hold ask once: {out}")
+_r = stop("q1", "go ahead", ASK)
+check("ends with a question" not in _r, f"a repeat of the same reply is never blocked twice: {_r[:300]}")
+check("ends with a question" not in stop("q2", "go ahead", ASK, stop_hook_active=True), "a stop_hook_active continuation is never blocked")
+check("ends with a question" not in stop("q3", '<hc from="box/t9">REPORT: done</hc>', ASK), "a background-event turn is never flagged")
+os.environ["AGENT_DELEGATED_WORKER"] = "1"
+check("ends with a question" not in stop("q4", "go ahead", ASK), "a delegated worker is never flagged")
+os.environ.pop("AGENT_DELEGATED_WORKER")
+
 print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
 sys.exit(1 if FAILS else 0)
