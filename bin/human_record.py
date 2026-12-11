@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""human_record.py: one shared record of the mode words Simon types, read by every session, host and machine.
+
+WHY (2026-12-11): Simon typed merge orders and "implement" in the Claude orchestrator, but the Codex orchestrator
+held its draft mode until he typed "implement" again in ITS terminal, and every reply asked him to "type implement".
+Simon: "if I tell you to do something in any orchestrator or anywhere, actually, then you should do that."
+Draft mode lived in each session's own context, so an exit reached only the session it was typed in.
+
+WHAT: bin/draft_mode.py `hook` (run by hooks/task-intake.sh on UserPromptSubmit, on Claude and on Codex through
+bin/agent_runtime.py) appends one line here for each of Simon's own typed mode words: `exit` (done, implement,
+ship it, implementation mode, leaving), `merge` (an explicit typed merge order, with its PR numbers) and `draft`
+(his typed design feedback that entered draft mode in that session). Every session's draft check reads it:
+an exit or merge typed in session A releases draft mode in session B on its next prompt (relays included) and
+in bin/obligations.py's heartbeat.
+
+TRUST (an agent cannot forge an exit): this file has no write command; only the hook path writes, and only text
+that survives decision_ledger.typed_only (an <hc> relay or a worker report writes nothing). Each line is signed with
+the relay key (state/decision-relay.key, mode 600, the same on each registered machine), and a reader accepts a
+local line only when its quote is re-found in a message Simon typed in that line's own session transcript (a
+Claude transcript through hooks/git-commit-guard.py typed_messages, a Codex rollout's user message that is not a
+relay). A line with a bad signature, or whose words are not typed in its transcript, is ignored. Lines from another
+machine arrive only through `receive`, which checks the signature. As with decision_ledger, an agent that reads the
+key and edits a transcript could still forge one: this blocks a mistake, a relay and a copied line, not an attacker.
+
+CLI: receive (signed lines on stdin) | sync (push verified lines to every registered machine) | list
+Env: DECISION_LEDGER_HOME (state dir, tests), HUMAN_RECORD_NOW (ISO clock, tests).
+"""
+# mainstream: Python stdlib fcntl.flock + hmac, the store decision_ledger.py already uses, https://docs.python.org/3/library/fcntl.html
+
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import hmac
+import json
+import os
+import socket
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+import decision_ledger as dl  # noqa: E402
+
+MODES = ("exit", "merge", "draft")
+WINDOW_H = 24          # an exit older than this releases nothing new
+MERGE_WINDOW_H = 72    # decision_ledger.CARRY_WINDOW_H: how long a merge order stays live
+NAME = "human-record.jsonl"
+
+
+def _path() -> Path:
+    return dl._home() / NAME
+
+
+def _now() -> dt.datetime:
+    stamp = os.environ.get("HUMAN_RECORD_NOW")
+    return dt.datetime.fromisoformat(stamp) if stamp else dt.datetime.now(dt.timezone.utc)
+
+
+def _at(stamp: str) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+
+
+def _signed(entry: dict) -> bool:
+    return isinstance(entry, dict) and hmac.compare_digest(str(entry.get("sig", "")), dl._relay_sig(entry))
+
+
+def _append(lines: list) -> None:
+    path = _path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(NAME + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            for e in lines:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+
+def log(session: str, mode: str, quote: str, transcript: str = "", host: str = "", prs=()) -> dict:
+    """Append one signed line. Called only from draft_mode.py's hook path, on text typed_only kept."""
+    if mode not in MODES or not quote.strip():
+        return {}
+    e = {"t": "mode", "id": uuid.uuid4().hex[:12], "mode": mode, "session": session, "host": host,
+         "machine": socket.gethostname(), "transcript": transcript, "quote": quote.strip()[:300],
+         "prs": [str(p) for p in prs], "ts": _now().isoformat(timespec="seconds")}
+    e["sig"] = dl._relay_sig(e)
+    _append([e])
+    return e
+
+
+def _codex_rollout(session: str) -> str:
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    if not session or not home.is_dir():
+        return ""
+    hits = sorted(home.glob(f"*/*/*/rollout-*{session}.jsonl"))
+    return str(hits[-1]) if hits else ""
+
+
+def transcript_for(session: str, given: str) -> str:
+    """The session's transcript: the hook payload's path, else a Codex rollout named by the session id."""
+    return given if given and Path(given).is_file() else _codex_rollout(session)
+
+
+def _codex_typed(path: str) -> list:
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"user"' not in line:
+                continue
+            try:
+                p = json.loads(line).get("payload") or {}
+            except ValueError:
+                continue
+            if p.get("type") != "message" or p.get("role") != "user":
+                continue
+            text = "".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict))
+            own = dl.typed_only(text)
+            if own and not own.lstrip().startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS")):
+                out.append(own)
+    return out
+
+
+def _typed_texts(path: str) -> list:
+    """Messages Simon typed in a transcript: a Codex rollout's own user messages, else Claude's typed_messages."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        head = f.readline()
+    if '"session_meta"' in head or '"response_item"' in head:
+        return _codex_typed(path)
+    msgs, _ = dl._guard().typed_messages(path)
+    return [m[0] for m in msgs]
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
+def typed_in(entry: dict) -> bool:
+    """True when the line's quote is in a message its session's owner typed, read from its transcript."""
+    if entry.get("via") == "relay":
+        return True  # another machine's line: its signature was checked in receive()
+    path = entry.get("transcript") or ""
+    if not path or not Path(path).is_file():
+        return False
+    try:
+        quote = _flat(entry.get("quote"))
+        return bool(quote) and any(quote in _flat(t) for t in _typed_texts(path))
+    except Exception:
+        return False
+
+
+def _unrelayed(e: dict) -> dict:
+    return {k: v for k, v in e.items() if k != "via"}
+
+
+def entries(verify: bool = True) -> list:
+    """Every signed line, oldest first; with verify, only lines whose quote is re-found as typed."""
+    try:
+        lines = _path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out, seen = [], set()
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not _signed(_unrelayed(e)) or e.get("mode") not in MODES or e.get("id") in seen:
+            continue
+        seen.add(e.get("id"))
+        out.append(e)
+    return [e for e in out if typed_in(e)] if verify else out
+
+
+def _recent(es: list, hours: float) -> list:
+    floor = _now() - dt.timedelta(hours=hours)
+    return [e for e in es if (_at(e.get("ts")) or floor) > floor]
+
+
+def last_draft(session: str) -> str:
+    """The newest time this session entered draft mode from Simon's typed feedback, or ""."""
+    return max((e["ts"] for e in entries(verify=False) if e["mode"] == "draft" and e.get("session") == session),
+               default="")
+
+
+def release_for(session: str, since: str = "") -> dict | None:
+    """The newest verified exit typed in ANY session after `since` (default: this session's last draft entry),
+    within WINDOW_H; None when nothing released it."""
+    since = since or last_draft(session)
+    later = [e for e in _recent(entries(), WINDOW_H) if e["mode"] == "exit" and e["ts"] > since]
+    return later[-1] if later else None
+
+
+def merge_prs(hours: float = MERGE_WINDOW_H) -> set:
+    """PR numbers Simon ordered merged in any session, verified, within `hours`."""
+    return {p for e in _recent(entries(), hours) if e["mode"] == "merge" for p in e.get("prs") or []}
+
+
+# ------------------------------------------------------------------ across machines
+def receive(text: str) -> int:
+    """Keep each signed line from another machine (marked via=relay); a bad signature is refused."""
+    have = {e.get("id") for e in entries(verify=False)}
+    keep = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not _signed(_unrelayed(e)):
+            raise SystemExit("human record line signature does not verify (run decision_ledger.py relay-key-sync)")
+        if e.get("id") not in have:
+            keep.append({**e, "via": "relay"})
+    if keep:
+        _append(keep)
+    return len(keep)
+
+
+def sync() -> list:
+    """Push this machine's verified recent lines to every registered remote machine (bin/human_record.py receive)."""
+    lines = "".join(json.dumps(_unrelayed(e), ensure_ascii=False) + "\n"
+                    for e in _recent(entries(), MERGE_WINDOW_H) if e.get("via") != "relay")
+    try:
+        registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
+    except (OSError, ValueError):
+        return ["registry unreadable"]
+    out = []
+    for m in registry.get("machines", []):
+        if m.get("local") or not m.get("ssh"):
+            continue
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", m["ssh"],
+                                "python3 ~/.agents/bin/human_record.py receive"], input=lines.encode(),
+                               capture_output=True, timeout=30)
+            out.append(f"{m['name']}: {'synced' if r.returncode == 0 else 'failed'}")
+        except (OSError, subprocess.TimeoutExpired):
+            out.append(f"{m['name']}: failed")
+    return out
+
+
+def main(argv: list) -> int:
+    cmd = argv[0] if argv else ""
+    if cmd == "receive":
+        print(f"kept {receive(sys.stdin.read())}")
+    elif cmd == "sync":
+        print("\n".join(sync()))
+    elif cmd == "list":
+        for e in entries():
+            print(f"{e['ts']} {e['mode']:5} {e.get('host') or '?'} {e.get('session', '')[:8]} {e['quote'][:80]}")
+    else:
+        print("usage: human_record.py receive|sync|list", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

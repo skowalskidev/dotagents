@@ -128,7 +128,22 @@ An explicit cancellation of B preserves its decision instead of silently deletin
 
 DO work in draft mode by default, in every repo and session, whenever Simon gives feedback on or asks
 about work in progress: a preview or build he is walking, screenshots, a branch, a PR, a plan. Stay
-in it until he says "done", "implement", "ship it" or names implementation mode. A task with no
+in it until he says "done", "implement", "ship it", names implementation mode or says he is leaving
+("going to bed", "back tomorrow"); `bin/draft_mode.py` prints `DRAFT MODE ENDED` for each, and the
+queued checks, review, gate and push run at once. **A merge order ends draft mode for the PRs it names:
+drive each to merged (merge main, fix every gate, CI green on the exact head, `gh pr merge
+--match-head-commit`) and never ask again; DON'T put `type implement` in an Action needed line for a
+merge-ordered PR.** **His words count in every session:** the UserPromptSubmit hook, on Claude and on
+Codex, writes each typed exit, merge order and draft entry to `bin/human_record.py`, and every other
+session in draft mode gets `DRAFT MODE ENDED ELSEWHERE` on its next prompt; the heartbeat drops released
+rows from DRAFT HOLD. DON'T ask him to retype an exit in another orchestrator's terminal. TEST:
+`bin/draft_mode.test.py` SharedRecordTests (the fix for "implement" typed in the Claude orchestrator
+that left the Codex orchestrator holding four ordered merges, 2026-12-11). Only Simon's own typed words enter or
+leave draft mode: an `<hc>` relay or a worker's report (`READY`, `BLOCKED`, `EVIDENCE`, `REPORT TO
+ORCHESTRATOR:`, `[from <address>]`) never does, whatever screenshot or evidence words it carries.
+TEST: `bin/draft_mode.test.py` keeps relayed reports out and ends draft mode on a merge order or a
+leaving line (the fix for a draft mode entered from worker reports that held every PR overnight,
+2026-12-11). A task with no
 feedback loop (a one-shot "build X") starts in implementation mode; his first feedback on its result
 enters draft mode. `hooks/task-intake.sh` injects a `DRAFT MODE` line for design or visual feedback on
 open work (`bin/draft_mode.py`); act on it, and enter draft mode on feedback it misses too. **DO relay

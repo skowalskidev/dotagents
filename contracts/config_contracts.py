@@ -1780,6 +1780,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's design or visual feedback on open work gets a quick edit, never a full proof run per message.",
         "purpose": "Draft mode's trigger: the line hooks/task-intake.sh injects for a feedback prompt and for a worker brief marked Mode: draft.",
         "criteria": [
+            "Only Simon's own typed text enters draft mode: an hc relay or a worker report (READY, BLOCKED, EVIDENCE, REPORT TO ORCHESTRATOR:, [from <address>]) holding screenshot or evidence words prints nothing; an exit word or a leaving line prints DRAFT MODE ENDED so review, gate and push run at once, and a merge order prints DRAFT MODE ENDED FOR #N naming only its PRs, to drive to merged with no re-ask (bin/draft_mode.test.py).",
+            "hook records each typed exit, merge order and draft entry in bin/human_record.py and prints DRAFT MODE ENDED ELSEWHERE, once, in a session in draft mode when Simon typed an exit or merge order in ANY other session, Claude or Codex, after its own draft entry (bin/draft_mode.test.py SharedRecordTests).",
             "prompt prints the DRAFT MODE line when the text names open work (a PR number, PR, preview, screenshot, mockup, or this/the screen, page or design) and a visible change, or says draft mode; it prints nothing for new work, a question or an exit word (done, implement, ship it, implementation mode) (bin/draft_mode.test.py).",
             "The line bounds a relayed worker brief: it starts with Mode: draft, one edit, the affected test file, at most 3 screenshots, a 10-minute time box to commit and push with no full build, static export, measurement pass or screenshot sweep, full checks only on the exit word; the orchestrator line routes a live-walk fix to the walk stack's agent or the orchestrator, re-routes after 2 minutes without an ack and starts a background PR head watch; prompt --worker prints the worker bounds only for a brief with a Mode: draft line.",
             "hooks/task-intake.sh puts the line first in Simon's routing context and in a delegated worker's notice (bin/draft_mode.test.py IntakeTests).",
@@ -1792,6 +1794,14 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "invoked() returns the skills a recorded tool event ran; a command that names a SKILL.md path without reading it (echo, printf of a receipt line, git add, sed -i) returns none, so no agent-typed text becomes a skill run (bin/agent_runtime.test.py, bin/routing_check.test.py, bin/skill_match.test.py).",
             "A Codex read of a stage SKILL.md, mapped to the Skill event, earns the same stage receipt in hooks/intent-ledger.sh as Claude's Skill call; a hand-written receipt command earns none (hooks/config-contract.test.py ship-gate-blocks-unproven-pushed-branches).",
+        ],
+    },
+    "bin/human_record.py": {
+        "mission": "A mode word Simon types in any session, host or machine counts in every session, and no agent can forge one.",
+        "purpose": "The one shared record of Simon's typed exit words, merge orders and draft entries, written by the UserPromptSubmit hook (bin/draft_mode.py hook) and read by every session's draft check and bin/obligations.py's heartbeat.",
+        "criteria": [
+            "A line counts only when its relay-key signature verifies and its quote is re-found in a message Simon typed in its own session transcript (Claude typed_messages or a Codex rollout's own user message): a hand-written line, a signed line whose words were only relayed, and a relayed exit through the hook are all rejected (bin/draft_mode.test.py test_an_agent_written_entry_is_rejected).",
+            "The file has no write command; receive accepts another machine's lines only with a valid signature, and sync pushes verified recent lines to every registered machine.",
         ],
     },
     "bin/skill_match.py": {
