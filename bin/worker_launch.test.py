@@ -157,6 +157,13 @@ ident.write_text('{}')
 os.environ['CLAUDECODE'] = '1'
 check(worker_launch.order() == ['anthropic'], f'no order: a Claude chat must inherit claude: {worker_launch.order()}')
 
+# A brief naming one provider forces it, whatever the standing order (2026-12-11: "Codex only" briefs started Claude).
+ident.write_text(json.dumps({'workerProviderOrder': ['anthropic', 'openai']}))
+for brief, want in (('Codex only. Fix the sweep.', ['openai']), ('Mode: draft\nProvider: openai\nfix it', ['openai']),
+                    ('Run this on Claude only.', ['anthropic']), ('Fix the sweep.', ['anthropic', 'openai']),
+                    ('Codex only or Claude only, whichever is free', ['anthropic', 'openai'])):
+    check(worker_launch.order(brief) == want, f'named provider: {brief!r} -> {worker_launch.order(brief)}, want {want}')
+
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)
