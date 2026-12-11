@@ -570,16 +570,6 @@ all the time is not a realistic case).
   (the fix for four whole-folder format runs, each needing a restore commit). `hooks/formatter-scope-guard.py`
   is the backstop: it denies a write-mode formatter or auto-fixer aimed at a directory, `.`, a glob or no path,
   and its deny names the scoped form `dart format $(git diff --name-only --diff-filter=AM <base> -- '*.dart')`.
-  **DO run a formatter on a touched file only when that file is already formatter-clean on base**
-  (the tool's `--check`, `--output=none --set-exit-if-changed` or `--lint` on the base blob passes); on a
-  file that is not, keep your own lines formatted by hand (or the tool's range option where it has one:
-  `prettier --range-start/--range-end`, `black --line-ranges`, `ruff format --range`; `dart format` has none)
-  and say so in the hand-back. **DON'T apply `eslint --fix`, `ruff check --fix`, `dart fix --apply` or
-  unused-import removal to findings that already exist on base**; fix only the ones your lines introduced.
-  TEST: `git diff <base> -U0` holds no whitespace-only, reflow-only or import-only hunk outside the lines the
-  task changed (the fix for a lint `--fix` pass over eight touched files, undone in two later commits).
-  The hook stays scope-only: judging "clean on base" needs the project's tool version and config run on a
-  base blob, which a hook cannot do reliably or cheaply.
 - **DO make at most one small, reversible change for a defect in code outside your task that you cannot
   reproduce** (a screen on the tester's device), then write the finding up with its evidence and stop.
   A second unconfirmed attempt is a ticket, not a fix. DON'T iterate on the tester's device by guesswork:
