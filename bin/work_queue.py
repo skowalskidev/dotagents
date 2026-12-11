@@ -162,19 +162,66 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
     return lines, rows, workers
 
 
-def open_prs(root):
-    """This account's open PRs in the session's repo: WORK_QUEUE_PRS (JSON) in tests, else one `gh pr list`."""
+# The UserPromptSubmit hook runs under a 10 s timeout (settings.json); past it the host blocks the prompt before any
+# tool runs. Its slow reads (gh, hc send) share PROMPT_BUDGET_S, and a read that misses it fails open for this prompt
+# and is logged, never retried in the same prompt. The fix for a Codex server whose PAT cannot read check statuses:
+# every `gh pr list` there failed after 7-11 s, so three prompts in a row ended "Blocked by hook" (2026-12-11).
+PROMPT_BUDGET_S = 5.0
+PR_CACHE_TTL_S = 300    # one gh read per repo per 5 minutes, success or failure, across every hook and check
+
+
+def log_line(text):
+    """Append one timestamped line to the queue's hook log beside its state; never raises."""
+    try:
+        with open(workers_path().with_name('work-queue-hook.log'), 'a') as f:
+            f.write('%s %s\n' % (time.strftime('%Y-%m-%dT%H:%M:%S%z'), text))
+    except OSError:
+        pass
+
+
+def _pr_cache(root):
+    import hashlib
+    return workers_path().with_name('queue-prs-%s.json' % hashlib.sha1(str(root).encode()).hexdigest()[:12])
+
+
+def open_prs(root, timeout=20):
+    """This account's open PRs in the session's repo: WORK_QUEUE_PRS (JSON) in tests, else one `gh pr list`, cached
+    PR_CACHE_TTL_S per repo whether it succeeded or failed (a failure keeps the last good list). A read that fails or
+    passes `timeout` returns that last good list, or [], and logs why."""
     fixture = os.environ.get('WORK_QUEUE_PRS')
     if fixture is not None:
         return json.loads(fixture) if fixture.strip() else []
-    import subprocess
+    cache = _pr_cache(root)
+    try:
+        held = json.loads(cache.read_text())
+    except (OSError, ValueError):
+        held = {}
+    if held and time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
+        return held.get('prs', [])
+    why = ''
     try:
         out = subprocess.run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json',
                               'number,title,isDraft,mergeStateStatus,url,statusCheckRollup'], cwd=str(root),
-                             capture_output=True, text=True, timeout=20)
-        return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else []
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return []
+                             capture_output=True, text=True, timeout=max(0.5, timeout))
+        if out.returncode == 0 and out.stdout.strip():
+            prs = json.loads(out.stdout)
+            held = {'at': time.time(), 'ok': True, 'prs': prs}
+        else:
+            why = 'exit %s: %s' % (out.returncode, (out.stderr or '').strip()[:160])
+    except subprocess.TimeoutExpired:
+        why = 'timed out after %.1f s' % timeout
+    except (OSError, ValueError) as e:
+        why = str(e)[:160]
+    if why:
+        log_line('open_prs %s: gh pr list %s; using the last good list (%d PRs) for %d s'
+                 % (root, why, len(held.get('prs', [])), PR_CACHE_TTL_S))
+        held = {'at': time.time(), 'ok': False, 'prs': held.get('prs', [])}
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(held))
+    except OSError:
+        pass
+    return held['prs']
 
 
 def pr_work(pr):
@@ -238,17 +285,17 @@ PR_IN_NAME = re.compile(r'(?<!\d)(\d{3,5})(?!\d)')
 NUDGE_EVERY = 30 * 60   # one nudge per stalled worker and PR per 30 minutes
 
 
-def agent_terminals():
-    """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] when hc fails."""
+def agent_terminals(timeout=30):
+    """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] when hc fails or passes `timeout`."""
     try:
-        out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=30)
+        out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=timeout)
         terms = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else []
     except Exception:  # noqa: BLE001
         return []
     return [t for t in terms if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
 
 
-def stalled(terms, prs, ts, apply=False, hold=False):
+def stalled(terms, prs, ts, apply=False, hold=False, deadline=None):
     """STALLED findings: a worker at done or idle whose PR (a 3-5 digit number in its name) still has open work
     (pr_work). With apply each gets one nudge per NUDGE_EVERY: continue the PR, or arm a background wait on what it
     waits for and say so. The fix for 6 Codex workers on a server sitting at done with open PRs (2026-12-11)."""
@@ -275,12 +322,18 @@ def stalled(terms, prs, ts, apply=False, hold=False):
             if apply:
                 if key in seen and ts - seen[key] < NUDGE_EVERY:
                     continue
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left < 1:
+                    # Out of the prompt's budget: report it, nudge on the next event (not marked seen).
+                    log_line('stalled: nudge to %s for PR #%s deferred, hook budget spent' % (t['address'], number))
+                    out.append(head + '; nudge deferred (hook budget)')
+                    continue
                 subprocess.run(['hc', 'send', t['address'],
                                 'Your PR #%s still has open work (%s). Continue it to merge-ready now. If you are '
                                 'waiting on CI or a review, arm a background wait on it (gh pr checks %s --watch, run '
                                 'in the background) and reply with what you wait on. Stop only for a step only Simon '
                                 'can do, and name it.' % (number, why, number)],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=60 if left is None else min(60, left))
                 seen[key] = ts
                 head += '; nudged'
             out.append(head)
@@ -423,6 +476,7 @@ def uses_queue(payload):
 def hook(payload):
     ev = payload.get('hook_event_name')
     if ev == 'UserPromptSubmit':
+        deadline = time.monotonic() + PROMPT_BUDGET_S
         import obligations
         rows, workers = alloc.read_parked(), read_workers()
         out = []
@@ -436,7 +490,12 @@ def hook(payload):
         prompt = str(payload.get('prompt') or '')
         if '<hc' in prompt and uses_queue(payload):     # Herdr's child-finished note is the event, not a clock
             root = obligations._root(payload.get('cwd'))
-            out += stalled(agent_terminals(), open_prs(root), now_ts(), apply=True, hold=quota_hold())
+            hold = quota_hold()
+            if not hold:  # a quota hold exempts every STALLED finding, so skip the slow reads behind them
+                terms = agent_terminals(timeout=max(0.5, deadline - time.monotonic()))
+                idle = [t for t in terms if t.get('status') in ('done', 'idle') and PR_IN_NAME.search(t.get('name') or '')]
+                prs = open_prs(root, timeout=deadline - time.monotonic()) if idle else []
+                out += stalled(terms, prs, now_ts(), apply=True, deadline=deadline)
         if out:
             write(rows, workers)
             out.append('Act on each QUEUE NEXT line in this turn (references/parallelization.md § Keep every machine '

@@ -167,6 +167,70 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
             self.assertIn('QUEUE EMPTY WITH OPEN WORK', out.stdout)
 
 
+class PromptHookBudget(unittest.TestCase):
+    """The UserPromptSubmit hook runs under a 10 s timeout; a slow gh (a server PAT that cannot read check statuses
+    failed every `gh pr list` after 7-11 s) must not block the prompt (2026-12-11, three prompts "Blocked by hook")."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake = self.tmp / 'fakebin'
+        fake.mkdir()
+        terms = {'terminals': [{'address': 'vps/t6n', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex',
+                                'state': 'live'}]}
+        (fake / 'hc').write_text('#!/bin/sh\n[ "$1" = ls ] && printf %%s \'%s\'\necho "$@" >> "%s"\n'
+                                 % (json.dumps(terms), self.tmp / 'hc-calls'))
+        (fake / 'gh').write_text('#!/bin/sh\nexec sleep 30\n')
+        for f in ('hc', 'gh'):
+            (fake / f).chmod(0o755)
+        (self.tmp / 'machines.json').write_text(json.dumps({'machines': [MAC, BOX]}))
+        transcript = self.tmp / 't.jsonl'
+        transcript.write_text('{"cmd": "python3 ~/.agents/bin/work_queue.py next"}\n')
+        self.env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(self.tmp / 'machines.json'),
+                        AGENT_OBLIGATION_EVENTS=str(self.tmp / 'ev.jsonl'), CLAUDE_PROJECT_DIR=str(self.tmp),
+                        PATH=str(fake) + os.pathsep + os.environ['PATH'], AGENT_SUBSCRIPTIONS_FILE=str(self.tmp / 'none.json'))
+        self.env.pop('WORK_QUEUE_PRS', None)
+        self.payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'cwd': str(self.tmp),
+                        'transcript_path': str(transcript), 'prompt': '<hc from="vps/t6g">status?</hc>'}
+
+    def hook(self):
+        import time
+        start = time.monotonic()
+        out = subprocess.run([sys.executable, str(SOURCE), 'hook'], input=json.dumps(self.payload),
+                             capture_output=True, text=True, env=self.env, timeout=40)
+        return out, time.monotonic() - start
+
+    def test_a_slow_gh_fails_open_under_budget_logs_and_is_not_retried_for_five_minutes(self):
+        out, took = self.hook()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertLess(took, 9.0, 'the hook passed its 10 s timeout with gh stubbed slow')
+        log = (self.tmp / 'work-queue-hook.log').read_text()
+        self.assertIn('gh pr list timed out', log)
+        again, took2 = self.hook()
+        self.assertLess(took2, 3.0, 'a failed gh read was retried inside its cache window')
+        self.assertEqual(again.returncode, 0, again.stderr)
+
+    def test_a_cached_pr_list_keeps_the_stalled_verdict_and_nudge(self):
+        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False}]
+        os.environ['AGENT_MACHINE_REGISTRY'] = self.env['AGENT_MACHINE_REGISTRY']
+        try:
+            wq._pr_cache(self.tmp).write_text(json.dumps({'at': __import__('time').time(), 'ok': True, 'prs': prs}))
+        finally:
+            os.environ['AGENT_MACHINE_REGISTRY'] = str(_T / 'machines.json')
+        out, took = self.hook()
+        self.assertLess(took, 9.0)
+        self.assertIn('send vps/t6n', (self.tmp / 'hc-calls').read_text(), out.stdout + out.stderr)
+
+    def test_an_exhausted_budget_defers_the_nudge_without_marking_it_sent(self):
+        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False}]
+        terms = [{'address': 'vps/t9z', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'}]
+        import time
+        found = wq.stalled(terms, prs, ts=10 ** 9, apply=True, deadline=time.monotonic())
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].endswith('nudge deferred (hook budget)'), found)
+        later = wq.stalled(terms, prs, ts=10 ** 9 + 1, apply=True)
+        self.assertTrue(later and later[0].endswith('nudged'), 'a deferred nudge was marked sent: %r' % later)
+
+
 class Reports(unittest.TestCase):
     def test_ready_and_blocked_wait_on_a_named_step_and_free_the_machine(self):
         rows = [dict(row('#2032 timing', state='running'), worker='box/t3', to='box'), row('next one', at=3)]
