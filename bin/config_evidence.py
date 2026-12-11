@@ -31,6 +31,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from decision_ledger import _guard, typed_only  # noqa: E402  the one home of what counts as Simon's words
+
 HOME = Path.home()
 AGENTS = Path(os.environ.get("AGENTS_HOME", HOME / ".agents"))
 MAX_LINE = 100_000          # a typed message longer than this is a paste of config, not a correction
@@ -71,8 +74,11 @@ def _rg(terms, paths, *extra):
 
 
 def _typed_text(obj):
-    """Simon's own words in a transcript entry, or None (tool results, meta, sidechains, injected tags)."""
-    if obj.get("type") != "user" or obj.get("isMeta") or obj.get("isSidechain"):
+    """Simon's own words in a transcript entry, or None: tool results, meta, sidechains, injected tags, a compaction
+    summary, a task notification or peer delivery, and pasted or relayed text, by the same rules as
+    hooks/git-commit-guard.py (2026-12-12: compaction summaries counted as typed words and marked fixes RECURRED)."""
+    if (obj.get("type") != "user" or obj.get("isMeta") or obj.get("isSidechain") or obj.get("isCompactSummary")
+            or not _guard().typed_origin(obj)):
         return None
     content = (obj.get("message") or {}).get("content")
     if isinstance(content, list):
@@ -81,7 +87,7 @@ def _typed_text(obj):
         content = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     if not isinstance(content, str) or not content.strip() or content.lstrip().startswith("<"):
         return None
-    return content
+    return typed_only(content) or None
 
 
 def _refusal_text(obj):
