@@ -12,10 +12,11 @@ A match comes from three cheap sources, no model call:
    honours it (the fix for a Slack read that stopped on the first denied route and for two PRs whose mobile
    screenshots and recordings were never taken, 3 Dec 2026), e.g. a "port to <platform>" ask routes to
    references/planning-and-tracking.md § Port parity.
-A match is honoured by a Skill call naming it, a worker brief naming it (Agent, Task, or a launcher in Bash),
+A match is honoured by a run of it (a Skill call, or a read of its SKILL.md on either host: bin/skill_event.py), a worker brief naming it (Agent, Task, or a launcher in Bash),
 its signal's evidence command, or a one-line decline in the reply: `Not using /sk:<name>: <reason>`.
 A question-only request (no edit, shell, worker or skill call after it) is never flagged.
 """
+import functools
 import json
 import os
 import re
@@ -213,6 +214,16 @@ def requests(path, typed=None, last_only=False):
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def _skill_event():
+    """bin/skill_event.py: the one definition of a skill run on either host."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_skill_event", Path(__file__).resolve().parent / "skill_event.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _honored(m, later):
     short = m["skill"].split(":", 1)[1]
     declined = re.compile(r"not using /?" + re.escape(m["skill"]) + r"\b\W{0,3}\S", re.I)
@@ -221,10 +232,11 @@ def _honored(m, later):
             return True
         for name, tin, _ in req["uses"]:
             blob = json.dumps(tin)
-            if name == "Skill" and short in str(tin.get("skill", "")):
+            # A Skill call or a read of its SKILL.md on either host (bin/skill_event.py) runs it.
+            if any(ran.split(":", 1)[-1] == short for ran in _skill_event().invoked(name, tin)):
                 return True
-            # Reading the skill runs it; writing it means the ask was to build that skill, not use it.
-            if name in ("Read", "Write", "Edit") and short + "/SKILL.md" in str(tin.get("file_path", "")):
+            # Writing it means the ask was to build that skill, not use it.
+            if name in ("Write", "Edit") and short + "/SKILL.md" in str(tin.get("file_path", "")):
                 return True
             if name in ("Agent", "Task") and short in blob:
                 return True

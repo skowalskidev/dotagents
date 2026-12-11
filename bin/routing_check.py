@@ -6,12 +6,13 @@ routes every ask through references/skill-stack.md; this checks the one route a 
 
 The route checked: an edit to Simon's config repo (~/.agents, its worktrees included) goes through
 /sk:agent-config-update (rules/config-repo.md). A session that wrote there with no invocation of that skill (the
-Skill tool, or a read of its SKILL.md on a host without one) is flagged. A question-only turn edits nothing and is
+Skill tool, or a read of its SKILL.md on a host without one, per bin/skill_event.py) is flagged. A question-only turn edits nothing and is
 never flagged. Whether a general change needed the full spine depends on its size, which a transcript cannot
 show, so that route stays a written rule (references/testing-strategy.md § Quick path).
 Every other route comes from bin/skill_match.py: a skill the last request matched and neither ran nor declined
 (`Not using /sk:<name>: <reason>`), and a sign-in ask while a resolved connector route holds no outcome.
 """
+import functools
 import json
 import os
 import sys
@@ -47,7 +48,17 @@ def _index():
     return mod
 
 
-ROUTING_V = 1  # bump when _routing_step changes what it records
+@functools.lru_cache(maxsize=None)
+def _skill_event():
+    """bin/skill_event.py: the one definition of a skill run on either host."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_skill_event", Path(__file__).resolve().parent / "skill_event.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ROUTING_V = 2  # bump when _routing_step changes what it records
 
 
 def _routing_init():
@@ -64,7 +75,7 @@ def _routing_step(state, entry, _streams):
         if (n in EDITS and not state["edited"] and path.startswith(CONFIG + "/") and "/.context/" not in path
                 and "/.intent-ledger/" not in path):
             state["edited"] = path
-        if (n == "Skill" and SKILL in str(i.get("skill", ""))) or (n == "Read" and f"{SKILL}/SKILL.md" in path):
+        if "sk:" + SKILL in _skill_event().invoked(n, i):
             state["routed"] = True
     return state
 

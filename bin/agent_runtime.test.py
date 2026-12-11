@@ -732,6 +732,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command',
                                                        'tool_input': {'cmd': 'ls skills/sk'}})), 1)
 
+    def test_only_a_reader_of_the_skill_file_maps_to_the_skill_event(self):
+        # bin/skill_event.py: an echo, a hand-typed receipt line or an in-place edit of a SKILL.md runs no skill.
+        md = '~/.agents/skills/sk/skills/ship-pr/SKILL.md'
+        for cmd in ('echo ' + md, 'printf "receipt: sk:ship-pr main abc1234 %s"' % md, 'sed -i "" s/a/b/ ' + md,
+                    'git add ' + md):
+            self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command', 'tool_input': {'cmd': cmd}})),
+                             1, cmd)
+        for cmd in ('head -80 ' + md, 'nl -ba ' + md, 'FOO=1 cat ' + md, 'cat ~/.agents/work/sk-work/skills/x/SKILL.md'):
+            self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command', 'tool_input': {'cmd': cmd}})),
+                             2, cmd)
+
     def test_skill_read_receipt_lands_in_the_commands_checkout(self):
         pr = self.base / 'belt-1670'
         pr.mkdir()

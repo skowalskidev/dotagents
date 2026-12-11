@@ -18,6 +18,7 @@ import tomllib
 
 from agent_setup import check_models, require_provider
 import connector_registry
+import skill_event
 
 ROOT = Path(__file__).resolve().parent.parent
 EVENTS = {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
@@ -779,12 +780,12 @@ def adapted_payloads(payload):
     if tool == 'exec_command':
         result['tool_input'] = dict(data, command=data.get('cmd', data.get('command', '')))
         # Codex has no Skill tool: it runs a skill by reading its SKILL.md. Map each own-skill read to
-        # the Skill event too, so hooks/intent-ledger.sh records the same stage receipt on both hosts.
-        names = re.findall(r'skills/sk/skills/([a-z0-9-]+)/SKILL\.md', result['tool_input']['command'])
+        # the Skill event too (bin/skill_event.py, the one definition both hosts share), so
+        # hooks/intent-ledger.sh records the same stage receipt on both hosts.
+        names = skill_event.invoked('exec_command', result['tool_input'])
         run_in = command_checkout(payload.get('cwd'), data.get('workdir'), result['tool_input']['command'])
         skill = dict(payload, cwd=run_in) if run_in else payload
-        return [result] + [dict(skill, tool_name='Skill', tool_input={'skill': 'sk:' + name})
-                           for name in dict.fromkeys(names)]
+        return [result] + [dict(skill, tool_name='Skill', tool_input={'skill': name}) for name in names]
     if tool == 'apply_patch':
         patch = data.get('command', data.get('patch', '')) if isinstance(data, dict) else data
         paths = re.findall(r'^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$', patch, re.M)

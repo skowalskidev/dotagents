@@ -2271,7 +2271,25 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check("sk:work-full-detailed-workflow" not in (repo / ".context" / "intent-ledger.md").read_text(),
               "A non-stage skill recorded a receipt.")
         check(stages("light", "HEAD").stdout.strip() == "Not run: sk:ship-pr", "`stages` did not list the missing stage.")
-        receipt("sk:ship-pr")
+        # Codex has no Skill tool: the runtime maps its shell read of the stage's SKILL.md to the Skill event
+        # (bin/skill_event.py, used by bin/agent_runtime.py), which earns the same receipt. A typed path or a
+        # hand-written receipt line is no read, maps to no event and records nothing.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_skill_event_probe", ROOT / "bin" / "skill_event.py")
+        se = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(se)
+        md = "~/.agents/skills/sk/skills/ship-pr/SKILL.md"
+        forged = 'printf "receipt: sk:ship-pr feature/x %s\\n" >> .context/intent-ledger.md # %s' % (
+            git(repo, "rev-parse", "HEAD"), md)
+        check(se.invoked("exec_command", {"cmd": "echo " + md}) == [] and se.invoked("exec_command", {"cmd": forged}) == [],
+              "A typed SKILL.md path or a hand-written receipt mapped to a Skill event.")
+        r = run("skill", {"tool_name": "Bash", "tool_input": {"command": forged}})
+        check(r.returncode == 0 and stages("light", "HEAD").stdout.strip() == "Not run: sk:ship-pr",
+              "A shell command that ran no skill recorded a stage receipt.")
+        names = se.invoked("exec_command", {"cmd": "sed -n 1,200p " + md})
+        check(names == ["sk:ship-pr"], "A Codex read of a stage's SKILL.md did not map to its Skill event: %r" % names)
+        for name in names:
+            receipt(name)
         check(stages("light", "HEAD").returncode == 0 and stages("light", "HEAD").stdout.strip() == "All stages ran",
               "`stages` did not report a complete tier.")
         check(gate("feature/x", "HEAD", "PASS", "Light", light).returncode == 0,

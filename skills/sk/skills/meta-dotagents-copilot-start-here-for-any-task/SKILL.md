@@ -45,8 +45,8 @@ applied through to a verified finish — resuming the main thread after any tang
   other routed skill runs as a stage inside it, so its final ship stage still runs. Match the task to a
   row in `references/skill-stack.md` for the stage skills plus any that genuinely stack. If no stage skill fits, say so and run the spine
   alone — one skill that fits beats three that half-fit.
-- **INVOKE the spine with the Skill tool before the first edit; naming it in the plan is not running
-  it.** TEST: the spine's Skill call precedes the task's first file edit or commit.
+- **INVOKE the spine with the Skill tool (on Codex: read its SKILL.md) before the first edit; naming it
+  in the plan is not running it.** TEST: the spine's skill run (`bin/skill_event.py`) precedes the task's first file edit or commit.
   TEST: a pasted production defect report routes to the skill-stack.md row's front door before the spine.
 - **VERIFY every skill you name is INSTALLED before you plan on it** — glob
   `find -L ~/.claude/skills ~/.agents/skills -name SKILL.md`, or check the runtime skill listing; never write a `/sk:`

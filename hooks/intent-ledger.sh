@@ -1082,7 +1082,7 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
   } >> "$target" 2>/dev/null || {
     mark_unrecorded; exit 0; }
 
-  # A typed /sk:<stage> command runs that stage skill, so it earns the receipt a Skill tool call does.
+  # A typed /sk:<stage> command runs that stage skill, so it earns the receipt a skill run does.
   # Only the leading command counts; the rest of the line is its arguments.
   if [ "$kind" = ask ] && [ "$target" = "$LEDGER" ]; then
     typed="$(printf '%s\n' "$stripped" | awk 'NR == 1 { print $1 }')"
@@ -1117,7 +1117,7 @@ on it and record the result with
   ~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
 (a standard or deep PASS holds \"All stages ran\"; a BLOCKED holds it or \"Not run: <stage>, <stage>\")
 or Stop blocks once for the missing gate. A PASS names its tier and needs a receipt on that head for
-every stage the tier requires; each Skill-tool run of a stage records one for the HEAD of the checkout
+every stage the tier requires; each run of a stage skill (Skill tool, or on Codex a read of its SKILL.md) records one for the HEAD of the checkout
 the work runs in (a subagent's: the one its last Bash cd'd into).
   ~/.agents/hooks/intent-ledger.sh stages <tier> HEAD   lists the stages still missing there."
   # Links at intake (references/planning-and-tracking.md § Read every link at intake): every URL in the
@@ -1360,7 +1360,8 @@ push)
   ;;
 
 skill)
-  # PostToolUse for Skill: runs only after the skill loaded. A ship stage skill earns a receipt for
+  # PostToolUse for Skill: runs only after the skill loaded. On Codex, bin/agent_runtime.py sends this
+  # same event for a shell read of the skill's SKILL.md (bin/skill_event.py), so both hosts receipt alike. A ship stage skill earns a receipt for
   # the HEAD of the checkout the work runs in (work_checkout); every other skill records nothing.
   # The receipt still goes to the session's ledger. Silent either way.
   [ "$(jf '.tool_name')" = "Skill" ] || exit 0
@@ -1532,7 +1533,7 @@ Quote his own words verbatim, add [order <id>] for a logged merge order, or run 
   if [ -n "$tier" ] && [ "$status" != N/A ]; then
     LIGHT_WAIVED="$(tier_waivers "$tier" "$branch")"
     miss="$(missing_stages "$tier" "$sha" "$branch")"
-    fix="Invoke each with the Skill tool (e.g. Skill sk:ship-review) while the session's working \
+    fix="Run each stage skill (the Skill tool, e.g. Skill sk:ship-review; on Codex, read its SKILL.md) while the session's working \
 directory (a subagent: the directory its last Bash cd'd into) is the checkout at ${sha:0:7}; each run \
 records a receipt for that head. Check with
   ~/.agents/hooks/intent-ledger.sh stages $tier ${sha:0:7} $branch"
@@ -1790,7 +1791,7 @@ session made that has served its purpose. This fires at most once per branch tip
 $list
 Before finishing, run /sk:ship-full-detailed-workflow on each at its tier (references/testing-strategy.md, \
 Size the checks to the change; rules/process.md, Prove every point of the ask was built): invoke each \
-stage listed under that tier above with the Skill tool, from the checkout at that head (each run records \
+stage listed under that tier above (the Skill tool; on Codex, read its SKILL.md), from the checkout at that head (each run records \
 its receipt; a receipt on an older head does not count). When that branch's checkout is not this \
 session's cwd, record each stage you ran for it with \
 \`~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout dir>\` (it records that dir's HEAD). Then record the gate:
