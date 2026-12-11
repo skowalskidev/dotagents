@@ -96,6 +96,8 @@ class TriggerTests(unittest.TestCase):
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(dm.line(prompt), "")
+        self.assertEqual(dm.line("MORNING SWEEP DELIVERED: web 17/192 overnight, #2128 screenshot of the card"), "")
+        self.assertEqual(dm.line("Done: #2128 looks good, implement"), dm.EXIT_LINE)
         # Simon's own words before a cut-off relay stay his.
         self.assertEqual(dm.line('on #2128 move the X to an overlay\n<hc from="t6q">READY #2128 screenshot'), dm.LINE)
         # Simon's own lower-case words stay his.
@@ -126,14 +128,23 @@ class SharedRecordTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.env = {"DECISION_LEDGER_HOME": str(self.tmp / "state"), "CODEX_HOME": str(self.tmp / "codex")}
+        self.env = {"DECISION_LEDGER_HOME": str(self.tmp / "state"), "CODEX_HOME": str(self.tmp / "codex"),
+                    "HC_TERMINAL_ID": "t9"}
         self.old = {k: os.environ.get(k) for k in (*self.env, "HUMAN_RECORD_NOW")}
         os.environ.update(self.env)
         sys.path.insert(0, str(ROOT / "bin"))
         import human_record
         self.hr = human_record
+        # Herdr stubbed: terminal t9 was launched with BRIEF as its first prompt.
+        human_record._ARGV.clear()
+        human_record._ARGV["t9"] = [human_record._flat(self.BRIEF)]
+        self._terms, human_record._all_terminals = human_record._all_terminals, lambda: ["t9"]
+
+    BRIEF = 'Simon: "fix asus"; actual root said implement.\nimplement the fix, then ship it'
 
     def tearDown(self):
+        self.hr._all_terminals = self._terms
+        self.hr._ARGV.clear()
         for k, v in self.old.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
@@ -215,6 +226,60 @@ class SharedRecordTests(unittest.TestCase):
         self.assertEqual(self.hook("codexF", "implement", host="codex"), dm.EXIT_LINE)
         self.at(5)
         self.assertIn("DRAFT MODE ENDED ELSEWHERE", self.hook("claudeB", '<hc from="t1">status</hc>'))
+
+    def test_backfill_reads_only_typed_words_from_native_transcripts(self):
+        # 2026-12-11: Simon's "implement" in the Codex root predated the record, which then held 0 verified exits.
+        uid = "01a2613d-8fc4-7993-acd0-ac71a0bd62f2"
+        d = self.tmp / "codex" / "sessions" / "2099" / "12" / "11"
+        d.mkdir(parents=True, exist_ok=True)
+        msg = lambda role, text, at: {"timestamp": at, "type": "response_item", "payload": {
+            "type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+        rows = [{"type": "session_meta", "payload": {"id": uid}},
+                msg("user", '<hc from="t1">implement</hc>', "2099-12-11T09:40:00.000Z"),
+                msg("assistant", "type implement to run the held checks", "2099-12-11T09:41:00.000Z"),
+                msg("user", "implement", "2099-12-11T09:45:18.210Z"),
+                msg("user", "merge #2116 and #2121", "2099-12-11T09:46:00.000Z")]
+        codex = d / f"rollout-2099-12-11T01-35-54-{uid}.jsonl"
+        codex.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        claude = self.tmp / "claude-root.jsonl"
+        claude.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "ship it"},
+                                      "origin": {"kind": "human"}, "timestamp": "2099-12-11T09:50:00.000Z"}) + "\n")
+        self.at(55)
+        got = self.hr.backfill([str(codex), str(claude)])
+        self.assertEqual([(e["mode"], e["session"], e["ts"]) for e in got],
+                         [("exit", uid, "2099-12-11T09:45:18+00:00"), ("merge", uid, "2099-12-11T09:46:00+00:00"),
+                          ("exit", "claude-root", "2099-12-11T09:50:00+00:00")])
+        self.assertEqual(self.hr.backfill([str(codex), str(claude)]), [], "a second run adds nothing")
+        self.assertEqual(len(self.hr.entries()), 3, "every backfilled line re-verifies against its transcript")
+        self.assertEqual(self.hr.merge_prs(), {"2116", "2121"})
+        self.assertIsNotNone(self.hr.release_for("someone-else"))
+        # A worker's launch brief quoting Simon is recorded as a user message by its host, but is never his.
+        self.codex("worker9", [self.BRIEF])
+        self.at(56)
+        self.assertEqual(self.hook("worker9", self.BRIEF, host="codex"), dm.EXIT_LINE)
+        self.assertEqual(self.hr.backfill([self.hr.transcript_for("worker9", "")]), [])
+        self.assertEqual(len(self.hr.entries(verify=False)), 3, "neither the hook nor backfill records a brief")
+        # A line recorded under an older rule retires once the rule no longer reads its words as that mode.
+        self.hr.log(uid, "exit", "MORNING SWEEP DELIVERED: web rows overnight", str(codex), "codex")
+        self.assertEqual(len(self.hr.entries()), 3)
+
+    # The exact worker report that the first backfill recorded as Simon's exit (record id 776b6e4d5cc2, 2026-12-11):
+    # a relayed sweep result that reached the Codex root as a user-role message with no <hc> wrapper.
+    SWEEP = "MORNING SWEEP DELIVERED: .context/regression-sweep-2026-12-11.md.63deploy rows:48exact successes,15successful descendants. Mature early overnight web17/192 vs18/244; iPhone6/65 vs6/86. Eleven later merges lack mature entry cohorts. Full-day web21/286 vs164/1570 pooled; no cause proven, no revert. Ru"
+
+    def test_the_relayed_sweep_report_is_never_a_human_exit(self):
+        self.assertEqual(dm.line(self.SWEEP), "")
+        self.assertEqual(dm.line('<hc from="t75">' + self.SWEEP + "</hc>"), "")
+        self.assertEqual(dm.line('<hc from="t75">' + self.SWEEP), "", "cut off")
+        self.codex("rootS", [self.SWEEP, '<hc from="t75">' + self.SWEEP + "</hc>"])
+        self.at(10)
+        self.assertEqual(self.hook("rootS", self.SWEEP, host="codex"), "")
+        self.assertEqual(self.hr.backfill([self.hr.transcript_for("rootS", "")]), [])
+        self.assertEqual(self.hr.entries(verify=False), [], "neither the hook nor backfill records it")
+        # A line recorded before this rule (the live 776b6e4d5cc2) no longer verifies, so nothing it says releases.
+        self.hr.log("rootS", "exit", self.SWEEP, self.hr.transcript_for("rootS", ""), "codex")
+        self.assertEqual(self.hr.entries(), [])
+        self.assertIsNone(self.hr.release_for("anyone"))
 
 
 class IntakeTests(unittest.TestCase):

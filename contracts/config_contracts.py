@@ -1802,6 +1802,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A line counts only when its relay-key signature verifies and its quote is re-found in a message Simon typed in its own session transcript (Claude typed_messages or a Codex rollout's own user message): a hand-written line, a signed line whose words were only relayed, and a relayed exit through the hook are all rejected (bin/draft_mode.test.py test_an_agent_written_entry_is_rejected).",
             "The file has no write command; receive accepts another machine's lines only with a valid signature, and sync pushes verified recent lines to every registered machine.",
+            "backfill records an exit or merge order only from a message Simon typed in a host's native transcript (Claude typed_messages, a Codex rollout's own user message), stamped with that message's time, never a relay, an assistant message or a launch brief another agent passed as a terminal's first prompt; a rerun adds nothing, and a line whose words the current draft_mode rule no longer reads as its mode is ignored (bin/draft_mode.test.py test_backfill_reads_only_typed_words_from_native_transcripts).",
         ],
     },
     "bin/skill_match.py": {
