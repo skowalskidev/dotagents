@@ -37,6 +37,9 @@ TMP="$(mktemp -d /tmp/superspeed-test.XXXXXX)"
 trap 'rm -rf "$TMP"; pkill -f "$TMP" 2>/dev/null || true' EXIT
 export HOME="$TMP/home"
 mkdir -p "$HOME"
+# Keep the host's standing provider order out of the dispatch fixtures.
+printf '{}\n' > "$TMP/identity.json"
+export AGENT_IDENTITY_FILE="$TMP/identity.json"
 
 # ---- a fixture OpenAI model cache, so agent_setup.py's live tier resolver has something to rank ---
 # Priority 1 is the top-tier orchestrator (mirrors the real "Astra" slot), priority 2 the mid/worker
