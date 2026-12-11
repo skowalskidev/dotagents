@@ -88,6 +88,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check(run(f"for i in $(seq 1 50); do grep -q x {out} && break; sleep 10; done", repo, state) == "deny",
           "a sleep loop on task output is refused")
     check(run(f"tail -20 {out}", repo, state) == "allow", "one read of a task output file passes")
+    for cmd in ('native-slot.sh claim --for "ios build" && sleep 2', 'port-registry.sh claim 3000 --for "dev"; sleep 5',
+                f'sleep 5; cat {out}', 'for f in a b; do echo $f; done; gh pr view 12; sleep 30',
+                "while ! curl -sf localhost:3000/health; do sleep 2; done"):
+        check(run(cmd, repo, state) == "allow", f"not a poll, passes: {cmd}")
+    for cmd in ("until gh run view 99 --json status | grep -q completed; do sleep 30; done",
+                "until curl -sf https://api.example.com/v1/status; do sleep 30; done"):
+        check(run(cmd, repo, state) == "deny", f"a real status loop is refused: {cmd}")
     check(run("sleep 2 && curl -s localhost:3000/health", repo, state) == "allow", "a sleep with no task output passes")
     check(run("npx vitest run", Path(tmp), state) == "allow", "outside a git repo it fails open")
 
