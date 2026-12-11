@@ -1813,6 +1813,7 @@ CONTRACTS: dict[str, dict] = {
             "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a run of the skill (bin/skill_event.py: a Skill call, or a Read or shell read of its SKILL.md), a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
             "A port, counterpart or 'just as the iOS app' ask raises the port-parity signal naming references/planning-and-tracking.md § Port parity; a Read, Write or Edit of a *-parity.md inventory or a command naming Port parity honours it; a port number ask never matches (bin/skill_match.test.py test_d).",
+            "A verify-online or best-most-popular-practice ask, typed with typos or reordered, raises the best-practice-check signal for /sk:meta-verify-best-most-popular-approaches-online even as a question or with no edit or shell call; a Skill run of it or a WebSearch or WebFetch call honours it, and look-at-the-logs or is-the-build-online asks never match (bin/skill_match.test.py test_e).",
         ],
     },
     "bin/obligations.py": {
