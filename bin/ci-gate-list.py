@@ -30,7 +30,9 @@ from pathlib import Path
 DEFAULT_EVENTS = ("pull_request", "merge_group")
 # A run step whose command starts its own container needs a local container runtime too.
 CONTAINER_HINTS = ("docker ", "docker-compose", "podman ", "supabase start", "supabase db start")
-RUBY_TO_JSON = ("puts JSON.generate(YAML.safe_load(File.read(ARGV[0]), [], [], true))")
+# Psych 4+ requires keywords; Psych 3.1 supports the same call.
+RUBY_TO_JSON = ("puts JSON.generate(YAML.safe_load(File.read(ARGV[0]), permitted_classes: [], "
+                "permitted_symbols: [], aliases: true))")
 
 
 def die(msg: str) -> "NoReturn":  # noqa: F821

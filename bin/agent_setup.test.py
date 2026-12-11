@@ -82,7 +82,8 @@ class IsolatedCachesMixin:
         self.addCleanup(shutil.rmtree, self.codex_home, ignore_errors=True)
         self.claude_catalog_dir = Path(tempfile.mkdtemp(prefix='agent-setup-claude-catalog-'))
         self.addCleanup(shutil.rmtree, self.claude_catalog_dir, ignore_errors=True)
-        patch.dict(os.environ, {'CODEX_HOME': str(self.codex_home),
+        patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(_NO_ORDER),
+                                'CODEX_HOME': str(self.codex_home),
                                 'CLAUDE_MODEL_CATALOG_DIR': str(self.claude_catalog_dir)}).start()
 
     def write_openai_cache(self, entries, fetched_at='2026-09-24T08:16:41.342528Z'):

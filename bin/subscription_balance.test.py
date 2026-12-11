@@ -49,7 +49,7 @@ def setup(codex_used=None, claude_used=None, extra_sub=None):
 
 
 def run(tmp, *args, now=NOW):
-    env = dict(os.environ, QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'),
+    env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'),
                AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
                AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
     env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
