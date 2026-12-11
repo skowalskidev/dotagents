@@ -601,7 +601,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
         "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED; as a Stop hook it blocks once per newly stalled worker.",
         "criteria": [
-            "DONE when the worker's transcript holds a SubagentHandback tool call; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
+            "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
             "`hook` blocks a Stop once per (agent, last entry time) recorded under state/worker-liveness/, only for transcripts changed in the last 24 hours; it never blocks without recording, and fails open on a malformed payload.",
