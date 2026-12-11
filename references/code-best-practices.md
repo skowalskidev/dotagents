@@ -576,3 +576,11 @@ all the time is not a realistic case).
   each unconfirmed change risks a regression in code you do not own. TEST: at most one change per such
   defect, and a finding naming the evidence (the fix for three layout tweaks to an unowned
   screen, two reverted, when the cause was the viewport height with the keyboard open).
+- **DO carry a bug spotted along the way, outside the change's scope, to a verdict, never only a list
+  line.** Record it as its own plan item, then run `/sk:work-does-this-make-sense-to-build` and
+  `/sk:ship-verify-with-prod-data` to prove it is real (reproduced on main, counted in production read-only).
+  On a BUILD verdict fix it on its own branch and PR off `origin/main` through
+  `/sk:work-full-detailed-workflow` then `/sk:ship-full-detailed-workflow`, after the current task's
+  deliverable; never fold it into the current PR. A delegated worker sends it to its orchestrator with the
+  evidence instead. TEST: each `Outside this change:` item ends with a verdict and, on BUILD, a PR link
+  (the fix for Simon re-stating "fix the bugs you spotted along the way, verified with prod" in two sessions).

@@ -560,7 +560,7 @@ DO fix each finding, then re-record the WHOLE run and review it again; loop unti
   forcing the timing that triggers it (e.g. delay the data the screen waits on), name the cause, then
   fix it under the matching line above. A fix that trades an error for a wait reports the new wait's length and screen.
 - Outside the change's scope: list it under `Outside this change:` with its potential fix; it does not
-  hold the loop.
+  hold the loop. Carry it to a verdict per `references/code-best-practices.md` § Scope discipline.
 DO push each fix commit when the branch backs a PR, and re-capture the screenshot points it touched
 (§ Refresh after the follow-up batch).
 DO stop the loop for a scenario when one finding survives 3 fix attempts or needs a product decision
