@@ -49,7 +49,11 @@ def main():
             + json.dumps({"type": "user", "timestamp": "2026-12-07T10:00:00Z", "toolUseResult":
                           "Error: PreToolUse:Bash hook error: Blocked: widget drift guard",
                           "message": {"content": [{"type": "tool_result", "content": "x"}]}}) + "\n"
-            + entry("assistant", "2026-12-08T10:00:00Z", "widget drift"))
+            + entry("assistant", "2026-12-08T10:00:00Z", "widget drift")
+            + entry("user", "2026-12-08T11:00:00Z", "This session is being continued from a previous conversation. "
+                    "Summary: widget drift fixed", isCompactSummary=True)
+            + entry("user", "2026-12-08T12:00:00Z", "worker report: widget drift done",
+                    origin={"kind": "task-notification"}))
         (projects / "sess1" / "subagents").mkdir(parents=True)
         (projects / "sess1" / "subagents" / "a.jsonl").write_text(entry("user", "2026-12-09T10:00:00Z", "widget drift brief"))
         with gzip.open(agents / "state" / "ledger-archive" / "typed" / "-p" / "old.typed.jsonl.gz", "wt") as f:
