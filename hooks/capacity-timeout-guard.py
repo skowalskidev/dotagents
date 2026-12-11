@@ -19,6 +19,13 @@ WHAT IT DENIES:
   - a `timeout` (default 30 minutes when absent) below the summed budget plus 2 minutes of cleanup;
   - a non-literal `--wait-min`/`--max-min` (`"$W"`) unless the timeout is the 2-hour cap.
 
+WHAT IT FIXES (instead of denying): when the only fault is a low or missing timeout whose need fits the
+2-hour cap, or a foreground call past the foreground cap, it returns updatedInput = the same tool_input
+plus run_in_background true and timeout = the needed ms, with NO permissionDecision: an "allow" would skip
+the permission prompt for the wrapped command, so the normal permission flow (rules, auto-mode review)
+still decides. Per https://code.claude.com/docs/en/hooks (PreToolUse decision control) updatedInput
+replaces the whole input object, so every original field is copied. Every deny above that is not a low timeout stays a deny.
+
 WHAT IT ALLOWS: foreground calls, text that merely names a command (a quoted string, heredoc body,
 echo or grep), other local-capacity verbs, and the detached `start_new_session=True` launcher, which
 returns at once. Parsing is shared with hooks/secret-echo-guard.py. No override: setting the timeout
@@ -101,7 +108,8 @@ def collect(P, cmds, found, depth=0):
 
 
 def verdict(command, background, timeout):
-    """The deny reason for this Bash call, else None."""
+    """(reason, needed_ms) for this Bash call, else None. needed_ms is set only when raising the timeout
+    (and running in the background) is the whole fix; None means the call must be denied."""
     if not re.search(r"(local-capacity\.py|native-slot\.sh)", command):
         return None
     if not background:
@@ -115,9 +123,15 @@ def verdict(command, background, timeout):
         collect(P, P.parse(command), found)
         if not found:
             return None
-        return ("a capacity run in the foreground with timeout %d ms passes the 10-minute foreground cap, so the "
-                "tool moves it to the background at 600 s with the 30-minute default and kills it while it "
-                "still queues; set run_in_background: true with the timeout it needs" % timeout)
+        msg = ("a capacity run in the foreground with timeout %d ms passes the 10-minute foreground cap, so the "
+               "tool moves it to the background at 600 s with the 30-minute default and kills it while it "
+               "still queues; set run_in_background: true with the timeout it needs" % timeout)
+        if any(minutes is None for _, minutes in found):
+            return msg, None
+        total = sum(minutes for _, minutes in found)
+        if total >= CAP_MS / 60000:
+            return msg, None
+        return msg, min(CAP_MS, int((total + CLEANUP_MIN) * 60000))
     P = _load_parser()
     found = []
     collect(P, P.parse(command), found)
@@ -130,19 +144,19 @@ def verdict(command, background, timeout):
         if timeout_ms >= CAP_MS:
             return None
         return ("a capacity run with a non-literal --wait-min/--max-min runs as a background task with %s; "
-                "set timeout to %d (the 2-hour cap), or pass literal minutes" % (named, CAP_MS))
+                "set timeout to %d (the 2-hour cap), or pass literal minutes" % (named, CAP_MS)), None
     total = sum(minutes for _, minutes in found)
     runs = ", ".join("%s run" % script for script, _ in found)
     if total >= CAP_MS / 60000:
         return ("%s sums to %g minutes of --wait-min plus --max-min, at or past the 2-hour background cap; "
                 "launch it detached (start_new_session) and poll its log in bounded foreground waits"
-                % (runs, total))
+                % (runs, total)), None
     need = min(CAP_MS, int((total + CLEANUP_MIN) * 60000))
     if timeout_ms >= need:
         return None
     return ("%s needs up to %g minutes (--wait-min plus --max-min) plus %d of cleanup, but runs as a "
             "background task with %s, which kills it while it still queues for capacity and leaves its "
-            "lease behind; set timeout to at least %d" % (runs, total, CLEANUP_MIN, named, need))
+            "lease behind; set timeout to at least %d" % (runs, total, CLEANUP_MIN, named, need)), need
 
 
 def main() -> int:
@@ -154,10 +168,23 @@ def main() -> int:
         command = tool_input.get("command", "")
         if not isinstance(command, str) or not command.strip():
             return 0
-        why = verdict(command, tool_input.get("run_in_background") is True, tool_input.get("timeout"))
+        result = verdict(command, tool_input.get("run_in_background") is True, tool_input.get("timeout"))
     except Exception:
         return 0  # fail open
-    if not why:
+    if not result:
+        return 0
+    why, need = result
+    if need is not None:
+        fixed = dict(tool_input)
+        fixed["run_in_background"] = True
+        fixed["timeout"] = need
+        print(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": fixed,
+                "additionalContext": "Capacity run fixed in place: %s. Now run_in_background true, timeout %d ms." % (why, need),
+            }
+        }))
         return 0
     print(json.dumps({
         "hookSpecificOutput": {

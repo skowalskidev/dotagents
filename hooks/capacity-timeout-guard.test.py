@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Both directions for hooks/capacity-timeout-guard.py: it must deny a capacity-gated background task
-whose timeout ends before its queue and run can, and a foreground call whose timeout passes the 10-minute foreground cap, and must stay silent on
-other foreground calls, adequate
+Both directions for hooks/capacity-timeout-guard.py: it must rewrite (updatedInput, no permission decision) a capacity-gated
+background task whose timeout ends before its queue and run can, and a foreground call whose timeout passes
+the 10-minute foreground cap, to run_in_background true with the needed timeout; must still deny a budget at
+or past the 2-hour cap and non-literal minutes; and must stay silent on other foreground calls, adequate
 timeouts, the detached launcher and text that merely names the command.
 
 Drives the hook the way the harness does (a tool_use JSON payload on stdin). Nothing is run.
@@ -18,25 +19,33 @@ LC = "python3 ~/.agents/bin/local-capacity.py"
 NS = "~/.agents/bin/native-slot.sh"
 HOUR = 3600000
 
-# (label, command, run_in_background, timeout, reason fragment)
-MUST_FIRE = [
-    ("a foreground run expecting more than the 10-minute foreground cap is moved to a 30-minute background",
-     f"{LC} run --owner s -- npm run build", False, HOUR, "set run_in_background"),
+# Fixable in place: (label, command, run_in_background, timeout, expected rewritten timeout ms)
+MUST_FIX = [
+    ("a foreground run past the 10-minute cap becomes a background run with the timeout it needs",
+     f"{LC} run --owner s -- npm run build", False, HOUR, 4020000),
     ("the incident: default budget on the 30-minute default",
-     f"{LC} run --owner s -- xcodebuild test", True, None, "set timeout to at least 4020000"),
+     f"{LC} run --owner s -- xcodebuild test", True, None, 4020000),
     ("simulator test with --wait-min 60 --max-min 30 under a 60-minute timeout",
-     f"{LC} run --owner s --simulator X --wait-min 60 --max-min 30 -- make test", True, HOUR,
-     "set timeout to at least 5520000"),
-    ("native-slot wrapper", f"{NS} run --for ui -- xcodebuild test", True, None, "native-slot.sh run"),
-    ("equals form", f"{LC} run --owner s --wait-min=20 --max-min=20 -- x", True, 1800000, "at least 2520000"),
-    ("global --root before run", f"{LC} --root /tmp/c run --owner s -- x", True, None, "at least 4020000"),
+     f"{LC} run --owner s --simulator X --wait-min 60 --max-min 30 -- make test", True, HOUR, 5520000),
+    ("native-slot wrapper", f"{NS} run --for ui -- xcodebuild test", True, None, 4020000),
+    ("equals form", f"{LC} run --owner s --wait-min=20 --max-min=20 -- x", True, 1800000, 2520000),
+    ("global --root before run", f"{LC} --root /tmp/c run --owner s -- x", True, None, 4020000),
+    ("inside bash -c", f"bash -c '{LC} run --owner s -- x'", True, None, 4020000),
+    ("after cd &&", f"cd /w && {LC} run --owner s --max-min 45 -- x", True, 1800000, 3120000),
+    ("a sampled incident: --max-min 100", f"{LC} run --owner s --max-min 100 -- x", True, None, 6420000),
+]
+
+# Must stay denied: (label, command, run_in_background, timeout, reason fragment)
+MUST_DENY = [
     ("a chain at the 2-hour cap", f"{LC} run --owner s --wait-min 30 --max-min 30 -- a && "
      f"{LC} run --owner s --wait-min 30 --max-min 30 -- b", True, 2 * HOUR, "launch it detached"),
     ("single run at the cap", f"{LC} run --owner s --wait-min 60 --max-min 60 -- x", True, 2 * HOUR,
      "launch it detached"),
-    ("inside bash -c", f"bash -c '{LC} run --owner s -- x'", True, None, "set timeout"),
-    ("after cd &&", f"cd /w && {LC} run --owner s --max-min 45 -- x", True, 1800000, "at least 3120000"),
+    ("a foreground run whose budget is at the cap", f"{LC} run --owner s --wait-min 60 --max-min 60 -- x", False,
+     HOUR, "set run_in_background"),
     ("non-literal minutes", f'{LC} run --owner s --wait-min "$W" -- x', True, HOUR, "non-literal"),
+    ("a foreground run with non-literal minutes", f'{LC} run --owner s --wait-min "$W" -- x', False, HOUR,
+     "set run_in_background"),
 ]
 
 MUST_PASS = [
@@ -66,15 +75,27 @@ def decide(command, background, timeout):
     if not out.stdout.strip():
         return "allow", ""
     hook = json.loads(out.stdout)["hookSpecificOutput"]
+    if "updatedInput" in hook:
+        if "permissionDecision" in hook:
+            return "error", "a rewrite must leave the permission decision to the normal flow"
+        return "fix", hook["updatedInput"]
     return hook["permissionDecision"], hook["permissionDecisionReason"]
 
 
 def main() -> int:
     failures = []
-    for label, command, background, timeout, fragment in MUST_FIRE:
+    for label, command, background, timeout, want in MUST_FIX:
+        decision, updated = decide(command, background, timeout)
+        original = {"command": command, "run_in_background": background}
+        if timeout is not None:
+            original["timeout"] = timeout
+        expected = {**original, "run_in_background": True, "timeout": want}
+        if decision != "fix" or updated != expected:
+            failures.append(f"MUST FIX [{label}]: got {decision}: {updated}")
+    for label, command, background, timeout, fragment in MUST_DENY:
         decision, reason = decide(command, background, timeout)
         if decision != "deny" or fragment not in reason:
-            failures.append(f"MUST FIRE [{label}]: got {decision}: {reason}")
+            failures.append(f"MUST DENY [{label}]: got {decision}: {reason}")
     for label, command, background, timeout in MUST_PASS:
         decision, reason = decide(command, background, timeout)
         if decision != "allow":
@@ -84,7 +105,7 @@ def main() -> int:
         failures.append("malformed payload must fail open")
     for line in failures:
         print(line)
-    print(f"capacity-timeout-guard: {len(MUST_FIRE) + len(MUST_PASS) + 1 - len(failures)} passed, "
+    print(f"capacity-timeout-guard: {len(MUST_FIX) + len(MUST_DENY) + len(MUST_PASS) + 1 - len(failures)} passed, "
           f"{len(failures)} failed")
     return 1 if failures else 0
 

@@ -3282,10 +3282,10 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/capacity-timeout-guard.py": {
         "mission": "A capacity-queued background command is never killed by its own task timeout while it still waits or runs.",
-        "purpose": "PreToolUse: denies a run_in_background Bash task running local-capacity.py run or native-slot.sh run whose timeout ends before its summed --wait-min plus --max-min plus cleanup.",
+        "purpose": "PreToolUse: rewrites a Bash capacity run (local-capacity.py run or native-slot.sh run) whose timeout ends before its summed --wait-min plus --max-min plus cleanup, or that runs in the foreground past 600 s, to run_in_background true with the needed timeout; denies a budget at the 2-hour cap and non-literal minutes.",
         "criteria": [
-            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); denies a sum of 120 minutes or more (launch detached) and a timeout, 30 minutes when absent, below the sum plus 2 minutes.",
-            "A non-literal --wait-min or --max-min passes only with the 2-hour timeout.",
+            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); denies a sum of 120 minutes or more (launch detached); a timeout, 30 minutes when absent, below the sum plus 2 minutes, or a foreground call past 600 s, returns updatedInput, with no permission decision, holding the same input plus run_in_background true and that needed timeout.",
+            "A non-literal --wait-min or --max-min passes only with the 2-hour timeout and is otherwise denied, never rewritten.",
             "Allows foreground calls, other local-capacity verbs, the detached start_new_session launcher and text that merely names the command (echo, grep, a quoted string); parsing is shared with hooks/secret-echo-guard.py.",
             "The deny reason names the needed timeout in ms or the detached launch, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload.",
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",

@@ -131,7 +131,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("secret-echo-guard-denies-printed-credentials-both-ways",
      "A Bash command that prints a credential value is denied, awkward variants included, while a consumed value, a help verb and text that names a command all pass."),
     ("capacity-timeout-guard-covers-background-queues-both-ways",
-     "A capacity-gated run_in_background task whose timeout ends before its summed queue and run budget is denied, a 2-hour budget is sent detached, and foreground calls, adequate timeouts and named-only text pass."),
+     "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
     ("orchestrator-never-waits-in-the-foreground",
      "In an orchestrator session a foreground long wait (gh run watch, gh pr checks --watch, hc wait, a build, a test suite, a sleep over 10 s, a timeout over 60000 ms) is denied, the same call with run_in_background passes, and a delegated worker, a subagent and an unmarked session are unaffected."),
     ("ready-claim-guard-holds-worker-ready-to-the-gate-record",

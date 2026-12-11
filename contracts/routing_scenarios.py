@@ -464,7 +464,8 @@ HOOK_ROUTING: list[dict] = [
           ("kill 12345", "allow"),
       )),
     # The capacity-timeout guard: a capacity-gated background task whose timeout ends before its
-    # queue and run can is denied; an adequate timeout or a foreground call passes
+    # queue and run can is rewritten in place (updatedInput, permission flow unchanged); a budget at the 2-hour cap
+    # is denied; an adequate timeout or a foreground call passes
     # (references/dev-server-hygiene.md § Waiting on a background job).
     *({"event": "PreToolUse", "tool": "Bash",
        "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
@@ -474,7 +475,7 @@ HOOK_ROUTING: list[dict] = [
        "tool_input": tool_input, "decides": {"capacity-timeout-guard.py": decision}}
       for tool_input, decision in (
           ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
-            "run_in_background": True}, "deny"),
+            "run_in_background": True}, "allow"),
           ({"command": "~/.agents/bin/native-slot.sh run --for ui --wait-min 60 --max-min 60 -- x",
             "run_in_background": True, "timeout": 7200000}, "deny"),
           ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
