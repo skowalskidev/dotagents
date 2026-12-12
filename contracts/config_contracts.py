@@ -635,6 +635,26 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/worker_liveness.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/machine_health.py": {
+        "mission": "Machine failures and accumulated idle work become visible and owned before they interrupt tasks.",
+        "purpose": "Event-driven health pass reusing the fleet collector, existing cleanup gates and one orchestrator obligation.",
+        "criteria": [
+            "A driving orchestrator heartbeat schedules at most one detached pass every two hours; the existing nightly job forces a read-only pass before learning. No new persistent service.",
+            "A pass keeps memory, OOM, logs, stale workers and subscription gaps visible; unknown probes never imply healthy.",
+            "Cleanup is explicit and only invokes the existing reaper; no name-based kills or new deletion policy.",
+            "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
+            "AGENT_MACHINE_HEALTH=off disables triggers in offline fixtures; keep bin/machine_health.test.py passing without contacting machines.",
+        ],
+    },
+    "skills/sk/skills/monitor-machines-health-periodic/SKILL.md": {
+        "mission": "Every machine stays observable and recoverable without Simon visiting separate dashboards or noticing an OOM first.",
+        "purpose": "Thin check-and-fix flow over shared machine status, health events, owner-safe cleanup and config repair.",
+        "criteria": [
+            "Composes the shared machine-monitoring method and native collector on macOS and Linux.",
+            "Names heartbeat and nightly cadence and routes recurring defects through config-update then config-sync.",
+            "Preserves owner rules, credentials, paid-call approval and production write boundaries.",
+        ],
+    },
     "bin/machine_status.py": {
         "mission": "Simon and agents can inspect every machine from one terminal without opening a vendor dashboard or exposing credentials.",
         "purpose": "One read-only collector for native fleet metrics, sanitized log metadata, sysstat history and private local records.",

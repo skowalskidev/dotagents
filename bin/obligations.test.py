@@ -8,6 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
+
+
 _T = tempfile.mkdtemp()
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
@@ -600,6 +603,13 @@ r = fixture()
 with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([IDLE])), patch.object(ob, 'refused_config', return_value=[]):
     out = ob.hook({'hook_event_name': 'Stop', 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True})
     check('idle with open work' in out, 'stop_hook_active cannot bypass open idle work')
+# A self-owned item ("t1", the default owner of a scheduled task) is not judged by an unrelated Herdr terminal
+# addressed t1 (2026-12-13: a session holding an armed one-shot was blocked because the orchestrator went idle).
+r = fixture(owner='t1')
+with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([{**IDLE, 'address': 't1'}])), \
+        patch.object(ob, 'refused_config', return_value=[]):
+    out = ob.hook({'hook_event_name': 'Stop', 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True})
+    check('idle with open work' not in out, f'a self owner is not an idle terminal t1: {out}')
 # Snapshot deadlines apply to all subprocess probes together.
 s = snap(r); s.deadline = time.monotonic() - 1
 with patch.object(ob.subprocess, 'run', side_effect=AssertionError('probe after deadline')):
