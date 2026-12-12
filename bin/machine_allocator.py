@@ -656,6 +656,14 @@ def thrash_reason(load, machine=None):
     CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
     thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
     t = thresholds()
+    if (load.get('memory_pressure_level') or 0) >= 2:
+        return 'macOS memory pressure warning/critical; queue heavy work'
+    # At >=99% there is no useful headroom for a
+    # new heavy job, even if paging is momentarily quiet and available RAM rose.
+    # macOS may grow swap, but a new job waits for measured headroom first.
+    total, free = load.get('swap_total_gib'), load.get('swap_free_gib')
+    if total is not None and total > 0 and free is not None and free / total <= 0.01:
+        return 'swap full (%.1f%% used); no new heavy work' % (100 * (1 - free / total))
     swap = load.get('swap_io_mib_s')
     if swap is not None and swap >= t['busy_swap_mib_s']:
         return 'swap paging %.1f MiB/s, at or over %s (memory thrash)' % (swap, t['busy_swap_mib_s'])

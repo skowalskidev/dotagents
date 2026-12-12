@@ -15,7 +15,8 @@ file (outside .context, the scratchpad and /tmp), /sk:work-does-this-make-sense-
 Four prose fixes (c9a2db19, f9b2fa3b, a17c8285, 1d5a1b9f) put the judgement in skill text and Simon still named
 the skill 114 times; this is the mechanical backstop.
 Every other route comes from bin/skill_match.py: a skill the last request matched and neither ran nor declined
-(`Not using /sk:<name>: <reason>`), and a sign-in ask while a resolved connector route holds no outcome.
+(`Not using /sk:<name>: <reason>`). Independently, human login/dashboard asks require session-scoped
+resolver output and completed route outcomes, even when no connector skill signal matched the request.
 """
 import functools
 import json

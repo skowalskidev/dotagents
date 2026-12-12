@@ -826,10 +826,7 @@ def dedicated_profile():
         import machine_allocator
         if not machine_allocator.this_dedicated():
             return False, None
-        info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
-        return True, {"psi_memory_some10": host_platform._psi_some10("memory"),
-                      "mem_available_gib": host_platform._gib(info.get("MemAvailable")),
-                      "ram_gib": host_platform._gib(info.get("MemTotal"))}
+        return True, host_platform.memory_capacity()
     except Exception:
         return False, None
 
@@ -863,6 +860,13 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
     dedicated, memory = dedicated_profile() if profile is None else profile
+    # A remote placement and a locally started heavy job share one memory guard.
+    # Fixture-driven samples remain deterministic and never probe the test host.
+    if not dedicated and PRESSURE_FIXTURE is None:
+        import machine_allocator
+        memory_reason = machine_allocator.thrash_reason(host_platform.memory_capacity())
+        if memory_reason:
+            return 'DEFER: ' + memory_reason, memory_reason
     if dedicated:
         reasons = []
         if swap is not None and swap >= MAX_SWAP_MIB_S:
@@ -2187,7 +2191,8 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         states = [read_state(root, slot=name) for name in SLOTS]
         held = [lease for lease in states if lease]
         allowance_held = allowance_token(root) if reason else None
-        priority_allowance = bool(reason and is_priority and child_pending and not allowance_held)
+        priority_allowance = bool(reason and is_priority and child_pending and not allowance_held
+                                  and host_reading(priority_allowance=True, sample=sample)[1] is None)
         if reason and not priority_allowance:
             _, holder = find_lease(root, lambda item: allowance_held is not None
                                    and secrets.compare_digest(item["token"], allowance_held))

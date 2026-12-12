@@ -75,17 +75,41 @@ import json, sys
 with open(sys.argv[1], 'w') as stream:
     json.dump({'lockPaths': [sys.argv[2]]}, stream)
 PY
-lockf -k "$LEGACY_LOCK" sleep 6 &  # longer than the engine's 3-second legacy-lock grace
+lockf -k "$LEGACY_LOCK" python3 - "$TMP/lock-ready" "$TMP/lock-release" <<'PY' &
+import sys, time
+from pathlib import Path
+ready, release = map(Path, sys.argv[1:])
+ready.touch()  # lockf has acquired the lock before starting this child
+deadline = time.monotonic() + 120
+while not release.exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("legacy lock fixture timed out waiting for release")
+    time.sleep(0.05)
+PY
 LOCKER=$!
-sleep 0.2
+python3 - "$TMP/lock-ready" <<'PY'
+import sys, time
+from pathlib import Path
+ready = Path(sys.argv[1])
+deadline = time.monotonic() + 30
+while not ready.exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("legacy lock fixture did not acquire its lock")
+    time.sleep(0.05)
+PY
+check 'legacy holder acquired its lock before admission' 0 "$?"
 OUT="$(AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'bridge blocked' -- true 2>&1)"
 check 'old lockf holder blocks new gate' 75 "$?"
 check 'the refusal names the live lock holder' yes "$(printf '%s' "$OUT" | grep -q 'held for over 3s by pid' && echo yes || echo no)"
+if ! printf '%s' "$OUT" | grep -q 'held for over 3s by pid'; then printf 'lock refusal diagnostic: %s\n' "$OUT"; fi
+touch "$TMP/lock-release"  # keep the holder live until its diagnostic has been checked
 wait "$LOCKER"
+check 'legacy holder exits after explicit release' 0 "$?"
 AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'bridge released' -- true >/dev/null
 check 'new gate runs after old lockf exits' 0 "$?"
-AGENT_NATIVE_SESSION=alpha "$NS" run --for 'bounded waiting' --wait-min 1 -- true >/dev/null 2>&1
+OUT="$(AGENT_NATIVE_SESSION=alpha "$NS" run --for 'bounded waiting' --wait-min 1 -- true 2>&1)"
 check 'bounded admission waiting delegates to the engine' 0 "$?"
+if [ -n "$OUT" ]; then printf 'bounded waiting diagnostic: %s\n' "$OUT"; fi
 
 mkdir -p "$TMP/fakebin"
 printf '#!/bin/sh\necho 12\n' > "$TMP/fakebin/sysctl"
