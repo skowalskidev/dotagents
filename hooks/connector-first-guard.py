@@ -22,10 +22,15 @@ def main():
         elif re.search(r'(?:navigate|new_page|browser.*(?:launch|open))', tool, re.I):
             problem = connector_fallback.navigation_problem(json.dumps(data), cwd)
         else:
-            return 0
+            problem = None
         if problem:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
                   'permissionDecision': 'deny', 'permissionDecisionReason': connector_fallback.fix(problem)}}))
+        else:
+            advice = connector_fallback.browser_advice(tool, data, cwd, payload.get('transcript_path'))
+            if advice:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+                                                        'additionalContext': advice}}))
     except (ValueError, TypeError, AttributeError, OSError):
         # Workflow backstop, not a security boundary. Broken/unrelated input stays usable.
         return 0

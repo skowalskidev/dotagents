@@ -8,6 +8,7 @@ import ast
 import json
 import re
 import shlex
+import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,9 +18,180 @@ import connector_registry as registry
 # https://www.revenuecat.com/docs/dashboard-and-metrics/overview
 # https://docs.stripe.com/dashboard/basics
 DASHBOARD_HOSTS = {'revenuecat': ['app.revenuecat.com'], 'stripe': ['dashboard.stripe.com']}
-API_KINDS = {'api', 'env'}
+API_KINDS = {'api', 'env', 'cli', 'mcp', 'mcp-http', 'mcp-stdio', 'codex-app', 'claude-connector'}
 PATH_WORDS = re.compile(r'\b(?:dashboard|browser|chrome|playwright)\b', re.I)
 URL = re.compile(r'https?://[^\s\'"<>`)]+', re.I)
+
+BROWSER_TOOL = re.compile(r'(?:chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl)', re.I)
+LOGIN = re.compile(r'\b(?:sign[ -]?in|log[ -]?in|reconnect|re-?auth(?:enticate)?)\b|/(?:login|mcp)\b', re.I)
+ASK = re.compile(r'^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:\*\*)?(?:Action needed:|Please\b|You (?:need|must|can)\b|(?:run|open|visit|sign[ -]?in|log[ -]?in|reconnect)\b)', re.I)
+SERVICE_NAMES = {'github', 'slack', 'stripe', 'supabase', 'linear', 'hostinger', 'firebase', 'revenuecat'}
+
+
+def registry_commands(command):
+    """Literal registry invocations only; echo, comments and quoted briefs are not receipts."""
+    for segment in re.split(r'&&|\|\||[;\n]', command or ''):
+        try:
+            words = shlex.split(segment, comments=True)
+        except ValueError:
+            continue
+        while words and re.match(r'^\w+=', words[0]):
+            words.pop(0)
+        if words and Path(words[0]).name in {'python', 'python3'}:
+            words.pop(0)
+        if len(words) >= 3 and Path(words[0]).name == 'connector_registry.py':
+            if words[1] in {'resolve', 'record'}:
+                yield words[1:]
+
+
+def _receipt_init():
+    return {'pending': {}, 'resolved': {}, 'outcomes': {}, 'reply': '', 'browserSeen': False}
+
+
+def _receipt_step(state, entry, _streams):
+    """Fold tool results, not intentions. Keep receipts across user turns within this session."""
+    content = (entry.get('message') or {}).get('content') or []
+    blocks = content if isinstance(content, list) else []
+    # Native Codex transcripts use response_item envelopes rather than Claude message blocks.
+    payload = entry.get('payload') or {}
+    if (entry.get('type') == 'user' and isinstance(content, str) or
+            entry.get('type') == 'event_msg' and payload.get('type') == 'user_message'):
+        state['reply'] = ''
+    if entry.get('type') == 'response_item':
+        if payload.get('type') == 'function_call':
+            try:
+                args = json.loads(payload.get('arguments') or '{}')
+            except ValueError:
+                args = {}
+            blocks = [{'type': 'tool_use', 'name': payload.get('name'),
+                       'id': payload.get('call_id'), 'input': args}]
+        elif payload.get('type') == 'function_call_output':
+            blocks = [{'type': 'tool_result', 'tool_use_id': payload.get('call_id'),
+                       'content': payload.get('output')}]
+        elif payload.get('type') == 'message' and payload.get('role') == 'assistant':
+            blocks = [{'type': 'text', 'text': b.get('text', '')} for b in payload.get('content', [])]
+    assistant = entry.get('type') == 'assistant' or (entry.get('message') or {}).get('role') == 'assistant' or payload.get('role') == 'assistant'
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get('type')
+        if kind == 'text' and assistant:
+            state['reply'] += block.get('text', '') + '\n'
+        elif kind == 'tool_use':
+            state['reply'] = ''
+            name, data = block.get('name') or '', block.get('input') or {}
+            state['browserSeen'] |= bool(BROWSER_TOOL.search(name))
+            if name in {'Bash', 'exec_command', 'functions.exec_command'}:
+                commands = list(registry_commands(data.get('command', data.get('cmd', ''))))
+                if commands:
+                    state['pending'][block.get('id')] = commands
+        elif kind == 'tool_result':
+            commands = state['pending'].pop(block.get('tool_use_id'), [])
+            body = block.get('content')
+            if isinstance(body, list):
+                body = '\n'.join(b.get('text', '') for b in body if isinstance(b, dict))
+            body = str(body or '')
+            # exec_command returns JSON on some native hosts and plain output on others.
+            try:
+                value = json.loads(body)
+            except ValueError:
+                value = None
+            if isinstance(value, dict) and 'output' in value:
+                if value.get('exit_code') not in (None, 0, 1):
+                    continue
+                body = value['output']
+                try:
+                    value = json.loads(body)
+                except ValueError:
+                    value = None
+            for words in commands:
+                if words[0] == 'resolve':
+                    capability = words[1].lower()
+                    routes = None
+                    if isinstance(value, dict) and isinstance(value.get('routes'), list):
+                        routes = [r['provider'] + '/' + r['route'] for r in value['routes']]
+                    elif re.search(r'\broutes for ' + re.escape(capability) + r'(?:\s|,|$)', body):
+                        routes = re.findall(r'^\s*\d+\.\s+([\w.-]+/[\w.-]+)\s+\[', body, re.M)
+                    elif re.search(r'\bno \w+ route declares ' + re.escape(capability) + r'(?:;|\s|$)', body):
+                        routes = []
+                    # The resolver deliberately exits 1 for a valid empty lookup.
+                    if routes is not None and (not block.get('is_error') or not routes):
+                        state['resolved'].pop(capability, None)
+                        state['resolved'][capability] = routes
+                elif len(words) >= 4 and not block.get('is_error'):
+                    _, provider, route, outcome = words[:4]
+                    if outcome in {'ok', 'fail'} and re.search(
+                            r'\brecorded ' + outcome + ' for ' + re.escape(provider + '/' + route) + r'\b', body):
+                        state['outcomes'][provider + '/' + route] = outcome
+    return state
+
+
+def session_receipts(path):
+    import transcript_index
+    if not path:
+        return _receipt_init()
+    try:
+        return transcript_index.fold(path, 'connector-receipts', 1, _receipt_init, _receipt_step)[0]
+    except Exception:
+        return transcript_index.fold_memory(path, _receipt_init, _receipt_step)[0]
+
+
+def auth_problems(path):
+    """Check actual human login/dashboard requests regardless of the prompt's skill match."""
+    return auth_state_problems(session_receipts(path))
+
+
+def auth_state_problems(state):
+    """One verdict owner for Stop checks and per-request adherence metrics."""
+    lines = [line for line in state['reply'].splitlines() if ASK.search(line) and (
+        LOGIN.search(line) or re.search(r'\bopen\b.{0,80}\b(?:dashboard|hpanel)\b', line, re.I))
+        and not re.search(r'\b(?:tap|click|press)\b.{0,30}\bsign[ -]?in\b.{0,60}\b(?:localhost|preview|app)\b', line, re.I)
+        and not re.search(r"\b(?:no |don't |do not |never |already |without |not asking).*?(?:sign|log|open|reconnect)", line, re.I)]
+    if not lines:
+        return []
+    text = '\n'.join(lines).lower()
+    names = SERVICE_NAMES | {cap.split('.')[0] for cap in state['resolved']}
+    named = {name for name in names if re.search(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', text)}
+    # Unknown vendors still require a resolve; a bare login ask cannot borrow unrelated receipts.
+    explicit = re.search(r'(?:sign[ -]?in|log[ -]?in)\s+(?:to|into)\s+(?:the\s+)?([a-z][\w-]*)', text)
+    if explicit and not named and explicit[1] not in {'your', 'my', 'our', 'this', 'that', 'account', 'browser'}:
+        named.add(explicit[1])
+    if not named:
+        return ['connector ladder: login/dashboard ask needs a capability-specific connector_registry.py resolve in this session']
+    problems = []
+    for provider in sorted(named):
+        candidates = [(cap, routes) for cap, routes in state['resolved'].items()
+                      if cap.split('.')[0] == provider or any(r.startswith(provider + '/') for r in routes)]
+        if not candidates:
+            problems.append(f'connector ladder: resolve {provider}.<capability> in this session before asking Simon to sign in or open a dashboard')
+            continue
+        explicit_caps = [(cap, routes) for cap, routes in candidates if cap in text]
+        # A capability-specific lookup supersedes an earlier broad lookup for the same provider.
+        for cap, routes in explicit_caps or candidates[-1:]:
+            missing = [route for route in routes if route not in state['outcomes']]
+            successful = [route for route in routes if state['outcomes'].get(route) == 'ok']
+            if missing:
+                problems.append('connector ladder: ' + cap + ' route(s) ' + ', '.join(missing) + ' hold no recorded outcome')
+            if successful:
+                problems.append('connector ladder: use successful route(s) ' + ', '.join(successful) + ' before a human login ask; resolve the missing capability separately')
+    return problems
+
+
+def browser_advice(tool, data, cwd, transcript=None):
+    """Context only, never a browser ban. UI walks remain available."""
+    if not BROWSER_TOOL.search(tool):
+        return None
+    known = providers(cwd)
+    urls = URL.findall(json.dumps(data))
+    matched = {provider for provider, hosts in known.items() if any(host_matches(url, hosts) for url in urls)}
+    if any(host_matches(url, ['github.com', 'api.github.com', 'private-user-images.githubusercontent.com']) for url in urls) and shutil.which('gh'):
+        matched.add('github')
+    state = session_receipts(transcript)
+    if not matched and (state['browserSeen'] or not known):
+        return None
+    target = ', '.join(sorted(matched)) or 'the service capability'
+    return (f'Connector-first: resolve {target} first; use API/CLI/MCP routes before browser service reads, '
+            'and record failures before a browser fallback; UI walks stay available (rules/connectors.md).')
 
 
 def providers(cwd):
