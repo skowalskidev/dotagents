@@ -204,7 +204,7 @@ def on_create(root: Path, payload: dict) -> None:
     sid = payload.get("session_id")
     for t in tasks:  # re-arming the same promise updates its record
         if t.get("status") == "pending" and norm(t["prompt"]) == norm(prompt) and t["cron"] == cron:
-            t.update(job_id=jid, armed_session=sid)
+            t.update(job_id=jid, armed_session=sid, listed_session=None)
             if t.get("recurring"):  # CronCreate's recurring expiry restarts when it is created again
                 t["created"] = stamp(now())
             save(root, tasks)
@@ -226,21 +226,68 @@ def on_delete(root: Path, payload: dict) -> None:
     save(root, tasks)
 
 
+def on_list(root: Path, payload: dict) -> None:
+    """Mirror the live CronList inventory; a saved promise alone is not an armed scheduler."""
+    response = payload.get("tool_response")
+    if isinstance(response, str):
+        try:
+            response = json.loads(response)
+        except ValueError:
+            return
+    jobs = response if isinstance(response, list) else (response or {}).get("jobs", (response or {}).get("tasks"))
+    if not isinstance(jobs, list):
+        return
+    ids = {str(t.get("id") or t.get("job_id") or t.get("jobId")) for t in jobs if isinstance(t, dict)}
+    tasks = load(root)
+    for t in tasks:
+        t["listed_session"] = payload.get("session_id") if str(t.get("job_id")) in ids else None
+        t["listed_at"] = stamp(now())
+    save(root, tasks)
+
+
+def on_result(root: Path, sid: str, said: str, turn_start: float | None) -> None:
+    """A firing is not completion until the firing turn posts its result."""
+    if not said.strip() or not turn_start:
+        return
+    tasks, changed = load(root), False
+    for t in tasks:
+        if t.get("armed_session") != sid or not t.get("last_fired"):
+            continue
+        fired = dt.datetime.fromisoformat(t["last_fired"]).timestamp()
+        if fired < turn_start - 5 or fired > now().timestamp() or t.get("result_at"):
+            continue
+        result = re.search(r"^\s*(?:[-*]\s*)?Task\s+" + re.escape(str(t["id"])) +
+                           r"\s+result:\s*((?:PASS|FAIL|DONE|OBSERVED)\b[^\n]*?)\s*\|\s*evidence:\s*(\S.+)$", said, re.I | re.M)
+        if not result or re.search(r"\b(?:running|in progress|queued|starting|pending|waiting|not (?:done|finished|complete))\b", result[1], re.I):
+            continue
+        t.update(result=result.group(0).strip()[:1000], result_at=stamp(now()))
+        changed = True
+    if changed:
+        save(root, tasks)
+
+
 def on_prompt(root: Path, payload: dict) -> str:
     tasks = load(root)
     if not tasks:
         return ""
     prompt, at, changed = norm(payload.get("prompt") or ""), now(), False
+    fired = []
     for t in tasks:
         if t.get("status") == "pending" and prompt and norm(t["prompt"]) == prompt:
             t["last_fired"] = stamp(at)
             t["armed_session"] = payload.get("session_id")
+            t.pop("result", None)
+            t.pop("result_at", None)
             if not t.get("recurring"):
                 t["status"] = "done"
             changed = True
+            fired.append(str(t["id"]))
     if changed:
         save(root, tasks)
-    return report(root, tasks, at, payload.get("session_id"), restarted=False)
+    result_notice = ("Scheduled task fired: " + ", ".join(fired) +
+                     ". After its check returns, post `Task <id> result: PASS|FAIL|DONE|OBSERVED <finding> | evidence: <source>`. "
+                     "A starting or waiting note is not a result.\n") if fired else ""
+    return result_notice + report(root, tasks, at, payload.get("session_id"), restarted=False)
 
 
 def on_start(root: Path, payload: dict) -> str:
@@ -303,6 +350,8 @@ def main(argv: list[str]) -> int:
                 on_create(root, payload)
             elif event == "PostToolUse" and tool == "CronDelete":
                 on_delete(root, payload)
+            elif event == "PostToolUse" and tool == "CronList":
+                on_list(root, payload)
             elif event == "UserPromptSubmit":
                 out = on_prompt(root, payload)
             elif event == "SessionStart":

@@ -128,12 +128,18 @@ def _parse_ts(value):
         return None
 
 
+_TI = None
+
+
 def _text(content):
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
-    return ""
+    """bin/transcript_index.py content_text, the one owner of typed-text extraction."""
+    global _TI
+    if _TI is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_kpi_transcript_index", CODE / "bin" / "transcript_index.py")
+        _TI = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_TI)
+    return _TI.content_text(content)
 
 
 def _is_typed(entry, own_text):
@@ -142,9 +148,9 @@ def _is_typed(entry, own_text):
         origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
         if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"
                 and origin.get("kind") not in ("task-notification", "peer")):
-            return own_text(str(att.get("prompt") or ""))
+            return own_text(_text(att.get("prompt") or ""))  # a block list when the message holds an image
         return ""
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or (
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or entry.get("isCompactSummary") or (
             entry.get("origin") and (entry.get("origin") or {}).get("kind") != "human"):
         return ""
     content = (entry.get("message") or {}).get("content")

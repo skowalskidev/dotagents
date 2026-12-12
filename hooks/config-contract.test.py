@@ -28,6 +28,10 @@ HOW TO RUN
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py                 # every criterion
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --only <text>   # ids containing <text>
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --last-failed   # last run's failures
+    AGENT_CONFIG_SUITE_JOBS=4 /usr/bin/python3 <checkout>/hooks/config-contract.test.py  # 4 forked workers
+
+Criteria run in forked workers, slowest recorded first: every CPU on Linux (the suite host), one on macOS
+unless AGENT_CONFIG_SUITE_JOBS says otherwise. Durations live next to the last-failed cache.
 
 Run it as a double tap (references/testing-strategy.md § Double tap): one full run that collects
 every failure, one batch of fixes, one confirming run. --last-failed reads the failed ids the last
@@ -41,6 +45,7 @@ No network, no cost, no API calls. It is safe to run on every session and in a p
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import inspect
 import json
@@ -200,6 +205,10 @@ CRITERIA: list[tuple[str, str]] = [
      "A PR CI wait after a push exits distinctly on a conflicting PR, a missing run and its own timeout, and passes only when every check for the head is terminal and green."),
     ("config-branch-ownership",
      "A config-update branch is claimed at worktree add, its owner is blocked at Stop until it lands or a blocker with a next action or a supersede record exists, an idle ownerless branch is named adoptable, and two same-file landings both survive."),
+    ("contract-suite-runs-criteria-in-parallel",
+     "The suite runs its criteria in forked workers on the suite host, slowest recorded first, and a run on "
+     "several workers reports the same pass, failure, exception and load-timeout verdicts as a run on one; a "
+     "criterion that times CPU progress or a lock wait runs alone after the pool."),
     ("config-landing-serializes-concurrent-landers",
      "Two config landers on one machine queue on one landing lock held from the merge of the remote "
      "main to the push: both land with no lost race, a waiter names the holder, the wait ends with "
@@ -581,6 +590,10 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     if "input" not in kw:
         kw.setdefault("stdin", subprocess.DEVNULL)
     kw.setdefault("timeout", RUN_TIMEOUT_S)
+    # The child's own hang waits scale by the same factor, read at launch (load climbs during a run): a child
+    # test multiplies each wait by AGENT_TEST_TIME_SCALE (bin/local-capacity.test.py wait_s).
+    scale = load_scaled_timeout(_host_load1(), os.cpu_count()) / RUN_TIMEOUT_BASE_S
+    kw["env"] = dict(kw.get("env") or os.environ, AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired:
@@ -670,6 +683,53 @@ def check_structure_rules_stay_within_budget() -> None:
           f"this, adherence to all of them drops. Move deep how-to into references/.")
 
 
+DUPLICATE_CACHE_NAME = "agent-config-duplicate-clean.json"
+
+
+def _paragraph_blocks(text: str) -> list[str]:
+    out = []
+    for para in re.split(r"\n\s*\n", text):
+        norm = re.sub(r"\s+", " ", para).strip().strip("-*# ").lower()
+        # Long enough that a collision means copied text, not a coincidence.
+        if len(norm) >= 220:
+            out.append(norm)
+    return out
+
+
+def near_duplicates(docs: dict, clean: set) -> tuple[list, set]:
+    """([(file a, file b, ratio, start)] for paragraphs at least 80% alike in two files, the keys of every
+    paragraph checked). `clean` holds keys already proven pairwise below the bar, so only pairs with a new
+    paragraph are compared: the verdict equals a full comparison while the files change a few paragraphs
+    at a time (2026-12-12: 625k pairs took 105 s in every pre-land run)."""
+    import hashlib
+    items = [(name, b, hashlib.sha1(f"{name}\0{b}".encode()).hexdigest())
+             for name, text in sorted(docs.items()) for b in _paragraph_blocks(text)]
+    keys = {k for _, _, k in items}
+    hits = []
+    matcher = difflib.SequenceMatcher(None)
+    for j, (name_b, b, key_b) in enumerate(items):
+        matcher.set_seq2(b)  # one index per paragraph, reused for every pair (difflib docs: compare one to many)
+        b_new = key_b not in clean
+        for name_a, a, key_a in items[:j]:
+            if name_a == name_b or (not b_new and key_a in clean):
+                continue
+            if a == b:
+                hits.append((name_a, name_b, 1.0, a[:90]))
+                continue
+            # Cheap length prefilter first; SequenceMatcher is O(n*m).
+            if abs(len(a) - len(b)) > max(len(a), len(b)) * 0.35:
+                continue
+            matcher.set_seq1(a)
+            # real_quick_ratio() and quick_ratio() are documented upper bounds on ratio(), so skipping on
+            # them never misses a pair at the 0.80 bar (difflib docs).
+            if matcher.real_quick_ratio() < 0.80 or matcher.quick_ratio() < 0.80:
+                continue
+            ratio = matcher.ratio()
+            if ratio >= 0.80:
+                hits.append((name_a, name_b, ratio, a[:90]))
+    return hits, keys
+
+
 def check_structure_one_owner_per_concern() -> None:
     """Find a substantial paragraph that appears in two config files, verbatim OR near-verbatim.
 
@@ -678,46 +738,42 @@ def check_structure_one_owner_per_concern() -> None:
     that had already lost two of the owner's bullets — so the copy was no longer identical, an
     exact-match check passed, and a reader of the copy got a weaker rule than the one you wrote.
     Drift is not the thing that makes a duplicate acceptable; it is the damage the duplicate does.
+
+    A clean result stores its paragraph keys in the shared git dir; the next run compares only pairs with
+    a new paragraph. A failing run stores nothing, and AGENT_CONTRACT_NO_CACHE=1 compares every pair.
     """
+    filler = "the owner states this rule once and every other file points to it with one line " * 4
+    probe_hits, probe_keys = near_duplicates({"rules/a.md": filler, "rules/b.md": "x"}, set())
+    late_hits, _ = near_duplicates({"rules/a.md": filler, "rules/b.md": filler.replace("once", "one time")},
+                                   probe_keys)
+    check(not probe_hits and late_hits, "near_duplicates must find a near-copy added after a clean run")
+
     docs: dict[str, str] = {}
     for sub in ("rules", "references"):
         for p in (ROOT / sub).glob("*.md"):
             docs[f"{sub}/{p.name}"] = p.read_text(encoding="utf-8", errors="replace")
-
-    def blocks(text: str) -> list[str]:
-        out = []
-        for para in re.split(r"\n\s*\n", text):
-            norm = re.sub(r"\s+", " ", para).strip().strip("-*# ").lower()
-            # Long enough that a collision means copied text, not a coincidence.
-            if len(norm) >= 220:
-                out.append(norm)
-        return out
-
-    indexed = [(name, b) for name, text in sorted(docs.items()) for b in blocks(text)]
-    for i, (name_a, a) in enumerate(indexed):
-        for name_b, b in indexed[i + 1:]:
-            if name_a == name_b:
-                continue
-            if a == b:
-                ratio = 1.0
-            else:
-                # Cheap length prefilter first; SequenceMatcher is O(n*m) and this runs on every
-                # pair of long paragraphs in the config.
-                if abs(len(a) - len(b)) > max(len(a), len(b)) * 0.35:
-                    continue
-                # real_quick_ratio() and quick_ratio() are documented upper bounds on ratio(), so
-                # skipping on them never misses a pair at the 0.80 bar (difflib docs).
-                matcher = difflib.SequenceMatcher(None, a, b)
-                if matcher.real_quick_ratio() < 0.80 or matcher.quick_ratio() < 0.80:
-                    continue
-                ratio = matcher.ratio()
-            if ratio >= 0.80:
-                check(False,
-                      f"{name_a} and {name_b} carry the same rule ({ratio:.0%} identical). One must "
-                      f"own it; the other becomes a one-line pointer. A near-copy is worse than an "
-                      f"exact one — it has already drifted, so the two files now say different "
-                      f"things. Starts: {a[:90]}...")
-                return  # one report is enough; the fix is the same shape for the rest
+    ok, common = _git_in_root("rev-parse", "--path-format=absolute", "--git-common-dir")
+    cache = Path(common) / DUPLICATE_CACHE_NAME if ok and common else None
+    clean: set = set()
+    if cache and not os.environ.get("AGENT_CONTRACT_NO_CACHE"):
+        try:
+            clean = set(json.loads(cache.read_text(encoding="utf-8")).get("clean", []))
+        except (OSError, ValueError, AttributeError):
+            clean = set()
+    hits, keys = near_duplicates(docs, clean)
+    if hits:
+        name_a, name_b, ratio, start = hits[0]
+        check(False,
+              f"{name_a} and {name_b} carry the same rule ({ratio:.0%} identical). One must "
+              f"own it; the other becomes a one-line pointer. A near-copy is worse than an "
+              f"exact one — it has already drifted, so the two files now say different "
+              f"things. Starts: {start}...")
+        return  # one report is enough; the fix is the same shape for the rest
+    if cache:
+        with contextlib.suppress(OSError):
+            tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"clean": sorted(keys)}), encoding="utf-8")
+            os.replace(tmp, cache)
 
 
 def check_structure_no_whole_tree_staging() -> None:
@@ -3776,6 +3832,36 @@ def check_config_branch_ownership() -> None:
     check("config_land_queue.py lag" in (ROOT / "KPIS.md").read_text(), "KPIS.md lost the config landing lag SLI.")
 
 
+def check_contract_suite_runs_criteria_in_parallel() -> None:
+    probe = r"""
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
+m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
+def ok(): time.sleep(0.2)
+def bad(): m.check(False, "expected failure")
+def boom(): raise ValueError("boom")
+def slow(): raise m.LoadTimeout(["x"], 1, 2)
+checks = {"a_ok": ok, "b_bad": bad, "c_boom": boom, "d_slow": slow}
+ids = ["a-ok", "b-bad", "c-boom", "d-slow"]
+def verdicts(jobs):
+    return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
+print(json.dumps([verdicts(1), verdicts(2)]))
+"""
+    result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
+    try:
+        one, two = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        check(False, "the parallel runner probe printed no verdicts:\n" + result.stdout[-800:] + result.stderr[-800:])
+        return
+    want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
+    check(one == want, f"one worker gave the wrong verdicts: {one}")
+    check(two == one, f"two workers disagree with one: {two} vs {one}")
+    for cid in SERIAL_CRITERIA:
+        check(cid in CRITERION_IDS, f"SERIAL_CRITERIA names {cid}, which is no criterion")
+    check("AGENT_CONFIG_SUITE_JOBS" in (ROOT / "hooks/config-contract.test.py").read_text(),
+          "the worker count must stay overridable with AGENT_CONFIG_SUITE_JOBS")
+
+
 def check_config_landing_serializes_concurrent_landers() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config-land-check.test.py")],
                  timeout=max(180, RUN_TIMEOUT_S))
@@ -4158,6 +4244,10 @@ def check_suite_timeout_scales_with_host_load() -> None:
             pass
         result = run(["sleep", "0.5"], timeout=10)
         check(result.returncode == 0, "run() overrode an explicit per-call timeout with the default")
+        probe = "import os; print(os.environ.get('AGENT_TEST_TIME_SCALE', ''), os.environ.get('KEEP', ''))"
+        seen = run([sys.executable, "-c", probe], timeout=30, env=dict(os.environ, KEEP="kept")).stdout.split()
+        check(len(seen) == 2 and float(seen[0]) >= 1.0 and seen[1] == "kept",
+              f"run() must pass AGENT_TEST_TIME_SCALE (>= 1) to each child, keeping a caller's env, got {seen}")
         RUN_TIMEOUT_S = 0.2
         try:
             run(["sleep", "1"])
@@ -4318,6 +4408,91 @@ def write_last_failed(path: Path, failed: list[str]) -> None:
         os.replace(tmp, path)
     except OSError as e:
         print(f"note: could not write the last-failed cache {path}: {e}", file=sys.stderr)
+
+
+DURATIONS_NAME = "agent-config-contract-durations.json"
+
+
+def read_durations(path: Path) -> dict:
+    """Seconds per criterion from the last runs, kept next to the last-failed cache, for longest-first order."""
+    try:
+        got = json.loads(path.with_name(DURATIONS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in got.items() if isinstance(v, (int, float))} if isinstance(got, dict) else {}
+
+
+def write_durations(path: Path, seen: dict) -> None:
+    try:
+        merged = dict(read_durations(path), **{k: round(v, 2) for k, v in seen.items()})
+        target = path.with_name(DURATIONS_NAME)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(merged, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as e:
+        print(f"note: could not write the durations cache: {e}", file=sys.stderr)
+
+
+def suite_jobs(count: int) -> int:
+    """Worker processes for one run (pytest-xdist's -n): AGENT_CONFIG_SUITE_JOBS when set, else every CPU on
+    Linux, where the suite host runs it, and 1 on macOS, where a run shares the Mac with Simon's own work.
+    Each criterion runs alone in a forked worker, so its FAILURES, environment and cwd stay its own."""
+    raw = os.environ.get("AGENT_CONFIG_SUITE_JOBS", "")
+    if raw.isdigit() and int(raw) > 0:
+        jobs = int(raw)
+    else:
+        jobs = (os.cpu_count() or 1) if sys.platform.startswith("linux") else 1
+    return max(1, min(jobs, count))
+
+
+def run_criterion(cid: str, fn) -> tuple:
+    """(cid, failure messages, timed out under load, seconds) for one criterion."""
+    del FAILURES[:]
+    load = False
+    started = time.monotonic()
+    try:
+        fn()
+    except LoadTimeout as e:
+        FAILURES.append(f"check for {cid} {e}")
+        load = True
+    except Exception as e:  # noqa: BLE001
+        FAILURES.append(f"check for {cid} raised {type(e).__name__}: {e}")
+    return cid, list(FAILURES), load, time.monotonic() - started
+
+
+_POOL_CHECKS: dict = {}
+
+
+def _pool_worker(cid: str) -> tuple:
+    return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
+
+
+# Criteria that time a process's CPU progress or a lock's wait: they run alone after the parallel pool, as
+# pytest-xdist keeps a group on one worker (2026-12-12: the lock-lease check took a progressing holder over
+# when 3 other workers held the 4-CPU host, and passed alone).
+SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
+
+
+def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
+    """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
+    (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
+    if jobs <= 1:
+        for cid in runnable:
+            yield run_criterion(cid, checks[cid.replace("-", "_")])
+        return
+    import multiprocessing
+    _POOL_CHECKS.clear()
+    _POOL_CHECKS.update(checks)
+    alone = [c for c in runnable if c in SERIAL_CRITERIA]
+    order = sorted((c for c in runnable if c not in SERIAL_CRITERIA), key=lambda c: -durations.get(c, 1.0))
+    sys.stdout.flush()  # a forked worker must not inherit, and repeat, lines still in the parent's buffer
+    sys.stderr.flush()
+    if order:
+        with multiprocessing.get_context("fork").Pool(min(jobs, len(order)), maxtasksperchild=1) as pool:
+            yield from pool.imap_unordered(_pool_worker, order, chunksize=1)
+    for cid in alone:
+        yield run_criterion(cid, checks[cid.replace("-", "_")])
 
 
 def clean_tree() -> str:
@@ -4588,26 +4763,31 @@ def main() -> int:
     load_timeouts: set[str] = set()
     host = host_platform()
     skipped: list[str] = []
+    runnable: list[str] = []
     for cid, statement in selected:
         if cid in REQUIRES and not host.has(REQUIRES[cid]):
             skipped.append(cid)
             print(f"SKIP  {cid}: {host.reason(REQUIRES[cid])}")
-            continue
-        before = len(FAILURES)
-        try:
-            checks[cid.replace("-", "_")]()
-        except LoadTimeout as e:
-            FAILURES.append(f"check for {cid} {e}")
-            load_timeouts.add(cid)
-        except Exception as e:  # noqa: BLE001
-            FAILURES.append(f"check for {cid} raised {type(e).__name__}: {e}")
-        if len(FAILURES) > before:
-            failed_ids.append(cid)
-            print(f"FAIL  {cid}\n      {statement}", file=sys.stderr)
-            for msg in FAILURES[before:]:
-                print(f"      -> {msg}", file=sys.stderr)
         else:
-            print(f"PASS  {cid}")
+            runnable.append(cid)
+    statements = dict(selected)
+    durations = read_durations(cache)
+    jobs = suite_jobs(len(runnable))
+    if jobs > 1:
+        print(f"running {len(runnable)} criteria on {jobs} workers, slowest first", flush=True)
+    seen: dict = {}
+    for cid, messages, load, seconds in run_criteria(runnable, checks, jobs, durations):
+        seen[cid] = seconds
+        if load:
+            load_timeouts.add(cid)
+        if messages:
+            failed_ids.append(cid)
+            print(f"FAIL  {cid}\n      {statements[cid]}", file=sys.stderr, flush=True)
+            for msg in messages:
+                print(f"      -> {msg}", file=sys.stderr, flush=True)
+        else:
+            print(f"PASS  {cid}", flush=True)
+    write_durations(cache, seen)
 
     ran = {cid for cid, _ in selected}
     if full:

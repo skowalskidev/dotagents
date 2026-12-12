@@ -102,6 +102,16 @@ OPAQUE_HIT_RE = re.compile(r"\bgh\b[\s\S]*\bmerge\b|\bgit\b[\s\S]*\bpush\b[\s\S]
 QUICK_RE = re.compile(r"gh|git|curl|wget|http|xh|merge|push|graphql|eval|python|node|perl|ruby|deno|bun|php", re.I)
 
 
+
+def _content_text(content):
+    """bin/transcript_index.py content_text: text blocks only, never a screenshot's base64 (2026-12-12)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_guard_transcript_index", os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "transcript_index.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.content_text(content)
+
 def plain(text: str) -> str:
     """text as the shell joins it, quotes and backslashes dropped: `'g'h`, `me''rge` and `g\\h` read plainly."""
     return re.sub(r"['\"\\]", "", text)
@@ -1082,7 +1092,7 @@ def _typed_step(state: dict, e: dict, streams) -> dict:
         origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
         if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"
                 and origin.get("kind") not in ("task-notification", "peer")):
-            text = str(att.get("prompt") or "")
+            text = _content_text(att.get("prompt") or "")
     elif (kind == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
           and typed_origin(e)):
         content = message.get("content")
