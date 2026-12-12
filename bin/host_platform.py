@@ -403,6 +403,45 @@ def _swap_used_percent(info):
     return round(100 * used / total) if total else None
 
 
+def memory_capacity(info=None):
+    """Linux memory admission inputs shared by placement and heavy-step admission.
+
+    None is unmeasured. Linux exposes fixed SwapTotal/SwapFree in KiB; no swap
+    means zero total and must never be treated as full swap.
+    """
+    if info is None and platform.system() == 'Darwin':
+        return mac_memory_capacity()
+    info = _meminfo() if info is None and Path('/proc/meminfo').exists() else (info or {})
+    return {'mem_available_gib': _gib(info.get('MemAvailable')),
+            'ram_gib': _gib(info.get('MemTotal')),
+            'swap_total_gib': info.get('SwapTotal', 0) / 1024 ** 2 if info else None,
+            'swap_free_gib': info.get('SwapFree', 0) / 1024 ** 2 if info else None,
+            'psi_memory_some10': _psi_some10('memory')}
+
+
+def mac_memory_capacity():
+    """Bounded query-only reads. Reclaimable pages exclude purgeable to avoid double counting."""
+    import re
+    def read(command):
+        try:
+            p = subprocess.run(command, capture_output=True, text=True, timeout=5, check=False)
+            return p.stdout.strip() if p.returncode == 0 else ''
+        except (OSError, subprocess.TimeoutExpired):
+            return ''
+    vm = read(['/usr/bin/vm_stat'])
+    page = re.search(r'page size of (\d+) bytes', vm)
+    counts = dict(re.findall(r'^Pages (free|inactive|speculative):\s+(\d+)\.', vm, re.M))
+    available = sum(int(n) for n in counts.values()) * int(page[1]) / 1024 ** 3 if page and counts else None
+    swap = read(['/usr/sbin/sysctl', '-n', 'vm.swapusage'])
+    values = {k: float(v) / 1024 for k, v in re.findall(r'(total|used|free) = ([0-9.]+)M', swap)}
+    pressure = read(['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'])
+    ram = read(['/usr/sbin/sysctl', '-n', 'hw.memsize'])
+    return {'mem_available_gib': available, 'ram_gib': int(ram) / 1024 ** 3 if ram.isdigit() else None,
+            'swap_total_gib': values.get('total'), 'swap_free_gib': values.get('free'),
+            'memory_pressure_level': int(pressure) if pressure.isdigit() else None,
+            'psi_memory_some10': None}
+
+
 def load():
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
@@ -414,17 +453,16 @@ def load():
     avg = os.getloadavg()
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
     idle = smoothed_idle(idle) if idle is not None else None
+    memory = memory_capacity(info if linux else None)
     return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'load15_per_core': round(avg[2] / cores, 2),
-            'mem_available_gib': _gib(info.get('MemAvailable')),
+            **memory,
             'steal_percent': steal,
             'cpu_idle_percent': idle,
             'psi_cpu_some10': _psi_some10('cpu'),
-            'psi_memory_some10': _psi_some10('memory'),
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
-            'agents': _agent_count(), 'cores': cores,
-            'ram_gib': _gib(info.get('MemTotal')) if linux else hardware()['ram_gib']}
+            'agents': _agent_count(), 'cores': cores}
 
 
 def main(argv):

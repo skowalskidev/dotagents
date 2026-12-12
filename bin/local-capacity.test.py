@@ -402,6 +402,17 @@ class GateTests(unittest.TestCase):
         self.assertFalse([cmd for cmd in calls if cmd[0] == "/usr/sbin/sysctl"])
         self.assertFalse(hasattr(gate, "memory_pressure_level"))
 
+    def test_full_swap_and_low_available_ram_share_the_allocator_guard(self):
+        memory = {"ram_gib": 16, "mem_available_gib": 8, "swap_total_gib": 8, "swap_free_gib": 33 / 1024}
+        self.assertIn("swap full", gate.host_reading(sample=(90, 1, 4, 0), profile=(True, memory))[1])
+        with mock.patch.object(gate, "sample_host", return_value=(90, 1, 4, 0)), \
+                mock.patch.object(gate, "dedicated_profile", return_value=(False, None)), \
+                mock.patch.object(gate.host_platform, "memory_capacity", return_value=memory), \
+                mock.patch.object(gate.Path, "exists", return_value=True):
+            self.assertIn("swap full", gate.host_reading()[1])
+            memory.update(swap_free_gib=4, mem_available_gib=0.1)
+            self.assertIn("available RAM", gate.host_reading()[1])
+
     def test_a_dedicated_box_runs_flat_out_and_defers_on_memory(self):
         # asus 2026-12-11: 4 cores at 0.7% idle, load 5.8, PSI memory 0, 5 GiB of 7.1 available
         saturated = (0.7, 5.8, 4, 0.0)
