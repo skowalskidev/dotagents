@@ -294,6 +294,39 @@ def test_a_criterion_the_host_fails_is_decided_here():
         mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
 
 
+def test_host_hand_backs_start_here_while_the_host_runs():
+    """A criterion the host handed back last time starts here before the host run returns; only a new
+    hand-back runs here afterwards; a criterion the host now passes leaves the list."""
+    events = []
+    real_remote, real_local, real_host = mod.remote_suite, mod.local_suite, mod.suite_host
+    try:
+        mod.suite_host = lambda: "box"
+
+        def remote(root, host, extra, timeout):
+            time.sleep(0.3)
+            events.append("remote-done")
+            return subprocess.CompletedProcess(["ssh"], 1, "PASS  a\nFAIL  fonts\nSKIP  sim: needs macos\nFAIL  ruby\n", "")
+
+        def local(root, *extra, timeout):
+            only = tuple(extra[i + 1] for i, a in enumerate(extra) if a == "--only")
+            events.append(("local", only))
+            return subprocess.CompletedProcess(["here"], 0, "".join(f"PASS  {c}\n" for c in only), "")
+        mod.remote_suite, mod.local_suite = remote, local
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            gaps = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir")) / mod.HOST_GAPS
+            gaps.write_text(json.dumps({"criteria": ["sim", "fonts", "a"]}))
+            r = mod.run_suite(str(repo.config), timeout=60)
+            kept = json.loads(gaps.read_text())["criteria"]
+        check(r.returncode == 0, f"overlap: every hand-back passed here but the run failed: {r.stdout}")
+        check(events[:2] == [("local", ("sim", "fonts", "a")), "remote-done"],
+              f"overlap: the known hand-backs did not start here before the host run returned: {events}")
+        check(events[2:] == [("local", ("ruby",))], f"overlap: only the new hand-back should run here after: {events}")
+        check(kept == ["sim", "fonts", "ruby"], f"overlap: the gap list did not drop the host-passed one or add the new: {kept}")
+    finally:
+        mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
+
+
 def test_suites_run_on_a_remote_linux_machine_unless_local():
     """suite_host: AGENT_LAND_SUITE_HOST=local runs here; a named host wins; otherwise the first registered remote
     Linux machine with ssh."""
@@ -956,7 +989,7 @@ def test_a_yielding_process_holds_no_lock():
 
 
 def main():
-    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
