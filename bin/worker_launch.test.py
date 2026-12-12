@@ -7,6 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import contextlib
+import io
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
@@ -51,7 +54,7 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
     return state, run
 
 
-def args(on=None, boundary=None):
+def args(on='here', boundary=None):
     return argparse.Namespace(name='w1', cwd='/tmp', on=on, parent=None, wait=1, brief='do the thing',
                               boundary=boundary)
 
@@ -68,14 +71,14 @@ os.environ['HOME'] = home
 (Path(home) / '.agents' / '.git').mkdir(parents=True)
 log = Path(home) / '.agents' / '.git' / worker_launch.LOG
 
-for on in (None, 'server'):
+for on in ('here', 'server'):
     state, run = fake_hc(codex_starts=True)
     rc, result = worker_launch.launch(args(on), run=run, sleep=lambda s: None)
     check(rc == 0 and result['provider'] == 'openai' and not result['fallback_from'],
           f'order: codex was not started first ({on}): {result}')
-    check('codex-launch.py' in state['runs'][0][-2] and (('--on' in state['runs'][0]) == bool(on)),
+    check('codex-launch.py' in state['runs'][0][-2] and (('--on' in state['runs'][0]) == (on != 'here')),
           f'order: wrong launch command ({on}): {state["runs"]}')
-    if on:
+    if on != 'here':
         check(state['runs'][0][-2] == '/home/w/.agents/bin/codex-launch.py', f'remote: launcher path not absolute: {state["runs"][0][-2]}')
 check(not log.exists(), 'a clean codex start must not log a fallback')
 
@@ -119,7 +122,7 @@ check(rc == 2 and not state['runs'], f'boundary: --boundary disagreeing with the
 ident.write_text(json.dumps({**IDENT, 'workerProviderOrder': ['anthropic', 'openai']}))
 log.unlink(missing_ok=True)
 state, run = fake_hc(codex_starts=True)
-rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
+rc, result = worker_launch.launch(args(), run=run, sleep=lambda s: None)
 check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_from']
       and 'claude-launch.py' in state['runs'][0][-2],
       f'claude-first order: claude was not started first, or codex ran: {result} {state["runs"]}')
@@ -163,6 +166,78 @@ for brief, want in (('Codex only. Fix the sweep.', ['openai']), ('Mode: draft\nP
                     ('Run this on Claude only.', ['anthropic']), ('Fix the sweep.', ['anthropic', 'openai']),
                     ('Codex only or Claude only, whichever is free', ['anthropic', 'openai'])):
     check(worker_launch.order(brief) == want, f'named provider: {brief!r} -> {worker_launch.order(brief)}, want {want}')
+
+# Omitted --on invokes the real allocator, with only live probes and files isolated.
+ident.write_text(json.dumps(IDENT))
+def placement_machine(name, platform, local=False, boundary='personal'):
+    return {'name': name, 'local': local, 'ssh': None if local else name,
+            'herdr': None if local else name, 'boundary': boundary, 'state': 'ready',
+            'role': 'orchestrator' if local else 'worker',
+            'subscriptions': [{'agent': a, 'boundary': boundary} for a in ('codex', 'claude')],
+            'audit': {'os': platform, 'capabilities': {'macos': platform == 'macos'},
+                      'hardware': {'cores': 8, 'ram_gib': 32}}}
+
+fleet = [placement_machine('mac', 'macos', True), placement_machine('server', 'linux')]
+loads = {'mac': {'load_per_core': 3.3, 'cpu_idle_percent': 12, 'mem_available_gib': None,
+                 'steal_percent': None},
+         'server': {'load_per_core': 0.1, 'cpu_idle_percent': 95, 'mem_available_gib': 24,
+                    'steal_percent': 0}}
+registry.write_text(json.dumps({'machines': fleet}))
+alloc = worker_launch.machine_allocator
+for on, needs, brief, want in (
+        (None, 'any', 'Review the patch.', 'server'),
+        (None, 'macos', 'Run native checks.', 'here'),
+        ('here', 'any', 'Review the patch.', 'here'),
+        (None, None, 'Run the iOS build with Xcode.', 'here'),
+        (None, None, 'Fix home-machine config.', 'here'),
+        (None, 'linux', 'Review the patch.', 'server')):
+    state, run = fake_hc(True)
+    request = args(on)
+    request.needs, request.brief = needs, brief
+    output = io.StringIO()
+    with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(loads)), [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            mock.patch.object(alloc, 'reserve') as reserved, contextlib.redirect_stderr(output):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+    check(rc == 0 and result.get('on') == want, f'placement {on}/{needs}/{brief}: {result}')
+    launched = state['runs'][0] if state['runs'] else []
+    check(bool('--on' in launched) == (want == 'server'), f'placement launch path: {launched}')
+    check(reserved.call_count == (0 if on else 1), f'placement reservations: {reserved.call_args_list}')
+    lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
+    check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
+
+# Cross-machine homes differ; retain the home-relative worktree path and re-check its origin there.
+state, run = fake_hc(True)
+request = args(None)
+request.cwd = str(Path(home) / '.herdr/worktrees/app/review')
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve'):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+launched = state['runs'][0] if state['runs'] else []
+check(rc == 0 and launched[launched.index('--cwd') + 1] == '/home/w/.herdr/worktrees/app/review',
+      f'remote home mapping: {result} {launched}')
+
+for missing_on in ('bash', 'ssh'):
+    state, base = fake_hc(True)
+    def missing_origin(cmd, **kw):
+        if cmd[0] == missing_on and 'remote get-url origin' in cmd[-1]:
+            return subprocess.CompletedProcess(cmd, 128, '', 'missing checkout')
+        return base(cmd, **kw)
+    with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            mock.patch.object(alloc, 'reserve'):
+        rc, result = worker_launch.launch(args(None), run=missing_origin, sleep=lambda s: None)
+    check(rc == 2 and not state['runs'] and 'cannot read git origin' in result.get('error', ''),
+          f'missing {missing_on} checkout must fail before launch: {result}')
+
+# Refused or unreachable placement never silently falls back to local.
+for absent in ([], [placement_machine('work-only', 'linux', boundary='work')]):
+    registry.write_text(json.dumps({'machines': absent}))
+    state, run = fake_hc(True)
+    with mock.patch.object(alloc, 'live_loads', return_value=({'work-only': loads['server']}, [])):
+        rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
+    check(rc != 0 and not state['runs'], f'placement refusal launched locally: {result}')
 
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))

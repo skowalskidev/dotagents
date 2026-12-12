@@ -255,8 +255,9 @@ because a hook or server that fails without blocking is silent (code.claude.com/
 
 DO read `bin/config_health.py` output as recorded evidence under `rules/self-healing-config.md`: it lists every
 hook or MCP server command that cannot start (missing file, broken venv symlink, missing shebang interpreter,
-a Python hook that does not compile), every part the transcripts record failing (`hook_non_blocking_error`
-in 2+ sessions or 3+ times, `failedMcpServers` in 2+ sessions) and every failed `com.agents.*` launchd job.
+a Python hook that does not compile), every part the event log records failing (§ Config event log: a
+`hook_error` crash in 2+ sessions or 3+ times, `mcp_failed` in 2+ sessions), a stalled extractor and every
+failed `com.agents.*` launchd job.
 - **Session start:** `hooks/config-status.sh` prints its `CONFIG BROKEN` block (empty when healthy). Queue each
   `config` part in `.context/config-lessons.md` and repair it at session end, or at once when it blocks the task.
   Give Simon one line per `outside` part (a tool's own install, a project hook) with the fix it names.
@@ -268,6 +269,28 @@ DO add a check here when a new class of silent failure is found (a sink that sto
 one detector in `config_health.py`, one fixture case in its test, never a reminder in prose.
 TEST: `bin/config_health.test.py` finds each class, stays silent on a healthy config, a stale session's
 already-repaired ENOENT and a one-session MCP blip, and fails against a checker that skips any detector.
+
+## Config event log: the source of truth, every readout derived
+
+DO treat `state/config-events/events-YYYY-MM.jsonl` (`bin/config_events.py`) as the config's one telemetry
+record, and derive every scoreboard and health finding from it: `config_health.py` and `config-metrics.py` call
+`config_events.update()` then `query()`, never parse transcripts themselves. A new readout is a query over the
+log; a new signal is one more event kind in the extractor plus a fixture case in `bin/config_events.test.py`.
+Each event keeps allowlisted fields only (its own timestamp, a stable id, a scrubbed reason of at most 300
+characters, input key lengths, `source_ref` back to the transcript line), so the evidence outlives Claude Code's
+90-day transcript sweep. The extractor reads only bytes appended since its last run (about 40 s for the first
+10 GB pass, under 0.1 s with nothing new). `config_events.py freshness` is its dead man's switch; config health
+reports it as a broken part. DON'T add a cloud sink, a second transcript parser or a store of counts.
+WHY: 2026-12-12, the Firestore store held 831 distinct timestamps for 86k events (session-end times), 22% of its
+session ids damaged by a redactor, no reasons and no pointer back, while two tools parsed transcripts separately.
+TEST: `python3 ~/.agents/bin/config_events.test.py` (replay dedupe with a mutant control, appended bytes only,
+secret masking, untouched ids and timestamps, freshness).
+
+| Practice | Source | What we take |
+|---|---|---|
+| One wide, structured line per unit of work, queried later | [Stripe: canonical log lines](https://stripe.com/blog/canonical-log-lines), [Honeycomb: structured events](https://www.honeycomb.io/blog/structured-events-basis-observability) | Rich raw events; readouts are queries |
+| Allowlist fields, never collect input values | [OpenTelemetry: handling sensitive data](https://opentelemetry.io/docs/security/handling-sensitive-data/) | Fixed field set, scrubbed reason, input lengths only |
+| Registry of last offset per file | [Filebeat: how it works](https://www.elastic.co/docs/reference/beats/filebeat/how-filebeat-works) | `watermarks.json` byte offsets |
 
 ## Finish a config repair
 
@@ -350,7 +373,8 @@ session: a fold over the entries appended since its last byte offset (`fold`), o
 (`tail_lines`, `last_assistant_text`, `reverse_lines`). DON'T `read_text()` or iterate the whole transcript in
 a hook. Orders come from `decisions.jsonl` first (`bin/decision_ledger.py`); the typed-message fold is the
 fallback and the record of Simon's words. A full read is only for an offline engine (`bin/kpi.py`, nightly
-learning). NUMBER: each hook reader at most 1 s on a 150 MB transcript once the index exists; the merge guard
+learning) or the all-transcripts event log (`bin/config_events.py`, its own byte offsets; § Config event log).
+NUMBER: each hook reader at most 1 s on a 150 MB transcript once the index exists; the merge guard
 at most 5 s. TEST: `python3 ~/.agents/bin/transcript_index.test.py` and
 `python3 ~/.agents/hooks/git-commit-guard.test.py --only long-transcript`.
 WHY: on 9 Dec 2026 an orchestrator's transcript reached 136 MB; the merge guard re-parsed it per call (9.1 s of

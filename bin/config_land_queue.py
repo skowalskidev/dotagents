@@ -62,6 +62,7 @@ POST_MERGE_TIMEOUT_S = 4 * 3600
 LOCK_WAIT_S = 4 * 3600
 LAG_SLO_MIN = 30
 WAIT_WARN_MIN = 60
+WAIT_POLL_S = 15  # wait's re-read of the local queue files; local and cheap, never a remote call
 
 
 _LANDCHECK = None
@@ -397,6 +398,33 @@ def lag(root, days=7, now=None):
             "met": bool(lags) and pct(lags, 0.9) <= LAG_SLO_MIN}
 
 
+def wait(root, branch, timeout=LAND_TIMEOUT_S, interval=WAIT_POLL_S, sleep=time.sleep, clock=time.time):
+    """Block until this attempt of `branch` lands (0) or is blocked (2), the one sanctioned way to be told,
+    so no session hand-writes a status loop. 3: never queued; 4: queued with no marshal; 124: timed out.
+    The attempt is the entry's enqueued_at, so an older blocked row of the same branch never answers."""
+    start = clock()
+    attempt = None
+    while True:
+        queued = next((e for e in entries(root) if e["branch"] == branch), None)
+        if queued:
+            attempt = queued["enqueued_at"]
+            if not marshal_pid(root):
+                return 4, f"{branch} is queued but no marshal runs: config_land_queue.py kick"
+        rows = [r for r in history(root) if r.get("branch") == branch]
+        if attempt is not None:
+            rows = [r for r in rows if r.get("enqueued_at") == attempt]
+        if rows and not queued:
+            r = rows[-1]
+            if r.get("result") == "landed":
+                return 0, f"landed {branch} as {r.get('sha', '')[:12]}"
+            return 2, f"blocked {branch}: {r.get('reason', '')} (log {r.get('log', '-')})"
+        if not queued and attempt is None:
+            return 3, f"{branch} is not queued and has no landing record: enqueue it first"
+        if clock() - start >= timeout:
+            return 124, f"{branch} still {'queued' if queued else 'unrecorded'} after {int(timeout)} s"
+        sleep(interval)
+
+
 def waiting(root, minutes=WAIT_WARN_MIN, now=None):
     """(branch, minutes since its last commit, state) for each unlanded branch past the window."""
     now = now or time.time()
@@ -433,13 +461,17 @@ def main(argv=None):
     p.add_argument("--days", type=float, default=7)
     p = sub.add_parser("waiting")
     p.add_argument("--minutes", type=float, default=WAIT_WARN_MIN)
+    p = sub.add_parser("wait")
+    p.add_argument("--branch", required=True)
+    p.add_argument("--timeout", type=float, default=LAND_TIMEOUT_S)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "enqueue":
             branch, pos, total, pid = enqueue(a.root, a.reviewed, a.session or cb.session_from_env())
             print(f"queued {branch}: position {pos} of {total}; marshal pid {pid}; "
                   f"log {common(a.root) / MARSHAL_LOG}. Hand off and end the turn: the marshal lands it, removes "
-                  f"the worktree, and records a blocker in config_branches.py if it cannot.")
+                  f"the worktree, and records a blocker in config_branches.py if it cannot. To be told the outcome, "
+                  f"run `config_land_queue.py wait --branch {branch}` in the background (0 landed, 2 blocked).")
         elif a.cmd == "marshal":
             return marshal(a.root)
         elif a.cmd == "kick":
@@ -454,6 +486,10 @@ def main(argv=None):
                 print(f"post-merge pending: {p.get('branch') or '?'} {p['sha'][:12]} landed {p.get('at', '?')}")
             for r in history(a.root)[-10:]:
                 print(f"- {r['result']} {r['branch']} {r.get('sha', '')[:12]} lag {r.get('lag_min', '-')} min")
+        elif a.cmd == "wait":
+            code, msg = wait(a.root, a.branch, a.timeout)
+            print(msg)
+            return code
         elif a.cmd == "lag":
             print(json.dumps(lag(a.root, a.days)))
         else:

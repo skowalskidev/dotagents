@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for config-metrics.py: the local-transcript scorer.
+"""Tests for config-metrics.py: the scorer derived from the local event log (bin/config_events.py).
 
-Stdlib only, no network. A small fixture transcript holds one Skill call, one reference Read, one
+Stdlib only, no network. collect() extracts the fixture into a throwaway event log (CONFIG_EVENTS_HOME), then
+derives every count from it. A small fixture transcript holds one Skill call, one reference Read, one
 bin/ script run through Bash that errors, and one hook denial worded the way
 hooks/secret-echo-guard.py words it. The checks prove:
   - the Skill call counts as a use of that skill, by folder name,
@@ -23,6 +24,8 @@ from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "config-metrics.py")
+_STATE = tempfile.TemporaryDirectory()  # the event log under test, never the real state/config-events
+os.environ["CONFIG_EVENTS_HOME"] = _STATE.name
 _spec = importlib.util.spec_from_file_location("config_metrics", SRC)
 m = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(m)
