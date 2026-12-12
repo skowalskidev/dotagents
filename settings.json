@@ -325,7 +325,7 @@
         ]
       },
       {
-        "matcher": "CronCreate|CronDelete",
+        "matcher": "CronCreate|CronDelete|CronList",
         "hooks": [
           {
             "type": "command",

@@ -193,5 +193,26 @@ class SkillMatchTests(unittest.TestCase):
         self.assertEqual(sm.check(self.transcript([ask, declined])), [])
 
 
+class LargePromptTests(unittest.TestCase):
+    """2026-12-12: `kpi.py session` never finished on a long session. A queued message holding a screenshot was read as
+    str() of its block list (200 KB of base64), and an unanchored lookahead signal retried at every offset."""
+
+    def test_f_a_queued_image_message_reads_as_its_text_only(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_ti", Path(__file__).resolve().parent / "transcript_index.py")
+        ti = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ti)
+        blocks = [{"type": "image", "source": {"type": "base64", "data": "A" * 200000}}, {"type": "text", "text": "fix it"}]
+        self.assertEqual(ti.content_text(blocks), "fix it")
+        self.assertEqual(ti.content_text("plain"), "plain")
+
+    def test_f_every_signal_is_linear_on_a_large_prompt(self):
+        import time
+        big = "x " * 10000 + "screenshots"  # 20 KB: about 7 s with the old unanchored signal, under 10 ms anchored
+        start = time.monotonic()
+        sm.match(big)
+        self.assertLess(time.monotonic() - start, 2.0, "a signal regex is superlinear on a 20 KB prompt")
+
+
 if __name__ == "__main__":
     unittest.main()

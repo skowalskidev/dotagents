@@ -51,7 +51,11 @@ record; the HTML is a replaceable view, not another store.
 Every task session is a gauntlet session. Each new request, correction and decision is folded into
 the same plan before work continues. Stable request IDs link to checks and evidence; tangents keep a
 return point, and unfinished work stays visible through compaction and handoff. Before finishing,
-the agent rechecks all recorded asks and continues any ready work. Cancelled or superseded requests
+the agent rechecks all recorded asks and continues any ready work. A bounded Stop check reconciles
+obligations against fresh facts and refuses an open item without a named human step, a busy owner
+with an ETA, or an armed wake. Untouched legacy asks stay outside the current session's gate.
+After three unchanged refusals the turn may end, recording a KPI miss to resume on the next prompt.
+Idle actionable work and refused config landings remain visible. Cancelled or superseded requests
 retain the decision; blocked work retains its next action.
 
 Each session ends with config learning. Once every task is verified, the hand-back asks Simon to say
