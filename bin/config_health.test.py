@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """bin/config_health.py both ways: every broken-part class it exists for is found, and a healthy config,
-a stale session's old failure and a one-session blip stay silent. Runs in a throwaway HOME."""
+a stale session's old failure and a one-session blip stay silent. Transcript failures arrive through the event log
+(bin/config_events.py, state under the throwaway HOME), so they outlive a deleted transcript and age out of the
+window; a failing extractor is itself reported. Runs in a throwaway HOME."""
 import json
 import os
 import subprocess
@@ -117,18 +119,30 @@ def main():
         for f in (home / ".claude" / "projects" / "p").iterdir():
             f.unlink()
         rc, out = run(home, "scan")
-        check("clean config exits 0", rc == 0 and "0 broken" in out, out)
         check("repaired parts listed as resolved", "resolved: hooks/missing.sh" in out, out)
+        check("events outlive their deleted transcripts", "bin/crashy.py" in out and "mcp:dead" in out, out)
+        rc, out = run(home, "scan", "--hours", "0.001")  # the failures age out of the window
+        check("clean config exits 0", rc == 0 and "0 broken" in out, out)
+        check("aged-out failures listed as resolved", "resolved: bin/crashy.py" in out, out)
         check("lessons file removed when clean", not lessons.exists())
         rc, line = run(home, "session-line")
         check("session-line silent when clean", rc == 0 and line.strip() == "", line)
         # heartbeat: a failed scheduled job and a nightly run with no recent success are broken
         jobs = "PID\tStatus\tLabel\n-\t0\tcom.agents.nightly-learning\n-\t78\tcom.agents.quota-resume\n-\t5\tcom.other.x\n"
-        rc, out = run(home, "scan", launchctl=jobs)
+        rc, out = run(home, "scan", "--hours", "0.001", launchctl=jobs)
         check("finds a failed com.agents job", "launchd:com.agents.quota-resume" in out and "status 78" in out, out)
         check("ignores other launchd jobs", "com.other.x" not in out, out)
-        rc, out = run(home, "scan", launchctl=jobs.replace("78", "0"))
+        rc, out = run(home, "scan", "--hours", "0.001", launchctl=jobs.replace("78", "0"))
         check("clean jobs pass", rc == 0, out)
+        # the extractor itself: an update that cannot write is a broken part, never a silent gap
+        events = home / ".agents" / "state" / "config-events"
+        events.chmod(0o500)
+        try:
+            rc, out = run(home, "scan", "--hours", "0.001")
+        finally:
+            events.chmod(0o700)
+        check("a failing extractor is reported", rc == 1 and "bin/config_events.py" in out and "update failed" in out,
+              out)
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)  # no config at all: never crashes, never claims health it cannot see
         rc, line = run(home, "session-line")

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Periodic health scheduling, incident ownership and cleanup boundaries, entirely offline."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import machine_health as h
+
+
+class Health(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=self.tmp.name, AGENT_MACHINE_HEALTH='on')
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_thresholds_preserve_unknowns_and_do_not_treat_cpu_as_failure(self):
+        row = {'cpu_percent': 100, 'herdr_available': True, 'logs': {}, 'auth': {},
+               'memory': {'ram_gib': 16, 'mem_available_gib': 8}}
+        self.assertEqual(h.findings({'box': row}), [])
+        row.update(swap_percent=99, stale_candidates=2)
+        row['memory']['memory_pressure_level'] = 2
+        row['logs'] = {'new_oom_events': 1, 'unknown': ['denied'], 'failed_units': {'system': ['x.service']}}
+        kinds = {x['kind'] for x in h.findings({'box': row})}
+        self.assertTrue({'swap-headroom', 'memory-pressure', 'oom', 'unknown-logs', 'failed-units', 'idle-candidates'} <= kinds)
+        self.assertEqual(h.findings({'box': {'unknown': 'offline'}})[0]['kind'], 'unknown')
+
+    def test_due_is_global_and_nonblocking_and_retries_after_cadence(self):
+        class Child:
+            pid = 987654
+        with patch.object(h.subprocess, 'Popen', return_value=Child()) as launch, patch.object(h.time, 'time', return_value=100000):
+            a = h.start_due(self.tmp.name, 't2')
+            b = h.start_due(self.tmp.name, 't3')
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(a['pid'], 987654)
+        self.assertEqual(b['skipped'], 'not due')
+        self.assertTrue(launch.call_args.kwargs['start_new_session'])
+        with patch.object(h.subprocess, 'Popen', return_value=Child()) as launch, patch.object(h.time, 'time', return_value=108000):
+            h.start_due(self.tmp.name, 't2')
+        self.assertEqual(launch.call_count, 1)
+
+    def test_forced_nightly_and_disabled_fixture(self):
+        with patch.dict(os.environ, AGENT_MACHINE_HEALTH='off'), patch.object(h.subprocess, 'Popen') as launch:
+            self.assertEqual(h.start_due(self.tmp.name)['skipped'], 'disabled')
+        launch.assert_not_called()
+        h.status.atomic_json(Path(self.tmp.name) / 'schedule.json', {'at': 100000})
+        with patch.object(h.time, 'time', return_value=100001), patch.object(h.subprocess, 'Popen') as launch:
+            launch.return_value.pid = 987654
+            h.start_due(self.tmp.name, force=True)
+        launch.assert_called_once()
+
+    def test_cleanup_only_delegates_to_reaper_and_skips_unknown(self):
+        with patch.object(h.status, 'run', return_value=(0, '')) as run:
+            results = h.cleanup_machines({'local': {}, 'box': {}, 'offline': {'unknown': 'offline'}})
+        self.assertEqual(run.call_count, 2)
+        self.assertIn('session-reaper.py', ' '.join(run.call_args_list[0].args[0]))
+        self.assertIn('session-reaper.py', ' '.join(run.call_args_list[1].args[0]))
+        self.assertEqual(results['offline'], 'skipped: machine not measured')
+        self.assertFalse(any('kill' == arg for call in run.call_args_list for arg in call.args[0]))
+
+    def test_read_only_pass_never_calls_cleanup(self):
+        with patch.object(h.status, 'fleet', return_value={'box': {'unknown': 'offline'}}), \
+                patch.object(h.status, 'save'), patch.object(h, 'obligation', return_value='machine-health'), \
+                patch.object(h, 'cleanup_machines') as cleanup:
+            report = h.run_check(self.tmp.name, 't2')
+        cleanup.assert_not_called()
+        self.assertEqual(report['obligation'], 'machine-health')
+
+    def test_cleanup_records_observed_memory_delta_not_claimed_causality(self):
+        before = {'box': {'unknown': 'test', 'memory': {'mem_available_gib': 1}, 'swap_used_gib': 8, 'agent_processes': 10}}
+        after = {'box': {'unknown': 'test', 'memory': {'mem_available_gib': 3}, 'swap_used_gib': 6, 'agent_processes': 5}}
+        with patch.object(h.status, 'fleet', side_effect=[before, after]), patch.object(h.status, 'save'), \
+                patch.object(h, 'obligation'), patch.object(h, 'cleanup_machines', return_value={'box': 'test'}):
+            h.obligation.return_value = 'machine-health'
+            report = h.run_check(self.tmp.name, 't2', cleanup=True)
+        self.assertEqual(report['memory_change']['box']['available_change_gib'], 2)
+        self.assertEqual(report['memory_change']['box']['swap_used_change_gib'], -2)
+        self.assertIn('not isolated', report['memory_change']['box']['note'])
+
+    def test_obligation_is_single_and_quiet_window_does_not_erase_incident(self):
+        import obligations
+        issues = [{'machine': 'box', 'kind': 'oom'}]
+        with patch.object(obligations, 'store_state', return_value=({}, {})), patch.object(obligations, 'store_add') as add:
+            h.obligation(self.tmp.name, 't2', issues)
+        self.assertEqual(add.call_args.args[1]['id'], 'machine-health')
+        previous = dict(add.call_args.args[1], state='open')
+        with patch.object(obligations, 'store_state', return_value=({'machine-health': previous}, {})), \
+                patch.object(obligations, 'store_add') as add:
+            h.obligation(self.tmp.name, 't2', issues)
+            self.assertEqual(h.obligation(self.tmp.name, 't2', []), 'machine-health')
+        add.assert_not_called()
+
+    def test_heartbeat_fires_only_for_driving_session(self):
+        import obligations as ob
+        with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, '_drives', return_value=False), \
+                patch.object(h, 'start_due') as due:
+            ob.heartbeat(self.tmp.name, 's2', 't2')
+        due.assert_not_called()
+        # The existing heartbeat source places the trigger after the drives guard.
+        text = Path(ob.__file__).read_text()
+        part = text.split('def heartbeat(', 1)[1].split('def ', 1)[0]
+        self.assertLess(part.index('if not out["drives"]'), part.index('machine_health.start_due'))
+
+    def test_nightly_wiring_runs_even_before_skipped_learning(self):
+        spec = importlib.util.spec_from_file_location('nightly_under_test', Path(__file__).with_name('nightly_learning.py'))
+        n = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(n)
+        calls = []
+        with patch.object(h, 'start_due', side_effect=lambda *a, **k: calls.append('health')), \
+                patch.object(n, 'learn', side_effect=lambda *a: calls.append('learn') or 0), \
+                patch.object(n, 'cleanup', return_value='ok'):
+            n.run('launchd')
+        self.assertEqual(calls, ['health', 'learn'])
+
+
+if __name__ == '__main__':
+    unittest.main()

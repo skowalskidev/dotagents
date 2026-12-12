@@ -110,6 +110,24 @@ class Workers(unittest.TestCase):
         paths = other.worker_transcripts({"foreground": {"pid": os.getpid()}}, "codex")
         self.assertIn(self.rollout, paths)
 
+    def test_claude_launcher_binds_only_live_child_session_records(self):
+        other = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(other)
+        sessions = Path(self.root) / 'sessions'
+        sessions.mkdir()
+        projects = Path(self.root) / 'projects' / 'repo'
+        projects.mkdir(parents=True)
+        sid = '11111111-2222-4333-8444-555555555555'
+        transcript = projects / (sid + '.jsonl')
+        transcript.write_text('{}\n')
+        (sessions / '222.json').write_text(json.dumps({'sessionId': sid}))
+        with patch.object(other, 'AGENT_SESSIONS_DIR', sessions), patch.object(other.learning, 'PROJECTS', projects.parent), \
+                patch.object(session_park, 'descendants', return_value=[222]):
+            self.assertEqual(other.worker_transcripts({'foreground': {'pid': 111}}, 'claude-code'), [transcript])
+        with patch.object(other, 'AGENT_SESSIONS_DIR', sessions), patch.object(other.learning, 'PROJECTS', projects.parent), \
+                patch.object(session_park, 'descendants', return_value=[]):
+            self.assertEqual(other.worker_transcripts({'foreground': {'pid': 111}}, 'claude-code'), [])
+
     def test_resumed_turn_is_rechecked_before_kill(self):
         calls = []
         self.term["_proof_status_ms"], self.term["_proof_pid"] = 1000, 987654
