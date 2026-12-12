@@ -6,6 +6,7 @@ Reference catalog entry — load on demand. Source harness: `full-detailed-workf
 
 `git commit -F <file>`, with the file written by the Write tool first. Never `-m`, never a heredoc,
 regardless of how short the message looks.
+Give the file a unique name (`mktemp`): `references/code-best-practices.md` § Agent-written shell.
 
 The shell interprets both `-m "…"` and a heredoc body: backticks run as command substitution, `$VAR`
 expands, braces and unmatched quotes break the parse. It fails SILENTLY — the commit succeeds with
