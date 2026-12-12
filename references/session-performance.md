@@ -2,7 +2,7 @@
 
 DO run the after-run analysis and config learning ONCE, at the session's end, as § End-of-session
 learning, after every task is delivered and verified: unasked when nothing needs Simon, else on his go. Never per task batch, so it
-never slows the work; fix at once only an evidenced config defect that blocks the current task. Keep
+never slows the work; route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). Keep
 the dashboard's reserved `after-run-analysis` item through tangents and handoff; a resumed session
 continues an unfinished learning from its living plan. TEST: no Stop block or nudge for analysis fires
 on a work turn; a finished session with nothing for Simon records the learning unasked, and one

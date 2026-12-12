@@ -121,6 +121,8 @@ CRITERIA: list[tuple[str, str]] = [
      "(deep never carries), each commit diffed once however many heads reach it; "
      "a waiver records only quoting Simon's recorded words, or his logged merge order ([order <id>]) once every "
      "non-evidence stage has its receipt, and covers later non-Deep-path heads; "
+     "a turn paused only on non-server background work skips the gate until hand-back (a running dev server or watcher never does), "
+     "a no-PR throwaway branch clears only by an N/A gate naming that exact branch and head, never a wildcard; "
      "the refusal and the Stop block name each missing stage."),
     ("runtime-asks-met-only-in-production",
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
@@ -507,6 +509,8 @@ CRITERIA: list[tuple[str, str]] = [
      "external provider the journey reaches with connector_registry.py resolve, before any setup, and puts a "
      "provider with no route or no sandbox key in the front-loaded block (the fix for a walk set up and then "
      "blocked on a provider with no key route, 2026-12-11)."),
+    ("config-repair-timing-has-one-owner",
+     "rules/self-healing-config.md alone says when a config defect is repaired (route around it and queue the repair for the session's end; repair first for a config ask, with no route around, or on his word) and every sibling points at it in the same words, so a prompt-time hook cannot license a foreground fix."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -1052,7 +1056,10 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         ledger = repo / ".context" / "intent-ledger.md"
         check(long_ask in ledger.read_text(), "Capture lost a requirement at the end of a long prompt.")
         check("GAUNTLET UPDATE" in out, "The new request did not prompt a gauntlet update.")
-        check('"decision":"block"' in invoke("stop"), "A first request without a formal plan escaped reconciliation.")
+        first_block = invoke("stop")
+        check('"decision":"block"' in first_block, "A first request without a formal plan escaped reconciliation.")
+        check("only the entries since the newest reconcile" in first_block and "re-read" not in first_block,
+              "The reconcile block must point at the entries since the newest reconcile, not a whole-ledger re-read.")
         check(invoke("stop") == "", "An unchanged ledger repeatedly blocked Stop.")
         note("reconcile", "A verified; B and C remain open with next actions in the plan.")
         check(invoke("stop") == "", "A fresh reconciliation was rejected.")
@@ -2186,6 +2193,18 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # A push to a feature branch blocks Stop once, naming the branch and the harness.
         push("git add . && git push -u origin feature/x")
         check(record_count() == 1, "A feature-branch push was not recorded once.")
+        # A turn that ends only to wait on background work is paused: the ship gate fires at the real
+        # hand-back, and the pause does not spend the once-per-snapshot block (108 blocks on draft heads).
+        r = run("stop", {"stop_hook_active": False, "background_tasks": [{"id": "b1", "type": "local_bash"}]})
+        check(r.returncode == 0 and r.stdout == "", "The ship gate blocked a turn paused on background work: " + r.stdout[:200])
+        # A dev server or watcher never ends, so it does not pause the gate at a hand-back.
+        for srv in ({"id": "b2", "type": "local_bash", "command": "npm run dev"},
+                    {"id": "b3", "type": "local_bash", "command": "tail -f app.log"},
+                    {"id": "b4", "type": "local_bash", "command": "vite --port 3000"}):
+            r = run("stop", {"stop_hook_active": False, "background_tasks": [srv]})
+            check('"decision":"block"' in r.stdout, "A running dev server or watcher exempted the ship gate: %r" % srv)
+            pushes_marker = home / ".agents" / ".intent-ledger" / (sid + ".shipgate")
+            pushes_marker.unlink(missing_ok=True)
         out = stop()
         reason = json.loads(out)["reason"] if out else ""
         check('"decision":"block"' in out.replace(" ", ""), "A pushed branch with no gate record did not block Stop.")
@@ -2302,6 +2321,31 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(gate("feature/x", "HEAD", "PASS", "hotfix", "one allowlist file; skipped: matrix, prod data").returncode == 0,
               "A hotfix PASS with its reason and both hotfix receipts was refused.")
         check(stop() == "", "A gate record for the pushed head did not clear Stop.")
+        # A throwaway no-PR branch pushed only to dispatch a workflow is waived by an explicit, recorded N/A
+        # gate naming that exact branch and head, never a wildcard: a later branch inherits nothing.
+        git(repo, "checkout", "-q", "-b", "tmpdeploy-1")
+        commit(repo, "t1.txt")
+        push("git push -u origin tmpdeploy-1")
+        check('"decision":"block"' in stop(), "A throwaway branch with no waiver did not block Stop.")
+        check(gate("tmpdeploy-*", "HEAD", "N/A", "workflow-dispatch-only branch, no PR").returncode == 2,
+              "A wildcard branch waiver was accepted.")
+        r = gate("tmpdeploy-1", "HEAD", "N/A", "workflow-dispatch-only branch, no PR")
+        check(r.returncode == 0, "An exact-branch N/A waiver was refused: " + r.stderr)
+        check(stop() == "", "A recorded N/A waiver did not clear the throwaway branch.")
+        git(repo, "checkout", "-q", "-b", "tmpdeploy-2")
+        commit(repo, "t3.txt")
+        push("git push -u origin tmpdeploy-2")
+        out = stop()
+        check('"decision":"block"' in out and "tmpdeploy-2" in out, "An earlier branch's waiver covered a later branch.")
+        gate("tmpdeploy-2", "HEAD", "N/A", "workflow-dispatch-only branch, no PR")
+        git(repo, "checkout", "-q", "-b", "feature/pr-head")
+        commit(repo, "t2.txt")
+        push("git push -u origin feature/pr-head")
+        out = stop()
+        check('"decision":"block"' in out and "feature/pr-head" in out and "tmpdeploy-1" not in out,
+              "A prefix waiver hid a pushed PR head outside its prefix: " + out[:200])
+        gate("feature/pr-head", "HEAD", "N/A", "light", "contract fixture")
+        git(repo, "checkout", "-q", "feature/x")
         # A standard or deep PASS or BLOCKED names its unrun stages, so none hides behind the status.
         check(gate("feature/x", "HEAD", "PASS", "deep").returncode == 2,
               "A deep PASS with no stage statement was accepted.")
@@ -3211,6 +3255,37 @@ def check_pr_feedback_covers_current_revisions() -> None:
     check('0 unhandled current comment revisions and 0 unresolved review threads' in gate
           and 'no outstanding blocking decision' in gate,
           'Zero unresolved threads can again falsely satisfy the landing gate')
+
+
+def check_config_repair_timing_has_one_owner() -> None:
+    """The rule owns repair timing; no part licenses a foreground fix, and the must-not-block cases stay named."""
+    owner = read("rules/self-healing-config.md")
+    for required in ("route around a config defect blocking Simon's ask", ".context/config-lessons.md",
+                     "unless the ask is config", "he says fix now", "TEST: no repair runs while his ask waits"):
+        check(required in owner, "rules/self-healing-config.md lost its repair-timing clause: " + required)
+    check("config learning once, at the session's end" in owner and "§ Nightly learning" in owner,
+          "rules/self-healing-config.md lost the end-of-session and nightly learning clauses")
+    old_wording = re.compile(
+        r"fix (?:a config defect )?(?:at once |now )?only (?:an evidenced |a )?config defect"
+        r"|fix now only a config defect|fix (?:a config defect )?now only when it blocks"
+        r"|repair at once only a config defect|config defect[^.]{0,80}is fixed\s+at once instead"
+        r"|never during a task, except a config defect"
+        r"|in parallel, in the background", re.I)
+    for folder in ("rules", "references", "skills/sk/skills", "hooks", "bin"):
+        for path in sorted((ROOT / folder).rglob("*")):
+            if path.suffix not in (".md", ".sh", ".py") or not path.is_file() or path.name == "config-contract.test.py":
+                continue
+            text = path.read_text(errors="ignore")
+            hit = old_wording.search(text)
+            if hit and "config defect" in text[max(0, hit.start() - 200):hit.end() + 200]:
+                check(False, f"{path.relative_to(ROOT)} restores a second repair-timing rule: {hit.group(0)!r}")
+    wording = "route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md)"
+    for relative in ("hooks/intent-ledger.sh", "hooks/config-status.sh", "references/session-performance.md",
+                     "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
+                     "skills/sk/skills/agent-config-update/SKILL.md"):
+        check(wording in read(relative), relative + " does not point at rules/self-healing-config.md for repair timing")
+    check(read("hooks/intent-ledger.sh").count(wording) == 2,
+          "hooks/intent-ledger.sh needs the repair-timing wording in both its UserPromptSubmit and Stop texts")
 
 
 def check_automatic_config_repair_lifecycle() -> None:

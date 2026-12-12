@@ -14,9 +14,7 @@ KPIS.md speed SLIs, from the 2026-11-27 transcript audit (26 sessions, 894 reque
 
 What counts as a check, a poll and a stateful check is bin/kpi.py's (check_segments, is_poll,
 STATEFUL), so the guard and the KPI metric cannot disagree. State: state/check-cache/<session>.json,
-pruned after 2 days. Fails OPEN on anything malformed, and on a check behind `cd $VAR` (2026-12-12: a
-test run in a different folder, reached through `cd $D/bin` inside a subshell, was refused as identical to a
-run in the session's folder).
+pruned after 2 days. Fails OPEN on anything malformed.
 """
 import hashlib
 import importlib.util
@@ -76,8 +74,6 @@ def keys_for(cmd, cwd):
     for seg_cwd, seg in kpi.check_segments(cmd):
         if kpi.STATEFUL.search(seg):
             continue
-        if seg_cwd and re.search(r"[$`*?]", seg_cwd):
-            continue  # a cd to a variable or glob runs where this hook cannot see: never cache it (fails open)
         where = os.path.normpath(os.path.join(cwd, os.path.expanduser(seg_cwd))) if seg_cwd else cwd
         found = fingerprint(where)
         if found:

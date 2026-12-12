@@ -177,7 +177,7 @@ than duplicate it.
   outside it.
 - **DO hold the repair while the task check that exposed it is still failing or its cause is
   unknown:** record the lesson, fix and verify the task first, then draft and land with the known
-  cause. Repair at once only a config defect that blocks the task's fix itself. TEST: no repair lands
+  cause. For a defect blocking the task: route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). TEST: no repair lands
   while a check it cites is red (the fix for two repairs landed mid-run on a PR whose CI was still red
   with an unknown cause).
 - **DO draft a follow-up branch unprompted when a lesson on a landed concern arrives**, sharpening the
