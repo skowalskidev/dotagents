@@ -348,7 +348,9 @@ def report(root: Path, tasks: list[dict], at: dt.datetime, sid, restarted: bool)
     if expired:
         save(root, tasks)
     if not overdue and not unarmed:
-        return ""
+        foreign = [t for t in tasks if t.get('session') != sid and t.get('status') == 'pending']
+        return (f"SCHEDULED TASK OWNERSHIP: {len(foreign)} pending task(s) belong to other sessions; "
+                "leave them with their creating session. Do not run or re-arm them here.") if foreign else ''
     cli = f"python3 ~/.agents/bin/scheduled_tasks.py"
     lines = ["SCHEDULED TASKS (durable copy of CronCreate jobs, "
              f"{root / STORE}; session crons die with the session):"]

@@ -230,7 +230,7 @@ def observe_terminal(terminal, screen, observations, now=None, eta_seconds=None)
     since = old.get("since", at) if old.get("fingerprint") == fingerprint else at
     eta = eta_seconds or old.get("eta_seconds") or QUIET_MIN * 60
     observations[address] = {"fingerprint": fingerprint, "since": since, "eta_seconds": eta}
-    if screen and result["verdict"] != "WEDGED" and at - since > 2 * eta:
+    if screen and result["verdict"] == "RUNNING" and at - since > 2 * eta:
         result.update(verdict="WEDGED", reason="no observed progress past 2x ETA",
                       next="relaunch the worker with its unfinished task; read its screen for an unread report first")
     return result
@@ -263,95 +263,135 @@ def hc_json(command, run=subprocess.run, timeout=1):
 
 
 def confirm_send(address, text, run=subprocess.run, sleep=time.sleep, polls=2, before=None, already_sent=False,
-                 send_options=(), budget_seconds=6):
-    """A send is delivered only after its worker's turn advances. Retry once, never duplicate a queued send."""
+                 send_options=(), budget_seconds=6, observe_only=False, receipt=None):
+    """Native turns advance when work ends. Busy/queued delivery stays pending, never retried."""
     deadline = time.monotonic() + budget_seconds
-    def query(command):
+    def query(command, limit=1):
         left = deadline - time.monotonic()
-        return hc_json(command, run, min(1, left)) if left > 0 else {}
+        return hc_json(command, run, min(limit, left)) if left > 0 else {}
     baseline = before if before is not None else query(["get", address]).get("turn")
-    for attempt in range(2):
+    for attempt in range(1 if observe_only else 2):
         if not (already_sent and attempt == 0):
-            query(["send", *send_options, address, text])
+            receipt = query(["send", *send_options, address, text], 3)
+        accepted = isinstance(receipt, dict) and isinstance(receipt.get('turn'), int) and not receipt.get('error')
+        send_turn = receipt['turn'] if accepted else None
         for _ in range(polls):
             current = query(["get", address])
             screen = query(["read", address]).get("text", "")
-            verdict = inspect_terminal(dict(current, agent=(current.get("status") or {}).get("app") if isinstance(current.get("status"), dict) else current.get("agent")), screen)
+            status = current.get('status') or {}
+            terminal = dict(current, agent=status.get('app') if isinstance(status, dict) else current.get('agent'))
+            verdict = inspect_terminal(terminal, screen)
             turn = current.get("turn")
-            queued = 'Messages to be submitted' in screen
-            if baseline is not None and isinstance(turn, int) and turn > baseline and not queued:
+            queued = 'Messages to be submitted' in '\n'.join(screen.splitlines()[-10:])
+            if accepted and screen and isinstance(turn, int) and turn > send_turn and not queued:
                 return {"delivered": True, "address": address, "turn": turn}
             if verdict["verdict"] == "WEDGED":
                 return {"delivered": False, "address": address, "verdict": "WEDGED", "next": verdict["next"]}
-            if queued:
-                return {"delivered": False, "address": address, "next": "observe the queued message until the worker's turn advances; relaunch if it wedges"}
+            busy = status.get('state') if isinstance(status, dict) else status
+            if queued or verdict['verdict'] == 'RUNNING' or busy == 'working':
+                return {"delivered": False, "pending": True, "address": address, "before": baseline,
+                        "created_ms": current.get('created_ms'), "receipt": receipt if accepted else None,
+                        "next": "observe the pending worker turn; do not resend or relaunch healthy busy work"}
             sleep(0.1)
-    return {"delivered": False, "address": address, "next": "relaunch the worker with the same unfinished task; delivery was not confirmed"}
+    return {"delivered": False, "address": address, "before": baseline,
+            "next": "relaunch the worker with the same unfinished task; no turn advance was observed"}
+
+
+def pending_path(address, text):
+    return state_dir() / ('pending-' + hashlib.sha256((address + '\0' + text).encode()).hexdigest() + '.json')
 
 
 def dispatch(address, text, **kwargs):
-    """Expose recovery as a normal visible command, subject to native permission review."""
+    """Pending receipts deduplicate retries. Recovery stays a normal native-reviewed command."""
+    import atomic_file
+    path = pending_path(address, text)
+    try:
+        pending = json.loads(path.read_text())
+    except (OSError, ValueError):
+        pending = {}
+    if pending:
+        kwargs.update(before=pending.get('before'), already_sent=True, observe_only=True, receipt=pending.get('receipt'))
     result = confirm_send(address, text, **kwargs)
+    if result.get('pending'):
+        at = pending.get('at', time.time())
+        if time.time() - at <= 2 * QUIET_MIN * 60:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_file.write_text(path, json.dumps(dict(at=at, before=result.get('before'),
+                                                       created_ms=result.get('created_ms'), receipt=result.get('receipt'))), mode=0o600)
+            return result
+        result.update(pending=False, verdict='WEDGED')
+    path.unlink(missing_ok=True)
     if not result['delivered']:
         result['next'] = ('python3 ~/.agents/bin/worker_launch.py relaunch ' + shlex.quote(address)
                           + ' --message ' + shlex.quote(text))
     return result
 
 
+def send_receipt(value):
+    """Only an actual accepted SendResult is evidence, never started:true or a tool exit alone."""
+    if isinstance(value, dict):
+        if isinstance(value.get('turn'), int) and not value.get('error'):
+            return value
+        if value.get('error') or value.get('exit_code', value.get('exitCode', 0)):
+            return None
+        for key in ('stdout', 'output', 'text'):
+            if key in value:
+                return send_receipt(value[key])
+    if isinstance(value, str):
+        try:
+            return send_receipt(json.loads(value))
+        except ValueError:
+            return None
+    return None
+
+
 def send_hook(payload):
-    """Pre records the turn; Post confirms raw hc sends too, so started:true cannot claim progress."""
-    command = (payload.get("tool_input") or {}).get("command", "")
+    """Observe a standalone native send. Hooks never type, retry or stop a terminal."""
+    command = (payload.get('tool_input') or {}).get('command', '')
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()')
-        lexer.whitespace_split = True
-        tokens = list(lexer)
+        tokens = shlex.split(command)
     except ValueError:
-        return ""
-    sends = []
-    for i in range(len(tokens) - 3):
-        if Path(tokens[i]).name != 'hc' or tokens[i + 1] != 'send':
-            continue
-        if i and tokens[i - 1] not in ('&&', '||', ';', '|'):
-            continue  # documentation, echo arguments and nested source strings are not dispatches
-        args = tokens[i + 2:]
-        options = []
-        while args and args[0].startswith('--'):
-            option = args.pop(0)
-            if option == '--if' and args:
-                options += [option, args.pop(0)]
-            elif option.startswith('--if='):
-                options.append(option)
-            elif option == '--timeout' and args:
-                args.pop(0)
-        if len(args) >= 2:
-            sends.append((args[0], args[1], options))
-    if not sends:
-        return ""
-    sid = str(payload.get("session_id") or "")
-    path = state_dir() / ("dispatch-" + hashlib.sha256((sid + command).encode()).hexdigest() + ".json")
-    if payload.get("hook_event_name") == "PreToolUse":
-        rows = []
-        for address, text, options in sends:
-            rows.append({"address": address, "before": hc_json(["get", address]).get("turn"), "options": options})
-        if rows:
-            # Store only the baseline; message text remains in the tool input, not the runtime state.
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(rows))
-        return ""
+        return ''
+    # Shell snippets, short circuits, quoted documentation and heredocs cannot prove a send ran.
+    # The explicit send CLI owns retries; the hook is deliberately observation-only.
+    if len(tokens) < 4 or Path(tokens[0]).name != 'hc' or tokens[1] != 'send':
+        return ''
+    args, options, positional = tokens[2:], [], []
+    while args:
+        arg = args.pop(0)
+        if arg in ('&&', '||', ';', '|'):
+            break
+        if arg == '--if' and args:
+            options += [arg, args.pop(0)]
+        elif arg.startswith('--if='):
+            options.append(arg)
+        elif arg == '--timeout' and args:
+            args.pop(0)
+        elif not arg.startswith('--'):
+            positional.append(arg)
+    if len(positional) < 2:
+        return ''
+    address, text = positional[:2]
+    sid = str(payload.get('session_id') or '')
+    path = state_dir() / ('dispatch-' + hashlib.sha256((sid + command).encode()).hexdigest() + '.json')
+    if payload.get('hook_event_name') == 'PreToolUse':
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'before': hc_json(['get', address]).get('turn')}))
+        return ''
     try:
-        baselines = json.loads(path.read_text())
+        before = json.loads(path.read_text()).get('before')
         path.unlink()
     except (OSError, ValueError):
-        return "Dispatch unconfirmed: no pre-send turn snapshot; inspect the worker before claiming delivery."
-    findings = []
-    for row in baselines:
-        text = next(text for address, text, _ in sends if address == row['address'])
-        result = dispatch(row["address"], text, before=row["before"], already_sent=True, send_options=row.get('options', ()))
-        if not result["delivered"]:
-            findings.append(f"UNCONFIRMED DISPATCH {row['address']}: run {result['next']}; started:true is not progress")
-        else:
-            findings.append(f"CONFIRMED DISPATCH {row['address']}: observed turn {result['turn']}")
-    return "\n".join(findings)
+        return 'Dispatch unconfirmed: no pre-send snapshot; inspect the worker before claiming delivery.'
+    receipt = send_receipt(payload.get('tool_response'))
+    if not receipt:
+        return f'UNCONFIRMED DISPATCH {address}: no accepted native send receipt; inspect the result before retrying'
+    result = dispatch(address, text, before=before, already_sent=True, observe_only=True, send_options=options, receipt=receipt)
+    if result['delivered']:
+        return f"CONFIRMED DISPATCH {address}: observed completed turn {result['turn']}"
+    if result.get('pending'):
+        return f"PENDING DISPATCH {address}: {result['next']}; delivery is not yet confirmed"
+    return f"UNCONFIRMED DISPATCH {address}: run {result['next']}; started:true is not progress"
 
 
 def line(r: dict) -> str:
@@ -439,7 +479,12 @@ def cmd_hook() -> int:
 def main(argv: list) -> int:
     if argv[:1] == ["delivery-hook"]:
         try:
-            print(send_hook(json.loads(sys.stdin.read() or "{}")))
+            payload = json.loads(sys.stdin.read() or "{}")
+            out = send_hook(payload)
+            if out and payload.get('hook_event_name') == 'PostToolUse':
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': out}}))
+            elif out:
+                print(out)
         except (ValueError, OSError):
             pass
         return 0

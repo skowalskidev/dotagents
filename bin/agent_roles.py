@@ -230,10 +230,12 @@ def send(roles, role, cwd, message, argv=None):
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message)
-        if not result['delivered']:
+        if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
     _select(roles[role]["space"])
+    if t and result.get('pending'):
+        return 2, f"PENDING {address}: delivery not yet confirmed; {result['next']}"
     return 0, address
 
 

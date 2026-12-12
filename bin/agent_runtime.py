@@ -294,12 +294,24 @@ def subscription_environment():
     return environment
 
 
-def worker_environment(args, environment=None):
+def worker_environment(args, environment=None, provider='openai'):
     """Headless tasks and explicit worker launches leave the supervisor's state alone."""
     env = dict(os.environ if environment is None else environment)
     head = args[:args.index('--')] if '--' in args else args
-    headless = bool(head and head[0] in ('exec', 'review')) or any(
-        a in ('-p', '--print') or a.startswith('--print=') for a in head)
+    headless = any(a == '--print' or a.startswith('--print=') for a in head)
+    headless = headless or ('-p' in head if provider == 'anthropic' else bool(head and head[0] == '-p'))
+    values = {'-C', '--cd', '-m', '--model', '-p', '--profile', '-c', '--config', '-s', '--sandbox',
+              '-a', '--ask-for-approval', '--add-dir', '--enable', '--disable', '--local-provider', '-i', '--image'}
+    i = 0
+    while provider == 'openai' and i < len(head):
+        arg = head[i]
+        if arg in values:
+            i += 2
+        elif arg.startswith('-'):
+            i += 1
+        else:
+            headless = headless or arg in ('exec', 'review')
+            break
     if headless and env.get('AGENT_SESSION_RESUMED') != '1':
         env['AGENT_DELEGATED_WORKER'] = '1'
     return env

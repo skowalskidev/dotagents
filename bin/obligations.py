@@ -1018,13 +1018,21 @@ def stop_miss_notice(sid):
 def session_wake_requirement(snapshot):
     if not _drives(snapshot.terms, snapshot.terminal):
         return ''
+    native = next((t for t in snapshot.terms or [] if t.get('address') == snapshot.terminal), {})
+    if native.get('agent') == 'codex' or (os.environ.get('AGENT_MODEL_PROVIDER') == 'openai'
+                                       and not os.environ.get('CLAUDE_CODE_SESSION_ID')):
+        return ''  # Native CronCreate is a Claude session tool, not a Codex capability.
     import scheduled_tasks
     return scheduled_tasks.session_wake(snapshot.root, snapshot.sid, snapshot.rows)
 
 
-def continuation_gate(snapshot, said):
+def continuation_gate(snapshot, said, require_wake=False):
     """Session-owned items need their own next actor or wake, with bounded intervention."""
     findings = list(refused_config(snapshot))
+    if require_wake:
+        wake = session_wake_requirement(snapshot)
+        if wake:
+            findings.append(wake)
     action = action_block(said)
     old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
     own_simon = False
@@ -1600,7 +1608,7 @@ def hook(payload):
     if ev == "Stop" and payload.get("stop_hook_active"):
         # Admission is evaluated on every attempt, including stop_hook_active. No retry loop in the hook.
         said = str(payload.get("last_assistant_message") or "")
-        reason = '\n'.join(x for x in (session_wake_requirement(snapshot), continuation_gate(snapshot, said)) if x)
+        reason = continuation_gate(snapshot, said, require_wake=True)
         if reason:
             return json.dumps({"decision": "block", "reason": reason})
     if ev == "UserPromptSubmit":
@@ -1647,7 +1655,7 @@ def hook(payload):
                 "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
                 "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
         # Per-item admission above shares a three-refusal cap and a durable next-prompt recovery notice.
-        reason = '\n'.join(x for x in (session_wake_requirement(snapshot), continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said)) if x)
+        reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said, require_wake=True)
         if reason:
             return json.dumps({"decision": "block", "reason": reason})
     return ""

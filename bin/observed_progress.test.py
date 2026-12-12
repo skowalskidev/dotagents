@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline incident replays: observed progress, dispatch and session isolation."""
 import argparse
+import ast
 import datetime as dt
 import importlib.util
 import json
@@ -17,7 +18,14 @@ import worker_liveness as wl
 import obligations as ob
 import scheduled_tasks as st
 import worker_launch as launch
-import agent_runtime as runtime
+# The liveness suite runs on system Python 3.9; the native adapter requires Python 3.11.
+# Load the pure environment function from its owner without importing native TOML support.
+source = Path(__file__).with_name('agent_runtime.py')
+node = next((n for n in ast.parse(source.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment'), None)
+namespace = {'os': os}
+if node:
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), namespace)
+worker_environment = namespace.get('worker_environment', lambda *a, **kw: {})
 
 
 class Progress(unittest.TestCase):
@@ -25,6 +33,9 @@ class Progress(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
         self.term = dict(address='box/t7', name='walk', agent='codex', state='live', status='working', turn=12)
 
     def test_queued_idle_is_wedged_even_when_status_says_working(self):
@@ -61,9 +72,9 @@ class Progress(unittest.TestCase):
         sends = []
         def run(cmd, **kw):
             if cmd[1] == 'get':
-                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(self.term, turn=next(turns, 13))), '')
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(self.term, status='done', turn=next(turns, 13))), '')
             if cmd[1] == 'send': sends.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({'started': True}), '')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'started': True, 'turn':12, 'text':'›'}), '')
         r = wl.confirm_send('box/t7', 'resume work', run=run, sleep=lambda _: None, polls=2)
         self.assertTrue(r['delivered'])
         self.assertEqual(len(sends), 2)
@@ -75,6 +86,37 @@ class Progress(unittest.TestCase):
         r = wl.confirm_send('box/t7', 'resume work', run=run, sleep=lambda _: None, polls=2)
         self.assertFalse(r['delivered'])
         self.assertIn('relaunch', r['next'])
+
+    def test_busy_send_is_pending_and_deduplicated_until_its_turn_ends(self):
+        sends=[]
+        term=dict(self.term)
+        def run(cmd,**kw):
+            if cmd[1]=='get': value=term
+            elif cmd[1]=='read': value={'text':'• Working (esc to interrupt)' if term['status']=='working' else '›'}
+            else:
+                sends.append(cmd)
+                value={'turn':12,'started':True}
+            return subprocess.CompletedProcess(cmd,0,json.dumps(value),'')
+        with patch.object(wl,'state_dir',return_value=self.root):
+            self.assertTrue(wl.dispatch('box/t7','resume',run=run,sleep=lambda _:None)['pending'])
+            self.assertTrue(wl.dispatch('box/t7','resume',run=run,sleep=lambda _:None)['pending'])
+            self.assertEqual(len(sends),1)
+            term.update(turn=13,status='done')
+            self.assertTrue(wl.dispatch('box/t7','resume',run=run,sleep=lambda _:None)['delivered'])
+            self.assertEqual(len(sends),1)
+            self.assertEqual(list(self.root.glob('pending-*')),[])
+
+    def test_rejected_send_cannot_be_confirmed_by_an_unrelated_turn(self):
+        def run(cmd,**kw):
+            value=dict(self.term,turn=13,status='done') if cmd[1]=='get' else ({'text':'›'} if cmd[1]=='read' else {'error':'status_mismatch'})
+            return subprocess.CompletedProcess(cmd,0,json.dumps(value),'')
+        self.assertFalse(wl.confirm_send('box/t7','resume',before=12,run=run,sleep=lambda _:None)['delivered'])
+
+    def test_done_idle_worker_never_acquires_a_progress_deadline(self):
+        state={}
+        term=dict(self.term,status='done')
+        wl.observe_terminal(term,'›',state,now=100,eta_seconds=10)
+        self.assertEqual(wl.observe_terminal(term,'›',state,now=200,eta_seconds=10)['verdict'],'STALLED')
 
     def test_relaunch_rechecks_birth_owner_and_preserves_task(self):
         receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box', brief='original task')
@@ -99,17 +141,18 @@ class Progress(unittest.TestCase):
 
     def test_delivery_hook_records_then_checks_native_send(self):
         command = 'hc send box/t7 "finish the task"'
-        payload = dict(session_id='s1', tool_input={'command':command})
+        payload = dict(session_id='s1', tool_input={'command':command}, tool_response={'stdout':json.dumps({'turn':12,'started':True})})
         with patch.object(wl, 'state_dir', return_value=self.root), patch.object(wl, 'hc_json', return_value={'turn':12}), patch.object(wl, 'dispatch', return_value={'delivered':False, 'next':'relaunch box/t7'}) as send:
             self.assertEqual(wl.send_hook(dict(payload,hook_event_name='PreToolUse')), '')
             out = wl.send_hook(dict(payload,hook_event_name='PostToolUse'))
             self.assertIn('UNCONFIRMED DISPATCH', out)
             self.assertEqual(send.call_args.kwargs['before'],12)
             self.assertTrue(send.call_args.kwargs['already_sent'])
+            self.assertTrue(send.call_args.kwargs['observe_only'])
         self.assertEqual(list(self.root.glob('dispatch-*')), [])
 
     def test_documentation_never_retries_a_send(self):
-        for command in ('echo hc send box/t7 hello', 'python3 -c "hc send box/t7 hello"', 'cat <<EOF\nhc send box/t7 hello\nEOF'):
+        for command in ('echo hc send box/t7 hello', 'python3 -c "hc send box/t7 hello"', 'cat <<EOF\n; hc send box/t7 hello\nEOF', 'echo ";" hc send box/t7 hello', 'false && hc send box/t7 hello'):
             with patch.object(wl,'hc_json') as query:
                 self.assertEqual(wl.send_hook(dict(session_id='s1',hook_event_name='PreToolUse',tool_input={'command':command})), '')
                 query.assert_not_called()
@@ -137,8 +180,8 @@ class Progress(unittest.TestCase):
         self.task()
         before = st.load(self.root)
         with patch.object(st, 'now', return_value=dt.datetime(2026, 12, 12, 12, 31)):
-            self.assertEqual(st.on_start(self.root, dict(session_id='s2', source='startup')), '')
-            self.assertEqual(st.on_prompt(self.root, dict(session_id='s2', prompt=st.wake_prompt('s1'))), '')
+            self.assertIn('Do not run or re-arm',st.on_start(self.root, dict(session_id='s2', source='startup')))
+            self.assertIn('Do not run or re-arm',st.on_prompt(self.root, dict(session_id='s2', prompt=st.wake_prompt('s1'))))
             st.on_list(self.root, dict(session_id='s2', tool_response=[{'id': 'wake1'}]))
         self.assertEqual(st.load(self.root), before)
 
@@ -176,11 +219,22 @@ class Progress(unittest.TestCase):
         st.on_list(self.root,dict(session_id='s1',tool_response=[]))
         self.assertIn('CronCreate',st.session_wake(self.root,'s1',[dict(session='s1',owner='t1',status='waiting')]))
 
+    def test_wake_refusals_are_bounded_and_codex_has_no_impossible_gate(self):
+        from types import SimpleNamespace
+        row=dict(id='a',owner='orchestrator',session='s1',item='finish',status='waiting',source='manual',next='finish')
+        snap=SimpleNamespace(root=self.root,sid='s1',terminal='t1',terms=[],rows=[row],tasks=[],now=100,transcript='')
+        with patch.object(ob,'refused_config',return_value=[]),patch.object(ob,'_stop_mark',return_value=self.root/'stop.json'):
+            self.assertEqual([bool(ob.continuation_gate(snap,'',require_wake=True)) for _ in range(4)],[True,True,True,False])
+        snap.terms=[dict(address='t1',agent='codex')]
+        self.assertEqual(ob.session_wake_requirement(snap),'')
+
     def test_both_native_launchers_share_worker_environment(self):
-        for args in (['exec'], ['review'], ['-p', 'task'], ['--print=task']):
-            self.assertEqual(runtime.worker_environment(args, {})['AGENT_DELEGATED_WORKER'], '1')
-        self.assertNotIn('AGENT_DELEGATED_WORKER', runtime.worker_environment([], {}))
-        self.assertNotIn('AGENT_DELEGATED_WORKER', runtime.worker_environment(['exec'], {'AGENT_SESSION_RESUMED':'1'}))
+        for args in (['exec'], ['review'], ['-p', 'task'], ['--print=task'], ['-C','/tmp','-m','fixture','review','--base','main']):
+            self.assertEqual(worker_environment(args, {})['AGENT_DELEGATED_WORKER'], '1')
+        self.assertNotIn('AGENT_DELEGATED_WORKER', worker_environment([], {}))
+        self.assertNotIn('AGENT_DELEGATED_WORKER', worker_environment(['--model','review'], {}))
+        self.assertNotIn('AGENT_DELEGATED_WORKER', worker_environment(['-C','/tmp','-p','personal'], {}))
+        self.assertNotIn('AGENT_DELEGATED_WORKER', worker_environment(['exec'], {'AGENT_SESSION_RESUMED':'1'}))
 
     def test_worker_launch_marks_local_remote_and_both_providers(self):
         for remote in (None, 'box'):

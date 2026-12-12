@@ -161,7 +161,7 @@ def launch():
         manifest_path, manifest, _ = project(cwd)
         trust_own_claude_project(cwd, manifest_path)
         args = sys.argv[1:]
-        os.environ.update(worker_environment(args))
+        os.environ.update(worker_environment(args, provider='anthropic'))
         binary = executable()
         # This machine's untracked settings (tool-written keys such as autoMode, moved out of the tracked
         # settings.json by bin/settings_split.py): the one untracked user-level layer Claude Code reads.
