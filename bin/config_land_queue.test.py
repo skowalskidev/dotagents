@@ -7,7 +7,8 @@ Stop gate and the landable list let the owner go; the marshal lands entries olde
 landed sha and lag, and removes the merged worktree and branch; a branch another lander landed is recorded
 as landed, never blocked; a head that moved after review is blocked, never
 landed; a land-check failure blocks that branch and the marshal goes on to the next; exit 75 retries, then blocks;
-a second marshal exits at once; `waiting` lists branches past the window with their state; `lag` reports p90.
+a second marshal exits at once; `waiting` lists branches past the window with their state; `lag` reports p90; a queue
+of three landings gets one coalesced post-merge after the last, and the pending cap runs one mid-queue.
 """
 import json
 import os
@@ -79,6 +80,38 @@ def fake_lander(tmp, codes=None):
         "g('fetch', '-q', 'origin'); g('merge', '-q', '--no-edit', 'origin/main'); g('push', '-q', 'origin', 'HEAD:main')\n"
         "print('landed')\n")
     return f"{sys.executable} {script}"
+
+
+def pending_lander(tmp):
+    """A land command that lands like fake_lander and records the landing as pending a post-merge, as
+    config-land-check.py does under the marshal (AGENT_LAND_BY_MARSHAL=1, checked here)."""
+    script = Path(tmp) / "pending_land.py"
+    script.write_text(
+        "import importlib.util, os, subprocess, sys\n"
+        "root = sys.argv[1]\n"
+        "assert os.environ.get('AGENT_LAND_BY_MARSHAL') == '1', 'the marshal did not mark its land check'\n"
+        f"spec = importlib.util.spec_from_file_location('lc', {str(HERE / 'config-land-check.py')!r})\n"
+        "lc = importlib.util.module_from_spec(spec); spec.loader.exec_module(lc)\n"
+        "g = lambda *a: subprocess.run(['git', '-C', root, *a], check=True, capture_output=True, text=True).stdout.strip()\n"
+        "g('fetch', '-q', 'origin'); before = g('rev-parse', 'origin/main')\n"
+        "g('merge', '-q', '--no-edit', 'origin/main'); g('push', '-q', 'origin', 'HEAD:main')\n"
+        "lc.record_pending(root, g('rev-parse', 'HEAD'), before, root.rstrip('/').split('/')[-1])\n")
+    return f"{sys.executable} {script}"
+
+
+def fake_post_merge(tmp):
+    """A post-merge command that logs how many landings it covered and the landings already landed, then clears them."""
+    script = Path(tmp) / "fake_post_merge.py"
+    log = Path(tmp) / "post_merge_calls"
+    script.write_text(
+        "import importlib.util, json, sys\n"
+        "repo = sys.argv[1]\n"
+        f"spec = importlib.util.spec_from_file_location('lc', {str(HERE / 'config-land-check.py')!r})\n"
+        "lc = importlib.util.module_from_spec(spec); spec.loader.exec_module(lc)\n"
+        "batch = lc.read_pending(repo)\n"
+        f"open({str(log)!r}, 'a').write(json.dumps([b['branch'] for b in batch]) + '\\n')\n"
+        "lc.clear_pending(repo, [b['sha'] for b in batch])\n")
+    return f"{sys.executable} {script}", log
 
 
 def run_case(fn):
@@ -185,10 +218,148 @@ def test_enqueue_refuses_bad_input(tmp):
             pass
 
 
+def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
+    """2026-12-12: two branches waited in the queue and were then refused for a missing `Practice:` URL. With the
+    land check present in the checkout, enqueue runs its commit-body rule at once."""
+    import shutil
+    config = make_repo(tmp)
+    bare = draft(config, "bare")
+    (bare / "bin").mkdir(exist_ok=True)
+    shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
+    try:
+        q.enqueue(bare, HASH, "s1")
+        FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")
+    except ValueError as e:
+        check("land check would refuse" in str(e), f"refusal does not say why: {e}")
+    body = ("fix(bare): add the lines\n\nEvidence: 2026-12-12 a refused landing.\nPrior fix: abc1234.\n"
+            "Practice: https://example.com/doc\nKPI: speed +\n")
+    (bare / "bare2.txt").write_text("x")
+    git(bare, "add", "bare2.txt")
+    subprocess.run(["git", "-C", str(bare), "commit", "-q", "-m", body], check=True)
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        q.enqueue(bare, HASH, "s1")
+    except ValueError as e:
+        FAILS.append(f"enqueue refused a branch whose commit carries the lines: {e}")
+    finally:
+        os.close(lock)
+
+
+def _queue_three(tmp):
+    config = make_repo(tmp)
+    trees = [draft(config, slug, minutes_ago=m) for slug, m in (("first", 30), ("second", 20), ("third", 10))]
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = pending_lander(tmp)
+    cmd, log = fake_post_merge(tmp)
+    os.environ["AGENT_MARSHAL_POST_MERGE_CMD"] = cmd
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    for wt in trees:
+        q.enqueue(wt, HASH, "s1")
+    os.close(lock)
+    return config, log
+
+
+def test_a_queue_of_three_runs_one_post_merge_after_the_last(tmp):
+    config, log = _queue_three(tmp)
+    try:
+        q.marshal(config)
+    finally:
+        os.environ.pop("AGENT_MARSHAL_POST_MERGE_CMD", None)
+    hist = q.history(config)
+    check([h["result"] for h in hist] == ["landed"] * 3, f"coalesce: the three entries did not all land: {hist}")
+    runs = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    check(runs == [["first", "second", "third"]],
+          f"coalesce: expected one post-merge covering all three after the last landing, got {runs}")
+    check(q.landcheck().read_pending(config) == [], "coalesce: landings still pending after the marshal exits")
+
+
+def test_the_pending_cap_runs_a_post_merge_mid_queue(tmp):
+    os.environ["AGENT_LAND_POST_MERGE_MAX_PENDING"] = "2"
+    try:
+        config, log = _queue_three(tmp)
+        q.marshal(config)
+    finally:
+        os.environ.pop("AGENT_LAND_POST_MERGE_MAX_PENDING", None)
+        os.environ.pop("AGENT_MARSHAL_POST_MERGE_CMD", None)
+    runs = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    check(runs == [["first", "second"], ["third"]],
+          f"cap: expected a post-merge after two landings and one for the last, got {runs}")
+
+
+def test_a_pipeline_fix_jumps_the_queue(tmp):
+    config = make_repo(tmp)
+    plain = draft(config, "plain", minutes_ago=30)
+    fix = draft(config, "pipefix", minutes_ago=5)
+    (fix / "bin").mkdir()
+    (fix / "bin" / "config-land-check.py").write_text("# pipeline change\n")
+    git(fix, "add", "-A")
+    git(fix, "commit", "-q", "-m", "fix(land): pipeline\n\nKPI: speed +")  # enqueue checks the body against it
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)  # enqueue only: start_marshal sees one running
+    try:
+        q.enqueue(plain, HASH, "s1")
+        q.enqueue(fix, HASH, "s2")
+    finally:
+        os.close(lock)
+    order = [e["branch"] for e in q.entries(config)]
+    check(order == ["config-update/pipefix", "config-update/plain"],
+          f"pipeline: a branch changing the land check did not go first: {order}")
+
+
+def test_the_marshal_reloads_when_a_landing_changes_its_script(tmp):
+    config = make_repo(tmp)
+    (config / "bin").mkdir()
+    (config / "bin" / "config_land_queue.py").write_text("# v1\n")
+    git(config, "add", "-A")
+    git(config, "commit", "-q", "-m", "chore: script")
+    git(config, "push", "-q", "origin", "main")
+    wt = draft(config, "newcode")
+    script = Path(tmp) / "land_and_change.py"
+    script.write_text(
+        "import pathlib, subprocess, sys\n"
+        "root = sys.argv[1]\n"
+        f"pathlib.Path({str(config / 'bin' / 'config_land_queue.py')!r}).write_text('# v2\\n')\n"
+        "g = lambda *a: subprocess.run(['git', '-C', root, *a], check=True, capture_output=True)\n"
+        "g('fetch', '-q', 'origin'); g('merge', '-q', '--no-edit', 'origin/main'); g('push', '-q', 'origin', 'HEAD:main')\n")
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = f"{sys.executable} {script}"
+    calls = []
+
+    class Reloaded(Exception):
+        pass
+
+    def fake_exec(exe, argv):
+        calls.append(argv)
+        raise Reloaded()
+
+    real, q.os.execv = q.os.execv, fake_exec
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    q.enqueue(wt, HASH, by="s")
+    os.close(lock)
+    try:
+        q.marshal(config)
+    except Reloaded:
+        pass
+    finally:
+        q.os.execv = real
+        os.environ.pop("AGENT_MARSHAL_LAND_CMD", None)
+    check(len(calls) == 1 and calls[0][1] == str(config / "bin" / "config_land_queue.py"),
+          f"reload: the marshal did not re-exec the changed script after the landing: {calls}")
+    check(q.marshal_pid(config) == 0, "reload: the marshal lock was still held across the re-exec")
+
+
 if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
-                 test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input):
+                 test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
+                 test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
+                 test_a_pipeline_fix_jumps_the_queue, test_the_marshal_reloads_when_a_landing_changes_its_script,
+                 test_enqueue_refuses_a_branch_the_land_check_would_refuse):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)

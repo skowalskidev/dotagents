@@ -532,6 +532,22 @@ def find_violation(cmds, parent_echoed=True, depth=0):
     return None
 
 
+PAT = r"""(?P<pat>'[^'\n]*'|"[^"$`\\\n]*"|[^\s|;&<>$`'"()]+)"""
+PGREP_FULL = re.compile(r"^\s*pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT + r"\s*$")
+PS_GREP = re.compile(r"^\s*ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\s+)?" + PAT
+                     + r"\s*(?:\|\s*grep\s+-v\s+grep\s*)?$")
+SAFE_LIST = "pgrep -f {pat} | paste -sd, - | xargs -I{{}} ps -o pid=,ppid=,etime=,comm= -p {{}}"
+
+
+def safe_process_listing(command):
+    """The private form of the two process searches agents reach for first, or None. `pgrep -fl X` and
+    `ps aux | grep X` print every match's full argument list (where tokens live); the rewrite keeps the same
+    full-command match through `pgrep -f` and prints pid, parent, age and executable only. Anything compound
+    or unusual returns None and keeps the deny."""
+    m = PGREP_FULL.match(command) or PS_GREP.match(command)
+    return SAFE_LIST.format(pat=m.group("pat")) if m else None
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -546,6 +562,18 @@ def main() -> int:
     if not hit:
         return 0
     what, instead, _stream, _narrowing = hit
+    safe = safe_process_listing(command) if what.startswith(("pgrep -f", "ps with")) else None
+    if safe:
+        # rewrite in place instead of denying: 127 of these denials in four weeks each cost a turn. No
+        # permissionDecision, so the normal permission flow still decides the rewritten call
+        # (https://code.claude.com/docs/en/hooks, PreToolUse decision control).
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "updatedInput": {**payload.get("tool_input", {}), "command": safe},
+            "additionalContext": (f"secret-echo-guard rewrote `{command.strip()[:120]}` to `{safe}`: same match, "
+                                  "pid/parent/age/executable only, no argument lists (rules/security.md)."),
+        }}))
+        return 0
     second = ""
     if what.startswith(JUDGED):
         verdict = _judge(command, what)
