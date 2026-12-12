@@ -19,6 +19,18 @@ test-provider lookup, not N/A. For zero required switches only, mirror can be
 not-applicable with runtime.mirror_absence_evidence; skipped/failed always stop.
 --handoff-message DRAFT --session-id NATIVE_ID binds the exact draft to fresh
 proof in cwd/.context/scenario-handoffs/. The Stop adapter revalidates it.
+
+Observed rows: `observe --table T --scenario S --account A --step ST --revision R --out FILE`
+runs the scenario's declared `reads` ({source: {argv: [...]}} or {source: {not_applicable: true,
+absence_evidence: "..."}}) itself, with no shell, and writes the observation. Each read prints one JSON
+object (environment, complete, and the source's own fields; runtime also route, switches, mirror,
+account_kind). observe stamps account, revision, observed_at, the sha256 of the output and of the declared
+read; checks accept only rows so stamped, so an agent-typed or stale row stops. Not-applicable comes only
+from the table. A read must be read-only: argv[0] is not a shell, interpreter or wrapper, no token is a
+write verb or write flag, and the first two arguments hold a read verb (get, list, read, show, status,
+retrieve, view, describe), or the program is curl or `gh api` with no write flag. There is no
+registry-level verb check to reuse (connector_registry.py only flags whole routes readOnly), so this
+allowlist is the guard; extend it by test, never by agent flag.
 """
 import argparse
 import datetime as dt
@@ -26,7 +38,19 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
+
+READ_VERBS = {'get', 'list', 'read', 'show', 'status', 'retrieve', 'view', 'describe'}
+NOT_A_READER = {'sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'sudo', 'xargs', 'eval', 'exec', 'nohup', 'time',
+                'python', 'python3', 'node', 'ruby', 'perl', 'php', 'osascript', 'ssh', 'rm', 'mv', 'cp',
+                'touch', 'tee', 'dd', 'kill', 'open'}
+WRITE_TOKENS = {'create', 'update', 'delete', 'remove', 'rm', 'put', 'post', 'patch', 'cancel', 'reset',
+                'set', 'write', 'insert', 'drop', 'apply', 'push', 'run', 'exec', 'confirm', 'capture',
+                'refund', 'void', 'pay', 'send', 'upload', 'merge', 'close', 'archive', 'revoke', 'resume'}
+WRITE_FLAGS = ('-x', '--request', '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-f', '--field',
+               '--raw-field', '-t', '--upload-file', '--form', '--input', '--method', '-o', '--output', '-k')
+STAMPED = {'account', 'revision', 'observed_at', 'observe'}
 
 
 def stamp(value):
@@ -36,7 +60,8 @@ def stamp(value):
     return parsed
 
 
-def assert_preconditions(table, scenario, observed, *, account, step, revision, started_at, now=None):
+def assert_preconditions(table, scenario, observed, *, account, step, revision, started_at, now=None,
+                         require_observe=True):
     """Return reasons to STOP; missing, stale and unknown evidence fails closed."""
     errors = []
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -162,6 +187,95 @@ def assert_preconditions(table, scenario, observed, *, account, step, revision, 
                 errors.append(name + ' test environment unproved')
             if type(source.get('active')) is not bool or source.get('active') != required.get(name + '_active'):
                 errors.append(name + ' subscription mismatch')
+    if require_observe:
+        errors += observed_errors(required, observed, names)
+    return errors
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def read_is_safe(read):
+    """True only for an argv list that cannot write: see the module docstring."""
+    argv = read.get('argv') if isinstance(read, dict) else None
+    if not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(a, str) and a for a in argv):
+        return False
+    program = Path(argv[0]).name.lower()
+    if program in NOT_A_READER:
+        return False
+    words = [a.lower() for a in argv[1:]]
+    if any(w in WRITE_TOKENS for w in words) or any(w == f or w.startswith(f + '=') for w in words for f in WRITE_FLAGS):
+        return False
+    if any(w.startswith('-') and not w.startswith('--') and len(w) > 2 and w[:2] in ('-x', '-d', '-f') for w in words):
+        return False
+    return bool(READ_VERBS & set(words[:2])) or program == 'curl' or (program == 'gh' and words[0] == 'api')
+
+
+def observe(table, scenario, *, account, step, revision, now=None):
+    """Run the table's declared reads and return a stamped observation; raise ValueError on any refusal."""
+    row = table.get(scenario) if isinstance(table, dict) else None
+    reads = row.get('reads') if isinstance(row, dict) else None
+    if not isinstance(reads, dict) or not reads:
+        raise ValueError('scenario declares no reads: add a reads map {source: argv of a read-only command} to the table')
+    names = ['runtime', 'backend', 'entitlement', 'stripe'] + (['revenuecat'] if 'revenuecat_active' in row else [])
+    sources = {}
+    for name in names:
+        read = reads.get(name)
+        if not isinstance(read, dict):
+            raise ValueError('no declared read for ' + name)
+        if read.get('not_applicable') is True:
+            evidence = read.get('absence_evidence')
+            if name in ('runtime', 'backend') or not isinstance(evidence, str) or not evidence.strip():
+                raise ValueError('invalid not-applicable declaration for ' + name)
+            body = dict(not_applicable=True, absence_evidence=evidence, environment='test', complete=True)
+            mark = dict(declared_sha256=digest(read), read_sha256=digest(body), not_applicable=True)
+        else:
+            if not read_is_safe(read):
+                raise ValueError('declared read for ' + name + ' is not a read-only command')
+            try:
+                run = subprocess.run(read['argv'], capture_output=True, text=True, timeout=60, shell=False)
+                body = json.loads(run.stdout) if run.returncode == 0 else None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                body = None
+            if not isinstance(body, dict) or STAMPED & set(body):
+                raise ValueError('read for ' + name + ' failed or did not print one JSON object')
+            mark = dict(declared_sha256=digest(read), read_sha256=digest(body))
+        stamped_at = (now or dt.datetime.now(dt.timezone.utc)).isoformat()
+        sources[name] = dict(body, account=account, revision=revision, observed_at=stamped_at, observe=mark)
+    runtime = sources['runtime']
+    observation = dict(account=account, step=step, revision=revision, environment=runtime.get('environment'))
+    for key in ('route', 'switches', 'mirror', 'account_kind'):
+        if key in runtime:
+            observation[key] = runtime[key]
+    observation['sources'] = sources
+    return observation
+
+
+def observed_errors(required, observed, names):
+    """Accept only rows stamped by observe, bound to the table's declared reads and to the output hash."""
+    errors, reads = [], required.get('reads')
+    reads = reads if isinstance(reads, dict) else {}
+    sources = observed.get('sources', {})
+    for name in ['runtime'] + names:
+        source, declared = sources.get(name), reads.get(name)
+        mark = source.get('observe') if isinstance(source, dict) else None
+        if not isinstance(mark, dict) or not isinstance(declared, dict):
+            errors.append(name + ' was not stamped by observe: run scenario_preconditions.py observe (references/testing-strategy.md § Scenario preconditions)')
+            continue
+        body = {k: v for k, v in source.items() if k not in STAMPED}
+        if mark.get('declared_sha256') != digest(declared):
+            errors.append(name + ' read is not the one the table declares')
+        if mark.get('read_sha256') != digest(body):
+            errors.append(name + ' read hash does not match its stamped output')
+        if (declared.get('not_applicable') is True) != (mark.get('not_applicable') is True) or (
+                source.get('not_applicable') is True and not declared.get('not_applicable') is True):
+            errors.append(name + ' not-applicable must come from the table')
+    runtime = sources.get('runtime')
+    if isinstance(runtime, dict):
+        for key in ('route', 'switches', 'mirror', 'account_kind'):
+            if observed.get(key) != runtime.get(key):
+                errors.append('observation ' + key + ' differs from the stamped runtime read')
     return errors
 
 
@@ -293,6 +407,22 @@ def main(argv=None):
             print('STOP: could not update this native session\'s walk context', file=sys.stderr)
             return 1
         print('PASS: walk context ' + ('active' if command == 'begin-walk' else 'retired'))
+        return 0
+    if argv and argv[0] == 'observe':
+        argv.pop(0)
+        run = argparse.ArgumentParser(description='Run the scenario\'s declared reads and stamp the observation')
+        for name in ('table', 'scenario', 'account', 'step', 'revision', 'out'):
+            run.add_argument('--' + name, required=True)
+        args = run.parse_args(argv)
+        try:
+            observation = observe(json.loads(Path(args.table).read_text()), args.scenario,
+                                  account=args.account, step=args.step, revision=args.revision)
+            Path(args.out).write_text(json.dumps(observation))
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            print('STOP: observe refused or failed: ' + (str(exc) if isinstance(exc, ValueError) else 'unreadable evidence'),
+                  file=sys.stderr)
+            return 1
+        print('PASS: observed ' + ', '.join(sorted(observation['sources'])) + ' and stamped the rows')
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('table', 'scenario', 'observation', 'account', 'step', 'revision', 'started-at'):

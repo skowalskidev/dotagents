@@ -51,6 +51,7 @@ CONTRACTS: dict[str, dict] = {
             "Require fresh entitlement, runtime and Stripe test reads for the exact account, step and mutation revision; include RevenueCat when named.",
             "Stop on failed switch mirror, incomplete reads, live-mode providers or mismatches without making network calls or changing data.",
             "Permit a provider absent from the project only with explicit null requirements and fresh code evidence; failed or skipped mirrors always stop.",
+            "Accept only rows stamped by the observe subcommand, which runs each declared read-only read itself and stamps the read time and output hash; refuse any declared read that is not on the read-verb allowlist, and take not-applicable only from the table.",
             "Replay the four wrong-setup failures with passing paid, free and guest controls in scenario_preconditions.test.py.",
         ],
     },
