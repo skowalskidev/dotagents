@@ -294,6 +294,17 @@ def subscription_environment():
     return environment
 
 
+def worker_environment(args, environment=None):
+    """Headless tasks and explicit worker launches leave the supervisor's state alone."""
+    env = dict(os.environ if environment is None else environment)
+    head = args[:args.index('--')] if '--' in args else args
+    headless = bool(head and head[0] in ('exec', 'review')) or any(
+        a in ('-p', '--print') or a.startswith('--print=') for a in head)
+    if headless and env.get('AGENT_SESSION_RESUMED') != '1':
+        env['AGENT_DELEGATED_WORKER'] = '1'
+    return env
+
+
 def check_subscription_auth(args):
     path = subscription_home() / 'auth.json'
     try:
@@ -693,7 +704,7 @@ def launch():
         manifest_path, manifest, boundary = project(cwd)
         if manifest.get('ignoreProjectInstructions', False):
             reject_project_doc_override(args)
-        env = dict(subscription_environment(), AGENT_MODEL_PROVIDER='openai', AGENT_CODEX_LAUNCH_CWD=str(cwd),
+        env = dict(worker_environment(args, subscription_environment()), AGENT_MODEL_PROVIDER='openai', AGENT_CODEX_LAUNCH_CWD=str(cwd),
                    AGENT_CODEX_MANIFEST=str(manifest_path or ''), AGENT_CODEX_BOUNDARY=boundary)
         # Pass TOML as argv, never shell code. Caller overrides retain native precedence
         # except for the active project's instruction exclusion.

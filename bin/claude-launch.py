@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from agent_runtime import project, trust_own_claude_project
+from agent_runtime import project, trust_own_claude_project, worker_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
@@ -161,11 +161,7 @@ def launch():
         manifest_path, manifest, _ = project(cwd)
         trust_own_claude_project(cwd, manifest_path)
         args = sys.argv[1:]
-        if print_mode(args) and os.environ.get('AGENT_SESSION_RESUMED') != '1':
-            # Shared hooks read this to leave the supervisor's plan and ledger alone. A session the
-            # a by-hand resume continues owns its own plan, so it
-            # stays unmarked.
-            os.environ['AGENT_DELEGATED_WORKER'] = '1'
+        os.environ.update(worker_environment(args))
         binary = executable()
         # This machine's untracked settings (tool-written keys such as autoMode, moved out of the tracked
         # settings.json by bin/settings_split.py): the one untracked user-level layer Claude Code reads.

@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Offline incident replays: observed progress, dispatch and session isolation."""
+import argparse
+import datetime as dt
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worker_liveness as wl
+import obligations as ob
+import scheduled_tasks as st
+import worker_launch as launch
+import agent_runtime as runtime
+
+
+class Progress(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.term = dict(address='box/t7', name='walk', agent='codex', state='live', status='working', turn=12)
+
+    def test_queued_idle_is_wedged_even_when_status_says_working(self):
+        r = wl.inspect_terminal(self.term, 'Messages to be submitted after next tool call\n› \n')
+        self.assertEqual(r['verdict'], 'WEDGED')
+        self.assertIn('relaunch', r['next'])
+
+    def test_busy_queue_is_not_wedged(self):
+        self.assertEqual(wl.inspect_terminal(self.term, 'Messages to be submitted after next tool call\n• Working (esc to interrupt)\n› \n')['verdict'], 'RUNNING')
+
+    def test_unchanged_progress_beyond_two_eta(self):
+        state = {}
+        wl.observe_terminal(self.term, '• Working (esc to interrupt)', state, now=100, eta_seconds=10)
+        r = wl.observe_terminal(self.term, '• Working (esc to interrupt)', state, now=121, eta_seconds=10)
+        self.assertEqual(r['verdict'], 'WEDGED')
+        self.term['turn'] += 1
+        self.assertEqual(wl.observe_terminal(self.term, '• Working (esc to interrupt)', state, now=122, eta_seconds=10)['verdict'], 'RUNNING')
+
+    def test_busy_timer_does_not_reset_progress(self):
+        state = {}
+        wl.observe_terminal(self.term, '• Working (1s • esc to interrupt)', state, now=100, eta_seconds=10)
+        self.assertEqual(wl.observe_terminal(self.term, '• Working (30s • esc to interrupt)', state, now=121, eta_seconds=10)['verdict'], 'WEDGED')
+
+    def test_owner_matches_name_and_none_status(self):
+        self.term.update(status=None, state=None)
+        for owner in ('walk', 'box/t7', 't7'):
+            self.assertTrue(ob.owner_alive(owner, [self.term]), owner)
+        self.term['state'] = 'finished'
+        self.assertFalse(ob.owner_alive('walk', [self.term]))
+        self.assertIsNone(ob.owner_alive('walk', None))
+
+    def test_dispatch_needs_turn_advance(self):
+        turns = iter([12, 12, 12, 13])
+        sends = []
+        def run(cmd, **kw):
+            if cmd[1] == 'get':
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(self.term, turn=next(turns, 13))), '')
+            if cmd[1] == 'send': sends.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'started': True}), '')
+        r = wl.confirm_send('box/t7', 'resume work', run=run, sleep=lambda _: None, polls=2)
+        self.assertTrue(r['delivered'])
+        self.assertEqual(len(sends), 2)
+
+    def test_dispatch_queue_never_counts_started_true_as_delivery(self):
+        def run(cmd, **kw):
+            value = self.term if cmd[1] == 'get' else {'text': 'Messages to be submitted after next tool call\n› \n'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(value), '')
+        r = wl.confirm_send('box/t7', 'resume work', run=run, sleep=lambda _: None, polls=2)
+        self.assertFalse(r['delivered'])
+        self.assertIn('relaunch', r['next'])
+
+    def test_relaunch_rechecks_birth_owner_and_preserves_task(self):
+        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box', brief='original task')
+        path = self.root / 'receipt.json'
+        path.write_text(json.dumps(receipt))
+        calls = []
+        def run(cmd, **kw):
+            calls.append(cmd)
+            value = dict(self.term, created_ms=77, parent='t1') if cmd[1] == 'get' else {'text':'Messages to be submitted after next tool call\n› \n'}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(value), '')
+        with patch.dict(os.environ, HC_TERMINAL_ID='t1', CLAUDE_CODE_SESSION_ID='s1'), patch.object(wl,'state_dir',return_value=self.root), patch.object(launch, 'receipt_path', side_effect=lambda name:self.root/'counter.json' if name.startswith('restarts:') else path), patch.object(launch, 'launch', return_value=(0,{'name':'resumed'})) as start:
+            result = launch.recover_dispatch('box/t7', 'finish next step', run=run)
+            self.assertTrue(result['relaunched'])
+            self.assertIn('original task', start.call_args.args[0].brief)
+            self.assertIn('finish next step', start.call_args.args[0].brief)
+            self.assertIn(['hc','kill','box/t7'], calls)
+            calls.clear()
+            receipt['created_ms'] = 76
+            path.write_text(json.dumps(receipt))
+            self.assertFalse(launch.recover_dispatch('box/t7', 'finish', run=run)['relaunched'])
+            self.assertFalse(any(c[1]=='kill' for c in calls))
+
+    def test_delivery_hook_records_then_checks_native_send(self):
+        command = 'hc send box/t7 "finish the task"'
+        payload = dict(session_id='s1', tool_input={'command':command})
+        with patch.object(wl, 'state_dir', return_value=self.root), patch.object(wl, 'hc_json', return_value={'turn':12}), patch.object(wl, 'dispatch', return_value={'delivered':False, 'next':'relaunch box/t7'}) as send:
+            self.assertEqual(wl.send_hook(dict(payload,hook_event_name='PreToolUse')), '')
+            out = wl.send_hook(dict(payload,hook_event_name='PostToolUse'))
+            self.assertIn('UNCONFIRMED DISPATCH', out)
+            self.assertEqual(send.call_args.kwargs['before'],12)
+            self.assertTrue(send.call_args.kwargs['already_sent'])
+        self.assertEqual(list(self.root.glob('dispatch-*')), [])
+
+    def test_documentation_never_retries_a_send(self):
+        for command in ('echo hc send box/t7 hello', 'python3 -c "hc send box/t7 hello"', 'cat <<EOF\nhc send box/t7 hello\nEOF'):
+            with patch.object(wl,'hc_json') as query:
+                self.assertEqual(wl.send_hook(dict(session_id='s1',hook_event_name='PreToolUse',tool_input={'command':command})), '')
+                query.assert_not_called()
+
+    def test_busy_queue_is_unconfirmed_even_after_a_turn_change(self):
+        turns=iter([12,13])
+        def run(cmd,**kw):
+            value=dict(self.term,turn=next(turns,13)) if cmd[1]=='get' else {'text':'Messages to be submitted after next tool call\n• Working (esc to interrupt)\n›'}
+            return subprocess.CompletedProcess(cmd,0,json.dumps(value),'')
+        self.assertFalse(wl.confirm_send('box/t7','resume',run=run,sleep=lambda _:None)['delivered'])
+
+    def test_conditional_send_retry_preserves_its_condition(self):
+        calls=[]
+        def run(cmd,**kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd,0,json.dumps(self.term if cmd[1]=='get' else {}),'')
+        wl.confirm_send('box/t7','resume',run=run,sleep=lambda _:None,send_options=['--if','idle'])
+        self.assertTrue(all(c[2:4]==['--if','idle'] for c in calls if c[1]=='send'))
+
+    def task(self, sid='s1'):
+        with patch.object(st, 'now', return_value=dt.datetime(2026, 12, 12, 12)):
+            st.on_create(self.root, dict(session_id=sid, tool_input=dict(cron='*/30 * * * *', prompt=st.wake_prompt(sid), recurring=True), tool_response={'id': 'wake1'}))
+
+    def test_foreign_start_list_fire_never_adopts_task(self):
+        self.task()
+        before = st.load(self.root)
+        with patch.object(st, 'now', return_value=dt.datetime(2026, 12, 12, 12, 31)):
+            self.assertEqual(st.on_start(self.root, dict(session_id='s2', source='startup')), '')
+            self.assertEqual(st.on_prompt(self.root, dict(session_id='s2', prompt=st.wake_prompt('s1'))), '')
+            st.on_list(self.root, dict(session_id='s2', tool_response=[{'id': 'wake1'}]))
+        self.assertEqual(st.load(self.root), before)
+
+    def test_same_prompt_in_two_sessions_is_two_records(self):
+        self.task()
+        t = st.load(self.root)[0]
+        st.on_create(self.root, dict(session_id='s2', tool_input=dict(cron=t['cron'], prompt=t['prompt']), tool_response={'id': 'other'}))
+        self.assertEqual([(t['session'], t['armed_session']) for t in st.load(self.root)], [('s1','s1'), ('s2','s2')])
+
+    def test_wake_required_until_actual_cron_create_and_removed_when_done(self):
+        row = dict(id='a', owner='orchestrator', session='s1', status='waiting', source='manual', item='finish it')
+        self.assertIn('CronCreate', st.session_wake(self.root, 's1', [row]))
+        self.task()
+        self.assertEqual(st.session_wake(self.root, 's1', [row]), '')
+        self.assertIn('CronDelete', st.session_wake(self.root, 's1', []))
+        self.assertEqual(st.session_wake(self.root, 's2', []), '')
+        self.assertIn('CronDelete', st.session_wake(self.root, 's1', [dict(row, owner='simon', status='simon')]))
+
+    def test_stop_heartbeat_and_obligations_share_wedged_and_wake_checks(self):
+        row = dict(id='a', owner='box/t7', session='s1', status='worker', source='manual', item='finish #1', pr='1', next='finish', since=0)
+        snap = ob.ObligationSnapshot.__new__(ob.ObligationSnapshot)
+        snap.root, snap.sid, snap.terminal, snap.transcript = self.root, 's1', 't1', ''
+        snap.now, snap.deadline = 100, 0
+        snap.terms, snap.rows, snap.tasks = [dict(self.term,parent='t1')], [row], []
+        snap.screens = {'box/t7':'Messages to be submitted after next tool call\n› \n'}
+        with patch.object(wl,'state_dir',return_value=self.root), patch.object(ob,'refused_config',return_value=[]), patch.object(ob,'bounded_stop',side_effect=lambda s,f:'\n'.join(f)), patch.object(ob,'_subagents',return_value=[]), patch.object(ob,'_land_queue',return_value=None), patch.object(ob,'_draft_rows',return_value=[]), patch.object(ob,'_fresh_tasks',return_value=0), patch.object(ob,'_ledger_text',return_value=''):
+            self.assertIn('WEDGED',ob.continuation_gate(snap,'#1 ETA 12:30'))
+            hb=ob.heartbeat(self.root,'s1','t1',now=100,snapshot=snap)
+            self.assertTrue(any('WEDGED' in f for f in hb['findings']))
+            self.assertTrue(any('CronCreate' in f for f in hb['findings']))
+            self.assertFalse(any('working' in f for f in hb['moving']))
+
+    def test_missing_cronlist_job_requires_wake_again(self):
+        self.task()
+        st.on_list(self.root,dict(session_id='s1',tool_response=[]))
+        self.assertIn('CronCreate',st.session_wake(self.root,'s1',[dict(session='s1',owner='t1',status='waiting')]))
+
+    def test_both_native_launchers_share_worker_environment(self):
+        for args in (['exec'], ['review'], ['-p', 'task'], ['--print=task']):
+            self.assertEqual(runtime.worker_environment(args, {})['AGENT_DELEGATED_WORKER'], '1')
+        self.assertNotIn('AGENT_DELEGATED_WORKER', runtime.worker_environment([], {}))
+        self.assertNotIn('AGENT_DELEGATED_WORKER', runtime.worker_environment(['exec'], {'AGENT_SESSION_RESUMED':'1'}))
+
+    def test_worker_launch_marks_local_remote_and_both_providers(self):
+        for remote in (None, 'box'):
+            for provider in ('openai', 'anthropic'):
+                calls = []
+                def run(cmd, **kw):
+                    calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, '{}', '')
+                args = argparse.Namespace(on=remote, cwd='/tmp', brief='task', name='w', parent='t1', boundary=None, wait=1)
+                with patch.object(launch.connector_fallback, 'brief_problem', return_value=''), patch.object(launch, 'identity', return_value={}), patch.object(launch, 'targets', return_value=(remote,remote)), patch.object(launch, 'repo_boundary', return_value='personal'), patch.object(launch, 'order', return_value=[provider]), patch.object(launch, 'login_problem', return_value=''), patch.object(launch, 'started', return_value=(True,'')), patch.object(launch, 'record_priority', return_value=None), patch.object(launch, 'launcher_path', return_value='/launcher'):
+                    launch.launch(args, run=run)
+                command = next(c for c in calls if c[:2] == ['hc','run'])
+                self.assertIn('AGENT_DELEGATED_WORKER=1', command)
+
+
+if __name__ == '__main__':
+    unittest.main()

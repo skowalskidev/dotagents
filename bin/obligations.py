@@ -523,8 +523,9 @@ def owner_alive(owner, terminals):
     for t in terminals:
         addr = str(t.get("address", "")).lower()
         space = str(t.get("where", "")).lower().split(" / ")[0]
-        if o and o in (addr, addr.rsplit("/", 1)[-1], space):
-            return t.get("state") == "live" and t.get("agent") in AGENT_APPS
+        name = str(t.get("name") or "").lower()
+        if o and o in (addr, addr.rsplit("/", 1)[-1], name, space):
+            return t.get("state") not in ("finished", "exited", "ended", "dead") and t.get("agent") in AGENT_APPS
     return False
 
 
@@ -632,6 +633,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
 
     for t, kind, when in _scheduled(root):
+        if t.get('prompt', '').startswith('SESSION WAKE ['):
+            continue  # infrastructure is not a new work item, and cannot keep its own wake alive
         if session and t.get("session") and t["session"] != session and t.get("armed_session") != session:
             continue
         awaiting_result = t.get("last_fired") and not t.get("result")
@@ -753,12 +756,12 @@ class ObligationSnapshot:
                 return answer
         return None
 
-    def busy(self, owner):
+    def worker_status(self, owner, eta_seconds=None):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import worker_liveness as wl
         t = next((t for t in self.terms or [] if owner in (t.get("address"), t.get("name"))), None)
         if not t:
-            return False
+            return {"verdict": "UNKNOWN", "next": "inspect owner inventory"}
         address = t["address"]
         if address not in self.screens:
             raw = self.read(["hc", "read", address, "--json"], 0.5)
@@ -766,7 +769,11 @@ class ObligationSnapshot:
                 self.screens[address] = json.loads(raw or "{}").get("text", "")
             except (ValueError, AttributeError):
                 self.screens[address] = ""
-        return wl.inspect_terminal(t, self.screens[address])["verdict"] == "RUNNING"
+        eta = eta_seconds or next((r.get('eta_seconds') for r in self.rows if r.get('owner') == owner and r.get('eta_seconds')), None)
+        return wl.terminal_observation(t, self.screens[address], now=self.now, eta_seconds=eta)
+
+    def busy(self, owner):
+        return self.worker_status(owner)["verdict"] == "RUNNING"
 
 
 def reconcile_obligations(snapshot, prompt=""):
@@ -1008,6 +1015,13 @@ def stop_miss_notice(sid):
         "- " + f for f in mark.get("notice_findings", mark.get("findings", [])))
 
 
+def session_wake_requirement(snapshot):
+    if not _drives(snapshot.terms, snapshot.terminal):
+        return ''
+    import scheduled_tasks
+    return scheduled_tasks.session_wake(snapshot.root, snapshot.sid, snapshot.rows)
+
+
 def continuation_gate(snapshot, said):
     """Session-owned items need their own next actor or wake, with bounded intervention."""
     findings = list(refused_config(snapshot))
@@ -1027,6 +1041,11 @@ def continuation_gate(snapshot, said):
         owner = r.get("owner", "")
         # Even an armed wake cannot hide an idle worker that still owns open work.
         term = next((t for t in snapshot.terms or [] if owner in (t.get("address"), t.get("name"))), None)
+        if term:
+            observation = snapshot.worker_status(owner)
+            if observation["verdict"] == "WEDGED":
+                findings.append(f"{label}: WEDGED {owner}: {observation['reason']}; next: {observation['next']}")
+                continue
         if term and term.get("status") in ("idle", "done"):
             findings.append(f"{label}: owner {owner} idle with open work; next: hc send {owner} the next action or take it over")
             continue
@@ -1235,15 +1254,23 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
             out["open"].append(f"ask \"{r['ask'][:90]}\" has no DONE or BLOCKED verdict"
                                + (f" (owner {r['owner']})" if r["owner"] else " and no owner: name one"))
     kids = [t for t in _descendants(terms, terminal) if t.get("agent") in AGENT_APPS] if terminal else []
-    out["moving"] += [f"worker {t['address']} ({t.get('name') or '?'}) working" for t in kids
-                      if t.get("status") == "working"]
+    observations = [(t, snapshot.worker_status(t['address'])) for t in kids]
+    out["moving"] += [f"worker {t['address']} ({t.get('name') or '?'}) working" for t, status in observations
+                      if status['verdict'] == 'RUNNING']
     subs = _subagents(sid, transcript, now)
     out["moving"] += [f"subagent {s['agent'][:8]} running" for s in subs if s.get("verdict") == "RUNNING"]
     tasks = _fresh_tasks(sid, now)
     if tasks:
         out["moving"].append(f"{tasks} background task(s) writing output")
-    out["moving"] += [f"scheduled task {t.get('id')}" for t, kind, _ in _scheduled(root) if kind == "pending"]
+    out["moving"] += [f"scheduled task {t.get('id')}" for t, kind, _ in _scheduled(root)
+                      if kind == "pending" and t.get('session') == sid and not t.get('prompt', '').startswith('SESSION WAKE [')]
     f = out["findings"]
+    wake = session_wake_requirement(snapshot)
+    if wake:
+        f.append(wake)
+    for t, status in observations:
+        if status['verdict'] == 'WEDGED':
+            f.append(f"WEDGED WORKER {t['address']}: {status['reason']}; next: {status['next']}")
     idle = [t for t in kids if t.get("status") in ("done", "idle")]
     if idle and out["open"]:
         f.append("IDLE WORKER: " + ", ".join(f"{t['address']} ({t.get('name') or '?'})" for t in idle[:5])
@@ -1573,7 +1600,7 @@ def hook(payload):
     if ev == "Stop" and payload.get("stop_hook_active"):
         # Admission is evaluated on every attempt, including stop_hook_active. No retry loop in the hook.
         said = str(payload.get("last_assistant_message") or "")
-        reason = continuation_gate(snapshot, said)
+        reason = '\n'.join(x for x in (session_wake_requirement(snapshot), continuation_gate(snapshot, said)) if x)
         if reason:
             return json.dumps({"decision": "block", "reason": reason})
     if ev == "UserPromptSubmit":
@@ -1620,7 +1647,7 @@ def hook(payload):
                 "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
                 "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
         # Per-item admission above shares a three-refusal cap and a durable next-prompt recovery notice.
-        reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said)
+        reason = '\n'.join(x for x in (session_wake_requirement(snapshot), continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said)) if x)
         if reason:
             return json.dumps({"decision": "block", "reason": reason})
     return ""
@@ -1980,6 +2007,7 @@ def main(argv):
     ad.add_argument("--source", default="promise")
     ad.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
+    ad.add_argument("--eta-seconds", type=float, help="expected worker progress interval; silence past twice this is WEDGED")
     ad.add_argument("--root")
     wk = sub.add_parser("wake", help="bind an existing obligation to a verified event listener or quota timer")
     wk.add_argument("id")
@@ -2101,7 +2129,7 @@ def main(argv):
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":
             print(json.dumps(store_add(root, {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
-                                              "session": a.session, "task_id": a.task,
+                                              "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
                                               "owner": a.owner, "item": a.item, "next": a.next, "pr": (
                                                   PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")})))
             return 0

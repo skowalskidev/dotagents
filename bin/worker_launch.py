@@ -223,6 +223,81 @@ def record_priority(args, boundary, now_ts=None):
     return level
 
 
+def receipt_path(name):
+    import hashlib
+    return Path.home() / '.agents' / 'state' / 'worker-launches' / (hashlib.sha256(name.encode()).hexdigest() + '.json')
+
+
+def remember_launch(args, provider, run):
+    """Private recovery context, bound to a native terminal birth and the actual dispatcher's address."""
+    import worker_liveness as wl
+    import atomic_file
+    terminal = find_terminal(args.name, run) or {}
+    address = terminal.get('address')
+    if not address:
+        return
+    native = wl.hc_json(['get', address], run)
+    receipt = dict(name=args.name, address=address, created_ms=native.get('created_ms'),
+                   parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
+                   on=args.on, provider=provider, brief=args.brief,
+                   session=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
+                   recovery_root=getattr(args, 'recovery_root', args.name))
+    path = receipt_path(address)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
+
+
+def recover_dispatch(address, message, run=subprocess.run):
+    """Relaunch an owned, unchanged terminal, preserving the original task and new instruction.
+
+    Never infer ownership from a short id or terminal age. Older unrecorded workers need explicit adoption.
+    """
+    import worker_liveness as wl
+    native = wl.hc_json(['get', address], run)
+    address = native.get('address') or address
+    try:
+        saved = json.loads(receipt_path(address).read_text())
+    except (OSError, ValueError):
+        saved = {}
+    parent = os.environ.get('HC_TERMINAL_ID')
+    session = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')
+    if not (session and saved.get('session') == session and parent and saved.get('parent') == parent and native.get('parent') == parent and saved.get('created_ms')
+            and saved.get('created_ms') == native.get('created_ms') and saved.get('name') == native.get('name')):
+        return {'relaunched': False, 'next': 'relaunch after verifying the owner and original task; no matching owned launch receipt'}
+    if native.get('state') != 'live':
+        return {'relaunched': False, 'next': 'terminal already ended; inspect its existing successor before relaunch'}
+    import supervisor
+    import atomic_file
+    recovery_root = saved.get('recovery_root') or saved['name']
+    counter = receipt_path('restarts:' + parent + ':' + recovery_root)
+    try:
+        attempts = json.loads(counter.read_text())
+    except (OSError, ValueError):
+        attempts = []
+    at = time.time()
+    attempts = [t for t in attempts if at - t < supervisor.RESTART_PERIOD_H * 3600]
+    if len(attempts) >= supervisor.RESTART_MAX:
+        return {'relaunched': False, 'next': 'restart limit reached; take over the task and inspect the worker failure'}
+    # A turn may have advanced during confirmation/retry. Recheck before terminating anything.
+    screen = wl.hc_json(['read', address], run).get('text', '')
+    status = native.get('status') or {}
+    terminal = dict(native, agent=status.get('app') if isinstance(status, dict) else native.get('agent'))
+    observed = wl.terminal_observation(terminal, screen)
+    if observed['verdict'] in ('RUNNING', 'UNKNOWN'):
+        return {'relaunched': False, 'next': 'worker is busy now; observe its turn before another dispatch'}
+    counter.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(counter, json.dumps(attempts + [at]), mode=0o600)
+    stopped = run(['hc', 'kill', address], capture_output=True, text=True, timeout=5)
+    if stopped.returncode:
+        return {'relaunched': False, 'next': 'relaunch blocked: owned terminal could not be stopped'}
+    brief = (saved['brief'] + '\n\nRecovery: resume the unfinished task from its checkout; inspect git status and '
+             'existing results before repeating any step. Latest instruction: ' + message)
+    args = argparse.Namespace(name=saved['name'] + '-resume-' + str(time.time_ns()), cwd=saved['cwd'],
+                              on=saved.get('on'), parent=parent, boundary=None, brief=brief, wait=5, recovery_root=recovery_root)
+    rc, result = launch(args, run=run)
+    return {'relaunched': rc == 0, 'successor': result.get('name'), 'next': 'observe successor progress and update the obligation owner'}
+
+
 def launch(args, run=subprocess.run, sleep=time.sleep):
     # A remote cwd has no local git origin. Resolve in the dispatcher's proven project instead.
     connector_cwd = str(Path.cwd()) if args.on else args.cwd
@@ -246,13 +321,17 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             cmd += ['--on', herdr_on]
         if args.parent:
             cmd += ['--parent', args.parent]
-        cmd += ['--outlive-parent', launcher_path(provider, ssh_on, run), args.brief]
+        cmd += ['--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1', launcher_path(provider, ssh_on, run), args.brief]
         r = run(cmd, capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
         else:
             ok, reason = started(args.name, provider, args.wait, run, sleep)
         if ok:
+            try:
+                remember_launch(args, provider, run)
+            except OSError:
+                print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
                       'fallback_from': tried}
             level = record_priority(args, boundary)
@@ -271,6 +350,15 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['relaunch']:
+        p = argparse.ArgumentParser(description='Recover a worker after unconfirmed delivery; recheck ownership first.')
+        p.add_argument('address')
+        p.add_argument('--message', required=True)
+        a = p.parse_args(argv[1:])
+        result = recover_dispatch(a.address, a.message)
+        print(json.dumps(result))
+        return 0 if result['relaunched'] else 1
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--name', required=True)
     p.add_argument('--cwd', required=True)

@@ -1656,6 +1656,8 @@ not experimental. What IS well-supported is the other half: spec quality and dis
 
 ### Verify a worker is alive before you call it running
 
+Herdr observation and delivery checks live in `bin/worker_liveness.py`: `send <address> <text>` confirms a worker turn advance, retries once, then prints `worker_launch.py relaunch <address> --message <text>`. Bash hooks confirm raw `hc send` calls too. Recovery is a visible command with native permission review; it verifies the launch receipt's parent and terminal birth before replacing an owned worker. A queued message at an idle prompt, or no substantive screen/turn progress past twice its ETA, is WEDGED. Set `obligations.py add --eta-seconds N` for the promised progress interval; absent an estimate the existing 20-minute quiet window applies. Stop and heartbeat use the same observation store and require a session-local 30-minute CronCreate wake until no agent-owned item remains.
+
 A delegated worker is background work: `references/dev-server-hygiene.md` § Waiting on a background
 job owns tracked launches, run bounds and overdue checks; this section adds the worker's own liveness.
 

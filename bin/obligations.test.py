@@ -335,10 +335,19 @@ ob.store_add(hb_root, {"t": "open", "id": "phb1", "session": "hb", "source": "pr
 TOP = [{"address": "t1", "agent": "claude-code", "parent": None, "status": "working"}]
 
 
+def arm_session_wake(root, sid):
+    import scheduled_tasks as st
+    st.on_create(root, {'session_id': sid, 'tool_input': {'cron': st.WAKE_CRON,
+                 'prompt': st.wake_prompt(sid), 'recurring': True}, 'tool_response': {'id': 'wake-' + sid}})
+
+
 def beat(live, subs="[]", tasks="0", land=""):
+    arm_session_wake(hb_root, 'hb')
     os.environ.update(OBLIGATIONS_LIVE=json.dumps(live), OBLIGATIONS_SUBAGENTS=subs, OBLIGATIONS_TASKS=tasks,
                       OBLIGATIONS_LAND=land)
-    return ob.heartbeat(hb_root, "hb", "t1")
+    snapshot = ob.ObligationSnapshot(hb_root, "hb", "t1").observe()
+    snapshot.screens.update({t['address']: ('Working (esc to interrupt)' if t.get('status') == 'working' else '›') for t in live})
+    return ob.heartbeat(hb_root, "hb", "t1", snapshot=snapshot)
 
 
 # a branch queued after hours with no landing is not stuck on arrival; one waiting past 2x p95 is
@@ -481,6 +490,7 @@ def fixture(item='review #2261', owner='t9', **extra):
 
 
 def snap(r, terms=(), prs=None):
+    arm_session_wake(r, "strict")
     with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps(list(terms)), OBLIGATIONS_PR_STATES=json.dumps(prs or {})):
         return ob.ObligationSnapshot(r, 'strict', 't1', now=T).observe()
 

@@ -37,6 +37,9 @@ import os
 import re
 import subprocess
 import sys
+import time
+import hashlib
+import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -205,10 +208,150 @@ def inspect_terminal(terminal: dict, screen: str) -> dict:
     busy = bool(re.search(r"^\s*(?:[•●◦]\s*)?(?:Working|Thinking|Running|Compacting)\s*\([^\n]*interrupt",
                           tail, re.I | re.M))
     idle = bool(re.search(r"(?:^|\n)\s*[❯›>]\s*(?:Ask Codex[^\n]*)?\s*(?:\n|$)", screen or ""))
-    alive = terminal.get("state") == "live" and terminal.get("agent") in ("codex", "claude-code")
-    verdict = "RUNNING" if alive and status == "working" and screen and (busy or not idle) else "STALLED"
+    alive = terminal.get("state") not in ("finished", "exited", "ended", "dead") and terminal.get("agent") in ("codex", "claude-code")
+    queued = bool(re.search(r"Messages to be submitted(?: after next tool call)?", tail, re.I))
+    wedged = alive and queued and idle and not busy
+    verdict = "WEDGED" if wedged else ("RUNNING" if alive and screen and (busy or status == "working" and not idle) else "STALLED")
     return {"agent": terminal.get("address", ""), "verdict": verdict,
-            "reason": "busy screen and live status" if verdict == "RUNNING" else "idle, ended or busy evidence unavailable"}
+            "reason": "queued messages at idle prompt" if wedged else ("busy screen and live status" if verdict == "RUNNING" else "idle, ended or busy evidence unavailable"),
+            "next": "relaunch the worker with its unfinished task; read any unrelayed report from its screen" if wedged else "inspect the worker's next action"}
+
+
+def observe_terminal(terminal, screen, observations, now=None, eta_seconds=None):
+    """Track turn + substantive screen changes, excluding busy timers and status animations."""
+    at = time.time() if now is None else now
+    address = terminal.get("address") or terminal.get("name")
+    result = inspect_terminal(terminal, screen)
+    # A busy timer ticking is not task progress. Never persist screen text (it can contain private output).
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", screen or "")
+    text = re.sub(r"^.*(?:esc to interrupt|tokens? left|context left).*$", "", text, flags=re.M | re.I)
+    fingerprint = hashlib.sha256((str(terminal.get("turn")) + text.strip()).encode()).hexdigest()
+    old = observations.get(address, {})
+    since = old.get("since", at) if old.get("fingerprint") == fingerprint else at
+    eta = eta_seconds or old.get("eta_seconds") or QUIET_MIN * 60
+    observations[address] = {"fingerprint": fingerprint, "since": since, "eta_seconds": eta}
+    if screen and result["verdict"] != "WEDGED" and at - since > 2 * eta:
+        result.update(verdict="WEDGED", reason="no observed progress past 2x ETA",
+                      next="relaunch the worker with its unfinished task; read its screen for an unread report first")
+    return result
+
+
+def terminal_observation(terminal, screen, now=None, eta_seconds=None):
+    """One shared observation store for the Stop gate and heartbeat, one file per terminal."""
+    import atomic_file
+    if not screen:
+        return {"verdict": "UNKNOWN", "next": "read the worker screen; no progress evidence available"}
+    address = terminal.get("address") or terminal.get("name") or "unknown"
+    path = state_dir() / ("terminal-" + hashlib.sha256(address.encode()).hexdigest()[:20] + ".json")
+    try:
+        observations = json.loads(path.read_text())
+    except (OSError, ValueError):
+        observations = {}
+    result = observe_terminal(terminal, screen, observations, now, eta_seconds)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(observations))
+    return result
+
+
+def hc_json(command, run=subprocess.run, timeout=1):
+    try:
+        p = run(["hc", *command, "--json"], capture_output=True, text=True, timeout=timeout)
+        value = json.loads(p.stdout or '{}') if p.returncode == 0 else {}
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return {}
+
+
+def confirm_send(address, text, run=subprocess.run, sleep=time.sleep, polls=2, before=None, already_sent=False,
+                 send_options=(), budget_seconds=6):
+    """A send is delivered only after its worker's turn advances. Retry once, never duplicate a queued send."""
+    deadline = time.monotonic() + budget_seconds
+    def query(command):
+        left = deadline - time.monotonic()
+        return hc_json(command, run, min(1, left)) if left > 0 else {}
+    baseline = before if before is not None else query(["get", address]).get("turn")
+    for attempt in range(2):
+        if not (already_sent and attempt == 0):
+            query(["send", *send_options, address, text])
+        for _ in range(polls):
+            current = query(["get", address])
+            screen = query(["read", address]).get("text", "")
+            verdict = inspect_terminal(dict(current, agent=(current.get("status") or {}).get("app") if isinstance(current.get("status"), dict) else current.get("agent")), screen)
+            turn = current.get("turn")
+            queued = 'Messages to be submitted' in screen
+            if baseline is not None and isinstance(turn, int) and turn > baseline and not queued:
+                return {"delivered": True, "address": address, "turn": turn}
+            if verdict["verdict"] == "WEDGED":
+                return {"delivered": False, "address": address, "verdict": "WEDGED", "next": verdict["next"]}
+            if queued:
+                return {"delivered": False, "address": address, "next": "observe the queued message until the worker's turn advances; relaunch if it wedges"}
+            sleep(0.1)
+    return {"delivered": False, "address": address, "next": "relaunch the worker with the same unfinished task; delivery was not confirmed"}
+
+
+def dispatch(address, text, **kwargs):
+    """Expose recovery as a normal visible command, subject to native permission review."""
+    result = confirm_send(address, text, **kwargs)
+    if not result['delivered']:
+        result['next'] = ('python3 ~/.agents/bin/worker_launch.py relaunch ' + shlex.quote(address)
+                          + ' --message ' + shlex.quote(text))
+    return result
+
+
+def send_hook(payload):
+    """Pre records the turn; Post confirms raw hc sends too, so started:true cannot claim progress."""
+    command = (payload.get("tool_input") or {}).get("command", "")
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|()')
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return ""
+    sends = []
+    for i in range(len(tokens) - 3):
+        if Path(tokens[i]).name != 'hc' or tokens[i + 1] != 'send':
+            continue
+        if i and tokens[i - 1] not in ('&&', '||', ';', '|'):
+            continue  # documentation, echo arguments and nested source strings are not dispatches
+        args = tokens[i + 2:]
+        options = []
+        while args and args[0].startswith('--'):
+            option = args.pop(0)
+            if option == '--if' and args:
+                options += [option, args.pop(0)]
+            elif option.startswith('--if='):
+                options.append(option)
+            elif option == '--timeout' and args:
+                args.pop(0)
+        if len(args) >= 2:
+            sends.append((args[0], args[1], options))
+    if not sends:
+        return ""
+    sid = str(payload.get("session_id") or "")
+    path = state_dir() / ("dispatch-" + hashlib.sha256((sid + command).encode()).hexdigest() + ".json")
+    if payload.get("hook_event_name") == "PreToolUse":
+        rows = []
+        for address, text, options in sends:
+            rows.append({"address": address, "before": hc_json(["get", address]).get("turn"), "options": options})
+        if rows:
+            # Store only the baseline; message text remains in the tool input, not the runtime state.
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(rows))
+        return ""
+    try:
+        baselines = json.loads(path.read_text())
+        path.unlink()
+    except (OSError, ValueError):
+        return "Dispatch unconfirmed: no pre-send turn snapshot; inspect the worker before claiming delivery."
+    findings = []
+    for row in baselines:
+        text = next(text for address, text, _ in sends if address == row['address'])
+        result = dispatch(row["address"], text, before=row["before"], already_sent=True, send_options=row.get('options', ()))
+        if not result["delivered"]:
+            findings.append(f"UNCONFIRMED DISPATCH {row['address']}: run {result['next']}; started:true is not progress")
+        else:
+            findings.append(f"CONFIRMED DISPATCH {row['address']}: observed turn {result['turn']}")
+    return "\n".join(findings)
 
 
 def line(r: dict) -> str:
@@ -294,6 +437,16 @@ def cmd_hook() -> int:
 
 
 def main(argv: list) -> int:
+    if argv[:1] == ["delivery-hook"]:
+        try:
+            print(send_hook(json.loads(sys.stdin.read() or "{}")))
+        except (ValueError, OSError):
+            pass
+        return 0
+    if argv[:1] == ["send"] and len(argv) == 3:
+        result = dispatch(argv[1], argv[2])
+        print(json.dumps(result))
+        return 0 if result["delivered"] else 1
     ap = argparse.ArgumentParser(prog="worker_liveness.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="print each worker's verdict; exit 1 when one is STALLED")

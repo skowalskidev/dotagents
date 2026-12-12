@@ -179,6 +179,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -340,6 +350,16 @@
             "type": "command",
             "command": "$HOME/.agents/bin/quota_resume.py hook",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
+            "timeout": 10
           }
         ]
       }

@@ -1317,7 +1317,7 @@ def check_refresh_merges_replay_stack_churn() -> None:
 
 
 def check_asks_resurface_and_roles_route() -> None:
-    for test in ("obligations.test.py", "agent_roles.test.py"):
+    for test in ("obligations.test.py", "agent_roles.test.py", "observed_progress.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 

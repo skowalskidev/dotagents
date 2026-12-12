@@ -374,12 +374,16 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None):
                     log_line('stalled: nudge to %s for PR #%s deferred, hook budget spent' % (t['address'], number))
                     out.append(head + '; nudge deferred (hook budget)')
                     continue
-                subprocess.run(['hc', 'send', t['address'],
+                from worker_liveness import dispatch
+                result = dispatch(t['address'],
                                 'Your PR #%s still has open work (%s). Continue it to merge-ready now. If you are '
                                 'waiting on CI or a review, arm a background wait on it (gh pr checks %s --watch, run '
                                 'in the background) and reply with what you wait on. Stop only for a step only Simon '
-                                'can do, and name it.' % (number, why, number)],
-                               capture_output=True, text=True, timeout=60 if left is None else min(60, left))
+                                'can do, and name it.' % (number, why, number),
+                                  budget_seconds=6 if left is None else min(6, left))
+                if not result['delivered']:
+                    out.append(head + '; delivery unconfirmed; next: ' + result['next'])
+                    continue
                 seen[key] = ts
                 head += '; nudged'
             out.append(head)

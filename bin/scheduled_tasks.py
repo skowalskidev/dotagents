@@ -48,6 +48,33 @@ STORE = Path(".context") / "scheduled-tasks.json"
 CATCH_UP_DAYS = 7          # Desktop scheduled tasks and anacron look back a bounded window
 RECURRING_EXPIRY_DAYS = 7  # CronCreate recurring tasks auto-expire after 7 days in this build
 SCAN_DAYS = 400            # a pinned one-shot is at most a year out
+WAKE_CRON = '*/30 * * * *'
+
+
+def wake_prompt(sid):
+    return (f'SESSION WAKE [{sid}]: reconcile all open obligations, workers, PRs and the land queue. '
+            'Read worker screens and unread reports; relaunch WEDGED owners; continue every agent-owned item. '
+            'Remove this recurring wake with CronDelete only when no agent-owned item remains.')
+
+
+def session_wake(root, sid, rows):
+    """Require an actual same-session CronCreate receipt; never fabricate a job from a saved intention."""
+    if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return ''
+    tasks = [t for t in load(Path(root)) if t.get('session') == sid and t.get('status') == 'pending'
+             and t.get('prompt') == wake_prompt(sid)]
+    active = [r for r in rows if sid in (r.get('session'), r.get('touched_session')) and r.get('owner', '').lower() != 'simon'
+              and r.get('status') not in ('simon', 'done', 'closed')
+              and not (r.get('source') == 'scheduled' and r.get('item', '').startswith('SESSION WAKE ['))]
+    if active:
+        armed = [t for t in tasks if t.get('armed_session') == sid and t.get('job_id')
+                 and t.get('cron') == WAKE_CRON and t.get('recurring') and state(t, now())[0] in ('pending', 'overdue')]
+        if armed:
+            return ''
+        return 'SESSION WAKE MISSING: run CronCreate ' + json.dumps(dict(cron=WAKE_CRON, prompt=wake_prompt(sid), recurring=True))
+    if tasks:
+        return 'SESSION WAKE COMPLETE: no agent-owned items remain; run CronDelete for ' + ', '.join(str(t['job_id']) for t in tasks)
+    return ''
 
 
 def now() -> dt.datetime:
@@ -203,7 +230,7 @@ def on_create(root: Path, payload: dict) -> None:
     jid = job_id(payload.get("tool_response"))
     sid = payload.get("session_id")
     for t in tasks:  # re-arming the same promise updates its record
-        if t.get("status") == "pending" and norm(t["prompt"]) == norm(prompt) and t["cron"] == cron:
+        if t.get("session") == sid and t.get("status") == "pending" and norm(t["prompt"]) == norm(prompt) and t["cron"] == cron:
             t.update(job_id=jid, armed_session=sid, listed_session=None)
             if t.get("recurring"):  # CronCreate's recurring expiry restarts when it is created again
                 t["created"] = stamp(now())
@@ -221,7 +248,7 @@ def on_delete(root: Path, payload: dict) -> None:
     jid = (payload.get("tool_input") or {}).get("id")
     tasks = load(root)
     for t in tasks:
-        if jid and t.get("job_id") == jid and t.get("status") == "pending":
+        if t.get('session') == payload.get('session_id') and jid and t.get("job_id") == jid and t.get("status") == "pending":
             t["status"] = "cancelled"
     save(root, tasks)
 
@@ -240,7 +267,10 @@ def on_list(root: Path, payload: dict) -> None:
     ids = {str(t.get("id") or t.get("job_id") or t.get("jobId")) for t in jobs if isinstance(t, dict)}
     tasks = load(root)
     for t in tasks:
+        if t.get('session') != payload.get('session_id'):
+            continue
         t["listed_session"] = payload.get("session_id") if str(t.get("job_id")) in ids else None
+        t['armed_session'] = payload.get('session_id') if str(t.get('job_id')) in ids else None
         t["listed_at"] = stamp(now())
     save(root, tasks)
 
@@ -273,7 +303,7 @@ def on_prompt(root: Path, payload: dict) -> str:
     prompt, at, changed = norm(payload.get("prompt") or ""), now(), False
     fired = []
     for t in tasks:
-        if t.get("status") == "pending" and prompt and norm(t["prompt"]) == prompt:
+        if t.get('session') == payload.get('session_id') and t.get("status") == "pending" and prompt and norm(t["prompt"]) == prompt:
             t["last_fired"] = stamp(at)
             t["armed_session"] = payload.get("session_id")
             t.pop("result", None)
@@ -296,7 +326,7 @@ def on_start(root: Path, payload: dict) -> str:
         return ""
     if payload.get("source") in ("startup", "resume", None):
         for t in tasks:
-            if t.get("status") == "pending":
+            if t.get('session') == payload.get('session_id') and t.get("status") == "pending":
                 t["armed_session"] = None
         save(root, tasks)
     return report(root, tasks, now(), payload.get("session_id"), restarted=True)
@@ -305,6 +335,8 @@ def on_start(root: Path, payload: dict) -> str:
 def report(root: Path, tasks: list[dict], at: dt.datetime, sid, restarted: bool) -> str:
     overdue, unarmed, expired = [], [], False
     for t in tasks:
+        if t.get('session') != sid:
+            continue
         kind, when = state(t, at)
         if kind == "overdue":
             overdue.append((t, when))

@@ -41,11 +41,11 @@ def create(root, cron, prompt=PROMPT, recurring=False, sid="s1", at="2026-11-28T
                        "tool_response": f"Scheduled one-shot task {jid} ({cron}). Session-only."}, at)
 
 
-def start(root, at, sid="s2", source="startup"):
+def start(root, at, sid="s1", source="startup"):
     return hook(root, {"hook_event_name": "SessionStart", "session_id": sid, "source": source}, at)
 
 
-def prompt(root, text, at, sid="s2"):
+def prompt(root, text, at, sid="s1"):
     return hook(root, {"hook_event_name": "UserPromptSubmit", "session_id": sid, "prompt": text}, at)
 
 
@@ -77,7 +77,7 @@ out = start(r, "2026-11-28T02:00:00")
 check("PENDING a34ceffb" in out and "CronList" in out and "OVERDUE" not in out,
       f"a restart before the time asks to re-arm, not to run: {out!r}")
 check("PENDING" in prompt(r, "hi", "2026-11-28T02:01:00"), "an unarmed pending task is repeated on the next prompt")
-create(r, "0 7 28 11 *", sid="s2", at="2026-11-28T02:02:00", jid="bbbb1111")
+create(r, "0 7 28 11 *", sid="s1", at="2026-11-28T02:02:00", jid="bbbb1111")
 check(len(tasks(r)) == 1 and tasks(r)[0]["job_id"] == "bbbb1111", "re-arming updates the same record, no duplicate")
 check(prompt(r, "hi", "2026-11-28T02:03:00") == "", "a re-armed task is quiet in the same session")
 
@@ -91,7 +91,7 @@ check(start(r, "2026-11-28T09:00:00") == "", "a done task never resurfaces after
 # 4. CronDelete cancels it.
 r = fresh()
 create(r, "0 7 28 11 *")
-hook(r, {"hook_event_name": "PostToolUse", "tool_name": "CronDelete", "tool_input": {"id": "a34ceffb"}}, "2026-11-28T01:00:00")
+hook(r, {"hook_event_name": "PostToolUse", "tool_name": "CronDelete", "session_id": "s1", "tool_input": {"id": "a34ceffb"}}, "2026-11-28T01:00:00")
 check(tasks(r)[0]["status"] == "cancelled" and start(r, "2026-11-28T09:00:00") == "", "a deleted task is cancelled and quiet")
 
 # 5. Recurring: missed runs give exactly one catch-up, then pending for the next run.
@@ -100,8 +100,8 @@ create(r, "17 * * * *", prompt="hourly check", recurring=True, at="2026-11-28T00
 out = start(r, "2026-11-28T05:30:00")
 check(out.count("OVERDUE cccc2222") == 1 and "2026-11-28T05:17:00" in out,
       f"one catch-up for the most recent missed run: {out!r}")
-prompt(r, "hourly check", "2026-11-28T05:31:00", sid="s2")
-out = prompt(r, "other", "2026-11-28T05:40:00", sid="s2")
+prompt(r, "hourly check", "2026-11-28T05:31:00", sid="s1")
+out = prompt(r, "other", "2026-11-28T05:40:00", sid="s1")
 check("OVERDUE" not in out and tasks(r)[0]["status"] == "pending", f"after firing, a recurring task is pending again: {out!r}")
 
 # 6. Out of the window: a one-shot missed by more than 7 days expires instead of nagging.
@@ -143,7 +143,7 @@ r = fresh()
 hook(r, {"hook_event_name": "PostToolUse", "tool_name": "CronCreate", "session_id": "s1",
          "tool_input": {"cron": "0 7 28 11 *", "prompt": PROMPT, "recurring": False},
          "tool_response": "Scheduled one-shot task eeee4444"}, "2026-11-28T00:13:00", env={"TZ": "Asia/Singapore"})
-out = hook(r, {"hook_event_name": "SessionStart", "session_id": "s2", "source": "startup"}, "2026-11-28T01:30:00",
+out = hook(r, {"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}, "2026-11-28T01:30:00",
            env={"TZ": "Europe/London"})
 check("OVERDUE eeee4444" in out, f"07:00 Singapore is overdue at 01:30 London (09:30 Singapore): {out!r}")
 

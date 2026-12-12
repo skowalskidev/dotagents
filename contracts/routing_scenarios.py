@@ -606,7 +606,7 @@ HOOK_ROUTING: list[dict] = [
      "expect": []},
     {"event": "PostToolUse", "tool": "Edit", "expect": []},
     # A Bash call can be a push; the ship-gate recorder watches it, and no other tool.
-    {"event": "PostToolUse", "tool": "Bash", "expect": ["intent-ledger.sh", "config-branch-gate.py", "check-cache-guard.py", "decision_ledger.py", "session-reaper.py"]},
+    {"event": "PostToolUse", "tool": "Bash", "expect": ["intent-ledger.sh", "config-branch-gate.py", "check-cache-guard.py", "decision_ledger.py", "session-reaper.py", "worker_liveness.py"]},
     # A Skill call can be a ship stage; the stage-receipt recorder watches it. A tool whose name only
     # contains "Skill" must not fire it.
     {"event": "PostToolUse", "tool": "Skill", "expect": ["intent-ledger.sh"]},
@@ -732,3 +732,8 @@ HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py",
                                                        "orchestrator-walk-guard.py"]},
 ]
+
+for case in HOOK_ROUTING:
+    if case['event'] in ('PreToolUse', 'PostToolUse') and case['tool'] == 'Bash':
+        if 'worker_liveness.py' not in case['expect']:
+            case['expect'].append('worker_liveness.py')

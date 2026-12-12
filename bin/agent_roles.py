@@ -176,7 +176,9 @@ def repoint(old, new, terminals=None, send=None):
     workers until each is told (2026-12-11: remote workers kept reporting to the Claude orchestrator after the
     Codex one took over). Returns [(address, ok)]."""
     terminals = _terminals() if terminals is None else terminals
-    send = send or (lambda addr, text: _run(["hc", "send", addr, text]).returncode == 0)
+    if send is None:
+        from worker_liveness import dispatch
+        send = lambda addr, text: dispatch(addr, text)['delivered']
     text = (f"ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
             f"from now on with `hc send {new} \"...\"`, not to {old}. Reply `hc send {new} \"ack repoint\"` now.")
     return [(t["address"], bool(send(t["address"], text))) for t in repoint_targets(old, terminals)]
@@ -226,9 +228,10 @@ def send(roles, role, cwd, message, argv=None):
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog. Tell Simon its text (hc read "
                    f"{t['address']}) and `hc attach {t['address']}`; nothing was typed into it.")
     else:
-        p = _run(["hc", "send", t["address"], message])
-        if p.returncode:
-            raise SystemExit(f"agent_roles: hc send {t['address']} failed: {p.stderr.strip()}")
+        from worker_liveness import dispatch
+        result = dispatch(t['address'], message)
+        if not result['delivered']:
+            raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
     _select(roles[role]["space"])
     return 0, address

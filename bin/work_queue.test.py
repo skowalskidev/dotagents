@@ -144,16 +144,12 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: behind main', found[0])
         self.assertEqual(wq.stalled(terms, prs, ts=0, hold=True), [], 'the quota rules may hold a worker')
-        calls = []
-        real = wq.subprocess.run
-        wq.subprocess.run = lambda cmd, **kw: calls.append(cmd) or real(['true'])
-        try:
+        with patch('worker_liveness.dispatch', return_value={'delivered': True}) as send:
             first = wq.stalled(terms, prs, ts=100, apply=True)
             again = wq.stalled(terms, prs, ts=200, apply=True)
-        finally:
-            wq.subprocess.run = real
+        calls = send.call_args_list
         self.assertTrue(first and first[0].endswith('nudged') and not again, (first, again))
-        self.assertEqual([c[:3] for c in calls], [['hc', 'send', 'vps/t6n']])
+        self.assertEqual([c.args[0] for c in calls], ['vps/t6n'])
 
     def test_cli_check_fails_on_tonights_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -228,12 +224,8 @@ class PromptHookBudget(unittest.TestCase):
         found = wq.stalled(terms, prs, ts=10 ** 9, apply=True, deadline=time.monotonic())
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0].endswith('nudge deferred (hook budget)'), found)
-        real = wq.subprocess.run
-        wq.subprocess.run = lambda cmd, **kw: real(['true'])
-        try:
+        with patch('worker_liveness.dispatch', return_value={'delivered': True}):
             later = wq.stalled(terms, prs, ts=10 ** 9 + 1, apply=True)
-        finally:
-            wq.subprocess.run = real
         self.assertTrue(later and later[0].endswith('nudged'), 'a deferred nudge was marked sent: %r' % later)
 
 
@@ -301,10 +293,10 @@ class StalledOwnership(unittest.TestCase):
     def test_source_is_still_nudged_beside_a_working_verifier(self):
         source = self.term('box/t2', 'source', 'active', wait='')
         helper = dict(self.term('mac/t7', 'verifier'), status='working')
-        with patch.object(wq.subprocess, 'run') as send:
+        with patch('worker_liveness.dispatch', return_value={'delivered':True}) as send:
             found = wq.stalled([helper, source], self.PRS, 100, apply=True)
         self.assertEqual(len(found), 1, found)
-        self.assertEqual(send.call_args.args[0][2], 'box/t2')
+        self.assertEqual(send.call_args.args[0], 'box/t2')
         wq.workers_path().with_name('queue-nudges.json').unlink(missing_ok=True)
 
     def test_explicit_source_holds_and_supersession_are_not_stalls(self):
