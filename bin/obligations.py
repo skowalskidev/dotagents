@@ -955,31 +955,51 @@ def _stop_mark(sid):
     return LOG.parent / "obligation-gates" / (re.sub(r"[^\w.-]", "", sid or "nosession") + ".continuation")
 
 
-def bounded_stop(snapshot, findings):
-    """Three interventions for an unchanged set, then a recorded miss instead of a livelock."""
+def begin_stop(snapshot):
+    """Persist an attempt from local item IDs before remote observation can spend the budget."""
+    if hasattr(snapshot, "stop_attempt"):
+        return snapshot.stop_attempt
     import hashlib
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import atomic_file
-    findings = sorted(set(findings))
-    digest = hashlib.sha256("\n".join(findings).encode()).hexdigest()
+    refused = refused_config(snapshot)
+    ids = sorted({str(r["id"]) for r in snapshot.rows if session_item(r, snapshot.sid)} |
+                 {f.split(":", 1)[0] for f in refused})
+    digest = hashlib.sha256("\n".join(ids).encode()).hexdigest()
     path = _stop_mark(snapshot.sid)
     try:
         old = json.loads(path.read_text())
     except (OSError, ValueError):
         old = {}
+    same = old.get("digest") == digest
+    mark = {"digest": digest, "ids": ids, "n": old.get("n", 0) + 1 if same else 1,
+            "at": snapshot.now, "findings": old.get("findings", []) if same else [],
+            "pending_notice": old.get("pending_notice", False),
+            "notice_findings": old.get("notice_findings", old.get("findings", [])) if old.get("pending_notice") else [],
+            "logged": old.get("logged", False) if same else False}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(mark))
+    snapshot.stop_attempt = mark
+    return mark
+
+
+def bounded_stop(snapshot, findings):
+    """Finalize the locally reserved attempt; changing finding prose never resets its count."""
+    import atomic_file
+    mark = begin_stop(snapshot)
+    del snapshot.stop_attempt
+    path = _stop_mark(snapshot.sid)
+    findings = sorted(set(findings))
     if not findings:
+        old = mark
         if old.get("pending_notice"):
             old.update(digest="", n=0, logged=False)
             atomic_file.write_text(path, json.dumps(old))
         else:
             path.unlink(missing_ok=True)
         return ""
-    same = old.get("digest") == digest
-    count = old.get("n", 0) + 1 if same else 1
-    mark = {"digest": digest, "n": count, "at": snapshot.now, "findings": findings,
-            "pending_notice": old.get("pending_notice", False),
-            "notice_findings": old.get("notice_findings", old.get("findings", [])) if old.get("pending_notice") else [],
-            "logged": old.get("logged", False) if same else False}
+    count = mark["n"]
+    mark["findings"] = findings
     if count > HEARTBEAT_MAX_BLOCKS and not mark["logged"]:
         event("stop-miss", "KPI MISS: Stop gave up after 3 unchanged refusals: " + "; ".join(findings),
               session=snapshot.sid, kpi="stop_gate_give_up", now=snapshot.now)
@@ -1010,6 +1030,7 @@ def stop_miss_notice(sid):
 
 def continuation_gate(snapshot, said):
     """Session-owned items need their own next actor or wake, with bounded intervention."""
+    begin_stop(snapshot)
     findings = list(refused_config(snapshot))
     action = action_block(said)
     old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
@@ -1568,7 +1589,13 @@ def hook(payload):
             start, _ = turn_window(str(payload.get("transcript_path") or ""))
             scheduled_tasks.on_result(root, sid, str(payload.get("last_assistant_message") or ""), start)
         snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""),
-                                      str(payload.get("transcript_path") or ""), deadline=deadline).observe()
+                                      str(payload.get("transcript_path") or ""), deadline=deadline)
+        if ev == "Stop":
+            mark = begin_stop(snapshot)
+            if mark["n"] > HEARTBEAT_MAX_BLOCKS:
+                bounded_stop(snapshot, mark["findings"] or mark["ids"])
+                return ""  # A remote timeout cannot prevent the fourth attempt from allowing Stop.
+        snapshot.observe()
         reconcile_obligations(snapshot, str(payload.get("prompt") or ""))
     if ev == "Stop" and payload.get("stop_hook_active"):
         # Admission is evaluated on every attempt, including stop_hook_active. No retry loop in the hook.
