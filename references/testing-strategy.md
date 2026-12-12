@@ -1130,14 +1130,16 @@ ordered before the walk (the fix for videos and CI waits run ahead of his re-tes
 
 **DO run a regression check on every diff, at every tier, before calling its PR done.** List each
 pre-existing file the diff modifies, renames or removes (`git diff --name-status --diff-filter=MRD
-<base>...HEAD`; added files are exempt). For each file: its hunks, the existing callers each hunk
+<base>...HEAD`; added files are exempt, except an added script, backfill or migration). For each file: its hunks, the existing callers each hunk
 reaches (`git grep -n` its changed exports, components, routes, styles and keys), and proof that every
 path outside the feature behaves as on the base. Proof is one of:
 - a test over that path that passes on the base (run it in a base worktree) and on the head;
 - for anything rendered, a base-vs-head screenshot pair of each existing screen the hunk reaches, same
   data, viewport and state, compared with `python3 ~/.agents/bin/design-diff.py <base.png> <head.png>
   --out <panel.png>` and by the measured position of its primary controls.
-A changed existing behaviour that the ask wants is stated as INTENDED, naming the ask.
+A changed existing behaviour that the ask wants is stated as INTENDED, naming the ask: a ticket key
+(ABC-123), a QA item (QA 7), a link or a quoted ask of 3+ words; the gate fails a bare INTENDED or a lone #N.
+An added script, backfill or migration (tests, docs, CI, fixtures excluded) gets a row too.
 **DON'T take green unit tests, typecheck or e2e as proof for a rendered path:** none of them measures
 where a button sits. NUMBER: one row per file; every caller, or above 10 callers every caller on a
 distinct screen or route plus the count of the rest.

@@ -271,8 +271,9 @@ Fix, in this order, each as its own commit with a conventional subject:
    its verdict waits for the scheduled passing proof.
 3. **Journey defects the report flagged** — a silent early stop with no user-visible outcome, a missing
    empty, loading or error state, a dead end. `references/user-journey-review.md` has the standard.
-4. **Scope creep.** Every item gets an ACTION, not a note: remove it in its own commit, or keep it and
-   write the criterion back into the plan doc or ticket so the baseline genuinely covers it. The one
+4. **Scope creep.** Every item gets an ACTION, not a note: remove it in its own commit, or keep it only
+   with Simon's recorded yes quoted in the plan's Decisions. Never write the criterion back into the
+   plan or ticket yourself: that ratifies your own scope. An asked QA item is never scope creep. The one
    exception is taking away something a user can already reach in production — that is a soft-archive
    decision under `rules/engineering-standards.md`, so it gets one line asking him.
 
