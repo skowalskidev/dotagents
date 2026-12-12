@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Start a worker as a native Herdr terminal on the first provider in Simon's standing order, falling back.
 
-    worker_launch.py --name SLUG --cwd DIR [--on MACHINE] [--wait S] [--parent T] BRIEF
+    worker_launch.py --name SLUG --cwd DIR [--on MACHINE|here] [--needs macos|linux|any] BRIEF
+
+Without --on, machine_allocator.place chooses and reserves a machine from live load, platform and boundary.
+Native tools and home-machine config infer macOS; --needs overrides inference. --on here is explicitly local.
 
 The order is agent_setup.worker_provider_order() (identity overlay `workerProviderOrder`, e.g. ["openai",
 "anthropic"]); with none, the chat's own provider. Each provider starts through its launcher (codex-launch.py,
@@ -20,6 +23,7 @@ by the machine registry's declared logins (machine_allocator.py). The email is c
 """
 import argparse
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -37,6 +41,46 @@ import connector_fallback  # noqa: E402
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
+
+MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
+                       r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b|~/?\.agents\b', re.I)
+
+
+def platform_need(args):
+    """An explicit platform wins; otherwise native tools and home config require macOS."""
+    return getattr(args, 'needs', None) or ('macos' if MACOS_JOB.search(args.brief) else 'any')
+
+
+def place_worker(args, boundary):
+    """Use the allocator's policy and reservation lock, never an implicit local fallback."""
+    data = machine_allocator.read_registry()
+    path = machine_allocator.reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    needs = platform_need(args)
+    priority = getattr(args, 'priority', None) or machine_allocator.classify_priority(
+        getattr(args, 'label', None), machine_allocator.merge_order_prs(os.getcwd()))[0]
+    with open(str(path) + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loads, _ = machine_allocator.live_loads(data)
+        machines = [m for m in data['machines'] if needs == 'any' or (m.get('audit') or {}).get('os') == needs]
+        now_ts = time.time()
+        machine_allocator.apply_reservations(data, loads, now_ts)
+        # A native task has only its platform eligible; CPU saturation does not send it to Linux.
+        # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
+        task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
+                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority}
+        for provider in order(args.brief):
+            task['agent'] = AGENT_KIND[provider]
+            result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
+            if result['placements']:
+                pick = result['placements'][0]
+                machine_allocator.reserve(result['placements'], now_ts, task, getattr(args, 'label', None))
+                why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
+                why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
+                return 0, pick, why
+        why = '; '.join(f'{name}: {reason}' for name, reason in
+                        {**result['refused'], **result['busy']}.items()) or f'no registered {needs} machine'
+        return machine_allocator.BUSY if result['busy'] else machine_allocator.REFUSED, None, why
 
 
 # A brief that names one provider ("Codex only", "Claude only", "Provider: openai") is that provider, with no
@@ -94,9 +138,11 @@ def on_machine(on, command, run):
     return r if r.returncode == 0 else None
 
 
-def repo_boundary(cwd, on, ident, run):
+def repo_boundary(cwd, on, ident, run, strict=False):
     """work when the worker's git origin, on its own machine, contains workOrgMatch; else personal."""
     r = on_machine(on, 'git -C %s remote get-url origin' % shlex.quote(cwd), run)
+    if strict and (not r or not (r.stdout or '').strip()):
+        raise ValueError(f'cannot read git origin at {cwd} on {on or "here"}; prepare that checkout before launch')
     match = ident.get('workOrgMatch') or ''
     return 'work' if match and r and match in (r.stdout or '') else 'personal'
 
@@ -299,14 +345,51 @@ def recover_dispatch(address, message, run=subprocess.run):
 
 
 def launch(args, run=subprocess.run, sleep=time.sleep):
+    args = argparse.Namespace(**vars(args))
+    explicit = args.on is not None
+    if args.on == 'here':
+        args.on = None
     # A remote cwd has no local git origin. Resolve in the dispatcher's proven project instead.
     connector_cwd = str(Path.cwd()) if args.on else args.cwd
     problem = connector_fallback.brief_problem(args.brief, connector_cwd)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
+    if not explicit:
+        try:
+            boundary = repo_boundary(args.cwd, None, ident, run, strict=True)
+        except ValueError as exc:
+            return 2, {'name': args.name, 'error': str(exc)}
+        if getattr(args, 'boundary', None) and args.boundary != boundary:
+            return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
+        rc, pick, reason = place_worker(args, boundary)
+        if rc:
+            print(f'placement: none reason={reason}', file=sys.stderr)
+            return rc, {'name': args.name, 'error': reason}
+        args.on = None if pick['local'] else pick['name']
+        print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
+        if args.on:
+            # Home-relative worktree layout is shared across machines; absolute homes differ.
+            ssh_on, _ = targets(args.on, run)
+            home = remote_home(ssh_on, run)
+            if not home:
+                return 2, {'name': args.name, 'error': f'cannot resolve home on {args.on}'}
+            try:
+                relative = Path(args.cwd).relative_to(Path.home())
+            except ValueError:
+                pass  # A machine-independent absolute path is already the caller's target path.
+            else:
+                args.cwd = str(Path(home) / relative)
+    else:
+        print(f'placement: {args.on or "here"} reason=explicit --on', file=sys.stderr)
     ssh_on, herdr_on = targets(args.on, run)
-    boundary = repo_boundary(args.cwd, ssh_on, ident, run)
+    try:
+        target_boundary = repo_boundary(args.cwd, ssh_on, ident, run, strict=not explicit)
+    except ValueError as exc:
+        return 2, {'name': args.name, 'error': str(exc)}
+    if not explicit and target_boundary != boundary:
+        return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
+    boundary = target_boundary
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     tried = []
@@ -362,7 +445,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--name', required=True)
     p.add_argument('--cwd', required=True)
-    p.add_argument('--on')
+    p.add_argument('--on', help='explicit machine override; here runs locally; omitted uses machine_allocator.place')
+    p.add_argument('--needs', choices=('macos', 'linux', 'any'),
+                   help='platform requirement; default inferred from the brief (native tools/home config need macOS)')
     p.add_argument('--parent')
     p.add_argument('--wait', type=int, default=60)
     p.add_argument('--boundary', choices=('work', 'personal'),
