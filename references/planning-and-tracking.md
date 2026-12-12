@@ -686,6 +686,13 @@ failed in its next production runs until Simon spotted it).
 - Identify the foundational assumptions the plan rests on (especially third-party platform capabilities) and do detailed research on each before building anything — building around a false assumption is the worst failure mode.
 - Verify what's possible three ways: (1) the codebase itself — read the actual branches, git diffs, and source, never descriptions of them; (2) online — official docs plus how popular production products actually do it; (3) empirically — a small isolated spike (T0) against the real service before anything else.
 - When docs contradict each other or observed behavior, the empirical spike is the tiebreaker.
+- **DO hold every stage that depends on an open research question until its verdict lands:** builders,
+  tests, screenshots and walks on an approach the research could replace wait; the research runs first
+  at top priority, and only work it cannot change runs beside it. Name the held stages and the question
+  in the plan. TEST: no commit, test run or capture on a researched approach predates the verdict that
+  chose it (the fix for builders, tests and screenshots kept running while a package-vs-custom-code
+  check was open: switching cost 59 commits plus redone tests and captures, and Simon asked twice
+  "should you not do the research and decide first?").
 - Plan a concrete fallback for every risky assumption in case the spike disproves it.
 - For empirical verification, tell me which credentials/mode you need (test vs prod key, sandbox vs live) and prefer sandbox/test so verification can't pollute production.
 - If an assumption can't be verified with a simple script (needs a second account/another platform/too complex), don't block: create a prioritized follow-up backlog ticket with an explanation — unless it's mission-critical, in which case flag exactly what you need from me now.
