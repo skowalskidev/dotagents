@@ -452,6 +452,74 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no route'):
             reg.record('chat', 'missing', 'ok', self.cwd, remote=WORK_REMOTE, identity=self.identity)
 
+    def resolve_text(self, capability):
+        identity = self.base / 'identity.json'
+        identity.write_text(json.dumps(self.identity))
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
+                patch.object(reg, 'origin', return_value=WORK_REMOTE), \
+                patch.object(reg, 'current_claude_account', return_value=''), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            reg.main(['resolve', capability, '--cwd', str(self.cwd)])
+        return out.getvalue()
+
+    def test_resolve_prints_how_the_route_last_worked_and_when_it_lapses(self):
+        # The fix for an auth ask that never said how the login last worked or when it lapsed.
+        self.provider('work', 'cloud', [{'id': 'sso', 'name': 'cloud-sso'}, {'id': 'key', 'name': 'cloud-key'},
+                                        {'id': 'old', 'name': 'cloud-old'}, {'id': 'fresh', 'name': 'cloud-new'}],
+                      capabilities=['cloud.read'])
+        token = 'A1b2' * 12
+        self.health('work', {
+            'cloud/sso': {'lastSuccess': {'at': '2026-11-05T09:00:00Z', 'note': 'device-code SSO approved ' + token,
+                                          'expiresAt': '2026-11-05T17:00:00Z'}},
+            'cloud/key': {'lastSuccess': {'at': '2026-11-05T09:00:00Z', 'note': 'key file'}},
+            'cloud/old': {'lastSuccess': {'at': '2099-11-07T09:00:00Z', 'expiresAt': '2099-11-08T00:00:00Z'}}})
+        text = self.resolve_text('cloud.read')
+        self.assertIn('ok 2026-11-05 (device-code SSO approved [redacted]); EXPIRED 2026-11-05T17:00:00Z', text)
+        self.assertNotIn(token, text)
+        self.assertIn('ok 2026-11-05 (key file); lifetime unknown', text)
+        self.assertIn('never succeeded here', text)
+        self.assertIn('expires 2099-11-08T00:00:00Z', text)
+
+    def test_record_ok_stores_a_lifetime_or_expiry_and_refuses_it_on_a_failure(self):
+        self.provider('work', 'chat', [{'id': 'r', 'name': 'chat'}])
+        note = reg.record('chat', 'r', 'ok', self.cwd, reason='device-code SSO', remote=WORK_REMOTE,
+                          identity=self.identity, at=NOW, lifetime='8h')
+        self.assertEqual(note['expiresAt'], '2026-11-06T20:00:00Z')
+        note = reg.record('chat', 'r', 'ok', self.cwd, remote=WORK_REMOTE, identity=self.identity, at=NOW,
+                          expires='2026-11-07T00:00:00+00:00')
+        self.assertEqual(note['expiresAt'], '2026-11-07T00:00:00Z')
+        for bad in ({'lifetime': '8 hours'}, {'lifetime': '0h'}, {'expires': 'soon'},
+                    {'lifetime': '1h', 'expires': '2026-11-07T00:00:00Z'}):
+            with self.assertRaises(ValueError, msg=bad):
+                reg.record('chat', 'r', 'ok', self.cwd, remote=WORK_REMOTE, identity=self.identity, **bad)
+        with self.assertRaises(ValueError):
+            reg.record('chat', 'r', 'fail', self.cwd, remote=WORK_REMOTE, identity=self.identity, lifetime='1h')
+        self.assertNotIn('expiresAt', reg.record('chat', 'r', 'ok', self.cwd, remote=WORK_REMOTE,
+                                                 identity=self.identity, at=NOW))
+
+    def test_a_route_registered_under_another_capability_is_listed_as_related_after_the_direct_ones(self):
+        # The fix for a deploy-pipeline route registered under its own capability that the aws ladder never listed.
+        self.provider('work', 'cloud', [{'id': 'sso', 'name': 'cloud-sso'}], capabilities=['cloud.read'])
+        self.provider('work', 'deploy', [{'id': 'pipeline', 'name': 'deploy-ci', 'alsoServes': ['cloud.read']},
+                                         {'id': 'unrelated', 'name': 'deploy-x'}], capabilities=['deploy.test'])
+        self.health('work', {'deploy/pipeline': {'lastSuccess': {'at': stamp(1)}}})
+        order, routes, _, _ = self.resolve('cloud.read')
+        self.assertEqual(order, ['sso', 'pipeline'])
+        self.assertEqual([item['related'] for item in routes], [False, True])
+        self.assertEqual(routes[1]['registeredUnder'], ['deploy.test'])
+        self.assertIn('related route: registered under deploy.test', self.resolve_text('cloud.read'))
+        self.assertEqual(self.resolve('deploy.test')[0], ['pipeline', 'unrelated'])
+        self.assertEqual(self.resolve('cloud')[0], ['sso', 'pipeline'])
+        self.assertEqual(self.resolve('cloud.write')[0], [])
+
+    def test_also_serves_must_be_a_list_of_capability_names(self):
+        record = {'provider': 'deploy', 'scope': 'shared-account', 'capabilities': ['deploy.test'],
+                  'routes': [{'id': 'p', 'name': 'deploy-ci', 'alsoServes': 'cloud.read'}]}
+        with self.assertRaisesRegex(reg.RegistryError, 'alsoServes'):
+            reg.validate_provider(record, 'work', 'deploy.json')
+        record['routes'][0]['alsoServes'] = ['cloud.read']
+        reg.validate_provider(record, 'work', 'deploy.json')
+
     # ---------------------------------------------------------------- loader and selection
 
     def test_selection_layers_shared_routes_and_respects_serves_lists(self):

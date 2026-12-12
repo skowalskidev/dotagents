@@ -9,8 +9,11 @@ and its .meta.json. Verdicts (references/parallelization.md § Verify a worker i
 running):
 
   DONE     it called SubagentHandback: its report reached the caller.
+  WAITING  its meta says finished, no hand-back, and a background job of its own is still live: name that
+           job and its ETA; not STALLED, exit 0.
   RUNNING  no hand-back yet, and its last transcript entry is younger than --quiet-min (default 20).
-  STALLED  no hand-back, and nothing written for --quiet-min or longer: it ended without its report
+  STALLED  its meta says finished with no hand-back and no live job of its own (at once, whatever its age), or
+           no hand-back, and nothing written for --quiet-min or longer: it ended without its report
            (a turn ended on "waiting for the test run", a dead harness) or hangs. The orchestrator takes
            it over in the same turn: inspect its checkout, finish, test, commit.
 
@@ -141,6 +144,15 @@ def checkout_state(cwd: str) -> dict:
             "head": head.stdout.strip()}
 
 
+def own_task_live(entries: list) -> bool:
+    """True when the worker started more background Bash jobs than task notifications reached it."""
+    started = sum(1 for e in entries if e.get("type") == "assistant" for c in content_items(e)
+                  if c.get("type") == "tool_use" and c.get("name") == "Bash"
+                  and (c.get("input") or {}).get("run_in_background"))
+    ended = sum(1 for e in entries if e.get("type") == "user" and "<task-notification>" in entry_text(e))
+    return started > ended
+
+
 def inspect(path: Path, quiet_min: float, now: dt.datetime) -> dict:
     agent = path.stem[len("agent-"):] if path.stem.startswith("agent-") else path.stem
     meta = {}
@@ -160,6 +172,8 @@ def inspect(path: Path, quiet_min: float, now: dt.datetime) -> dict:
     age_min = max(0.0, (now - last_at).total_seconds() / 60)
     if handed_back:
         verdict = "DONE"
+    elif meta.get("finished"):
+        verdict = "WAITING" if own_task_live(entries) else "STALLED"
     elif age_min >= quiet_min:
         verdict = "STALLED"
     else:

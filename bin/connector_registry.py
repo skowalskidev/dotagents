@@ -18,7 +18,7 @@ the current checkout (committed) and in the main checkout (local only), so the r
 provider works and the repo says WHAT this repo needs.
 
 A route is a connector record (the fields references/connectors-setup.md documents) plus `id`,
-optional `capabilities`, `scope` (shared-account | per-project), `serves` (projects it is known to
+optional `capabilities`, `alsoServes` (capabilities this route also answers, listed by `resolve` as a related route after the direct ones), `scope` (shared-account | per-project), `serves` (projects it is known to
 serve) and optional `requires` ({"claudeAccount": <email or identity-overlay key>}).
 
 A route's optional `quietWindow` ({"minutes": [start, end], "reason", "projects"?, "tools"?, "hosts"?,
@@ -82,7 +82,7 @@ COMMON = 'common'  # the boundary-neutral root: account-free routes every sessio
 ROOT_KINDS = BOUNDARIES + (COMMON,)
 COMMON_FORBIDS = ('secret', 'requires', 'serves', 'cli')  # anything tied to an account or a project
 SCOPES = ('shared-account', 'per-project')
-ROUTE_KEYS = ('id', 'capabilities', 'scope', 'serves', 'requires')  # registry-only route fields
+ROUTE_KEYS = ('id', 'capabilities', 'alsoServes', 'scope', 'serves', 'requires')  # registry-only route fields
 INDEX = 'index.json'
 HEALTH = 'health.json'
 COOLDOWN_HOURS = 24  # a failed route is skipped for this long unless every other route fails
@@ -228,6 +228,9 @@ def validate_provider(record, boundary, file):
             raise RegistryError('route ' + route['id'] + ' has an unknown scope')
         if scope == 'per-project' and not route.get('serves'):
             raise RegistryError('per-project route ' + route['id'] + ' must list the projects it serves')
+        also = route.get('alsoServes', [])
+        if not isinstance(also, list) or not all(isinstance(item, str) and item.strip() for item in also):
+            raise RegistryError('route ' + route['id'] + ' alsoServes must list capability names')
         validate_secret(route)
         validate_quiet_window(route)
         validate_read_recipe(record, route)
@@ -430,6 +433,7 @@ def flat_routes(root):
             item['scope'] = route.get('scope', record.get('scope', default))
             item['capabilities'] = list(route.get('capabilities') or record.get('capabilities') or [provider])
             item['serves'] = list(route.get('serves', []))
+            item['alsoServes'] = list(route.get('alsoServes') or [])
             item['_order'] = order
             item['_store'] = store_rank(route, record)
             item['_repoFiles'] = list(record.get('repoFiles') or [])
@@ -617,15 +621,63 @@ def current_claude_account():
     return ((data.get('oauthAccount') or {}).get('emailAddress') or '').strip()
 
 
-def capability_matches(query, route):
+def capability_matches(query, route, names=None):
     query = query.strip().lower()
     if query == route['provider'].lower():
         return True
-    for capability in route['capabilities']:
+    for capability in route['capabilities'] if names is None else names:
         capability = capability.lower()
         if capability == query or capability.startswith(query + '.'):
             return True
     return False
+
+
+def related_match(query, route):
+    """Whether the route is registered under another capability but declares it also answers QUERY."""
+    return capability_matches(query, route, route.get('alsoServes') or [])
+
+
+NOTE_LIMIT = 160
+TOKENISH = re.compile(r'[A-Za-z0-9+/_=-]{32,}')
+LIFETIME = re.compile(r'^(\d+)([mhd])$')
+
+
+def clean_note(text):
+    """One short line for a recorded note: whitespace collapsed, long token-like runs masked, capped."""
+    text = TOKENISH.sub('[redacted]', ' '.join(str(text).split()))
+    return text if len(text) <= NOTE_LIMIT else text[:NOTE_LIMIT - 1] + '...'
+
+
+def expiry_stamp(at, expires='', lifetime=''):
+    """The ISO time a human login lapses, from an absolute --expires or a --lifetime (30m, 8h, 7d) after AT."""
+    if expires and lifetime:
+        raise RegistryError('give --expires or --lifetime, not both')
+    if lifetime:
+        match = LIFETIME.match(lifetime.strip().lower())
+        if not match or int(match.group(1)) < 1:
+            raise RegistryError('--lifetime must look like 30m, 8h or 7d')
+        unit = {'m': 'minutes', 'h': 'hours', 'd': 'days'}[match.group(2)]
+        stop = at + datetime.timedelta(**{unit: int(match.group(1))})
+    elif expires:
+        stop = parse_time(expires)
+        if stop is None:
+            raise RegistryError('--expires must be an ISO time, e.g. 2026-11-20T21:25:00Z')
+    else:
+        return ''
+    return stop.astimezone(datetime.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+
+def success_line(last, at):
+    """How the route last worked: date, sanitized note, and the recorded lapse; unknown is not never."""
+    if not last:
+        return 'never succeeded here'
+    text = 'ok ' + last.get('at', '')[:10]
+    if last.get('note'):
+        text += ' (' + clean_note(last['note']) + ')'
+    stop = parse_time(last.get('expiresAt', '')) if last.get('expiresAt') else None
+    if stop is None:
+        return text + '; lifetime unknown'
+    return text + '; ' + ('EXPIRED ' if stop <= at else 'expires ') + last['expiresAt']
 
 
 def health_state(entry, at):
@@ -701,7 +753,8 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
         if not in_session(root, boundary):
             continue
         for route in flat_routes(root):
-            if not capability_matches(capability, route):
+            related = not capability_matches(capability, route)
+            if related and not related_match(capability, route):
                 continue
             if route['provider'] not in found:
                 found[route['provider']] = repo_files(route['_repoFiles'], cwd)
@@ -727,14 +780,15 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
                 'provider': route['provider'], 'route': route['route'], 'name': route['name'],
                 'kind': route.get('kind', ''), 'scope': route['scope'], 'servesHere': bool(serves_here),
                 'state': state, 'blocker': blocker, 'readOnly': route.get('readOnly'),
-                'gated': route.get('gated'), 'lastSuccess': entry.get('lastSuccess'),
+                'gated': route.get('gated'), 'related': related,
+                'registeredUnder': list(route['capabilities']) if related else [], 'lastSuccess': entry.get('lastSuccess'),
                 'lastFailure': entry.get('lastFailure'),
                 'recipe': route.get('readRecipe') if is_read(capability) and route.get('readRecipe')
                 else route.get('recipe'),
                 'secret': secret, 'quietWindow': route.get('quietWindow'),
                 'root': str(root['path']), 'layer': COMMON if root['boundary'] == COMMON else boundary,
                 'repoFiles': found[route['provider']],
-                '_key': (bool(blocker), state == 'open', not serves_here, route['_store'],
+                '_key': (related, bool(blocker), state == 'open', not serves_here, route['_store'],
                          0 if state == 'ok' else 1, route['_order'],
                          -(last_ok.timestamp() if last_ok else 0), route['provider']),
             })
@@ -1239,7 +1293,8 @@ def run_with_key(provider, route_id, command, cwd, opener=None, wait=False, slee
     return subprocess.run(command, env=env, cwd=str(cwd)).returncode
 
 
-def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, identity=None, at=None):
+def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, identity=None, at=None,
+           expires='', lifetime=''):
     """Write a route's outcome to its root's health.json (locked, atomic). Same boundary only."""
     identity = read_identity() if identity is None else identity
     roots = load_all(identity)
@@ -1256,13 +1311,18 @@ def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, iden
         raise RegistryError('provider ' + provider + ' has no route ' + route_id)
     if outcome not in ('ok', 'fail'):
         raise RegistryError('outcome must be ok or fail')
+    if (expires or lifetime) and outcome != 'ok':
+        raise RegistryError('--expires and --lifetime record how long a success lasts; use them with ok')
     stamp = (at or now_utc()).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+    stop = expiry_stamp(at or now_utc(), expires, lifetime)
     note = {'at': stamp, 'by': by or os.environ.get('CONDUCTOR_WORKSPACE_NAME', '') or 'agent',
             'project': manifest.get('project') or ''}
     if outcome == 'fail':
         note['reason'] = reason or 'unspecified'
     elif reason:
-        note['note'] = reason
+        note['note'] = clean_note(reason)
+    if stop:
+        note['expiresAt'] = stop
     path = root['path'] / HEALTH
     with locked(path):
         try:
@@ -1508,6 +1568,8 @@ def main(argv=None):
     cmd.add_argument('route')
     cmd.add_argument('outcome', choices=('ok', 'fail'))
     cmd.add_argument('--reason', default='')
+    cmd.add_argument('--expires', default='', help='ok only: ISO time the login lapses')
+    cmd.add_argument('--lifetime', default='', help='ok only: how long the login lasts, e.g. 30m, 8h, 7d')
     cmd.add_argument('--by', default='')
     cmd.add_argument('--cwd', default=os.getcwd())
     cmd = sub.add_parser('run')
@@ -1590,8 +1652,10 @@ def run(args):
             last = item['lastSuccess'] or {}
             fail = item['lastFailure'] or {}
             notes = [item['state']]
-            if last:
-                notes.append('ok ' + last.get('at', '')[:10])
+            notes.append(success_line(last, now_utc()))
+            if item['related']:
+                notes.append('related route: registered under ' + ', '.join(item['registeredUnder']) +
+                             ', declares it also answers ' + args.capability)
             if fail:
                 notes.append('failed ' + fail.get('at', '')[:10] + ': ' + fail.get('reason', ''))
             if not item['servesHere']:
@@ -1627,7 +1691,8 @@ def run(args):
                   '; '.join(entry['path'] + ' (' + entry['where'] + ')' for entry in item['repoFiles']))
         return 0
     if args.command == 'record':
-        note = record(args.provider, args.route, args.outcome, args.cwd, reason=args.reason, by=args.by)
+        note = record(args.provider, args.route, args.outcome, args.cwd, reason=args.reason, by=args.by,
+                      expires=args.expires, lifetime=args.lifetime)
         print('recorded ' + args.outcome + ' for ' + args.provider + '/' + args.route + ' at ' + note['at'])
         return 0
     if args.command == 'run':
