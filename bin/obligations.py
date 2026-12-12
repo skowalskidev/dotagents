@@ -698,15 +698,23 @@ def _land_queue(sid, now):
         mine = [json.loads(f.read_text()) for f in q.glob("*.json")]
     except (OSError, ValueError):
         return None
-    mine = [r.get("branch", "?") for r in mine if r.get("by") in (sid, "", None)]
+    mine = [r for r in mine if r.get("by") in (sid, "", None)]
     if not mine:
         return None
     try:
         verified = json.loads((common / "agent-config-land.json").read_text()).get("verified", [])
-        last = max(_local(e.get("at", "")) or 0 for e in verified)
     except (OSError, ValueError):
-        last = 0
-    return mine, now - last if last else float("inf")
+        verified = []
+    return [r.get("branch", "?") for r in mine], _queue_age(mine, verified, now)
+
+
+def _queue_age(entries, verified, now):
+    """Seconds the queue has gone without a landing, counted from the later of the last landing and the oldest
+    entry's enqueue: a branch queued after a quiet stretch is not stuck the moment it arrives."""
+    last = max((_local(e.get("at", "")) or 0 for e in verified), default=0)
+    queued = min((r.get("enqueued_at") or 0 for r in entries), default=0)
+    since = max(last, queued)
+    return now - since if since else float("inf")
 
 
 def _draft_rows(root):
