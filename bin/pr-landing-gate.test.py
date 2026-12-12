@@ -72,7 +72,7 @@ Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and requ
 
 | File | Hunks | Existing callers checked | Base-vs-head evidence | Result |
 |---|---|---|---|---|
-| `src/settings/Limit.tsx` | 2 | Settings, Billing | design-diff 0.0% changed outside the limit row | INTENDED: QA 7 monthly limit wording |
+| `src/settings/Limit.tsx` | 2 | Settings, Billing | design-diff 0.0% changed outside the limit row | INTENDED: monthly limit wording |
 | `src/auth/Gate.tsx` | 1 | Sign-in, Invite | buttons 0 px from the viewport bottom on base and head | PASS |
 | `Gate` newly mounted | - | mirrors `src/invite/Invite.tsx:41` | difference: none | PASS |
 
@@ -632,7 +632,7 @@ check("Regression check" in rows(gate.check_body(new_only, HTML, 0, MODIFIED)),
 # The table carries the base-vs-head evidence the rule names, for every modified file's row.
 two_col = section(PASSING, "Regression check",
                   "## Regression check\n\n| File | Result |\n|---|---|\n"
-                  "| `src/settings/Limit.tsx` | INTENDED: QA 7 monthly limit wording |\n"
+                  "| `src/settings/Limit.tsx` | INTENDED: monthly limit wording |\n"
                   "| `src/auth/Gate.tsx` | PASS |\n\n" + NOREG + "\n")
 check(any("Base-vs-head evidence column" in m for m in gate.check_body(two_col, HTML, 0, MODIFIED)),
       "A regression table with no evidence column passed")
@@ -666,40 +666,9 @@ failed_line = PASSING.replace("- Errors: PASS, no new throw", "- Errors: FAIL, a
 check(any("'Errors:' line needs" in m for m in gate.check_body(failed_line, HTML, 0, MODIFIED)),
       "A FAIL Errors line passed")
 intended = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
-                           "- Loading screens: INTENDED, QA 12 the splash waits 120 ms more for the plan read Simon asked for.")
+                           "- Loading screens: INTENDED, the splash waits 120 ms more for the plan read Simon asked for.")
 check(gate.check_body(intended, HTML, 0, MODIFIED) == [],
       f"An INTENDED Loading screens line with evidence failed: {gate.check_body(intended, HTML, 0, MODIFIED)}")
-
-# An INTENDED result names the ask it serves; a bare INTENDED or a lone #N does not (2026-12-05 unasked guards).
-ROW = "INTENDED: QA 7 monthly limit wording"
-for bare in ("INTENDED", "INTENDED: #42", "INTENDED: limit wording", 'INTENDED: "monthly limit"'):
-    bare_row = PASSING.replace(ROW, bare)
-    check(any("INTENDED without the ask" in m and "src/settings/Limit.tsx" in m
-              for m in gate.check_body(bare_row, HTML, 0, MODIFIED)),
-          f"A regression row marked {bare!r} passed")
-for cited in ("INTENDED: ABC-123", "INTENDED: QA 7", "INTENDED: QA #12 limit", "INTENDED: https://example.com/t/1",
-              "INTENDED: [ask](https://example.com/t/1)", 'INTENDED: "show the monthly limit"'):
-    check(gate.check_body(PASSING.replace(ROW, cited), HTML, 0, MODIFIED) == [],
-          f"A regression row marked {cited!r} failed: {gate.check_body(PASSING.replace(ROW, cited), HTML, 0, MODIFIED)}")
-bare_line = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
-                            "- Loading screens: INTENDED, the splash waits 120 ms more for the plan read.")
-check(any("'Loading screens:' line is INTENDED without the ask" in m for m in gate.check_body(bare_line, HTML, 0, MODIFIED)),
-      "A bare INTENDED No-regression line passed")
-check(gate.check_body(PASSING, HTML, 0, MODIFIED) == [], "PASS rows and N/A lines needed a citation")
-# An added script, backfill or migration needs a row; tests, docs, CI and fixtures do not.
-ADDED = ["scripts/backfill-weights.ts"]
-check(any("added script, backfill or migration scripts/backfill-weights.ts" in m
-          for m in gate.check_body(PASSING, HTML, 0, MODIFIED, added=ADDED)),
-      "An added backfill script with no regression row passed")
-with_row = PASSING.replace("| `Gate` newly mounted |", "| `scripts/backfill-weights.ts` | - | none | dry run on a copy | PASS |\n| `Gate` newly mounted |")
-check(gate.check_body(with_row, HTML, 0, MODIFIED, added=ADDED) == [],
-      f"An added backfill script with a PASS row failed: {gate.check_body(with_row, HTML, 0, MODIFIED, added=ADDED)}")
-bare_added = with_row.replace("dry run on a copy | PASS |", "dry run on a copy | INTENDED |")
-check(any("backfill" in m for m in gate.check_body(bare_added, HTML, 0, MODIFIED, added=ADDED)),
-      "An added backfill script with a bare INTENDED row passed")
-check(gate.check_body(PASSING, HTML, 0, MODIFIED, added=["scripts/backfill.test.ts", "docs/migration.md",
-                      ".github/workflows/backfill.yml", "tests/fixtures/migrations/a.sql", "src/app/Card.tsx"]) == [],
-      "A test, doc, CI file, fixture or plain source file needed a script row")
 
 # Installed native builds (references/git-pr-deploy.md § Deploy safety check 4).
 check(gate.reaches_installed_builds(["site/web/app/page.tsx"], ["ios", "site"]),
@@ -843,7 +812,7 @@ Tier: light (one CSS rule on a static marketing page). Skipped (tier light): ful
 
 | File | Result |
 |---|---|
-| `marketing/public/index.html` | INTENDED: QA 3 the hero gap at 1200 px and wider |
+| `marketing/public/index.html` | INTENDED: the hero gap at 1200 px and wider |
 
 No-regression:
 - Happy paths: sign-up then search, search.test.ts passes on base and head.

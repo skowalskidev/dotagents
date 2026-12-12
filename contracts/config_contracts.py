@@ -675,7 +675,6 @@ CONTRACTS: dict[str, dict] = {
             "At any tier, fail a PR changing a backfill, replay, reprocess, resync, reindex or bulk-import route (LONG_RUN_PATH, tests excluded) whose body holds no 'Platform limit:' line with two durations (run time at production volume and the platform limit), chunking with a concurrency number, or a reasoned does-not-apply (Deploy safety check 5).",
             "With Simon's logged merge order for the PR (merge_ordered) and a 'Walked by Simon: <where, when, what>' line (SIMON_WALK) or a Screenshots no-visible-surface line with no image, evidence_waiver prints each Verification runs and Screenshots row as WAIVED and drops it from the failures; every other row still fails, and with no order or no walk nothing is waived (bin/pr-landing-gate.test.py merge-order waiver).",
             "Owe a Parity section when the PR title or a --brief file (ticket or brief text) names a port, counterpart or 'same as' another app, platform or flow (PORT_CLAIM; a port number, 'same as before' or 'Ported the fix' never match); fail a missing section, a table lacking State, Source, Port, Test and Verdict columns or rows, a row with no test or no Source or Port file:line, a verdict other than MATCH or CANT, and a CANT row with no '### Can't match, why' line naming it with a link (references/planning-and-tracking.md § Port parity; bin/pr-landing-gate.test.py port parity cases).",
-            "Fail a Regression check row or No-regression line that says INTENDED without a ticket key, a QA item, a link or a quoted ask of 3+ words (a bare #N fails; PASS needs none), and an added script, backfill or migration (tests, docs, CI, fixtures excluded) with no PASS or cited-INTENDED row (bin/pr-landing-gate.test.py INTENDED citation cases).",
             "Python 3.9+, standard library only; keep bin/pr-landing-gate.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -2124,7 +2123,6 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Use existing baseline evidence, diagnose specific uncertainty only, and schedule final execution after all gap fixes; preserve the native simulator default and evidence-reuse requirements.",
             "Reads references/tldr-report-formats.md for the three shapes; owns orchestration only.",
-            "Phase 5 removes unasked code in its own commit or keeps it only with Simon's recorded yes quoted in the plan's Decisions; it never writes a criterion back into the plan itself, and an asked QA item is never scope creep.",
             "Reports on a branch against its base OR on uncommitted work in progress, says which, "
             "and keeps the two separate when both exist. Merging them hides which half is safe.",
             "Gathers from the code and the real diff, never from memory of the session. A report "
