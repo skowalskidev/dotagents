@@ -11,6 +11,9 @@ import tempfile
 import time
 from pathlib import Path
 
+os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
+
+
 HERE = Path(__file__).resolve().parent
 TMP = Path(tempfile.mkdtemp(prefix="nightly-learning-test-"))
 os.environ["NIGHTLY_LEARNING_HOME"] = str(TMP)
