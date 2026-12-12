@@ -3251,7 +3251,10 @@ CONTRACTS: dict[str, dict] = {
             "-w/-g and dump-keychain -d, op read and item get --reveal, a bare env/printenv dump.",
             "Denies printed process arguments, where a launcher key can sit: ps with default columns, -O or a "
             "command/args field and no -c, and pgrep -f with -l or -a; ps metadata fields, ps -c, pgrep -l "
-            "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection).",
+            "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection). "
+            "The two common searches, a bare pgrep -fl/-af <pattern> and ps aux|-ef | grep <pattern>, are rewritten "
+            "in place (updatedInput) to pgrep -f <pattern> piped to ps pid/ppid/etime/comm, never denied; a "
+            "compound or unusual form keeps the deny.",
             "Allows a consumed value: redirected to a file, piped to a consumer, or captured by $(...) "
             "into an assignment or another command's argument. Help, status and list verbs pass.",
             "Judges what the shell runs, not text: awkward spacing, an absolute path, &&, ;, pipes, "
