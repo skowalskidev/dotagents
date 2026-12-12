@@ -1009,8 +1009,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
   - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
     directory it needs as `--add-dir <dir>` on the launch. Its brief says:
-    - run each command from that cwd, preferring `git -C <abs path>` and absolute paths to `cd <dir> &&`
-      so a permission rule matches (this shapes the command; it never bypasses an approval);
+    - run each command from that cwd, with no `cd <dir> &&` prefix;
     - write any multi-line program to a scratch file and run it, never inline (`python3 - <<EOF`,
       `node -e`);
     - ask the parent for a settings or machine fact rather than reading `~/.claude/settings.json`.
