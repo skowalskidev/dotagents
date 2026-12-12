@@ -39,6 +39,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import atomic_file  # noqa: E402
 import config_branches as cb  # noqa: E402
 
 QUEUE = "agent-config-land-queue"
@@ -81,9 +82,7 @@ def now_iso(t=None):
 
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1))
-    os.replace(tmp, path)
+    atomic_file.write_text(path, json.dumps(data, indent=1))
 
 
 def entries(root):

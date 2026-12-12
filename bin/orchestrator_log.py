@@ -223,9 +223,9 @@ def set_threshold(key: str, value: float, evidence: str, path: str = THRESHOLDS)
     data.setdefault("values", {})[key] = value
     data.setdefault("history", []).append({"at": _now(), "key": key, "from": old, "to": value, "evidence": evidence})
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w") as fh:
-        json.dump(data, fh, indent=1)
-    os.replace(path + ".tmp", path)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import atomic_file
+    atomic_file.write_text(path, json.dumps(data, indent=1))
     return data["history"][-1]
 
 
