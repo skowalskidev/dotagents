@@ -4,8 +4,8 @@
 Before (2026-12-10): every session ran its own `config-land-check.py --reviewed` and waited on the suite and
 landing locks for hours; ten finished branches waited 2-3 h, each lander a live process holding a turn.
 After: the mainstream merge-queue shape (GitHub merge queue, bors/homu, Zuul gate pipeline): one serial
-owner of the queue takes each entry, oldest finished first, runs the land check, records the result and keeps
-going until the queue is empty, so an agent hands off in one command and its session can end.
+owner of the queue takes each entry, oldest finished first (a landing-pipeline fix first of all), runs the land
+check, records the result and keeps going until the queue is empty, so an agent hands off in one command and its session can end.
 
   enqueue --root <worktree> --reviewed <sha256>
             the reviewed `config-land-check.py --diff` hash of a clean config-update/* worktree. Writes one entry
@@ -35,6 +35,7 @@ AGENT_MARSHAL_FOREGROUND=1 makes enqueue run the marshal in-process instead of d
 """
 import argparse
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -114,7 +115,32 @@ def entries(root):
             rows.append(json.loads(p.read_text()))
         except (OSError, ValueError):
             continue
-    return sorted(rows, key=lambda e: (e.get("not_before", 0), e.get("finished_at", 0), e.get("enqueued_at", 0)))
+    # A branch that changes the landing pipeline itself goes first among fresh entries, as GitHub's merge queue
+    # lets an urgent change jump the queue: every landing behind it then runs on the fixed pipeline.
+    return sorted(rows, key=lambda e: (e.get("not_before", 0), not e.get("pipeline"), e.get("finished_at", 0),
+                                       e.get("enqueued_at", 0)))
+
+
+PIPELINE = ("bin/config-land-check.py", "bin/config_land_queue.py")
+
+
+def touches_pipeline(root):
+    """True when the branch's commits since it left origin/main change a landing-pipeline file."""
+    base = git(root, "merge-base", "HEAD", "origin/main")
+    return bool(base) and bool(set(git(root, "diff", "--name-only", base, "HEAD").split()) & set(PIPELINE))
+
+
+def code_digest(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def live_script(repo):
+    """The marshal's own script in the live checkout: what main holds after the last landing."""
+    script = Path(repo) / "bin" / "config_land_queue.py"
+    return script if script.is_file() else Path(__file__).resolve()
 
 
 def history(root):
@@ -157,7 +183,7 @@ def start_marshal(root):
         marshal(repo)
         return os.getpid()
     log = open(common(root) / MARSHAL_LOG, "a", encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--root", str(repo), "marshal"],
+    proc = subprocess.Popen([sys.executable, str(live_script(repo)), "--root", str(repo), "marshal"],
                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=str(repo))
     return proc.pid
 
@@ -176,7 +202,7 @@ def enqueue(root, reviewed, by=""):
     write_json(entry_path(root, branch), {
         "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
         "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
-        "attempts": 0, "not_before": 0})
+        "attempts": 0, "not_before": 0, "pipeline": touches_pipeline(root)})
     data = cb.load(root, branch)
     cb.save(root, branch, dict(data, session=data.get("session") or by, heartbeat=now, status="queued",
                                note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
@@ -304,7 +330,17 @@ def marshal(root):
         os.write(fd, str(os.getpid()).encode())
         note(f"started, pid {os.getpid()}")
         tried = set()  # newest pending sha per post-merge run: a run that left them pending is not repeated
+        script = live_script(repo)
+        loaded = code_digest(script)
         while True:
+            if loaded and code_digest(script) not in ("", loaded):
+                # A landing changed this script: run the new code from the next landing on. Before this, a fixed
+                # pipeline only took effect when someone restarted the marshal by hand (2026-12-12).
+                note(f"{script.name} changed on main; reloading")
+                os.ftruncate(fd, 0)
+                os.close(fd)
+                fd = -1
+                os.execv(sys.executable, [sys.executable, str(script), "--root", str(repo), "marshal"])
             queue = entries(repo)
             pending = landcheck().read_pending(repo)
             why = landcheck().post_merge_due(pending, len(queue))
@@ -321,8 +357,9 @@ def marshal(root):
         note("queue empty; exiting")
         return 0
     finally:
-        os.ftruncate(fd, 0)
-        os.close(fd)
+        if fd >= 0:
+            os.ftruncate(fd, 0)
+            os.close(fd)
 
 
 def pct(values, q):
