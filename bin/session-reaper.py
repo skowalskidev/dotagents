@@ -50,8 +50,8 @@ A sweep removes ONLY:
      deleted once shut down and its session is learned from, unless it is the shared `agent` device,
      is named "<purpose> for <person>", or local-capacity claims or leases it.
   7. a finished worker terminal of this machine (`hc ls`: claude-code or codex, its turn ended over 2 h ago)
-     whose transcript is on disk, whose every worktree is gone and whose every PR (named `pr-N`, its branches,
-     the links in its last reply) is MERGED or CLOSED: `hc kill`, which keeps it in `hc ls --all`;
+     whose process-bound Claude/Codex transcript is on disk, with no open obligation, background task or lease,
+     and clean merged work. Open PR resume points stay; explicitly finished helpers may end: `hc kill`, which keeps it in `hc ls --all`;
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
 Never a remote, never `--force`, never a Conductor workspace (that is the app's archive flow).
 Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
@@ -932,6 +932,20 @@ def transcript_facts(path: Path) -> dict:
                     continue
                 if not isinstance(e, dict):
                     continue
+                # Codex stores metadata/turn context and messages under payload. Read all
+                # open rollout files, including helpers, without inspecting process argv.
+                if e.get("type") in ("session_meta", "turn_context"):
+                    payload = e.get("payload") or {}
+                    if payload.get("cwd"):
+                        cwds.add(os.path.realpath(str(payload["cwd"])))
+                    branch = (payload.get("git") or {}).get("branch")
+                    if branch:
+                        branches.add(branch)
+                if e.get("type") == "response_item":
+                    payload = e.get("payload") or {}
+                    if payload.get("type") == "message" and payload.get("role") == "assistant":
+                        last = "\n".join(str(c.get("text") or "") for c in payload.get("content") or []
+                                         if isinstance(c, dict)) or last
                 if e.get("cwd"):
                     cwds.add(os.path.realpath(str(e["cwd"])))
                 if e.get("gitBranch"):
@@ -947,43 +961,136 @@ def transcript_facts(path: Path) -> dict:
     return {"cwds": cwds, "branches": branches, "links": PR_LINK.findall(last)}
 
 
+def worker_transcripts(info: dict, agent: str) -> list:
+    """Process-bound durable evidence, never a newest-by-cwd guess or process arguments."""
+    pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
+    if not isinstance(pid, int) or pid <= 1:
+        return []
+    if agent == "claude-code":
+        try:
+            sid = json.loads((AGENT_SESSIONS_DIR / f"{pid}.json").read_text()).get("sessionId", "")
+        except (OSError, ValueError, TypeError):
+            return []
+        return list(learning.PROJECTS.glob(f"*/{sid}.jsonl")) if re.fullmatch(r"[0-9a-f-]{36}", str(sid)) else []
+    # Linux /proc is the exact process-to-rollout binding. lsof provides the same
+    # metadata on macOS. A missing binding retains the terminal.
+    paths = set()
+    fds = Path(f"/proc/{pid}/fd")
+    if fds.is_dir():
+        for fd in fds.iterdir():
+            try:
+                paths.add(os.readlink(fd))
+            except OSError:
+                pass
+    else:
+        try:
+            r = subprocess.run(["lsof", "-nP", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=10)
+            paths = {ln[1:] for ln in r.stdout.splitlines() if ln.startswith("n/")} if r.returncode == 0 else set()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return sorted(Path(p) for p in paths if Path(p).name.startswith("rollout-") and p.endswith(".jsonl")
+                  and Path(p).is_file())
+
+
+def worker_open_obligations(root: str, address: str, sessions: set) -> bool:
+    """An unreadable obligation source fails closed. Other workers' work is not this terminal's hold."""
+    import obligations
+    rows, _ = obligations.collect(root, obligations._ledger_text(root))
+    owners = {address, *sessions}
+    return any(str(r.get("owner") or "") in owners for r in rows)
+
+
+def worker_owner_reason(info: dict) -> str:
+    labels = info.get("labels") or {}
+    role = str(labels.get("role") or "").lower()
+    name = str(info.get("name") or "").lower()
+    if "orchestrator" in role or "reviewer" in role or "orchestrator" in name or labels.get("herdr.pinned") == "1":
+        return "protected role or pinned terminal"
+    protected = set(filter(None, os.environ.get("AGENT_SESSION_REAPER_PROTECT", "").split(",")))
+    if info.get("address") in protected or info.get("address") == os.environ.get("HC_TERMINAL_ID"):
+        return "protected terminal"
+    return ""
+
+
 def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, now: float) -> str:
     """'' when the finished worker terminal may be ended, else why it stays. The gates: its agent ended its turn
     over DONE_IDLE_HOURS ago, its transcript is on disk (the evidence the learning reads), it worked in this
-    repo, every worktree it worked in is gone, and every PR it names is MERGED or CLOSED, none open."""
+    repo, and its work has durable completion evidence. A clean merged worktree can
+    remain: requiring its deletion first deadlocks with the process-cwd removal gate."""
     if str(term.get("status")) not in FINISHED:
         return f"agent is {term.get('status') or 'not an agent'}"
     rc, info = hc("get", str(term["address"]), "--json")
     if rc or not isinstance(info, dict):
         return "hc get failed"
+    why = worker_owner_reason(info)
+    if why:
+        return why
+    current = (info.get("status") or {}).get("state") if isinstance(info.get("status"), dict) else info.get("status")
+    if current and current not in FINISHED:
+        return "agent became active"
     status_ms = float(info.get("status_ms") or 0)
     if not status_ms or now - status_ms / 1000 < DONE_IDLE_HOURS * 3600:
         return f"finished less than {DONE_IDLE_HOURS:g} h ago"
-    pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
-    try:
-        sid = json.loads((AGENT_SESSIONS_DIR / f"{int(pid)}.json").read_text()).get("sessionId", "")
-    except (OSError, ValueError, TypeError):
-        return "no Claude session record for its process"
-    found = [p for p in learning.PROJECTS.glob(f"*/{sid}.jsonl")] if re.fullmatch(r"[0-9a-f-]{36}", str(sid)) else []
+    found = worker_transcripts(info, str(term.get("agent")))
     if not found:
         return "transcript not on disk"
-    facts = transcript_facts(found[0])
+    facts = {"cwds": set(), "branches": set(), "links": []}
+    for path in found:
+        f = transcript_facts(path)
+        for k in facts:
+            facts[k] = facts[k] | f.get(k, set()) if isinstance(facts[k], set) else facts[k] + f.get(k, [])
     cwds = facts.get("cwds", set()) | {os.path.realpath(str(term.get("cwd") or "/"))}
     if not any(inside(c, root) or any(inside(c, w) for w in listed) for c in cwds):
         return "not this repo's worker"
     live = sorted({w for w in listed for c in cwds if inside(c, w)})
-    if live:
-        return f"its worktree is still there: {live[0]}"
+    # Holds and background children are owned state, not inferred from age.
+    import session_park
+    pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
+    children = session_park.descendants(pid) if pid else []
+    lease_pids, held = session_park.capacity_holds()
+    if set([pid, *children]) & lease_pids or any(inside(c, h) for c in cwds for h in held):
+        return "holds a heavy lease, simulator or stack"
+    sessions = {p.stem[-36:] for p in found}
+    if worker_open_obligations(root, str(term["address"]), sessions):
+        return "has an open obligation"
+    import supervisor
+    tasks = [f for f in supervisor.task_files(now) if f.get("sid") in sessions]
+    if tasks and any(supervisor.holders_of([f["path"] for f in tasks]).values()):
+        return "has a live background task"
     nums = {int(n) for n in PR_NAMED.findall(str(term.get("name") or ""))}
     for b in facts.get("branches", ()):
         nums |= prs["by_branch"].get(b, set())
     nums |= {int(n) for o, r, n in facts.get("links", ()) if not slug_ or f"{o}/{r}".lower() == slug_}
-    nums = {n for n in nums if n in prs["state"]}
-    if not nums:
+    labels = info.get("labels") or {}
+    if str(labels.get("queue.pr") or "").isdigit():
+        nums.add(int(labels["queue.pr"]))
+    if any(n not in prs["state"] for n in nums):
+        return "PR state unavailable"
+    if not nums and labels.get("queue.state") != "done":
         return "no PR of this repo found"
     still = sorted(n for n in nums if prs["state"][n] == "OPEN")
     if still:
-        return f"PR #{still[0]} is open"
+        # Only explicitly completed helpers or a source with a live replacement
+        # may leave an open PR. Unknown/source owners are its resume point.
+        helper_done = labels.get("queue.role") in ("helper", "capture", "verifier", "reviewer") and \
+            labels.get("queue.state") in ("done", "superseded")
+        replacement = labels.get("queue.resume") or labels.get(f"owner_{still[0]}")
+        replaced = False
+        if replacement and replacement != term["address"] and labels.get("queue.state") == "superseded":
+            rc, owner = hc("get", str(replacement), "--json")
+            replaced = rc == 0 and isinstance(owner, dict) and owner.get("state") == "live"
+        if not helper_done and not replaced:
+            return f"PR #{still[0]} is open; this terminal is its resume point"
+    for path in live:
+        rc, status = git(path, "--no-optional-locks", "status", "--porcelain")
+        if rc or status:
+            return f"its worktree has uncommitted work: {path}"
+        tip = git(path, "rev-parse", "HEAD")[1]
+        branch = git(path, "branch", "--show-current")[1]
+        if not still and not pr_done(root, tip, prs, branch) and not tip_merged(root, tip, "origin/HEAD", False):
+            return f"its worktree has unmerged work: {path}"
+    term["_proof_status_ms"] = status_ms
+    term["_proof_pid"] = pid
     return ""
 
 
@@ -1008,7 +1115,17 @@ def finished_workers(root: str, dry: bool) -> dict:
         except Exception as e:  # noqa: BLE001 - one bad terminal never stops the sweep
             why = f"check failed: {type(e).__name__}"
         if not why and not dry:
-            why = "" if hc("kill", addr)[0] == 0 else "hc kill failed"
+            # Revalidate after slow Git/obligation reads, so a newly resumed turn
+            # is never killed using stale done evidence.
+            rc, fresh = hc("get", addr, "--json")
+            status = fresh.get("status") if isinstance(fresh, dict) else None
+            state = status.get("state") if isinstance(status, dict) else status
+            pid = (fresh.get("foreground") or {}).get("pid") if isinstance(fresh, dict) else None
+            if rc or state not in FINISHED or fresh.get("status_ms") != term.get("_proof_status_ms") or \
+                    pid != term.get("_proof_pid") or worker_owner_reason(fresh):
+                why = "terminal changed during cleanup"
+            else:
+                why = "" if hc("kill", addr)[0] == 0 else "hc kill failed"
         if why:
             out["kept"][f"{addr} {term.get('name') or ''}".strip()] = why
         else:
