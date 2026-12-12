@@ -775,6 +775,12 @@ def heartbeat(root, sid, terminal="", transcript="", now=None):
     out = {"drives": _drives(terms, terminal), "open": [], "moving": [], "findings": []}
     if not out["drives"]:
         return out
+    if os.environ.get("AGENT_MACHINE_HEALTH") != "off":
+        try:
+            import machine_health
+            out["machine_health"] = machine_health.start_due(root, terminal, cleanup=True)
+        except Exception as exc:
+            out["findings"].append("MACHINE HEALTH: trigger failed (" + type(exc).__name__ + "); inspect config")
     text = _ledger_text(root)
     rows, _ = collect(root, text, sid, now)
     out["open"] = [f"{r['item'][:90]} (owner {r.get('owner') or 'none'}; next: {(r.get('next') or '?')[:80]})"
