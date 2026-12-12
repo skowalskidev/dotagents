@@ -41,8 +41,10 @@ SIGNALS = (
      "evidence": re.compile(r"connector_registry\.py\s+(resolve|run)\b")},
     {"id": "screenshot-hand-off", "skill": "sk:ship-screenshot-changes",
      "rule": "references/screenshot-review.md: evidence per changed surface and the hand-off check",
-     "prompt": re.compile(r"(?=[\s\S]*\b(screen ?shots?|recordings?|videos?|images?|before[ /-]?(and[ -])?after|mobile|"
+     "prompt": re.compile(r"\A(?=[\s\S]*\b(screen ?shots?|recordings?|videos?|images?|before[ /-]?(and[ -])?after|mobile|"
                           r"viewport|too (wide|narrow|small|big))\b)(?=[\s\S]*(\bPR\b|#\d{3,}|/pull/\d+))", re.I),
+     # \A: the lookaheads test the whole prompt once; unanchored, search() retried them at every offset (O(n^2),
+     # minutes on a 200 KB prompt).
      "evidence": re.compile(r"pr-evidence\.py|screenshot-review|ship-screenshot-changes")},
     # A port, counterpart or "same as the X app" ask: the source's states are the spec (the fix for an Android
     # port that shipped a pay sheet unlike the iPhone app's and a fix brief that invented a new fallback, 10 Dec 2026).
@@ -95,8 +97,20 @@ def words(text):
     return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS]
 
 
+_SKILLS = {}
+
+
 def skills():
-    """[{name: 'sk:<skill>', phrases: [[word, ...], ...]}] for every installed sk and sk-work skill."""
+    """[{name: 'sk:<skill>', phrases: [[word, ...], ...]}] for every installed sk and sk-work skill, read once per
+    process: match() runs once per typed request, and re-reading every SKILL.md each time made `kpi.py session` on
+    a long session (2026-12-12: a 986 MB transcript) run past 15 min without finishing."""
+    key = tuple(str(r) for _, r in SKILL_ROOTS)
+    if key not in _SKILLS:
+        _SKILLS[key] = _read_skills()
+    return _SKILLS[key]
+
+
+def _read_skills():
     out = []
     for plugin, root in SKILL_ROOTS:
         for path in sorted(Path(os.path.realpath(root)).glob("*/SKILL.md")):

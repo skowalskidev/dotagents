@@ -42,13 +42,21 @@ lines = [
      "attachment": {"type": "queued_command", "prompt": "no, you didn't add the footer"}},
     tool("m4", "Agent", "2026-11-27T10:02:30Z", prompt="x"),
     user("<system-reminder>hook text</system-reminder>", "2026-11-27T10:03:00Z"),
+    # a compaction summary recaps old asks ("I asked you to...") and is no request (2026-12-12: 20 of 37 re-asks)
+    {**user("This session is being continued from a previous conversation. I asked you to fix X.",
+            "2026-11-27T10:04:00Z"), "isCompactSummary": True},
+    # a queued message holding a screenshot reads as its text only
+    {"type": "attachment", "timestamp": "2026-11-27T10:05:00Z", "attachment": {"type": "queued_command", "prompt": [
+        {"type": "image", "source": {"type": "base64", "data": "QUFB" * 1000}}, {"type": "text", "text": "looks good"}]}},
 ]
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "s.jsonl"
     path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
     reqs = kpi.session_metrics(path)
-    check(len(reqs) == 2, f"two typed messages (one queued mid-turn) are two requests, a harness block none: {len(reqs)}")
-    first, second = reqs
+    check(len(reqs) == 3, f"three typed messages (two queued mid-turn) are three requests; a harness block and a "
+          f"compaction summary none: {len(reqs)}")
+    check(not any("QUFB" in str(r) for r in reqs), "a queued screenshot's base64 leaked into a request")
+    first, second = reqs[0], reqs[1]
     check(first["turns"] == 3 and first["tools"] == 4, f"turns count distinct message ids, tools every call: {first}")
     check(first["repeats"] == 1, "a check rerun with no edit in between counts once")
     check(first["polls"] == 1 and first["stops"] == 1, "a poll loop on task output and a Stop block count")
@@ -56,12 +64,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not first["reask"] and second["reask"], "a reply saying an ask was missed marks a re-ask (coverage)")
     check(second["agents"] == 1, "a subagent launch counts")
     summary = kpi.summarize(reqs)
-    check(summary["quality"]["reworkRate"] == 0.5 and summary["speed"]["repeatedChecks"] == 1,
+    check(summary["quality"]["reworkRate"] == 0.333 and summary["speed"]["repeatedChecks"] == 1,
           f"the summary carries both KPIs: {summary}")
     slo = kpi.slo_report(summary)
     check(slo["speed.polls"]["met"] is False and slo["speed.turnsMedian"]["met"] is True,
           f"each SLI is judged against its KPIS.md target: {slo}")
-    check(summary["coverage"]["reAskRate"] == 0.5 and summary["speed"]["wallMinMedian"] is not None,
+    check(summary["coverage"]["reAskRate"] == 0.333 and summary["speed"]["wallMinMedian"] is not None,
           "coverage is measured and wall time is reported (never an SLO)")
     check(kpi.check_segments("cat a.test.ts && grep vitest x") == [] and
           kpi.check_segments("cd pkg && CI=1 npx vitest run a.test.ts | tail -5") == [("pkg", "npx vitest run a.test.ts")],
