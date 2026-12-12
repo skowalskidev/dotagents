@@ -802,9 +802,11 @@ REVS
 }
 
 # carriable_heads SHA [BRANCH] — the earlier heads holding a receipt recorded on BRANCH whose receipts
-# carry to SHA, space-separated. With no BRANCH (`stages` without one) every receipted head is a candidate.
+# carry to SHA, space-separated. With no BRANCH (a detached checkout, `stages` without one) nothing
+# carries: the gate always names the branch, so the preview may never be looser than it.
 carriable_heads() {
   [ -f "$LEDGER" ] || return 0
+  [ -n "${2:-}" ] || return 0
   local out="" h
   for h in $(receipt_pairs "$LEDGER" | awk -v b="${2:-}" 'b == "" || $3 == b { print $2 }' | awk '!seen[$0]++'); do
     sha_match "$h" "$1" && continue
@@ -1404,7 +1406,11 @@ stages)
   st="$(stage_status "$tier" "$sha" "$sbr")"
   miss="$(printf '%s\n' "$st" | sed -n 1p)"; from="$(printf '%s\n' "$st" | sed -n 2p)"
   [ -n "$LIGHT_WAIVED" ] && echo "Stood in for by the open PR: $LIGHT_WAIVED"
-  if [ -n "$miss" ]; then echo "Not run: $miss"; exit 1; fi
+  if [ -n "$miss" ]; then
+    echo "Not run: $miss"
+    [ -n "$sbr" ] || echo "(no branch: only receipts on this exact sha count; pass the PR branch as the third argument to count receipts carried within it, as the gate does)"
+    exit 1
+  fi
   if [ -n "$from" ]; then echo "All stages ran (carried from $from: a Light-sized follow-up delta)"; exit 0; fi
   echo "All stages ran"
   exit 0
