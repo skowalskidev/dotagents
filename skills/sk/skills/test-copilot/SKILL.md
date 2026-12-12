@@ -159,6 +159,16 @@ interaction a unit test structurally cannot reach — is what you pace him throu
 matrix to green (every GAP filled with a test) before his session starts, so his eyes are spent only on
 the human-judgment remainder, never on a defect a test could have caught.
 
+**DO run `/sk:work-verify-regressions-against-original` on this build before Simon's first walk step,
+on every platform the change ships to (iPhone, Android, web), over the touched screens and their
+siblings, and again on the fixed build after a fix round.** Every difference gets its verdict
+(regression, intended, artifact) and every regression is fixed before he walks. Then ask only for
+real-device judgement, once per build. **DON'T hand him a build whose base-vs-head comparison is
+missing for a platform he will walk.** TEST: each walk opens with the comparison's path, platforms and
+build id matching the build he holds (the fix for a black screen, a Nutrition spacing regression and
+a lost 24 pt gap found by Simon on device across several walk-fix-retest rounds, "I just want you to
+be all done with it all so I can take a final look and merge").
+
 ---
 
 ## Phase 3 — Write the plan to a file, then never paste it whole again
