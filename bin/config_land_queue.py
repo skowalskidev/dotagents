@@ -205,7 +205,8 @@ def block(repo, entry, reason, out_log):
                           "finished_at": entry["finished_at"], "enqueued_at": entry["enqueued_at"],
                           "at": time.time(), "reason": reason, "log": str(out_log)})
     cb.block(repo, entry["branch"], entry.get("by") or "marshal",
-             f"{reason}; fix it in {entry['root']}, run --diff, then config_land_queue.py enqueue again")
+             f"{reason}; fix it in {entry['root']}, run --diff, then config_land_queue.py enqueue again",
+             by="marshal")
     note(f"blocked {entry['branch']}: {reason}")
 
 

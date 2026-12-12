@@ -94,12 +94,26 @@ def heartbeat(root, session, now=None):
             save(root, branch, dict(data, heartbeat=now))
 
 
-def block(root, branch, session, reason, now=None):
+def block(root, branch, session, reason, now=None, by=""):
+    """Record a blocker. `by="marshal"` marks a failed landing, which the owner's next turn must fix
+    (failed_lands); an owner's own blocker carries no `by`."""
     if len(reason.split()) < 4:
         raise ValueError("a blocker needs the blocker AND its next action, in at least 4 words")
     data = load(root, branch)
     save(root, branch, dict(data, session=data.get("session") or session, heartbeat=now or time.time(),
-                            status="blocked", note=reason))
+                            status="blocked", note=reason, blocked_by=by))
+
+
+def failed_lands(root, session):
+    """(branch, note) for unlanded branches this session owns whose landing the marshal refused: the land
+    check failed, so the branch waits on its owner, who hears it at the next turn boundary, not the next
+    session start (2026-12-12: a refused branch sat 95 min while its owner waited on the queue)."""
+    rows = []
+    for branch in unlanded(root):
+        data = load(root, branch)
+        if data.get("session") == session and data.get("status") == "blocked" and data.get("blocked_by") == "marshal":
+            rows.append((branch, data.get("note", "")))
+    return rows
 
 
 def supersede(root, branch, evidence, now=None):
