@@ -29,12 +29,17 @@ METRICS = ("cpu_percent", "ram_percent", "swap_percent", "disk_percent")
 BLOCKS = "▁▂▃▄▅▆▇█"
 
 
-def run(argv, timeout=8, env=None):
+def run(argv, timeout=8, env=None, diagnostics=None):
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env,
                            stdin=subprocess.DEVNULL)
+        if diagnostics is not None and p.returncode:
+            diagnostics['failure'] = ('sandbox-denied' if 'sandbox' in p.stderr.lower() else
+                                      'permission-denied' if re.search('permission|access denied', p.stderr, re.I) else 'exit-%d' % p.returncode)
         return p.returncode, p.stdout
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if diagnostics is not None:
+            diagnostics['failure'] = 'timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'unavailable'
         return -1, ""
 
 
@@ -145,7 +150,15 @@ def journal_summary(text, since):
             errors += 1
         if kind or priority in ("0", "1", "2", "3"):
             unit = str(e.get("_SYSTEMD_USER_UNIT") or e.get("_SYSTEMD_UNIT") or "kernel")
-            rows.append({"at": ts, "kind": kind or "journal-error", "unit": unit[:100]})
+            event = {"at": ts, "kind": kind or "journal-error", "unit": unit[:100]}
+            if unit in ('networkd-dispatcher.service', 'kernel') and re.search(
+                    r'Failed to get interface.*[\"\s](?:veth[\w.-]*|docker\d+|br-[a-f0-9]+).*No such device', msg, re.I):
+                event['cause'] = 'virtual-interface-vanished'
+            elif unit.startswith('getty@') and re.search(r'invalid.*login.*name|invalid.*character.*login', msg, re.I):
+                event['cause'] = 'rejected-console-login'
+            elif unit == 'networkd-dispatcher.service' and re.search(r'InvalidParameter|Invalid argument', msg, re.I):
+                event['cause'] = 'network-query-invalid-parameter'
+            rows.append(event)
     return {"new_oom_events": oom, "last_oom": latest, "journal_errors": errors,
             "events": rows[-100:], "bounded": True}
 
@@ -159,6 +172,12 @@ def linux_logs(since):
                       "--grep", "Killed process|oom-kill|memory pressure", "-n", "1000"],
                      ["--since", "@%d" % since, "-p", "err", "-n", "1000"]):
             rc, text = run(common + scope + args, 10)
+            if rc == 1 and not text.strip() and '--grep' in args:
+                # journalctl returns 1 for no grep matches. Prove this scope is
+                # readable before treating that exit as an empty successful query.
+                readable, _ = run(common + scope + ['--since', '@%d' % since, '-n', '1'], 10)
+                if readable == 0:
+                    rc = 0
             if rc:
                 failures.append("user-journal" if scope else "system-journal")
             else:
@@ -176,6 +195,27 @@ def linux_logs(since):
     return result
 
 
+def jetsam_summary(text):
+    """Decode .ips header/body objects and keep only victim identity and fixed causes."""
+    victims = []
+    decoder = json.JSONDecoder()
+    try:
+        while text.strip():
+            obj, end = decoder.raw_decode(text.lstrip())
+            text = text.lstrip()[end:]
+            for proc in obj.get('processes', []):
+                if not proc.get('reason'):
+                    continue
+                reason = proc['reason'] if proc['reason'] in ('per-process-limit', 'vm-pageshortage', 'highwater', 'compressor-thrashing') else 'unknown'
+                victims.append({'name': str(proc.get('name') or 'unknown')[:100],
+                                'pid': proc.get('pid'), 'reason': reason})
+    except (ValueError, TypeError, AttributeError):
+        return {'scope': 'unknown', 'victims': []}
+    scope = ('per-process-limit' if victims and all(p['reason'] == 'per-process-limit' for p in victims) else
+             'system-pressure' if any(p['reason'] in ('vm-pageshortage', 'compressor-thrashing') for p in victims) else 'unknown')
+    return {'scope': scope, 'victims': victims}
+
+
 def mac_logs(since):
     events = []
     unknown = []
@@ -185,12 +225,19 @@ def mac_logs(since):
                 at = p.stat().st_mtime
                 if at >= since:
                     # Report existence/date, not a fabricated system-wide OOM cause.
-                    events.append({"at": at, "kind": "jetsam-report"})
+                    try:
+                        detail = jetsam_summary(p.read_text())
+                    except (OSError, UnicodeError):
+                        detail = {'scope': 'unknown', 'victims': []}
+                    events.append({"at": at, "kind": "jetsam-report", **detail})
         except OSError:
             unknown.append("diagnostic-reports")
     start = dt.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M:%S")
+    end = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    diagnostic = {}
     rc, text = run(["/usr/bin/log", "show", "--style", "json", "--start", start,
-                    "--predicate", 'messageType == fault OR messageType == error', "--last", "2h"], 10)
+                    "--end", end, "--predicate", 'messageType == fault OR messageType == error'], 10,
+                   diagnostics=diagnostic)
     count = None
     if rc == 0:
         try:
@@ -198,7 +245,7 @@ def mac_logs(since):
         except ValueError:
             unknown.append("unified-log-format")
     else:
-        unknown.append("unified-log")
+        unknown.append("unified-log-" + diagnostic.get('failure', 'unavailable'))
     return {"new_oom_events": None, "jetsam_reports": len(events), "last_oom": None,
             "last_jetsam": max((e["at"] for e in events), default=None), "journal_errors": count,
             "events": sorted(events, key=lambda x: x["at"])[-100:], "unknown": unknown,
@@ -535,7 +582,7 @@ def save(rows):
             events = []
         for row in rows.values():
             events += [dict(e, machine=row["machine"]) for e in row.get("logs", {}).get("events", [])]
-        events = {tuple(sorted(e.items())): e for e in events if e.get("at", 0) >= now - 30 * DAY}
+        events = {json.dumps(e, sort_keys=True): e for e in events if e.get("at", 0) >= now - 30 * DAY}
         atomic_json(root / "events.json", list(events.values())[-10000:])
         temp = root / "samples.tmp"
         temp.write_text(data)

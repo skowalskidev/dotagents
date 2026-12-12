@@ -272,6 +272,7 @@ class FileReader:
         self.ctx, self.rel, self.entry = ctx, rel, entry
         self.pending = entry.setdefault("p", {})
         self.runs = entry.setdefault("r", {})
+        self.ok = entry.setdefault("k", {})  # part_key + NUL + hook event -> newest clean run's timestamp
         self.stem = Path(rel).stem
         self.events: list = []
 
@@ -333,7 +334,15 @@ class FileReader:
                     code = att.get("exitCode")
                     self._emit(rec, offset, 0, "hook_error", comp, "error",
                                f"exit {code}" if code is not None else "error", event, scrub(last[0], self.ctx.home))
-            elif t == "hook_blocking_error":
+            if t in ("hook_success", "hook_blocking_error"):  # the script ran and answered: a clean run
+                m = PART_RE.search(cmd)
+                ts = str(rec.get("timestamp") or "")
+                if m and ts:
+                    key = part_key(self.ctx.component_path(m.group(1), cwd), os.path.basename(cwd.rstrip("/")))
+                    slot = f"{key}\0{event}"
+                    if ts > self.ok.get(slot, ""):
+                        self.ok[slot] = ts
+            if t == "hook_blocking_error":
                 be = att.get("blockingError")
                 text = str(be.get("blockingError") if isinstance(be, dict) else be or "")
                 self._emit(rec, offset, 0, "hook_block", self.ctx.attribute(text), "blocked", None, event,
@@ -512,7 +521,7 @@ def _update_locked(ctx: Ctx, started: float, budget_s) -> dict:
     changed = False
     for rel in list(files):
         if rel not in present and not files[rel].get("gone"):
-            files[rel] = {"gone": True, **({"r": files[rel]["r"]} if files[rel].get("r") else {})}
+            files[rel] = {"gone": True, **{k: files[rel][k] for k in ("r", "k") if files[rel].get(k)}}
             changed = True
     newest = max((m for m, _, _ in listing), default=0.0)
     listing.sort(reverse=True)
@@ -613,8 +622,9 @@ def _read_file(ctx, rel, path, files, all_ids, handles, wm) -> tuple:
         if len(reader.pending) > PENDING_MAX:
             reader.pending = dict(list(reader.pending.items())[-PENDING_MAX:])
         entry["p"] = reader.pending
-        if not entry.get("r"):
-            entry.pop("r", None)
+        for k in ("r", "k"):
+            if not entry.get(k):
+                entry.pop(k, None)
         if not entry["p"]:
             entry.pop("p")
         entry.update({"o": pos, "h": _digest(f, 0, min(HEAD, pos)), "t": _digest(f, max(0, pos - HEAD), pos)})
@@ -663,6 +673,23 @@ def query(kinds=None, since: float | None = None, state=None) -> list:
                     if t is None or t < since:
                         continue
                 out.append(e)
+    return out
+
+
+def part_key(comp: str, cwd_project: str | None) -> str:
+    """The one name a hook part is judged by: a project's own .claude hook is per project."""
+    return f"{cwd_project or '?'}/{comp}" if comp.startswith(".claude/") else comp
+
+
+def hook_ok(state=None) -> dict:
+    """{part_key + NUL + hook event: epoch of its newest clean run} across every transcript ever read."""
+    wm = _load_json(Path(state or STATE) / "watermarks.json") or {}
+    out: dict = {}
+    for entry in (wm.get("files") or {}).values():
+        for slot, ts in (entry.get("k") or {}).items():
+            t = parse_ts(ts)
+            if t is not None and t > out.get(slot, 0):
+                out[slot] = t
     return out
 
 

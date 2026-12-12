@@ -113,6 +113,14 @@ class HardwareAndLoadTests(unittest.TestCase):
         self.assertEqual(host_platform.build_jobs(95, 4), 2)
         self.assertEqual(host_platform.build_jobs(0, 2, dedicated=True), 2)  # a dedicated box: its share of the cores per heavy job
 
+    def test_linux_swap_capacity_is_precise_and_no_swap_is_not_full(self):
+        import host_platform
+        reading = host_platform.memory_capacity({"MemTotal": 16 * 1024 ** 3, "MemAvailable": 8 * 1024 ** 3,
+                                               "SwapTotal": 8 * 1024 ** 3, "SwapFree": 33 * 1024 ** 2})
+        self.assertEqual(reading["swap_free_gib"], 33 / 1024)
+        self.assertEqual(reading["swap_total_gib"], 8)
+        self.assertEqual(host_platform.memory_capacity({"SwapTotal": 0, "SwapFree": 0})["swap_total_gib"], 0)
+
     def test_load_fixture_replaces_the_probe(self):
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
             json.dump({'load_per_core': 9.9}, handle)

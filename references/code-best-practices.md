@@ -134,6 +134,11 @@ the failing step itself is the last word (the fix for a real-stack script whose 
 printed no PASS line, exited 0 and reported DONE).
 TEST: in a `set -e` script, zero lines of the form `<step> && echo …`; every step's failure path
 names the step and exits non-zero.
+**DO write every variable in a delete path as `"${VAR:?}"`** (`rm -f "${S:?}"/*.log`, `rm -rf
+"${DIR:?}/build"`): an unset or empty variable then aborts the command instead of expanding the
+path to `/*.log` or `/build`. List the target before deleting it. TEST: zero `rm`, `rm -rf` or
+`find … -delete` lines whose path holds a bare `$VAR` or `"$VAR"` (the fix for a scratch cleanup
+declined for `rm -f $S/*.md` with an unguarded `$S`).
 **DON'T end a tool command inside a subdirectory** (`cd site/web && npx vitest …`): the harness keeps
 that directory for the next command, so a later relative path resolves under it. Run a subproject tool
 with `npm --prefix <dir> …` or inside a subshell `(cd <dir> && …)`, and start every multi-step command

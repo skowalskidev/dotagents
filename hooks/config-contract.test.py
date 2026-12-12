@@ -2638,6 +2638,17 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
               "Another branch's receipted ancestor head was delta-checked (%d diff-tree calls): %s" % (n, r.stdout))
         check(stages("standard", m1, "feature/other").stdout.startswith("All stages ran (carried from %s" % o1[:7]),
               "Fixture: the same delta did not carry within its own branch.")
+        # A detached checkout names no branch, so `stages` carries nothing there: the preview is never
+        # looser than the gate, which always names the branch (the fix for a detached PR worktree whose
+        # `stages` carried the session cwd's main-head receipts while the gate demanded all seven).
+        git(repo, "checkout", "-q", "--detach", o1)
+        d1 = commit(repo, "detached", 2, "src/detached.ts")
+        out = stages("standard", d1).stdout
+        check(out.startswith("Not run:") and "branch" in out,
+              "A detached checkout's `stages` carried another head's receipts with no branch: " + out)
+        check(stages("standard", d1, "feature/other").stdout.startswith("All stages ran (carried from %s" % o1[:7]),
+              "Naming the branch on a detached checkout did not carry within that branch.")
+        git(repo, "checkout", "-q", "feature/mine")
         r = gate("feature/mine", m1, "PASS", "standard", "one feature; All stages ran")
         check(r.returncode == 2 and "Not run:" in r.stderr,
               "A standard PASS was accepted on another branch's carried receipts: " + r.stderr)

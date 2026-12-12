@@ -161,7 +161,7 @@
         ]
       },
       {
-        "matcher": "Bash|Agent|Task|mcp__.*(navigate|new_page|browser.*(launch|open)).*",
+        "matcher": "Bash|Agent|Task|mcp__.*(navigate|new_page|browser.*(launch|open)).*|mcp__.*(chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl).*",
         "hooks": [
           {
             "type": "command",

@@ -63,6 +63,20 @@ are explicit gaps. Reuse `references/production-monitoring.md`'s onset, corrobor
 An incident needing a new config rule runs `/sk:agent-config-update` then `/sk:agent-config-sync`.
 Do not add an agent daemon, LaunchAgent or package as an incidental repair.
 
+DO distinguish an empty `journalctl --grep` result (exit 1) from an unreadable journal by probing
+the same scope without grep. Keep a denied scope unknown. Query Mac unified logs with explicit
+start/end only; retain sandbox denial, permission failure and timeout as separate gaps.
+TEST: an empty readable user journal creates no unknown finding; sandbox denial never becomes zero.
+
+DO use Jetsam victim/reason metadata, not the largest process, to name the killed process. A recovered
+OS daemon's `per-process-limit` event is benign for worker availability only after its replacement PID
+is observed. Preserve the incident; an agent victim or `vm-pageshortage` still requires incident triage.
+DO classify vanished virtual-interface lookups as benign only with same-time container teardown and
+healthy network services. A rejected console login name needs no repair when isolated; repeated login
+failures require access triage. Keep event counts and failed-unit checks, including for classified events.
+TEST: physical-interface errors, unknown victims and failed services retain their findings; idle age and
+zombie state never prove an owner ended. Keep zombies under a live owner until its lifecycle permits cleanup.
+
 ## Practice check, 2026-12-12
 
 The choice is native probes and existing history versus a new monitoring service or terminal dependency.

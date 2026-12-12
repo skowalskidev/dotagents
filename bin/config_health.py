@@ -18,7 +18,9 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s):
              up to date first (at most SESSION_BUDGET_S at session start). A hook failing in 2+ sessions or 3+
              times is broken; an MCP server only in 2+ sessions (a long session repeats its one start failure in
              every record), and never when the command its ENOENT names exists now (that session started before
-             the repair). The extractor failing or stalling (config_events.py freshness) is a broken part too.
+             the repair). A hook that ran clean on every event it crashed on, after its newest crash, is
+             repaired and drops out. The extractor failing or stalling (config_events.py freshness) is a broken
+             part too.
   jobs       every launchd job named com.agents.* whose last exit was non-zero. The nightly run's own dead man's
              switch (no success in STALE_DAYS) stays with bin/nightly_learning.py session-line, its one owner;
              each session start runs both, and every nightly run starts with this scan, so each watches the other.
@@ -209,6 +211,7 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
     except Exception as exc:  # noqa: BLE001 - a broken extractor is a broken part, never a silent gap
         extractor = f"update failed ({type(exc).__name__}: {str(exc)[:120]})"
     extractor = extractor or config_events.freshness(PROJECTS, EVENTS) or None
+    last_error: dict = {}  # (part, hook event) -> newest crash
     for e in config_events.query(("hook_error", "mcp_failed"), since, EVENTS):
         ts = config_events.parse_ts(e.get("ts") or "")
         if ts is None:
@@ -217,7 +220,9 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
         if e["kind"] == "hook_error":
             if e.get("outcome") != "error":
                 continue  # timeouts and cancels are kept in the log; a crash is what this check reports
-            key = f"{e.get('cwd_project') or '?'}/{comp}" if comp.startswith(".claude/") else comp
+            key = config_events.part_key(comp, e.get("cwd_project"))
+            slot = (key, e.get("hook_event"))
+            last_error[slot] = max(last_error.get(slot, 0), ts)
             owner = "config" if config_events.is_config_component(comp) else "outside"
             _add(parts, key, f"hook ({e.get('hook_event')})", (e.get("reason") or "non-zero exit")[:140], owner, ts,
                  session)
@@ -231,6 +236,12 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
             _add(parts, comp, "mcp server", (e.get("error_class") or err)[:140],
                  _owner(spawn) if spawn else "outside", ts, session,
                  _fix_hint(spawn) if spawn else "check the server's own install or remove its entry")
+    # Auto-resolve, as an alert resolves once its condition clears: a hook whose every crashing event has run
+    # clean since its newest crash is repaired, not broken for the rest of the window.
+    ok = config_events.hook_ok(EVENTS)
+    for key in {k for k, _ in last_error}:
+        if all(ok.get(f"{k}\0{ev}", 0) > t for (k, ev), t in last_error.items() if k == key):
+            parts.pop(key, None)
     out = [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
            for p in parts.values()
            if len(p["sessions"]) >= MIN_SESSIONS or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
