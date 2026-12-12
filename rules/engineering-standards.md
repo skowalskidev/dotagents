@@ -22,9 +22,9 @@ security risk, not a recommendation.
 - **Cite the adoption signal** when you recommend: who backs it, rough stars/downloads, that it's
   actively maintained — from primary sources (the project's own repo/docs), per `process.md`.
 - **Name the mainstream alternative you rejected and why**, so I can judge the call.
-- **DO name the mainstream option and its adoption signal before writing a new utility, adding a
-  dependency or starting a heavy run;** a deviation is justified there: `references/code-best-practices.md`
-  § Mainstream first. `hooks/mainstream-first-guard.py` asks.
+- **DO build on the widest-adopted existing solution before our own code (a utility, a feature, a
+  dependency, a heavy run), and fix a proven package's blocker before replacing it:**
+  `references/code-best-practices.md` § Mainstream first. `hooks/mainstream-first-guard.py` asks.
 - **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
   `references/research.md` § Source order.
 - **DO research the name before the first new artifact exists,** naming from the majority vendor

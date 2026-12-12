@@ -8,12 +8,17 @@ failing (rules/engineering-standards.md § Choose mainstream; references/code-be
      facility checked, its adoption signal and a primary link (or, when none fits, the closest one checked and
      why not). One line, kept in the file as its evidence. Tests (*.test.*, *_test.*, test_*) pass.
   2. New utility in any other repo: the same question as a non-blocking note (team code takes no marker line).
-  3. New dependency: an edit that adds a name to package.json, deno.json, Brewfile, requirements*.txt or
-     pyproject.toml, or a Bash `npm|pnpm|yarn|bun add/install <pkg>`, `deno add`, `pip install <pkg>`,
+  3. New dependency: an edit that adds a name to package.json, deno.json, pubspec.yaml, Brewfile, requirements*.txt or
+     pyproject.toml, or a Bash `flutter|dart pub add`, or a Bash `npm|pnpm|yarn|bun add/install <pkg>`, `deno add`, `pip install <pkg>`,
      `uv add`, `brew install`, `cargo add`, `go get`, gets a non-blocking note naming the added packages.
   4. Heavy run: the first `playwright test`, `jest`, `vitest`, `pytest`, `xcodebuild test`, `cargo test|build`
      of a session with no worker cap on the command gets one note: size workers to the box from the tool's
      documented per-worker needs (references/testing-strategy.md § Resource preflight).
+  5. Dropped dependency: an edit that removes a name from one of those manifests, or a Bash `npm|pnpm|yarn|bun
+     remove|uninstall`, `flutter|dart pub remove`, `pip uninstall`, `uv remove`, `cargo remove`, gets a note: a
+     blocker on a proven package is resolved (constraint bump, supported version, override, upstream fix) and a
+     feature gap gets a thin extension beside it, before our own code replaces it (the fix for a health-data
+     package swapped for a hand-written native bridge over a version-pin clash a one-line bump would clear).
 
 Notes go through hookSpecificOutput.additionalContext (code.claude.com/docs/en/hooks, "Add context for Claude").
 Fails open on a malformed payload or any error.
@@ -41,8 +46,14 @@ REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9_.\[\]-]*)", re.M)
 SEP = re.compile(r"[;&|]|\s(?:&&|\|\|)\s")
 INSTALL = re.compile(
     r"(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:add|install|i)|deno\s+(?:add|install)|pip3?\s+install"
-    r"|python3?\s+-m\s+pip\s+install|uv\s+(?:add|pip\s+install)|brew\s+install|cargo\s+add|go\s+get|gem\s+install)"
+    r"|python3?\s+-m\s+pip\s+install|uv\s+(?:add|pip\s+install)|brew\s+install|cargo\s+add|go\s+get|gem\s+install"
+    r"|(?:flutter|dart)\s+pub\s+add)"
     r"\s+([^;&|\n]*)")
+REMOVE = re.compile(
+    r"(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:remove|uninstall|rm|un)|pip3?\s+uninstall|uv\s+remove"
+    r"|cargo\s+remove|(?:flutter|dart)\s+pub\s+remove)\s+([^;&|\n]*)")
+PUB_SECTIONS = ("dependencies", "dev_dependencies")
+PUB_KEY = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*)\s*:")
 HEAVY = {
     "playwright": re.compile(r"\bplaywright\s+test\b"),
     "jest": re.compile(r"(?:^|[\s/])jest(?:\s|$)"),
@@ -78,6 +89,14 @@ def dep_names(name: str, text: str) -> set[str]:
         if name in ("package.json", "deno.json", "deno.jsonc"):
             data = json.loads(text or "{}")
             return {k for key in JSON_DEPS for k in (data.get(key) or {})}
+        if name == "pubspec.yaml":
+            names, section = set(), None
+            for line in (text or "").splitlines():
+                if line and not line.startswith((" ", "#")):
+                    section = line.split(":", 1)[0].strip()
+                elif section in PUB_SECTIONS and PUB_KEY.match(line):
+                    names.add(PUB_KEY.match(line).group(1))
+            return names
         if name == "Brewfile":
             return set(BREW.findall(text or ""))
         if name.startswith("requirements") and name.endswith(".txt"):
@@ -95,7 +114,7 @@ def dep_names(name: str, text: str) -> set[str]:
 
 
 def is_manifest(name: str) -> bool:
-    return name in ("package.json", "deno.json", "deno.jsonc", "Brewfile", "pyproject.toml") or (
+    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml") or (
         name.startswith("requirements") and name.endswith(".txt"))
 
 
@@ -117,6 +136,14 @@ def added_message(names) -> str:
             f"documented resource limits are read. The commit or PR body cites the signal. {GUIDE}.")
 
 
+def removed_message(names) -> str:
+    return (f"keep-the-package: this drops {', '.join(sorted(names))}. When a proven package blocks the build, "
+            "resolve the blocker first: bump the constraint it clashes with, pick the release that supports the "
+            "platform, add an override, or take the fix upstream. When it lacks a feature, keep it for what it "
+            "covers and add a thin extension for the gap. Replacing it with our own code is a deviation: name the "
+            f"blockers tried and put the switch to Simon as a decision. {GUIDE}.")
+
+
 def file_decision(tool: str, ti: dict) -> dict | None:
     path = str(ti.get("file_path", ""))
     name = Path(path).name
@@ -136,15 +163,17 @@ def file_decision(tool: str, ti: dict) -> dict | None:
             before = Path(path).read_text() if os.path.exists(path) else ""
         except OSError:
             before = ""
-        added = dep_names(name, after_edit(tool, ti, before)) - dep_names(name, before)
-        if added:
-            return note(added_message(added))
+        old, new = dep_names(name, before), dep_names(name, after_edit(tool, ti, before))
+        if new - old:
+            return note(added_message(new - old))
+        if old - new and new:  # a parseable manifest that lost a name, not one emptied or unparsed
+            return note(removed_message(old - new))
     return None
 
 
-def install_targets(command: str) -> set[str]:
+def install_targets(command: str, pattern: re.Pattern = INSTALL) -> set[str]:
     names = set()
-    for m in INSTALL.finditer(command):
+    for m in pattern.finditer(command):
         skip = False
         for tok in m.group(1).split():
             if skip:  # the value of -r/-c/-e/--requirement: a file or path, not a new package
@@ -168,6 +197,9 @@ def bash_decision(command: str, session: str) -> dict | None:
     names = install_targets(command)
     if names:
         return note(added_message(names))
+    dropped = install_targets(command, REMOVE)
+    if dropped:
+        return note(removed_message(dropped))
     for runner, pattern in HEAVY.items():
         if not pattern.search(command) or WORKER_CAP.search(command):
             continue

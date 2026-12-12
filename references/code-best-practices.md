@@ -31,7 +31,8 @@ that applies it at the moment of writing, and `hooks/mainstream-first-guard.py` 
 **DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
 and take the first that fits:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
 MemoryMax=`, launchd/systemd timers, `timeout`, git's own commands); (2) the service's official CLI
-(`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package for the job; (4) our own code.
+(`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package that covers the job in whole or
+in part, built on, with our code only for the missing part; (4) our own code.
 Record one line: option, adoption signal from its own repo or registry (stars, weekly downloads,
 official or OS backing, a release this year), primary link, verdict.
 **NUMBER:** one search, at most 5 minutes. Adoption floor: official or OS backing, or about 1,000 stars,
@@ -46,6 +47,20 @@ code and name the package whose semantics it copies. A Homebrew CLI that fits go
 failure modes on its issue tracker; for a heavy run, `references/testing-strategy.md` § Resource preflight.
 If the honest mainstream choice is genuinely worse for the case, say so and recommend the fit anyway;
 the burden is on justifying the deviation from the popular default.
+
+**Keep the proven package when it blocks or falls short.** Work it out in this order:
+1. **A build or dependency blocker** (a version clash, a missing platform or build-system release, a
+   failing native step): resolve it. Bump the constraint it clashes with, pick the release that supports the
+   platform, add an override, or take the fix upstream. Read the registry page and changelog first: the blocker
+   is often our own pin.
+2. **A missing feature:** keep the package for what it covers and add a thin extension for the gap (a
+   platform channel, a wrapper, an upstream pull request), never a rewrite of the parts it already does.
+3. **A research verdict that names a package binds the build:** build on it. Building around it instead is a
+   decision for Simon, put with the blockers tried, the features lost and the code we would then own.
+`hooks/mainstream-first-guard.py` notes a dropped dependency in a manifest or a remove command.
+TEST: every package removed in a diff names its blocker and the resolutions tried, and no own code
+replaces a feature the kept package already does (the fix for a health-data package swapped for a
+hand-written native bridge over a version-pin clash a one-line bump would clear, reversed two weeks later).
 TEST: every new config-repo script holds a `mainstream:` line with a link; every new dependency in a PR
 names its signal. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
 

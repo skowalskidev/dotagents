@@ -1007,7 +1007,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A second copy of any behaviour never gets written, so a fix in one place is a fix everywhere.",
         "purpose": "DRY/SRP, reuse before building, observability, UX standards, scope discipline.",
         "criteria": [
-            "Owns the mainstream-first check: OS or runtime facility, then official CLI, then the most-adopted package, then own code; one line names option, adoption signal, link and verdict, as a mainstream: comment in a new config-repo script or in the PR body elsewhere; stdlib-only config Python cites a pip package instead of importing it.",
+            "Owns the mainstream-first check: OS or runtime facility, then official CLI, then the most-adopted package (built on for the part it covers), then own code; a proven package that blocks is kept by resolving the blocker or extending for the gap, and a research verdict naming a package binds the build; one line names option, adoption signal, link and verdict, as a mainstream: comment in a new config-repo script or in the PR body elsewhere; stdlib-only config Python cites a pip package instead of importing it.",
             "Owns the single-source-of-truth guidance the other catalogs point at.",
             "Owns the shared-boundary method: governed rules apply in a view, policy, scope, middleware, trigger or base class, new members are captured at the source event, and a drift-guard test fails any consumer reading around the owner.",
             "Stop every watcher, poll, monitor or scheduled wake when its target finishes or its owner hands back; none wakes a finished agent.",
@@ -1917,13 +1917,16 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A tool's adoption and limits are checked when it is chosen, not discovered when it fails.",
         "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: denies creating a config-repo script under bin/, hooks/ "
                    "or scripts/ until it holds a mainstream: line with a link; notes added dependencies, new utilities "
-                   "in other repos and a session's first uncapped heavy test or build run.",
+                   "in other repos, dropped dependencies and a session's first uncapped heavy test or build run.",
         "criteria": [
             "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents is denied "
             "unless a line starting with mainstream: carries an http link; an existing file, a test or a non-code file passes.",
-            "The same new file in another repo, a dependency added to package.json, deno.json, Brewfile, requirements*.txt "
-            "or pyproject.toml, and an install command naming a package get additionalContext, never a deny; "
-            "a version bump, npm ci and pip install -r stay silent.",
+            "The same new file in another repo, a dependency added to package.json, deno.json, pubspec.yaml, Brewfile, "
+            "requirements*.txt or pyproject.toml, and an install command naming a package get additionalContext, never a "
+            "deny; a version bump, npm ci and pip install -r stay silent.",
+            "A dependency dropped from one of those manifests, or a remove/uninstall command naming a package, gets a "
+            "keep-the-package note (resolve the blocker, extend for a gap, a replacement is Simon's decision); an "
+            "emptied or unparseable manifest stays silent.",
             "The first playwright test, jest, vitest, pytest, xcodebuild test or cargo test of a session with no worker "
             "cap gets one resource-preflight note; a capped or repeated run stays silent.",
             "Fails open on a malformed payload; hooks/mainstream-first-guard.test.py covers every case above and "
