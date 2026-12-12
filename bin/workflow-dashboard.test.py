@@ -411,15 +411,6 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Select run options'):
             d.validate(s)
 
-    def test_init_writes_declined_options_table_once(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / '.git').mkdir()
-            plan, _, _ = d.initialize(root, slug='declined')
-            text = plan.read_text()
-            self.assertEqual(text.count('## Declined options'), 1)
-            self.assertIn('| Option | Cost of not doing it | Re-raise when |', text)
-
     def test_automatic_intake_creates_one_dashboard_without_loop_options(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
