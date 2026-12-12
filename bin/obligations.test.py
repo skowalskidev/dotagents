@@ -8,6 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
+
+
 _T = tempfile.mkdtemp()
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
@@ -600,6 +603,13 @@ r = fixture()
 with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([IDLE])), patch.object(ob, 'refused_config', return_value=[]):
     out = ob.hook({'hook_event_name': 'Stop', 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True})
     check('idle with open work' in out, 'stop_hook_active cannot bypass open idle work')
+# A self-owned item ("t1", the default owner of a scheduled task) is not judged by an unrelated Herdr terminal
+# addressed t1 (2026-12-13: a session holding an armed one-shot was blocked because the orchestrator went idle).
+r = fixture(owner='t1')
+with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([{**IDLE, 'address': 't1'}])), \
+        patch.object(ob, 'refused_config', return_value=[]):
+    out = ob.hook({'hook_event_name': 'Stop', 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True})
+    check('idle with open work' not in out, f'a self owner is not an idle terminal t1: {out}')
 # Snapshot deadlines apply to all subprocess probes together.
 s = snap(r); s.deadline = time.monotonic() - 1
 with patch.object(ob.subprocess, 'run', side_effect=AssertionError('probe after deadline')):
@@ -720,6 +730,15 @@ with patch.object(ob, 'refused_config', return_value=[]):
     rows = ob.ledger_items(text, T, True, 'strict')[0]
     check({x['id']: x['session'] for x in rows} == {'anonymous legacy': '', 'current ask': 'strict'},
           'same-timestamp notes keep exact section provenance')
+    # Changing instructions for the same IDs must not reset the refusal cap.
+    r = fixture(); s = snap(r, [IDLE])
+    verdicts = []
+    for attempt in range(4):
+        s.rows[0]['item'] = f'work, ETA {attempt}'
+        s.rows[0]['next'] = f'new action {attempt}'
+        verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
+    check(verdicts == [True, True, True, False], 'same item IDs allow fourth Stop despite changing findings')
+
     # The fourth unchanged refusal ends the turn once, with a durable miss and next-prompt recovery notice.
     r = fixture(); s = snap(r, [IDLE])
     verdicts = [bool(ob.continuation_gate(s, 'No action needed')) for _ in range(4)]
@@ -756,5 +775,47 @@ with patch.object(ob, 'refused_config', return_value=[]):
     check('manual-touch' in ob.continuation_gate(s, ''), 'manually re-dated Simon ask requires naming this session')
     check(ob.continuation_gate(s, 'Action needed: finish manual-touch phone walk') == '',
           'named manually re-dated Simon ask permits Stop')
+# A failed queue-ownership probe is diagnostic text, never another item ID.
+r = fixture(); s = snap(r, [IDLE])
+verdicts = []
+for attempt in range(4):
+    refusal = ['config queue ownership unavailable; next: inspect queue'] if attempt % 2 else []
+    with patch.object(ob, 'refused_config', return_value=refusal):
+        verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
+check(verdicts == [True, True, True, False], 'queue probe failures cannot reset the same item-ID refusal count')
+r = fixture(); s = snap(r, [IDLE])
+verdicts = []
+for attempt in range(4):
+    refusal = (['config queue ownership unavailable; next: inspect queue'] if attempt % 2 else
+               [f'config-update/refused: changed reason {attempt}'])
+    with patch.object(ob, 'refused_config', return_value=refusal):
+        verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
+check(verdicts == [True, True, True, False], 'unknown ownership retains known refused branch IDs across probe failures')
+with patch.object(ob, 'refused_config', return_value=[]):
+    check('Block 1 of 3' in ob.continuation_gate(s, ''), 'verified empty queue removes prior refused branch IDs')
+
+# An exhausted observation budget cannot erase the refusal attempt or prevent bounded give-up.
+r = fixture()
+mark_path = Path(_T) / 'early-stop-mark.json'
+observations = []
+def interrupted_observe(snapshot):
+    mark = json.loads(mark_path.read_text())
+    observations.append(mark['n'])
+    check(mark['ids'] == ['work'], 'item-ID mark is written before the first observation/network read')
+    raise TimeoutError('simulated observation budget exhaustion')
+with patch.object(ob, '_stop_mark', return_value=mark_path), \
+        patch.object(ob, 'refused_config', return_value=[]), \
+        patch.object(ob.ObligationSnapshot, 'observe', interrupted_observe):
+    for attempt in range(3):
+        try:
+            ob.hook({'hook_event_name': 'Stop', 'stop_hook_active': True,
+                     'session_id': 'strict', 'cwd': str(r), 'last_assistant_message': f'ETA {attempt}'})
+        except TimeoutError:
+            pass
+    out = ob.hook({'hook_event_name': 'Stop', 'stop_hook_active': True,
+                   'session_id': 'strict', 'cwd': str(r), 'last_assistant_message': 'ETA changed again'})
+    check(observations == [1, 2, 3] and out == '', 'fourth same-ID Stop allows before another network read')
+    check(json.loads(mark_path.read_text())['pending_notice'], 'interrupted observations retain next-prompt recovery notice')
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

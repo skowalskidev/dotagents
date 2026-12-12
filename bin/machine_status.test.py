@@ -11,12 +11,29 @@ import machine_status as m
 
 
 class Status(unittest.TestCase):
+    def test_status_uses_raw_readers_without_allocator_cache_writes(self):
+        with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
+                patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:
+            row = m.raw_load()
+        load.assert_not_called()
+        self.assertEqual(row['cpu_idle_raw_percent'], 60)
+        self.assertEqual(row['swap_io_mib_s'], 2)
+
     def test_process_metadata_has_no_arguments_and_correct_kinds(self):
         rows = m.process_rows('12 1 90000 2048 S /usr/bin/claude\n13 12 80000 1024 Z /usr/bin/docker\n14 1 100 4096 S deno')
         self.assertEqual([r['kind'] for r in rows], ['agents', 'containers', 'builds'])
         self.assertEqual(rows[0]['rss_mib'], 2)
         self.assertTrue(rows[1]['zombie'])
         self.assertNotIn('argv', json.dumps(rows))
+
+    def test_agent_memory_includes_owned_mcp_children_without_double_counting_builds(self):
+        rows = m.process_rows('12 1 90000 2048 S claude\n13 12 80000 1024 S docker-mcp\n14 12 100 4096 S deno')
+        for p in rows:
+            p['terminal'] = 't2'
+        totals = m.memory_kinds(rows)
+        self.assertEqual(totals['agents'], 3)
+        self.assertEqual(totals['builds'], 4)
+        self.assertEqual(totals['containers'], 0)
 
     def test_terminal_ownership_uses_ancestry_and_stale_does_not_mean_reapable(self):
         procs = m.process_rows('12 1 90000 2048 S claude\n13 12 80000 1024 S node')
