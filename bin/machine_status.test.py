@@ -11,6 +11,55 @@ import machine_status as m
 
 
 class Status(unittest.TestCase):
+    def test_empty_grep_is_known_only_after_readable_scope_probe(self):
+        def probe(argv, *args, **kwargs):
+            if '--grep' in argv:
+                return 1, ''
+            return 0, ''
+        with patch.object(m, 'run', side_effect=probe):
+            row = m.linux_logs(5)
+        self.assertEqual(row['unknown'], [])
+        with patch.object(m, 'run', return_value=(1, '')):
+            row = m.linux_logs(5)
+        self.assertEqual(row['unknown'], ['system-journal', 'user-journal'])
+
+    def test_mac_query_honors_start_without_last_overriding_it(self):
+        with patch.object(m.Path, 'glob', return_value=[]), patch.object(m, 'run', return_value=(0, '[]')) as run:
+            m.mac_logs(100)
+        argv = run.call_args.args[0]
+        self.assertIn('--start', argv)
+        self.assertIn('--end', argv)
+        self.assertNotIn('--last', argv)
+
+    def test_native_log_failure_classification_never_discloses_stderr(self):
+        result = type('Result', (), {'returncode': 64, 'stdout': '', 'stderr': 'log: Cannot run while sandboxed SECRET'})()
+        diagnostic = {}
+        with patch.object(m.subprocess, 'run', return_value=result):
+            self.assertEqual(m.run(['log'], diagnostics=diagnostic), (64, ''))
+        self.assertEqual(diagnostic, {'failure': 'sandbox-denied'})
+        self.assertNotIn('SECRET', json.dumps(diagnostic))
+
+    def test_jetsam_scope_and_victims_exclude_other_report_data(self):
+        text = json.dumps({'secret': 'private-header'}) + '\n' + json.dumps({'processes': [
+            {'name': 'daemon', 'pid': 42, 'reason': 'per-process-limit', 'secret': 'private'},
+            {'name': 'busy-app', 'pid': 43, 'rpages': 9000}]})
+        row = m.jetsam_summary(text)
+        self.assertEqual(row, {'scope': 'per-process-limit', 'victims': [{'name': 'daemon', 'pid': 42, 'reason': 'per-process-limit'}]})
+        self.assertNotIn('private', json.dumps(row))
+        self.assertEqual(m.jetsam_summary('{broken')['scope'], 'unknown')
+        self.assertEqual(m.jetsam_summary(json.dumps({'processes': [{'name': 'app', 'reason': 'vm-pageshortage'}]}))['scope'], 'system-pressure')
+
+    def test_journal_cause_metadata_does_not_hide_errors_or_physical_failures(self):
+        def event(unit, message):
+            return json.dumps({'__REALTIME_TIMESTAMP': '10000000', 'PRIORITY': '3', '_SYSTEMD_UNIT': unit, 'MESSAGE': message})
+        row = m.journal_summary('\n'.join([
+            event('networkd-dispatcher.service', 'Failed to get interface "veth123": No such device'),
+            event('networkd-dispatcher.service', 'Failed to get interface "eth0": No such device'),
+            event('getty@tty1.service', 'invalid character in login name'),
+        ]), 5)
+        self.assertEqual(row['journal_errors'], 3)
+        self.assertEqual([e.get('cause') for e in row['events']], ['virtual-interface-vanished', None, 'rejected-console-login'])
+
     def test_status_uses_raw_readers_without_allocator_cache_writes(self):
         with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
                 patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:
@@ -84,13 +133,18 @@ class Status(unittest.TestCase):
     def test_history_is_private_bounded_and_retains_safe_event_metadata(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=tmp), patch.object(m.time, 'time', return_value=1000000):
             row = {'machine': 'local', 'at': 1000000, 'cpu_percent': 30,
-                   'history': [{'at': 0, 'cpu_percent': 100}], 'logs': {'events': [{'at': 1000000, 'kind': 'kernel-oom', 'unit': 'kernel'}]}}
+                   'history': [{'at': 0, 'cpu_percent': 100}], 'logs': {'events': [
+                       {'at': 1000000, 'kind': 'kernel-oom', 'unit': 'kernel'}, {'at': 1000000, 'kind': 'jetsam-report',
+                       'scope': 'per-process-limit', 'victims': [{'name': 'daemon', 'pid': 42, 'reason': 'per-process-limit'}]}]}}
             m.save({'local': row})
             self.assertEqual(len(m.load_history()), 1)
             self.assertEqual(Path(tmp, 'samples.jsonl').stat().st_mode & 0o777, 0o600)
-            self.assertEqual(json.loads(Path(tmp, 'events.json').read_text())[0]['kind'], 'kernel-oom')
+            events = json.loads(Path(tmp, 'events.json').read_text())
+            self.assertEqual(events[0]['kind'], 'kernel-oom')
+            self.assertEqual(events[1]['victims'][0]['pid'], 42)
             m.save({'local': row})
             self.assertEqual(len(m.load_history()), 1)
+            self.assertEqual(len(json.loads(Path(tmp, 'events.json').read_text())), 2)
 
     def test_remote_failure_is_unknown_and_never_discloses_stderr(self):
         class Failed:
