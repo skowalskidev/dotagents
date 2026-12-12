@@ -109,6 +109,7 @@ MSG_CHARS = 4000             # one typed message in a digest
 REMOTE_MAX_DAYS = 120
 
 sys.path.insert(0, str(CODE / "bin"))
+import atomic_file  # noqa: E402
 
 
 def now() -> float:
@@ -129,9 +130,7 @@ def _read_json(path: Path, default):
 
 def _write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    atomic_file.write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 # ------------------------------------------------------------------ sources
@@ -597,9 +596,7 @@ def _rewrite_lines(path: Path, rows: list) -> None:
     if not rows:
         path.unlink(missing_ok=True)
         return
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
-    os.replace(tmp, path)
+    atomic_file.write_text(path, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
 
 
 # ------------------------------------------------------------------ lag SLO

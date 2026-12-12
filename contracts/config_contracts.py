@@ -160,6 +160,17 @@ CONTRACTS: dict[str, dict] = {
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
     },
+    "bin/atomic_file.py": {
+        "mission": "No session or hook crashes, or loses a state file, because another session wrote the same file at the same moment.",
+        "purpose": "The one atomic-replace writer for shared state files: a mkstemp temp beside the target, fsync, chmod, os.replace, and the temp removed on any error.",
+        "criteria": [
+            "Every write gets its own temp from tempfile.mkstemp in the target's directory (prefix <name>., suffix .tmp); no Python writer in bin/ replaces a shared file through a fixed temp name such as path.with_suffix('.tmp') (the fix for the 2026-12-11 parked.tmp Stop-hook crash, 6 times in 4 sessions).",
+            "mode=None gives the file 0o666 minus the umask, the mode a plain open() gives; a passed mode (0o600 for state that names machines, sessions or settings) is applied before os.replace.",
+            "On any exception the temp is unlinked and the target keeps its old content; replacing() commits only on a clean exit.",
+            "Stdlib only and runs under /usr/bin/python3 (3.9); callers import it from their own directory on sys.path.",
+            "bin/atomic_file.test.py runs 20 processes x 50 writes against one path with zero raises and valid final JSON, and runs the old fixed-name writer under the same load as a control that raises FileNotFoundError.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
