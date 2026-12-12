@@ -1323,15 +1323,17 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
   boot or run a stack as `status` shows free heavy slots; read-only and model-only workers count only
   against the 10 below. Thresholds live in `references/dev-server-hygiene.md` § Machine-wide capacity.
   TEST: a parallel dispatch that started while the check read `DEFER` broke the rule.
-- **DO launch every ready stage in one batch when Simon names the work top priority or asks for full
-  capacity.** A stage is ready when it needs no result from a running stage: each review of a finished
+- **DO launch every ready stage in one batch by default, said or not; a priority or full-capacity ask
+  changes nothing.** A stage is ready when it needs no result from a running stage: each review of a finished
   diff, each read-only data check, each walk surface on one running stack, each independent PR. Fill
   the free heavy slots `status` shows and the 10-agent cap below; read-only and model-only stages take
   no heavy slot. Launch the next ready stage the moment one ends, so the critical path never idles.
   DON'T queue a ready stage behind a running build, and DON'T send a status message in place of a
   launch. e.g. two build workers ran while a diff review, a prod-data reach estimate and per-surface
-  walks sat unlaunched until Simon said capacity was unused. TEST: at every check-in under a priority
-  ask, no ready stage is unlaunched while a heavy slot or agent slot is free.
+  walks sat unlaunched until Simon said capacity was unused; and "work in parallel where possible" typed
+  7 times in 5 days while one build or walk ran alone. A human walk in progress is a running stage too:
+  build, review and research keep going beside it. TEST: at every check-in, no ready stage is unlaunched
+  while a heavy slot or agent slot is free.
 - **DO put Simon's priority at the front of the line for every Mac resource, and queue every other heavy
   job behind it, config landings included.** The moment he names work priority, run `local-capacity.py
   prioritize --owner <your id> --pr <N>` with one `--pr` per PR he named: the grant stays live while any

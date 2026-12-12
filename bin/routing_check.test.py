@@ -12,7 +12,8 @@ home = rc.CONFIG
 def transcript(*uses):
     f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
     for name, inp in uses:
-        f.write(json.dumps({"message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}) + "\n")
+        block = {"type": "text", "text": inp} if name == "__text__" else {"type": "tool_use", "name": name, "input": inp}
+        f.write(json.dumps({"message": {"content": [block]}}) + "\n")
     f.close()
     return f.name
 
@@ -33,5 +34,22 @@ if rc.missed(transcript(("Bash", {"command": f"sed -n 1,200p {md}"}), edit)):
     FAILS.append("a config edit after a shell read of the skill's SKILL.md was flagged")
 if not rc.missed(transcript(("Bash", {"command": f"echo {md}"}), edit)):
     FAILS.append("an echo of the skill's path counted as running it")
+# The plan gate: start-here then an edit needs /sk:work-does-this-make-sense-to-build or a declined line.
+def text(t):
+    return ("__text__", t)
+start = ("Skill", {"skill": "sk:meta-dotagents-copilot-start-here-for-any-task"})
+gate = ("Skill", {"skill": "sk:work-does-this-make-sense-to-build"})
+app = ("Edit", {"file_path": "/Users/x/dev/app/src/a.ts"})
+gated = lambda r: [x for x in r if "does-this-make-sense" in x]
+if not gated(rc.missed(transcript(start, app))):
+    FAILS.append("an edit after start-here with no make-sense run was not flagged")
+if gated(rc.missed(transcript(start, gate, app))):
+    FAILS.append("an edit after start-here and make-sense was flagged")
+if gated(rc.missed(transcript(start, text("Not using /sk:work-does-this-make-sense-to-build: Light copy fix"), app))):
+    FAILS.append("a declined make-sense line did not clear the gate")
+if gated(rc.missed(transcript(start, ("Write", {"file_path": "/Users/x/w/.context/plan.md"})))):
+    FAILS.append("a plan-file write after start-here was flagged")
+if gated(rc.missed(transcript(app))):
+    FAILS.append("an edit with no start-here run was flagged by the plan gate")
 print("\n".join("FAIL " + f for f in FAILS) or "routing_check: PASS")
 sys.exit(1 if FAILS else 0)

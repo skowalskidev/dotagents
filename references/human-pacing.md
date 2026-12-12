@@ -38,6 +38,14 @@ unmentioned "Roughly how many points do you have?" question with no next move)
 TEST: every step message carries an `Expect:` line naming a visible title or element, and every
 screen Claude's own walk of that path passed appears in the step by its visible title.
 
+**DO name every value a step asks him to enter:** the exact test account email for a sign-in or
+sign-up (TestFlight and store builds included) and where its password lives (the project's
+`CLAUDE.local.md` key name, never the value). A value he would type on a phone past 20 characters
+(a URL, a code, a token-free link) goes as a QR code image or a short alias instead.
+TEST: no sign-in or sign-up step lacks an account email, and no phone step asks him to type a string
+over 20 characters (the fix for "give me test email to type in", "I don't know which email to use, I
+downloaded new testflight" and "make a qr code im not typing that in").
+
 **DO signal the hand-off as the FIRST action of any response that blocks on them.** They are not watching
 the terminal. Fire the attention signal first, because parallel tool calls make later ordering
 unreliable. This overrides answer-first ordering for a blocking step, and only there.

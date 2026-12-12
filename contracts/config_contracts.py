@@ -1313,7 +1313,8 @@ CONTRACTS: dict[str, dict] = {
             "Holds the asked-for-work detail: named skills are the method, never the scope; independent items run in parallel; a verdict or plan never closes an item Simon asked to have done.",
             "Before a step is marked BLOCKED, deferred or queued, or a worker paused, one do-it-better pass checks now (an available "
             "machine or connector), elsewhere (a free eligible worker), cheaper (reuse proof, shortest job first on a shared resource) "
-            "and in parallel, takes the first that works with every gate held, and defers only as `deferred: <reason>; tried: a/b/c/d`.",
+            "in parallel, and done before (an earlier session's route past the same wall), takes the first that works with every gate held, "
+            "and defers only as `deferred: <reason>; tried: a/b/c/d/e`.",
             "Every plan opens with BOTH the user journey AND the system journey (a ticket and PR body "
             "too), above the technical detail, reflecting the plan's current trajectory (confirmed "
             "decisions + recommended defaults for open questions) and kept in sync on every change. The "
@@ -1803,6 +1804,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
         "criteria": [
             "A config edit with no /sk:agent-config-update run (bin/skill_event.py: Skill tool, a Read of its SKILL.md, or a shell reader of it as Codex runs skills) is flagged, and so is one after only an echo of its path; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
+            "Once /sk:meta-dotagents-copilot-start-here-for-any-task has run, a later edit outside .context, the scratchpad and /tmp with no /sk:work-does-this-make-sense-to-build run and no `Not using /sk:work-does-this-make-sense-to-build: <reason>` line is flagged; an edit with no start-here run is not.",
         ],
     },
     "bin/draft_mode.py": {

@@ -849,6 +849,12 @@ means zero size, hidden, outside the document, cut by an ancestor with overflow 
 scroll (the fix for a Compare view that cropped every phone at half height while its strings were in the DOM),
 or an element whose own overflow hides its content. Put the key elements of every view in `--region` or `--visible`.
 DON'T accept "the string is in the DOM" or "the pixels are not white" as a pass; each proves one thing only.
+DO pass, for every view that shows data, at least one `--expect` naming a seeded VALUE it must show (a
+weight, a calorie total, a date in the seeded history), never only a label; a view showing zeros or an
+empty list where the design or production-shape seed shows data fails, unless that row's state IS the
+empty state. Seed per § Seed so every screen shows its success state first. TEST: every data row in the
+pass table names its expected value (the fix for a mockup that passed "10 of 10" while every state was
+empty, and handoff PDF captures that showed 0s against a populated design).
 DO view the PNG of every distinct view type (default, each variant layout, each compare or detail view),
 at least the default state. The tool proves content exists and is whole, not that it is right.
 DO, on any failing row, fix the artifact and re-run the whole command, never only the failed row, and loop
