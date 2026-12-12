@@ -32,8 +32,14 @@ Checks, all on the exact HEAD that will be pushed:
     touches the reviewed lines, invalidates the review (the hash covers file headers and +/- lines,
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
   - the contract criteria the diff affects pass (hooks/config-contract.test.py --affected <files>);
-    the full suite runs after the landing on the landed sha (--post-merge, detached, low priority)
-    and reverts the landing on main when it fails (trunk-based: each unit lands on its own).
+    the full suite runs after the landing (trunk-based: each unit lands on its own), coalesced: the
+    landing is recorded in <git-common-dir>/agent-config-postmerge-pending.json and one run
+    (--post-merge-pending, low priority) covers every pending landing on the newest sha. Under the
+    marshal (bin/config_land_queue.py) it runs when the queue empties or POST_MAX_PENDING (5) landings
+    or POST_MAX_AGE_S (2 h) wait unverified, so a queue of N drains in about N affected runs, not N
+    full suites. On a failure the failing criteria alone run at the range's base and at each landing,
+    oldest first, and only the landing that first fails one is reverted; a criterion already red on
+    the base reverts nothing.
     AGENT_LAND_PRELAND=full runs the full suite before landing instead. A clean full pass
     already recorded for this exact tree (`git rev-parse HEAD^{tree}`, in <git-common-dir>/
     agent-config-suite-pass.json, written by the suite itself or an earlier landing) within
@@ -829,10 +835,9 @@ def land(root, remote, head, digest, base):
     entries = [e for e in record.get("verified", []) if isinstance(e, dict) and e.get("sha") != head]
     entries.append({"sha": head, "base": git(root, "rev-parse", base), "diffSha256": digest,
                     "checks": ["contract-suite", "secret-scan", "diff-review"], "at": now_iso()})
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"verified": entries[-KEEP:]}, f, indent=1)
-    os.replace(tmp, path)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import atomic_file
+    atomic_file.write_text(path, json.dumps({"verified": entries[-KEEP:]}, indent=1), encoding="utf-8")
     print(f"verified {head}")
 
     paths = git(root, "diff", "--name-only", base, head, check=False).replace("\n", " ")  # before main moves
@@ -856,27 +861,104 @@ def land(root, remote, head, digest, base):
 
 POST_LOCK = "agent-config-postmerge.lock"
 POST_LOG = "agent-config-postmerge.jsonl"
+# Landed shas the full suite has not yet covered, oldest first (coalesced post-merge, as GitHub's merge queue
+# batches and Bors-NG bisects: https://bors.tech/documentation/). One run on the newest covers them all.
+POST_PENDING = "agent-config-postmerge-pending.json"
+POST_PENDING_LOCK = "agent-config-postmerge-pending.lock"
+# Run the coalesced post-merge before the next landing once this many landings, or a landing this old, wait
+# unverified, so main is never unverified for long under a constant queue.
+POST_MAX_PENDING = 5
+POST_MAX_AGE_S = 2 * 3600
 
 
-def start_post_merge(root, remote, sha, before):
-    """Run the full suite on the landed sha after the landing, one at a time, at background QoS, detached so
-    the lander returns at once (trunk-based development: small batches land as each unit is done, the full
-    suite runs on trunk after the merge, and a red trunk is reverted). AGENT_LAND_POST_MERGE=sync runs it
-    inline (tests); =off skips it."""
+@contextlib.contextmanager
+def _pending_locked(root):
+    fd = os.open(os.path.join(common_dir(root), POST_PENDING_LOCK), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # held for one read-modify-write only
+        yield
+    finally:
+        os.close(fd)
+
+
+def read_pending(root):
+    """The landings no full suite has covered yet, oldest first: [{sha, before, branch, at, epoch}]."""
+    try:
+        with open(os.path.join(common_dir(root), POST_PENDING), encoding="utf-8") as f:
+            rows = json.load(f).get("pending", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("sha"), str) and isinstance(r.get("before"), str)]
+
+
+def _write_pending(root, rows):
+    path = os.path.join(common_dir(root), POST_PENDING)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"pending": rows}, f, indent=1)
+    os.replace(tmp, path)
+
+
+def record_pending(root, sha, before, branch=""):
+    with _pending_locked(root):
+        rows = [r for r in read_pending(root) if r["sha"] != sha]
+        rows.append({"sha": sha, "before": before, "branch": branch, "at": now_iso(), "epoch": time.time()})
+        _write_pending(root, rows)
+
+
+def clear_pending(root, shas):
+    """Drop exactly these shas: a landing recorded while their run went on stays pending."""
+    with _pending_locked(root):
+        _write_pending(root, [r for r in read_pending(root) if r["sha"] not in set(shas)])
+
+
+def post_merge_due(pending, queued, now=None):
+    """Why one coalesced post-merge should start now, or '' to keep landing: the queue is empty, or the
+    pending landings reached POST_MAX_PENDING (AGENT_LAND_POST_MERGE_MAX_PENDING) or the oldest is
+    POST_MAX_AGE_S old (AGENT_LAND_POST_MERGE_MAX_AGE_S). bin/config_land_queue.py's marshal asks before each landing."""
+    if not pending:
+        return ""
+    if not queued:
+        return "the land queue is empty"
+    limit = int(os.environ.get("AGENT_LAND_POST_MERGE_MAX_PENDING") or POST_MAX_PENDING)
+    if len(pending) >= limit:
+        return f"{len(pending)} landings wait unverified (cap {limit})"
+    max_age = float(os.environ.get("AGENT_LAND_POST_MERGE_MAX_AGE_S") or POST_MAX_AGE_S)
+    age = (time.time() if now is None else now) - min(float(r.get("epoch", 0)) for r in pending)
+    if age >= max_age:
+        return f"the oldest unverified landing is {age / 60:.0f} min old (cap {max_age / 60:.0f} min)"
+    return ""
+
+
+def start_post_merge(root, remote, sha, before, branch=""):
+    """Record the landing as pending a full-suite run, then start one coalesced run (trunk-based development:
+    small batches land as each unit is done, the full suite runs on trunk after the merge, and a red trunk is
+    reverted). Under the marshal (AGENT_LAND_BY_MARSHAL=1) nothing starts: it runs one for every pending landing
+    when its queue empties (bin/config_land_queue.py). Otherwise one run starts detached, from the main
+    checkout's own script. AGENT_LAND_POST_MERGE=sync runs it inline (tests); =off records and runs nothing."""
     mode = os.environ.get("AGENT_LAND_POST_MERGE", "async")
     if mode == "off":
         return
-    # The run outlives the lander, whose worktree is removed once the landing is verified: it starts from
-    # the main checkout beside the common git dir, which stays.
+    record_pending(root, sha, before, branch)
+    if os.environ.get("AGENT_LAND_BY_MARSHAL") == "1":
+        print(f"post-merge full suite pending for {sha[:12]}: the marshal runs one for every pending landing "
+              f"when its queue empties")
+        return
+    # The run outlives the lander, whose worktree is removed once the landing is verified: it starts from the main
+    # checkout beside the common git dir, with that checkout's script, so its sibling bin/ calls still resolve
+    # (2026-12-12: seven auto-reverts ran a removed worktree's script, failed to activate and lost their report).
     home = os.path.dirname(common_dir(root))
-    cmd = [sys.executable, os.path.abspath(__file__), "--root", home, "--remote", remote,
-           "--post-merge", sha, "--before", before]
+    script = os.path.join(home, "bin", "config-land-check.py")
+    if not os.path.exists(script):
+        script = os.path.abspath(__file__)
+    cmd = [sys.executable, script, "--root", home, "--remote", remote, "--post-merge-pending"]
     if mode == "sync":
         subprocess.run(cmd, check=False, cwd=home)
         return
     log = open(os.path.join(common_dir(root), "agent-config-postmerge.log"), "a")
     subprocess.Popen(cmd, cwd=home, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    print(f"post-merge full suite started for {sha[:12]} (background; auto-reverts and reports on failure)")
+    print(f"post-merge full suite started for {sha[:12]} (background; covers every pending landing, auto-reverts "
+          f"the one that broke main and reports)")
 
 
 def report(root, row, text):
@@ -895,58 +977,171 @@ def failed_criteria(suite):
     return [ln.split()[1] for ln in (suite.stdout + suite.stderr).splitlines() if ln.startswith("FAIL ")][:5]
 
 
-def post_merge(root, remote, sha, before, lock_wait):
-    """The full suite on the landed tree; on a failure, revert that landing on main and report."""
+@contextlib.contextmanager
+def _worktree_at(root, sha):
     import tempfile
-    base = f"refs/remotes/{remote}/main"
-    if suite_host() is None:
-        yield_to_priority()  # admission before the lock
-    with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
-        tree = git(root, "rev-parse", f"{sha}^{{tree}}")
-        if recorded_suite_pass(root, tree):
-            report(root, {"sha": sha, "result": "pass", "reused": True}, f"post-merge suite: {sha[:12]} already passed")
-            return 0
-        work = tempfile.mkdtemp(prefix="config-postmerge-")
-        git(root, "worktree", "add", "--quiet", "--detach", work, sha)
+    work = tempfile.mkdtemp(prefix="config-postmerge-")
+    git(root, "worktree", "add", "--quiet", "--detach", work, sha)
+    try:
+        yield work
+    finally:
+        subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
+
+
+def full_suite_at(root, sha):
+    """The full suite on sha, with the load-timeout retry and one rerun of only the failed criteria before a
+    verdict: a host-load flake passes on it, a real break fails again (2026-12-03: three reverts tonight, each
+    failing only a capacity probe under memory thrash, would all have passed it)."""
+    with _worktree_at(root, sha) as work:
         try:
             suite = run_suite(work, timeout=suite_timeout(*host_load()))
             if suite.returncode == EXIT_LOAD_TIMEOUT:
                 suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
             elif suite.returncode and failed_criteria(suite):
-                # One rerun of only the failed criteria before a revert: a host-load flake passes on it, a
-                # real break fails again (2026-12-03: three reverts tonight, each failing only a capacity
-                # probe under memory thrash, would all have passed it).
-                first = failed_criteria(suite)
-                print(f"post-merge suite on {sha[:12]} failed {', '.join(first)}; rerunning those once")
+                print(f"post-merge suite on {sha[:12]} failed {', '.join(failed_criteria(suite))}; rerunning those once")
                 suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
         except subprocess.TimeoutExpired:
             suite = subprocess.CompletedProcess([], EXIT_LOAD_TIMEOUT, "", "timed out under load")
-        finally:
-            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
-        if suite.returncode == 0:
-            record_suite_pass(root, tree, "post-merge")
-            report(root, {"sha": sha, "result": "pass"}, f"post-merge suite passed on {sha[:12]}")
-            return 0
-        if suite.returncode == EXIT_LOAD_TIMEOUT:
-            report(root, {"sha": sha, "result": "unknown", "why": "timed out under load"},
-                   f"post-merge suite on {sha[:12]} timed out under load twice; not reverted. Rerun: "
-                   f"config-land-check.py --post-merge {sha} --before {before}")
-            return 75
+    return suite
+
+
+class Unattributed(Exception):
+    pass
+
+
+def failing_at(root, sha, criteria):
+    """The criteria that fail on sha, each failure confirmed by one rerun there (a flake must not move the blame).
+    Unattributed when a run gives no verdict (timeout, or a non-zero exit naming no criterion)."""
+    failed, wanted = [], list(criteria)
+    with _worktree_at(root, sha) as work:
+        for attempt in range(2):
+            try:
+                suite = run_suite(work, *[a for c in wanted for a in ("--only", c)], timeout=suite_timeout(*host_load()))
+            except subprocess.TimeoutExpired:
+                raise Unattributed(f"--only run on {sha[:12]} timed out under load")
+            failed = [c for c in failed_criteria(suite) if c in wanted]
+            if suite.returncode and not failed:
+                raise Unattributed(f"--only run on {sha[:12]} exited {suite.returncode} naming no criterion")
+            if not failed:
+                return []
+            wanted = failed
+    return failed
+
+
+def attribute(root, batch, failing):
+    """{criterion: the landing that first fails it}, oldest first, as Bors-NG bisects a failed batch; None for a
+    criterion that already fails on the range's base, which no landing in the range broke (2026-12-12: nine
+    landings were reverted one after another for a criterion that was red before all of them)."""
+    blame = {c: None for c in failing_at(root, batch[0]["before"], failing)}
+    remaining = [c for c in failing if c not in blame]
+    for entry in batch[:-1]:
+        if not remaining:
+            break
+        for c in failing_at(root, entry["sha"], remaining):
+            blame[c] = entry
+        remaining = [c for c in remaining if c not in blame]
+    for c in remaining:  # failed twice on the newest sha in the full run itself
+        blame[c] = batch[-1]
+    return blame
+
+
+def verify_landings(root, remote, batch, lock_wait):
+    """One full suite on the newest landing in batch covers every one; on a failure the failing criteria alone run
+    at the range's base and at each landing, oldest first, and only the landing that first fails one is reverted."""
+    newest = batch[-1]["sha"]
+    shas = [b["sha"] for b in batch]
+    covers = f" (covers {len(batch)} landings: {', '.join(s[:12] for s in shas)})" if len(batch) > 1 else ""
+    rerun = (f"config-land-check.py --root <main checkout> --post-merge {newest} --before {batch[0]['before']}")
+    tree = git(root, "rev-parse", f"{newest}^{{tree}}")
+    if recorded_suite_pass(root, tree):
+        report(root, {"sha": newest, "result": "pass", "reused": True, "range": shas},
+               f"post-merge suite: {newest[:12]} already passed{covers}")
+        return 0
+    suite = full_suite_at(root, newest)
+    if suite.returncode == 0:
+        record_suite_pass(root, tree, "post-merge")
+        report(root, {"sha": newest, "result": "pass", "range": shas}, f"post-merge suite passed on {newest[:12]}{covers}")
+        return 0
+    if suite.returncode == EXIT_LOAD_TIMEOUT:
+        report(root, {"sha": newest, "result": "unknown", "why": "timed out under load", "range": shas},
+               f"post-merge suite on {newest[:12]} timed out under load twice; not reverted. Rerun: {rerun}")
+        return 75
     failing = failed_criteria(suite)
     # The suite's own output, so a failure can be read from the log rather than guessed.
     print("\n".join((suite.stdout + suite.stderr).splitlines()[-40:]))
     if not failing:
         # A non-zero exit naming no criterion (a crash, a kill, an empty selection) says nothing about the
         # landed change: report it, never revert a landing for it.
-        report(root, {"sha": sha, "result": "unknown", "exit": suite.returncode},
-               f"post-merge suite on {sha[:12]} ended with exit {suite.returncode} and no failing criterion; "
-               f"not reverted. Rerun: config-land-check.py --root <main checkout> --post-merge {sha} --before {before}")
+        report(root, {"sha": newest, "result": "unknown", "exit": suite.returncode, "range": shas},
+               f"post-merge suite on {newest[:12]} ended with exit {suite.returncode} and no failing criterion; "
+               f"not reverted. Rerun: {rerun}")
         return 75
-    revert_sha = auto_revert(root, remote, sha, before, failing, lock_wait)
-    report(root, {"sha": sha, "result": "fail", "failing": failing, "revert": revert_sha},
-           f"post-merge suite FAILED on {sha[:12]} ({', '.join(failing) or 'see the log'}): auto-reverted as "
-           f"{(revert_sha or 'NOT REVERTED (conflict)')[:12]}; re-land the fix as a new unit")
+    try:
+        blame = attribute(root, batch, failing)
+    except Unattributed as e:
+        report(root, {"sha": newest, "result": "unknown", "failing": failing, "why": str(e), "range": shas},
+               f"post-merge suite FAILED on {newest[:12]} ({', '.join(failing)}) but no landing could be blamed ({e}); "
+               f"not reverted. Rerun: {rerun}")
+        return 75
+    before_range = sorted(c for c, e in blame.items() if e is None)
+    culprits = {}
+    for c, e in blame.items():
+        if e is not None:
+            culprits.setdefault(e["sha"], (e, []))[1].append(c)
+    if before_range:
+        report(root, {"sha": newest, "result": "red-before", "failing": before_range, "base": batch[0]["before"],
+                      "range": shas},
+               f"post-merge suite on {newest[:12]} failed {', '.join(before_range)}, which already fails on main "
+               f"before these landings ({batch[0]['before'][:12]}): no landing reverted for it; fix main as its own unit")
+    for sha in reversed([s for s in shas if s in culprits]):  # newest first, so each revert applies cleanly
+        entry, crits = culprits[sha]
+        revert_sha = auto_revert(root, remote, sha, entry["before"], sorted(crits), lock_wait)
+        report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": revert_sha, "range": shas},
+               f"post-merge suite FAILED on {sha[:12]} ({', '.join(sorted(crits))}): auto-reverted as "
+               f"{(revert_sha or 'NOT REVERTED (conflict)')[:12]}; re-land the fix as a new unit")
     return 1
+
+
+def queue_state(root):
+    """(marshal running, queued entries) from bin/config_land_queue.py, or (False, 0) when it cannot be read."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import config_land_queue
+        return bool(config_land_queue.marshal_pid(root)), len(config_land_queue.entries(root))
+    except Exception:  # noqa: BLE001 - no queue module: run now
+        return False, 0
+
+
+def post_merge_pending(root, remote, lock_wait, from_marshal=False):
+    """One full suite for every pending landing (coalesced, one at a time under the post-merge lock). A run not
+    started by the marshal leaves the pending landings to it while it runs with entries queued and no cap reached,
+    so landings never wait behind a post-merge run per landing."""
+    if suite_host() is None:
+        yield_to_priority()  # admission before the lock
+    with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": "post-merge pending"}):
+        batch = read_pending(root)
+        if not batch:
+            print("post-merge: no landing pending; nothing to run")
+            return 0
+        if not from_marshal:
+            running, queued = queue_state(root)
+            if running and queued and not post_merge_due(batch, queued):
+                print(f"post-merge: {len(batch)} landing(s) pending and {queued} queued; the marshal runs one "
+                      f"post-merge when its queue empties")
+                return 0
+        result = verify_landings(root, remote, batch, lock_wait)
+        clear_pending(root, [b["sha"] for b in batch])  # a crash keeps them pending for the next run
+        return result
+
+
+def post_merge(root, remote, sha, before, lock_wait):
+    """The full suite on one landed sha (a manual rerun); on a failure, revert that landing on main and report."""
+    if suite_host() is None:
+        yield_to_priority()  # admission before the lock
+    with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
+        result = verify_landings(root, remote, [{"sha": sha, "before": before}], lock_wait)
+        clear_pending(root, [sha])
+        return result
 
 
 def auto_revert(root, remote, sha, before, failing, lock_wait):
@@ -970,7 +1165,13 @@ def auto_revert(root, remote, sha, before, failing, lock_wait):
                    f"KPI: quality + (main stays green)\n")
             subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
             head = git(work, "rev-parse", "HEAD")
-            land(work, remote, head, "auto-revert", base)
+            try:
+                land(work, remote, head, "auto-revert", base)
+            except SystemExit:
+                # Pushed but not activated: still a revert on main, so it is reported, never lost.
+                git(root, "fetch", "--quiet", remote, "main", check=False)
+                if git(root, "rev-parse", base, check=False) != head:
+                    raise
             return head
         finally:
             subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
@@ -1007,9 +1208,13 @@ def main():
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
     mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
+    mode.add_argument("--post-merge-pending", action="store_true",
+                      help="one full suite for every landing pending one; revert only the landing that broke main")
     mode.add_argument("--lock-status", action="store_true",
                       help="print each lock's holder, last progress and whether its lease is stale (read-only)")
     ap.add_argument("--before", metavar="SHA", help="with --post-merge: main before that landing")
+    ap.add_argument("--from-marshal", action="store_true",
+                    help="with --post-merge-pending: the marshal decided to run it now (bin/config_land_queue.py)")
     args = ap.parse_args()
     install_sigterm()
 
@@ -1035,6 +1240,9 @@ def main():
         if not args.before:
             fail("--post-merge needs --before <main before the landing>")
         return post_merge(root, args.remote, args.post_merge, args.before, max(args.lock_wait, 7200))
+
+    if args.post_merge_pending:
+        return post_merge_pending(root, args.remote, max(args.lock_wait, 7200), from_marshal=args.from_marshal)
 
     if args.diff:
         git(root, "fetch", "--quiet", args.remote, "main")
@@ -1065,7 +1273,7 @@ def main():
     except LockTimeout as e:
         print(f"config-land-check: TIMEOUT: {e}", file=sys.stderr)
         return EXIT_LOCK_TIMEOUT
-    start_post_merge(root, args.remote, head, before)  # after the landing lock is released: it may revert
+    start_post_merge(root, args.remote, head, before, owner["branch"])  # after the landing lock: it may revert
     return 0
 
 
