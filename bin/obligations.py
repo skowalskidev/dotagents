@@ -1993,6 +1993,7 @@ def main(argv):
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
         c.add_argument("--owner", default="")
+        c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
         c.add_argument("--root")
     sub.add_parser("hook")
     hb = sub.add_parser("heartbeat", help="the five stall checks for a driving session; exit 1 on any finding")
@@ -2109,7 +2110,7 @@ def main(argv):
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
         for i in ids:
-            row = {"t": a.cmd, "id": i, "evidence": why, "reason": why}
+            row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:
                 row["owner"] = a.owner
             print(json.dumps(store_add(root, row)))

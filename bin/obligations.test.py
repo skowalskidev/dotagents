@@ -743,5 +743,18 @@ with patch.object(ob, 'refused_config', return_value=[]):
     check(ob.continuation_gate(s, '') == '', 'resolved finding set clears its intervention count')
     s.rows = rows
     check('Block 1 of 3' in ob.continuation_gate(s, ''), 'reopened work receives a new bounded intervention set')
+r = fixture(); (r / ob.STORE).unlink()
+ob.store_add(r, {'t': 'open', 'id': 'manual-touch', 'owner': 't9', 'source': 'promise',
+                 'item': 'legacy manually blocked ask', 'next': 'finish it', 'pr': ''})
+import subprocess as _sp
+p = _sp.run([sys.executable, str(Path(ob.__file__)), 'block', 'manual-touch', 'Simon phone walk',
+             '--owner', 'simon', '--session', 'strict', '--root', str(r)], capture_output=True, text=True)
+check(p.returncode == 0 and ob.store_state(r)[0]['manual-touch'].get('touched_session') == 'strict',
+      'manual block CLI records which session touched the legacy ask')
+s = snap(r)
+with patch.object(ob, 'refused_config', return_value=[]):
+    check('manual-touch' in ob.continuation_gate(s, ''), 'manually re-dated Simon ask requires naming this session')
+    check(ob.continuation_gate(s, 'Action needed: finish manual-touch phone walk') == '',
+          'named manually re-dated Simon ask permits Stop')
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
