@@ -4,8 +4,8 @@
 Before (2026-12-10): every session ran its own `config-land-check.py --reviewed` and waited on the suite and
 landing locks for hours; ten finished branches waited 2-3 h, each lander a live process holding a turn.
 After: the mainstream merge-queue shape (GitHub merge queue, bors/homu, Zuul gate pipeline): one serial
-owner of the queue takes each entry, oldest finished first, runs the land check, records the result and keeps
-going until the queue is empty, so an agent hands off in one command and its session can end.
+owner of the queue takes each entry, oldest finished first (a landing-pipeline fix first of all), runs the land
+check, records the result and keeps going until the queue is empty, so an agent hands off in one command and its session can end.
 
   enqueue --root <worktree> --reviewed <sha256>
             the reviewed `config-land-check.py --diff` hash of a clean config-update/* worktree. Writes one entry
@@ -18,17 +18,25 @@ going until the queue is empty, so an agent hands off in one command and its ses
             the landed sha and remove the merged worktree and branch; exit 75 (lock or load) goes back in the
             queue up to MAX_ATTEMPTS; any other exit records `config_branches.py block` with the log path, and the
             marshal moves on. Every outcome appends to agent-config-land-history.jsonl.
-  kick      start the marshal, detached, when entries wait and none runs (after a reboot); prints its pid.
-  status    the marshal pid, the queue in landing order and the last landings.
+            Post-merge is coalesced: each landing only records its sha as pending a full suite, and the marshal
+            runs ONE `config-land-check.py --post-merge-pending` for all of them when its queue empties, or before
+            the next landing once 5 landings or one 2 h old wait unverified (config-land-check.py post_merge_due).
+            So a queue of N drains in about N affected-criteria runs instead of N full suites (2026-12-12: each of
+            24 landings waited 14.1 min on average for the previous landing's full suite, 5.6 h in all).
+  kick      start the marshal, detached, when entries or pending post-merge landings wait and none runs (after a
+            reboot); prints its pid.
+  status    the marshal pid, the queue in landing order, the landings pending a post-merge and the last landings.
   lag       the KPI (KPIS.md): finished (last commit) to landed, minutes, p50/p90 over --days, SLO p90 <= 30.
   waiting   unlanded config-update/* branches whose last commit is over --minutes old (default 60), with their
             queue state; hooks/config-status.sh prints them as a SessionStart warning.
 
-AGENT_MARSHAL_LAND_CMD replaces the land-check command (tests); AGENT_MARSHAL_FOREGROUND=1 makes enqueue run
-the marshal in-process instead of detached (tests).
+AGENT_MARSHAL_LAND_CMD and AGENT_MARSHAL_POST_MERGE_CMD replace the land-check and post-merge commands (tests);
+AGENT_MARSHAL_FOREGROUND=1 makes enqueue run the marshal in-process instead of detached (tests).
 """
 import argparse
 import fcntl
+import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -50,9 +58,23 @@ EXIT_RETRY = 75
 MAX_ATTEMPTS = 3
 RETRY_AFTER_S = 300
 LAND_TIMEOUT_S = 6 * 3600
+POST_MERGE_TIMEOUT_S = 4 * 3600
 LOCK_WAIT_S = 4 * 3600
 LAG_SLO_MIN = 30
 WAIT_WARN_MIN = 60
+
+
+_LANDCHECK = None
+
+
+def landcheck():
+    """bin/config-land-check.py as a module: it owns the pending post-merge list and the policy for when to run it."""
+    global _LANDCHECK
+    if _LANDCHECK is None:
+        spec = importlib.util.spec_from_file_location("config_land_check", HERE / "config-land-check.py")
+        _LANDCHECK = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_LANDCHECK)
+    return _LANDCHECK
 
 
 def git(root, *args):
@@ -92,7 +114,32 @@ def entries(root):
             rows.append(json.loads(p.read_text()))
         except (OSError, ValueError):
             continue
-    return sorted(rows, key=lambda e: (e.get("not_before", 0), e.get("finished_at", 0), e.get("enqueued_at", 0)))
+    # A branch that changes the landing pipeline itself goes first among fresh entries, as GitHub's merge queue
+    # lets an urgent change jump the queue: every landing behind it then runs on the fixed pipeline.
+    return sorted(rows, key=lambda e: (e.get("not_before", 0), not e.get("pipeline"), e.get("finished_at", 0),
+                                       e.get("enqueued_at", 0)))
+
+
+PIPELINE = ("bin/config-land-check.py", "bin/config_land_queue.py")
+
+
+def touches_pipeline(root):
+    """True when the branch's commits since it left origin/main change a landing-pipeline file."""
+    base = git(root, "merge-base", "HEAD", "origin/main")
+    return bool(base) and bool(set(git(root, "diff", "--name-only", base, "HEAD").split()) & set(PIPELINE))
+
+
+def code_digest(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def live_script(repo):
+    """The marshal's own script in the live checkout: what main holds after the last landing."""
+    script = Path(repo) / "bin" / "config_land_queue.py"
+    return script if script.is_file() else Path(__file__).resolve()
 
 
 def history(root):
@@ -135,7 +182,7 @@ def start_marshal(root):
         marshal(repo)
         return os.getpid()
     log = open(common(root) / MARSHAL_LOG, "a", encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--root", str(repo), "marshal"],
+    proc = subprocess.Popen([sys.executable, str(live_script(repo)), "--root", str(repo), "marshal"],
                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=str(repo))
     return proc.pid
 
@@ -154,7 +201,7 @@ def enqueue(root, reviewed, by=""):
     write_json(entry_path(root, branch), {
         "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
         "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
-        "attempts": 0, "not_before": 0})
+        "attempts": 0, "not_before": 0, "pipeline": touches_pipeline(root)})
     data = cb.load(root, branch)
     cb.save(root, branch, dict(data, session=data.get("session") or by, heartbeat=now, status="queued",
                                note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
@@ -204,7 +251,8 @@ def block(repo, entry, reason, out_log):
                           "finished_at": entry["finished_at"], "enqueued_at": entry["enqueued_at"],
                           "at": time.time(), "reason": reason, "log": str(out_log)})
     cb.block(repo, entry["branch"], entry.get("by") or "marshal",
-             f"{reason}; fix it in {entry['root']}, run --diff, then config_land_queue.py enqueue again")
+             f"{reason}; fix it in {entry['root']}, run --diff, then config_land_queue.py enqueue again",
+             by="marshal")
     note(f"blocked {entry['branch']}: {reason}")
 
 
@@ -225,8 +273,10 @@ def land_one(repo, entry):
         log.write(f"\n=== {now_iso()} attempt {entry['attempts'] + 1}\n")
         log.flush()
         try:
+            # AGENT_LAND_BY_MARSHAL: the land check records its post-merge as pending; this marshal runs it.
             rc = subprocess.run(land_cmd(entry), cwd=entry["root"], stdin=subprocess.DEVNULL, stdout=log,
-                                stderr=subprocess.STDOUT, timeout=LAND_TIMEOUT_S).returncode
+                                stderr=subprocess.STDOUT, timeout=LAND_TIMEOUT_S,
+                                env=dict(os.environ, AGENT_LAND_BY_MARSHAL="1")).returncode
         except subprocess.TimeoutExpired:
             rc = EXIT_RETRY
     if rc == 0:
@@ -245,6 +295,27 @@ def land_one(repo, entry):
     block(repo, entry, f"land check exit {rc}: {(tail or ['no output'])[0][:200]} (log {out_log})", out_log)
 
 
+def post_merge_cmd(repo):
+    override = os.environ.get("AGENT_MARSHAL_POST_MERGE_CMD", "")
+    if override:
+        return [*shlex.split(override), str(repo)]
+    return ["/usr/bin/python3", str(HERE / "config-land-check.py"), "--root", str(repo), "--post-merge-pending",
+            "--from-marshal"]
+
+
+def run_post_merge(repo, pending, why):
+    """One full suite covering every pending landing, inline, so the next landing never runs beside it."""
+    note(f"post-merge for {len(pending)} pending landing(s) up to {pending[-1]['sha'][:12]} ({why})")
+    with open(common(repo) / "agent-config-postmerge.log", "a", encoding="utf-8") as log:
+        try:
+            rc = subprocess.run(post_merge_cmd(repo), cwd=str(repo), stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, timeout=POST_MERGE_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            rc = EXIT_RETRY
+    note(f"post-merge exit {rc} (agent-config-postmerge.jsonl has the verdict)")
+    return rc
+
+
 def marshal(root):
     repo = live_root(root)
     path = common(repo) / MARSHAL_LOCK
@@ -258,8 +329,25 @@ def marshal(root):
         os.ftruncate(fd, 0)
         os.write(fd, str(os.getpid()).encode())
         note(f"started, pid {os.getpid()}")
+        tried = set()  # newest pending sha per post-merge run: a run that left them pending is not repeated
+        script = live_script(repo)
+        loaded = code_digest(script)
         while True:
+            if loaded and code_digest(script) not in ("", loaded):
+                # A landing changed this script: run the new code from the next landing on. Before this, a fixed
+                # pipeline only took effect when someone restarted the marshal by hand (2026-12-12).
+                note(f"{script.name} changed on main; reloading")
+                os.ftruncate(fd, 0)
+                os.close(fd)
+                fd = -1
+                os.execv(sys.executable, [sys.executable, str(script), "--root", str(repo), "marshal"])
             queue = entries(repo)
+            pending = landcheck().read_pending(repo)
+            why = landcheck().post_merge_due(pending, len(queue))
+            if why and pending[-1]["sha"] not in tried:
+                tried.add(pending[-1]["sha"])
+                run_post_merge(repo, pending, why)
+                continue
             if not queue:
                 break
             wait = queue[0].get("not_before", 0) + float(os.environ.get("AGENT_MARSHAL_RETRY_AFTER_S", RETRY_AFTER_S)) - time.time()
@@ -269,8 +357,9 @@ def marshal(root):
         note("queue empty; exiting")
         return 0
     finally:
-        os.ftruncate(fd, 0)
-        os.close(fd)
+        if fd >= 0:
+            os.ftruncate(fd, 0)
+            os.close(fd)
 
 
 def pct(values, q):
@@ -332,12 +421,15 @@ def main(argv=None):
         elif a.cmd == "marshal":
             return marshal(a.root)
         elif a.cmd == "kick":
-            print(f"marshal pid {start_marshal(a.root)}" if entries(a.root) else "queue empty; no marshal needed")
+            busy = entries(a.root) or landcheck().read_pending(a.root)
+            print(f"marshal pid {start_marshal(a.root)}" if busy else "queue empty; no marshal needed")
         elif a.cmd == "status":
             pid = marshal_pid(a.root)
             print(f"marshal: {'pid ' + str(pid) if pid else 'not running'}")
             for i, e in enumerate(entries(a.root), 1):
                 print(f"{i}. {e['branch']} {e['head'][:12]} attempts {e['attempts']} enqueued {now_iso(e['enqueued_at'])}")
+            for p in landcheck().read_pending(a.root):
+                print(f"post-merge pending: {p.get('branch') or '?'} {p['sha'][:12]} landed {p.get('at', '?')}")
             for r in history(a.root)[-10:]:
                 print(f"- {r['result']} {r['branch']} {r.get('sha', '')[:12]} lag {r.get('lag_min', '-')} min")
         elif a.cmd == "lag":
