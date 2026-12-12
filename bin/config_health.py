@@ -18,7 +18,9 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s):
              up to date first (at most SESSION_BUDGET_S at session start). A hook failing in 2+ sessions or 3+
              times is broken; an MCP server only in 2+ sessions (a long session repeats its one start failure in
              every record), and never when the command its ENOENT names exists now (that session started before
-             the repair). The extractor failing or stalling (config_events.py freshness) is a broken part too.
+             the repair). A hook that ran clean on every event it crashed on, after its newest crash, is
+             repaired and drops out. The extractor failing or stalling (config_events.py freshness) is a broken
+             part too.
   jobs       every launchd job named com.agents.* whose last exit was non-zero. The nightly run's own dead man's
              switch (no success in STALE_DAYS) stays with bin/nightly_learning.py session-line, its one owner;
              each session start runs both, and every nightly run starts with this scan, so each watches the other.
