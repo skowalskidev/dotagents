@@ -73,10 +73,11 @@ class ConnectorFirstTests(unittest.TestCase):
         run.assert_not_called()
         # Removing this guard restores the original hc dispatch on the same bad brief.
         run.return_value = subprocess.CompletedProcess([], 0, '', '')
-        # The billing-boundary check reads this host's live registry and login; it is not under test here.
+        # Billing-boundary reads and recovery receipt capture are not under test here.
         with patch.object(fallback, 'brief_problem', return_value=None), patch.object(
                 worker_launch, 'started', return_value=(True, '')), patch.object(
-                worker_launch, 'login_problem', return_value=''):
+                worker_launch, 'login_problem', return_value=''), patch.object(
+                worker_launch, 'remember_launch'):
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 0)
         self.assertEqual(run.call_args.args[0][:2], ['hc', 'run'])

@@ -29,6 +29,8 @@ cannot land without someone stating how it gets reached.
 """
 
 SCENARIOS: list[dict] = [
+    {"phrase": "periodic machine health", "expect": "monitor-machines-health-periodic"},
+    {"phrase": "check machine logs", "expect": "monitor-machines-health-periodic"},
     {"phrase": "server status table", "expect": "monitor-machine-status"},
     {"phrase": "show the histogram", "expect": "monitor-machine-status"},
     {"phrase": "advanced screenshot review", "expect": "ship-screenshot-changes"},

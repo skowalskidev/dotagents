@@ -330,7 +330,8 @@ DO act on each refusal's named item and next action. An idle worker owning open 
 even beside an unrelated busy job or wake. A config branch this session queued and the marshal
 refused also refuses Stop until its owner repairs and re-enqueues it. Preserve other sessions' work.
 NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget.
-Refuse at most 3 times per unchanged finding set. The fourth Stop logs a session-scoped `stop-miss`
+Hash only item IDs and refused branch IDs; persist the attempt before any network observation.
+Refuse at most 3 times per unchanged ID set. The fourth Stop skips remote probes, logs a session-scoped `stop-miss`
 KPI miss and allows the turn to end; the next prompt resurfaces each item and its next action.
 Keep waits in the background, with no polling loop.
 TEST: `bin/obligations.test.py` covers idle work, Simon-only allow, armed cron allow, refused branch,

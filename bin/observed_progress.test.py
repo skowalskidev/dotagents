@@ -33,9 +33,14 @@ class Progress(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic'})
+        self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic',
+                                                 'AGENT_MACHINE_HEALTH':'off'})
         self.environment.start()
         self.addCleanup(self.environment.stop)
+        # Main now persists Stop attempts before observation. Keep these incident replays offline.
+        self.stop_mark = patch.object(ob, '_stop_mark', return_value=self.root / 'stop.json')
+        self.stop_mark.start()
+        self.addCleanup(self.stop_mark.stop)
         self.term = dict(address='box/t7', name='walk', agent='codex', state='live', status='working', turn=12)
 
     def test_queued_idle_is_wedged_even_when_status_says_working(self):

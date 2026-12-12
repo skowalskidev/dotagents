@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
     ("scenario-preconditions-before-every-walk",
@@ -1378,9 +1379,17 @@ def check_asks_resurface_and_roles_route() -> None:
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
 
+def check_machine_health_native_and_owner_safe() -> None:
+    for name in ("machine_status.test.py", "machine_health.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / name)])
+        check(result.returncode == 0, f"bin/{name} failed:\n{result.stdout[-2000:]}{result.stderr[-1000:]}")
+
+
 def check_session_cleanup_learns_first() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "session-reaper.test.py")], timeout=max(300, RUN_TIMEOUT_S))
     check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    workers = run(["/usr/bin/python3", str(ROOT / "bin/session-reaper-workers.test.py")])
+    check(workers.returncode == 0, "bin/session-reaper-workers.test.py failed:\n" + workers.stdout[-2000:] + workers.stderr[-1000:])
     settings = json.loads((ROOT / "settings.json").read_text())
     for event in ("SessionStart", "SessionEnd", "PostToolUse"):
         cmds = [h.get("command", "") for g in settings["hooks"].get(event, []) for h in g.get("hooks", [])

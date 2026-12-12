@@ -2,6 +2,7 @@
 """Offline setup, headless Astra and dual-dispatch tests; all CLIs are fixtures."""
 from datetime import datetime, timedelta, timezone
 import importlib.util
+import ast
 import json
 import os
 from pathlib import Path
@@ -585,6 +586,9 @@ class CommandTests(unittest.TestCase):
         for name in ('agent_setup.py', 'codex_print.py', 'capacity_probes.py', 'codex-launch.py',
                      'claude-launch.py', 'superspeed-dispatch.sh'):
             shutil.copy2(SOURCE / name, self.bin / name)
+        runtime_source = (SOURCE / 'agent_runtime.py').read_text()
+        worker_environment = next(n for n in ast.parse(runtime_source).body
+                                  if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment')
         (self.bin / 'agent_runtime.py').write_text('''import os, sys
 from pathlib import Path
 def project(cwd):
@@ -594,7 +598,7 @@ def trust_own_claude_project(cwd, manifest_path, path=None):
 def launch():
     binary = str(Path(__file__).with_name('codex-native'))
     os.execv(binary, [binary, *sys.argv[1:]])
-''')
+''' + '\n' + ast.get_source_segment(runtime_source, worker_environment) + '\n')
         subscription = self.home / '.codex'
         subscription.mkdir()
         (subscription / 'auth.json').write_text(json.dumps({
