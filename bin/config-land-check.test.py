@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "config-land-check.py"
@@ -93,6 +94,8 @@ class Repo:
 
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        # A fixture lander is independent of the marshal running this suite. Tests opt in via extra.
+        env.pop("AGENT_LAND_BY_MARSHAL", None)
         home_id = self.home / "identity-home.json"  # this machine is the home lander unless a test says otherwise
         if not home_id.exists():
             import socket
@@ -366,17 +369,13 @@ def test_the_post_merge_run_starts_from_the_main_checkout():
             def Popen(self, cmd, **kw):
                 seen.append((cmd, kw))
 
-        real, saved = mod.subprocess, os.environ.get("AGENT_LAND_POST_MERGE")
+        real = mod.subprocess
         mod.subprocess = Shim()
-        os.environ["AGENT_LAND_POST_MERGE"] = "async"
         try:
-            mod.start_post_merge(str(wt), "origin", "a" * 40, "b" * 40)
+            with patch.dict(os.environ, repo.env(AGENT_LAND_POST_MERGE="async"), clear=True):
+                mod.start_post_merge(str(wt), "origin", "a" * 40, "b" * 40)
         finally:
             mod.subprocess = real
-            if saved is None:
-                os.environ.pop("AGENT_LAND_POST_MERGE", None)
-            else:
-                os.environ["AGENT_LAND_POST_MERGE"] = saved
         main = os.path.realpath(repo.config)
         check(len(seen) == 1, f"post-merge root: expected one detached run, got {seen}")
         cmd, kw = seen[0]
@@ -420,6 +419,21 @@ def test_a_post_merge_exit_naming_no_criterion_is_never_reverted():
         common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         rows = [json.loads(x) for x in (common / "agent-config-postmerge.jsonl").read_text().splitlines()]
         check(rows and rows[-1]["result"] == "unknown" and rows[-1]["exit"] == 1, f"no-criterion: row {rows}")
+
+
+def test_post_merge_checks_pass_with_a_marshal_parent():
+    """Fixture landers are independent of the marshal running this suite; explicit opt-ins still work."""
+    with patch.dict(os.environ, AGENT_LAND_BY_MARSHAL="1"):
+        for test in (test_a_post_merge_failure_reverts_the_landing_and_reports,
+                     test_a_post_merge_exit_naming_no_criterion_is_never_reverted,
+                     test_a_post_merge_failure_that_passes_its_rerun_is_kept,
+                     test_the_post_merge_run_starts_from_the_main_checkout,
+                     test_three_landings_start_one_post_merge_not_three):
+            try:
+                test()
+            except Exception as e:
+                FAILS.append(f"marshal parent: {test.__name__} crashed: {e!r}")
+        check(os.environ.get("AGENT_LAND_BY_MARSHAL") == "1", "fixture changed the marshal parent's flag")
 
 
 def _land_three(repo, tmp, calls, names, files, **env):
@@ -990,6 +1004,7 @@ def test_a_yielding_process_holds_no_lock():
 
 def main():
     tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+             test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
