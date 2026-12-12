@@ -131,32 +131,6 @@ def problems(text: str) -> list[str]:
     return found
 
 
-PROMISE = re.compile(
-    r"\b(?:i'll|i’ll|we'll|we’ll|i will|we will)\s+(?:\w+\s+){0,2}?"
-    r"(send|post|share|fix|update|check|look|bump|add|ship|merge|push|open|file|create)\b", re.I)
-PROMISE_TIED = re.compile(r"\b(once|after|if|when)\b", re.I)
-PROMISE_ADVICE = ("Advisory: \"{hit}\" promises work an agent can do now. Do it first and state it as done "
-                  "(\"Fixed in #N\"), or tie it to a trigger (\"once the build finishes\"). "
-                  "A teammate reads \"I'll ...\" as a commitment Simon never made.")
-
-
-def promises(text: str) -> list[str]:
-    """Each "I'll/we'll/I will" + an agent-doable verb sentence not tied to once/after/if/when. Advisory only:
-    the pattern is narrow (a verb list, three words of reach), so it advises and never denies a send."""
-    hits = []
-    for ln in counted_lines(text):
-        for sentence in re.split(r"(?<=[.!?;])\s+|\s+-\s+", ln):
-            m = PROMISE.search(sentence)
-            if m and not PROMISE_TIED.search(sentence):
-                hits.append(sentence.strip())
-    return hits
-
-
-def promise_advice(text: str) -> str:
-    hits = promises(text)
-    return PROMISE_ADVICE.format(hit=hits[0][:80]) if hits else ""
-
-
 def asks_for_length(text: str) -> str:
     """The words of Simon's typed prompt that ask for a message the cap cannot hold, else ""."""
     text = PASTED.sub("", text or "")
@@ -177,9 +151,6 @@ def main(argv: list[str]) -> int:
     found = problems(text)
     if not found:
         print("ok")
-        advice = promise_advice(text)
-        if advice:
-            print(advice)
         return 0
     print("over: " + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
     return 1

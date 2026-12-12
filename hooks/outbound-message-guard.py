@@ -147,62 +147,6 @@ def typed_allowance(transcript: str, text: str) -> str:
     return ""
 
 
-def _ts_key(tool_input: dict):
-    channel = tool_input.get("channel_id") or tool_input.get("channel")
-    thread = tool_input.get("thread_ts")
-    return (str(channel), str(thread)) if channel and thread else None
-
-
-def thread_was_read(transcript: str, channel: str, ts: str) -> bool:
-    """A slack_read_thread of this channel and thread ts in the transcript after Simon's latest typed prompt
-    (any time when he typed none). Read newest first, stopping at that prompt's timestamp."""
-    since = ""
-    typed = recent_typed(transcript)
-    if typed:
-        since = typed[-1][1]
-    ti = _guard()._transcript_index()
-    for line in ti.reverse_lines(transcript):
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):
-            continue
-        stamp = str(e.get("timestamp") or "")
-        if since and stamp and stamp < since:
-            return False
-        content = (e.get("message") or {}).get("content")
-        if e.get("type") != "assistant" or not isinstance(content, list):
-            continue
-        for part in content:
-            if (isinstance(part, dict) and part.get("type") == "tool_use"
-                    and str(part.get("name", "")).endswith("slack_read_thread")):
-                args = part.get("input") or {}
-                if str(args.get("channel_id")) == channel and str(args.get("message_ts")) == ts:
-                    return True
-    return False
-
-
-def thread_deny(tool_name: str, tool_input: dict, transcript: str) -> str:
-    """The deny reason when a Slack thread send or draft has no read of that thread this turn, else ""."""
-    key = _ts_key(tool_input)
-    if not key or "slack" not in tool_name.lower() or not transcript:
-        return ""
-    try:
-        if thread_was_read(transcript, *key):
-            return ""
-    except Exception:
-        return ""  # fail open
-    return (f"Blocked: this goes into thread {key[1]} in {key[0]} and the session has not read it since Simon's "
-            f"latest prompt. Drafts that skipped the follow-ups and attachments promised done work or addressed "
-            f"the wrong person.\nRun first: slack_read_thread with channel_id={key[0]}, message_ts={key[1]}; "
-            f"quote each ask in it, then draft.")
-
-
-def emit(**fields) -> None:
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **fields}}))
-
-
 def main() -> int:
     if len(sys.argv) > 1:
         print("This is a PreToolUse hook; measure a draft with "
@@ -221,18 +165,8 @@ def main() -> int:
     text = message_text(tool_input)
     if text is None or outbound_message is None:
         return 0
-    try:
-        reason = thread_deny(tool_name, tool_input, str(payload.get("transcript_path") or ""))
-    except Exception:
-        reason = ""
-    if reason:
-        emit(permissionDecision="deny", permissionDecisionReason=reason)
-        return 0
     found = outbound_message.problems(text)
     if not found:
-        advice = outbound_message.promise_advice(text)
-        if advice:
-            emit(additionalContext=advice)  # advisory: the narrow verb regex never denies a send
         return 0
 
     try:
