@@ -146,6 +146,12 @@ from an absolute path (the fix for a base worktree created under `site/web/.cont
 that silently did nothing, two commands after a test run that ended in `site/web`).
 TEST: no tool command's last `cd` leaves the session in a subdirectory; every path in the next command
 is absolute or anchored by its own leading `cd`.
+**DO give every scratch file an agent writes in a shared scratch directory a unique name** (a commit
+message, a state snapshot, a diff): `M=$(mktemp "$SCRATCH/commit-msg.XXXXXX")`, or a random or pid suffix.
+The session scratchpad is shared by the session and every worker it starts, so a fixed name such as
+`commit-msg.txt` lets one agent read, overwrite or commit another's file (the fix for a worker whose
+commit went in under another agent's message).
+TEST: no file an agent writes to a shared scratch directory has a name without a unique part.
 **DO undo a temporary edit (a debug line, a mutation check) by copying the file aside before the edit
 and copying it back, or by reversing that exact edit.** **DON'T run `git checkout [--] <path>` or `git
 restore <path>` on a path holding uncommitted work:** it discards every uncommitted change in the path,
