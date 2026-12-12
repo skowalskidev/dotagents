@@ -333,14 +333,7 @@ log_run() {
       blind_spots:$blind_spots}' 2>/dev/null)"
   [ -n "$iline" ] || return 0
 
-  # ONE home: route through the shared writer (metrics store, else local outbox), never both.
-  IPY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$IPY" ] || IPY="$(command -v python3 || true)"
-  if [ -n "$IPY" ] && [ -f "$HOME/.agents/bin/agents-log.py" ]; then
-    printf '%s' "$iline" | "$IPY" "$HOME/.agents/bin/agents-log.py" isolate_runs >/dev/null 2>&1 || return 0
-    return 0
-  fi
-
-  # Fallback: no interpreter/writer — keep the self-trimming local log so nothing is lost.
+  # The self-trimming local log is the one home; work-isolate-environment reads it back.
   printf '%s\n' "$iline" >> "$LOG_FILE" 2>/dev/null || return 0
   lines="$(wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ')"
   if [ -n "$lines" ] && [ "$lines" -gt "$LOG_KEEP" ] 2>/dev/null; then

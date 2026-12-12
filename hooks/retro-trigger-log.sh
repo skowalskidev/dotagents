@@ -68,14 +68,7 @@ line="$(jq -n -c \
     permission_denials:$permission_denials}' 2>/dev/null)"
 [ -n "$line" ] || exit 0
 
-# ONE home: route through the shared writer, which lands it in the dotagents `retro_triggers`
-# collection, or the local outbox when no project is configured (zero-setup still works, never both).
-PY="$HOME/.config/claude-metrics-venv/bin/python"; [ -x "$PY" ] || PY="$(command -v python3 || true)"
-if [ -n "$PY" ] && [ -f "$HOME/.agents/bin/agents-log.py" ]; then
-  printf '%s' "$line" | "$PY" "$HOME/.agents/bin/agents-log.py" retro_triggers >/dev/null 2>&1 || true
-else
-  # No interpreter/writer available: fall back to the legacy local line so nothing is lost.
-  mkdir -p "$LOG_DIR" 2>/dev/null && printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
-fi
+# One home: the local log, read across sessions by /sk:agent-config-self-development-research.
+mkdir -p "$LOG_DIR" 2>/dev/null && printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
 
 exit 0

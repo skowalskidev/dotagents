@@ -210,7 +210,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Run analysis and config learning once at the session's end on Simon's go, never per task batch; preserve the reserved item through handoff and avoid recursive analysis of analysis.",
             "Own § End-of-session learning: read every message Simon typed this session (no peer or harness text), one learning line or no-change verdict per message, each routed through agent-config-update with private text paraphrased, landed via agent-config-sync, then the learning note and the archive line.",
-            "Participants publish without waiting for peers; delegated participants return evidence, and the active session owns authorized repairs without draining the shared cloud backlog.",
+            "Participants publish without waiting for peers; delegated participants return evidence, and the active session owns authorized repairs.",
             "Keep late and missing reports pending until reviewed or the user changes the roster; a file write never claims to wake a dormant chat.",
             "Separate observed data, unknowns and inference; clean up only resources with established ownership.",
             "Own the all-sessions pass: one aggregate digest, mechanism-level ranking across sessions, receipts for what was read, and one message to each live session a landed repair affects.",
@@ -2326,8 +2326,7 @@ CONTRACTS: dict[str, dict] = {
             "commit, paste-block skeleton, status POLL) with references/parallelization.md and "
             "/sk:work-superspeed; composes them, does not restate them.",
             "Records each round in a reconcile.json (same schema and causes as /sk:work-superspeed), "
-            "emits a compact run row to the dotagents `runs` collection via bin/agents-log.py so the "
-            "parallel engine is not invisible to the optimizer, analyses it with "
+            "analyses it with "
             "/sk:agent-config-self-optimize-analysis-after-run, and folds only recurring findings into "
             "this skill via the automatic repair policy.",
             "Workers keep a timestamped phase log + friction report; the orchestrator harvests them to "
@@ -2503,7 +2502,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Every candidate learning gets a root-cause, per-part build-or-not verdict before an edit; only durable BUILD and BUILD-CHANGED parts land, with non-build reasons retained.",
             "Runs once per session on Simon's go after every task is verified: reads every message he typed (ledger asks and transcript, never peer or harness text), turns each correction, preference and how-it-works explanation into a learning routed through agent-config-update, and reports one line per learning with where it landed.",
-            "Publish local findings at that end-of-session pass; the active session applies the automatic repair policy, while delegated participants return evidence without draining the global backlog.",
+            "Publish local findings at that end-of-session pass; the active session applies the automatic repair policy, while delegated participants return evidence.",
             "Every suggestion names its evidence (file, number, log line) and the specific change. "
             "No evidence, no finding.",
             "Silence is a valid result; a manufactured suggestion costs more than a missed one.",
@@ -3462,8 +3461,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Writes one JSON line and nothing else. Never proposes, prompts, or edits.",
             "Silent when nothing triggered, and when the transcript is missing.",
-            "Routes its line through the shared writer to the metrics store, or the local outbox when "
-            "no project is configured, or the legacy log when no interpreter is present. Never both.",
+            "Appends its line to ~/.agents/logs/retro-triggers.jsonl, the one home; nothing leaves the machine.",
             "Stays on SessionEnd. A Stop hook would have to BLOCK to be seen, and blocking Stop "
             "hooks are a documented session-burner with a model-set marker.",
             "Records counts and signature names only. Never prompt text or file contents.",
@@ -4159,9 +4157,8 @@ CONTRACTS: dict[str, dict] = {
             "inherited map is a real event and trusting it boots a fresh workspace on another lane.",
             "Keeps no state outside the worktree and its own trimmed log. State inside the worktree is "
             "what makes an orphaned record under ~/.agents structurally impossible.",
-            "Its log RECORDS ONLY: it routes the run line through the shared metrics writer (or the "
-            "self-trimming local log when no interpreter is present) and must never block, fail or "
-            "alter a run.",
+            "Its log RECORDS ONLY: it appends the run line to its self-trimming local log and must "
+            "never block, fail or alter a run.",
             "The helper only records evidence; the active session evaluates recurring friction under rules/self-healing-config.md without the helper editing config.",
         ],
     },
@@ -4196,53 +4193,17 @@ CONTRACTS: dict[str, dict] = {
             "Kills the family then re-checks, since killing a parent reparents its children.",
         ],
     },
-    # --- Config metrics + self-analysis subsystem ---------------------------------------------
-    "bin/agents-redact.py": {
-        "mission": "Nothing sensitive ever leaves the machine — only what config optimization needs to know does.",
-        "purpose": "The one need-to-know minimization layer: scrub secrets + PII, drop content, before any store or commit.",
-        "criteria": [
-            "Runs before anything is stored or committed; every write path routes through it.",
-            "Redacts secrets (keys, tokens, passwords, private keys, connection strings) and PII (emails, phones).",
-            "Drops content by a field allowlist: file/code bodies, command bodies, tool payloads, diffs, unknown fields.",
-            "Fails closed: a field it cannot classify as safe is dropped, not kept.",
-            "Drops, never tokenizes — config optimization never needs to recover a specific.",
-            "Pure functions, no I/O or network, so it is unit-testable in isolation.",
-        ],
-    },
-    "bin/agents-log.py": {
-        "mission": "Every collector's events land in one place, minimized, and a session is never blocked or lost.",
-        "purpose": "The one shared Firestore writer: minimize, boundary-scope, outbox-first, batched flush, TTL.",
-        "criteria": [
-            "Never raises to the caller and never blocks; a hook calling it ends in exit 0.",
-            "Capture-first: appends every event to the local outbox before any network write, so nothing is lost.",
-            "Flushes in batched commits under a time budget; whatever does not flush drains next run.",
-            "Fails closed on project: refuses to write when the key's project_id mismatches the configured one.",
-            "Passes every event through agents-redact.minimize_event, honoring the work boundary.",
-            "Names no specific project, account, or org — public-template-safe; unconfigured, it no-ops to the outbox.",
-        ],
-    },
-    "bin/config-metrics-record.py": {
-        "mission": "Each ended session's real usage is captured completely-for-diagnosis, with no work content in a personal project.",
-        "purpose": "SessionEnd: parse the transcript into minimized per-part events and write them to the store.",
-        "criteria": [
-            "Never raises; a bad transcript must not fail SessionEnd.",
-            "Emits prompt, tool_call (skill/reference), hook_deny, and error events, keyed by session.",
-            "Reads the work/personal boundary from identity.local.json; a work session drops its request text.",
-            "Routes every event through the shared writer, never writing a store or file directly.",
-            "Records its own pipeline_health row so a broken collector is visible, not silent.",
-        ],
-    },
+    # --- Config metrics scoreboard (local transcripts only) ---------------------------------------
     "bin/config-metrics.py": {
         "mission": "Every config part gets an honest usage + health verdict, and a dead part reads as a broken trigger to fix.",
-        "purpose": "Score every part two-axis from the store, write aggregates, render the scoreboard + HTML console.",
+        "purpose": "Score every part two-axis from local transcripts, list each guard's denials with its top reasons, render the scoreboard + HTML dashboard.",
         "criteria": [
             "Loads the parts list ONLY from contracts/config_contracts.py, never a hardcoded copy.",
-            "Classifies dead only when a part is both unreachable AND unused; a fresh part is new/unmeasured.",
-            "Reports safety and planned/stub parts (from part_criticality.py) as expected-dormant, never as defects.",
+            "Reads usage only from the local transcripts under ~/.claude/projects (or CLAUDE_PROJECTS_DIR): no network, no cloud store, stdlib only under /usr/bin/python3.",
+            "Counts per part: Skill calls, reference Reads, bin/ and hooks/ scripts named in Bash commands or hook run records, tool errors on those calls, and hook denials.",
+            "Attributes a denial to the one guard whose own message literal it carries, keeps the top 3 reasons per guard, and puts a deny no current hook wrote in an unattributed bucket, never on a part.",
+            "Classifies dead only when a part is both unreachable AND unused; reports safety and planned/stub parts (from part_criticality.py) as expected-dormant, never as defects.",
             "Denial rates carry a Wilson lower bound and a low_confidence flag below 20 events.",
-            "Runs without a store: prints the inventory and a configure-a-project notice, never errors.",
-            "Reads the store incrementally from a persisted cumulative tally (aggregates/tally): a one-time cold seed, then only events at/after the watermark — never a full re-scan per run.",
-            "Writes the computed rollup to aggregates so the local and hosted console read one result.",
         ],
     },
     # contracts/part_criticality.py needs no entry — contracts/*.py are the test's own inputs, exempt
@@ -4258,34 +4219,15 @@ CONTRACTS: dict[str, dict] = {
             "Emits valid SessionStart additionalContext JSON, and stays silent when git is absent.",
         ],
     },
-    "hooks/config-metrics-log.sh": {
-        "mission": "Every session's usage is recorded without the recording ever slowing or failing the session.",
-        "purpose": "SessionEnd: hand the transcript to the metrics recorder under the right interpreter.",
-        "criteria": [
-            "Detection and reporting only. Never proposes, prompts, or edits.",
-            "Prefers the metrics venv interpreter, falls back to system python3, exits 0 either way.",
-            "Passes the payload through untouched; the recorder owns minimization.",
-            "Silent and non-blocking when the recorder or interpreter is absent.",
-        ],
-    },
-    "references/dotagents-setup.md": {
-        "mission": "Anyone forking the public template can stand up their own metrics project with nothing of the author's leaked.",
-        "purpose": "Generic, placeholder-only setup for the dotagents metrics project and its rules.",
-        "criteria": [
-            "Names no specific account, project, or org — placeholders only.",
-            "States the zero-setup no-op behavior and the least-privilege + owner-read security model.",
-            "Lists the env knobs and what is captured (need-to-know) versus dropped.",
-        ],
-    },
     "skills/sk/skills/agent-config-metrics-self-analysis/SKILL.md": {
         "mission": "Underused and silently-dead parts get surfaced and fixed to be used, so the config earns its keep.",
-        "purpose": "Read the metrics store, score every part, and propose a trigger fix for the dead/underused ones.",
+        "purpose": "Run the local scoreboard, score every part, and propose a trigger fix for the dead/underused ones and a narrowing for guards that deny legitimate work.",
         "criteria": [
             "Proposes only; every change routes through /sk:agent-config-update.",
             "The default action is to fix the trigger so a part gets used; removal is a rare last resort.",
             "Never flags a warranted-dormant safety or stub part on low usage.",
             "Reads two axes: dead needs unreachable AND unused; denial rates are Wilson-bounded.",
-            "Every finding names its part, its numbers, and the store record behind it.",
+            "Every finding names its part, its numbers, and the transcript evidence behind it (a guard finding names its top deny reasons).",
         ],
     },
     # --- The connector registry is local data outside this repo (connectorRoots); the tracked

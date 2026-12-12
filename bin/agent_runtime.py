@@ -840,7 +840,7 @@ def hook(event, payload):
                 # Native context above replaces its connector precheck. SessionEnd analyzers are
                 # skipped until they accept Codex transcripts; never fabricate cross-host metrics.
                 if 'session-connectors.sh' in command or (event == 'SessionEnd' and
-                        any(name in command for name in ('retro-trigger-log.sh', 'config-metrics-log.sh'))):
+                        'retro-trigger-log.sh' in command):
                     continue
                 completed = subprocess.run(command, shell=True, executable='/bin/bash',
                     input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,

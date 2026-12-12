@@ -408,10 +408,6 @@ CRITERIA: list[tuple[str, str]] = [
      "commits for a long time at ~38% compliance, so the written rule is not the control; this "
      "hook is. A hook that rejects a legitimate message would get bypassed with --no-verify, which "
      "also skips the SECRET gate, so the must-accept half matters more than the must-reject half."),
-    ("metrics-log-detects-without-acting",
-     "The metrics SessionEnd collector records and nothing else: exit 0, no stdout/stderr (unread "
-     "output is noise or a crash), and no config edits. A telemetry hook that acts is the failure "
-     "rules/security.md forbids for unattended hooks."),
     ("metrics-criticality-tags-name-real-parts",
      "Every part tagged safety or stub in part_criticality.py names a real file, so a renamed or "
      "removed part cannot leave a stale tag that silently exempts the wrong thing from the dead bar."),
@@ -458,7 +454,7 @@ CRITERIA: list[tuple[str, str]] = [
      "2026), and a `!` line runs in the session cwd, not the PR checkout. A skill names the "
      "bin/skill-context.py command for the worker to run from the checkout instead."),
     ("metrics-inventory-matches-contract-coverage",
-     "The metrics aggregator derives its parts list from config_contracts.py, never a hardcoded "
+     "The metrics scoreboard derives its parts list from config_contracts.py, never a hardcoded "
      "copy, so a part added via /sk:agent-config-update is scored automatically. Parity with the "
      "contract coverage set is asserted, so the inventory can never silently drift."),
     ("host-platform-gates-native-only-work",
@@ -2017,26 +2013,6 @@ def _declared_config_parts() -> set[str]:
         if not tracked or str(pkg.relative_to(ROOT)) in tracked:
             parts.add(str(pkg.parent.relative_to(ROOT)))
     return parts
-
-
-def check_metrics_log_detects_without_acting() -> None:
-    """The metrics SessionEnd collector records, never acts: no stdout/stderr (unread output = noise
-    or crash), exit 0, and no edits to config. Mirrors retro-trigger-log's detect-without-acting."""
-    hook = ROOT / "hooks" / "config-metrics-log.sh"
-    check(hook.exists() and os.access(hook, os.X_OK),
-          "hooks/config-metrics-log.sh is missing or not executable.")
-    if not hook.exists():
-        return
-    with tempfile.TemporaryDirectory() as td:
-        home = Path(td) / "home"
-        home.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps({"transcript_path": "/nonexistent.jsonl", "session_id": "t",
-                              "reason": "clear", "cwd": "/tmp/x"})
-        p = subprocess.run(["bash", str(hook)], input=payload, capture_output=True,
-                           text=True, env={**os.environ, "HOME": str(home)})
-        check(p.returncode == 0, f"Collector exited nonzero ({p.returncode}); it must never fail a session.")
-        check(p.stdout == "" and p.stderr == "",
-              f"Collector emitted output; SessionEnd output is unread. stdout={p.stdout!r} stderr={p.stderr!r}")
 
 
 def check_metrics_criticality_tags_name_real_parts() -> None:

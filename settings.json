@@ -520,15 +520,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/config-metrics-log.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "$HOME/.agents/bin/session-reaper.py hook",
             "timeout": 10
           }

@@ -313,9 +313,9 @@ SCENARIOS: list[dict] = [
     {"phrase": "make the gauntlet dashboard open the mockup in a new tab", "expect": "agent-config-update"},
     {"phrase": "what am I missing", "expect": "agent-config-self-development-research"},
     {"phrase": "is my agent setup current", "expect": "agent-config-self-development-research"},
-    # Metrics-driven self-analysis of the config's OWN part usage. Distinct from self-development-
-    # research (audits against outside practice) and self-optimize (judges one run): this scores
-    # every part from real usage metrics and proposes trigger fixes for the dead/underused ones.
+    # Usage-driven self-analysis of the config's OWN parts. Distinct from self-development-research
+    # (audits against outside practice) and self-optimize (judges one run): this scores every part
+    # from local transcripts and proposes trigger fixes for the dead/underused ones.
     {"phrase": "run config self analysis", "expect": "agent-config-metrics-self-analysis"},
     {"phrase": "surface underused config parts", "expect": "agent-config-metrics-self-analysis"},
     {"phrase": "which parts of my config are dead", "expect": "agent-config-metrics-self-analysis"},
@@ -616,7 +616,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "PostToolUse", "tool": "CronDelete", "expect": ["scheduled_tasks.py"]},
     {"event": "PostToolUse", "tool": "CronList", "expect": []},
     {"event": "PostToolUse", "tool": "mcp__x__SkillSearch", "expect": []},
-    {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "config-metrics-log.sh", "session-reaper.py"]},
+    {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "session-reaper.py"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py"]},
