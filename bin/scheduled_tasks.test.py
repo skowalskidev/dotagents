@@ -84,7 +84,7 @@ check(prompt(r, "hi", "2026-11-28T02:03:00") == "", "a re-armed task is quiet in
 # 3. The cron fires in a live session: its own prompt arriving marks a one-shot done.
 r = fresh()
 create(r, "0 7 28 11 *", sid="s1")
-check(prompt(r, PROMPT, "2026-11-28T07:00:30", sid="s1") == "", "the firing prompt itself is not reported overdue")
+check("Task <id> result:" in prompt(r, PROMPT, "2026-11-28T07:00:30", sid="s1"), "the firing prompt requests the result evidence without reporting overdue")
 check(tasks(r)[0]["status"] == "done", "a one-shot whose prompt fired is done")
 check(start(r, "2026-11-28T09:00:00") == "", "a done task never resurfaces after a restart")
 

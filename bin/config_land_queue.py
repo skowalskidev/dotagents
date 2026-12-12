@@ -187,6 +187,23 @@ def start_marshal(root):
     return proc.pid
 
 
+def landing_lines_missing(root):
+    """What the land check's commit-body gate would refuse, checked at enqueue so a refusal costs seconds, not a
+    queue wait (2026-12-12: two branches were refused after their wait for a missing Practice URL). One owner of
+    the rule: config-land-check.py's evidence_missing() and its KPI test, loaded from the same checkout."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("config_land_check", Path(root) / "bin" / "config-land-check.py")
+    if not spec or not Path(spec.origin).exists():
+        return ""
+    lc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lc)
+    base = git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD") if base else ""
+    if not any(line.strip().startswith("KPI:") for line in bodies.splitlines()):
+        return "a `KPI:` line"
+    return lc.evidence_missing(bodies) if hasattr(lc, "evidence_missing") else ""
+
+
 def enqueue(root, reviewed, by=""):
     root = Path(root).resolve()
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -196,6 +213,11 @@ def enqueue(root, reviewed, by=""):
         raise ValueError(f"{root} has uncommitted tracked changes; commit them, run --diff again, then enqueue")
     if len(reviewed) != 64 or any(c not in "0123456789abcdef" for c in reviewed):
         raise ValueError("--reviewed takes the 64-hex sha256 that `config-land-check.py --diff` printed")
+    missing = landing_lines_missing(root)
+    if missing:
+        raise ValueError(f"the land check would refuse this branch: no commit since origin/main carries {missing}. "
+                         "Add them in a commit body (references/session-performance.md § Local evidence for a config "
+                         "change), run --diff again, then enqueue")
     now = time.time()
     head = git(root, "rev-parse", "HEAD")
     write_json(entry_path(root, branch), {
@@ -203,7 +225,7 @@ def enqueue(root, reviewed, by=""):
         "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
         "attempts": 0, "not_before": 0, "pipeline": touches_pipeline(root)})
     data = cb.load(root, branch)
-    cb.save(root, branch, dict(data, session=data.get("session") or by, heartbeat=now, status="queued",
+    cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
                                note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
     pid = start_marshal(root)
     order = [e["branch"] for e in entries(root)]
@@ -236,7 +258,7 @@ def finish_landed(repo, entry, out_log, how="landed"):
     if not on_main(repo, landed):
         return None
     now = time.time()
-    append_history(repo, {"branch": branch, "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
+    append_history(repo, {"branch": branch, "by": entry.get("by", ""), "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
                           "enqueued_at": entry["enqueued_at"], "landed_at": now,
                           "lag_min": round((now - entry["finished_at"]) / 60, 1), "log": str(out_log)})
     removed = subprocess.run(["git", "-C", str(repo), "worktree", "remove", root], capture_output=True).returncode == 0
@@ -247,7 +269,7 @@ def finish_landed(repo, entry, out_log, how="landed"):
 
 
 def block(repo, entry, reason, out_log):
-    append_history(repo, {"branch": entry["branch"], "result": "blocked", "sha": entry["head"],
+    append_history(repo, {"branch": entry["branch"], "by": entry.get("by", ""), "result": "blocked", "sha": entry["head"],
                           "finished_at": entry["finished_at"], "enqueued_at": entry["enqueued_at"],
                           "at": time.time(), "reason": reason, "log": str(out_log)})
     cb.block(repo, entry["branch"], entry.get("by") or "marshal",
