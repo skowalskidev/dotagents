@@ -122,7 +122,7 @@ def decisions_case():
     old = (dt.datetime.fromtimestamp(NOW) - dt.timedelta(days=31)).replace(microsecond=0).isoformat()
     for i, (action, pr) in enumerate([("merge", "10"), ("merge", "11"), ("hold", "12"), ("merge", "13")]):
         dl.append(root, {"t": "decision", "id": f"d{i}", "action": action, "target": pr, "target_text": "",
-                         "quote": f"merge {pr}", "condition": "now", "exclude": [], "supersedes": [], "ts": old})
+                         "quote": f"merge #{pr}", "condition": "now", "exclude": [], "supersedes": [], "ts": old})
     dl.append(root, {"t": "executed", "pr": "10", "ts": old})
     dl.append(root, {"t": "queued", "pr": "13", "ts": old})
     before = dl.replay(root)
