@@ -319,6 +319,11 @@ TEST: the output names every failed or partial read, and each absence or timing 
 channels and rests on no UNKNOWN read (the fix for dispute evidence filed as "never asked us for a
 refund" while the support inbox was unread, and "we replied that day" about a reply sent before the
 request; a gatherer whose failed reads became empty lists had nearly done the same).
+**DO give every count, estimate, repo fact and "because" you state its read from this turn** (the
+command, file or page), **or prefix it `guess:`**; an estimate names what it was measured from.
+**DO open a reviewer's or source's cited clause at the owner's page before repeating it.** (The fix
+for nine claims across six days stated from memory: counts, "already on dev", an invented reason
+and a store-review clause quoted wrong in three PR bodies.)
 **DO treat a merge or deploy-readiness claim as a timing claim:** re-read its PR state on the same turn,
 per `references/git-pr-deploy.md` § Merging to the default branch.
 **DO name the unit a platform or vendor report counts (device models, installs, active users, sessions),

@@ -53,6 +53,7 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -826,12 +827,87 @@ def heartbeat(root, sid, terminal="", transcript="", now=None):
     return out
 
 
+GO_HOLD = re.compile(
+    r"\bnow,?\s+or\s+(?:hold|wait|later|not yet)\b|\bor\s+(?:hold|wait)(?:\s+for\s+now)?\s*\?"
+    r"|\((?:yes|go)[^/()?]{0,30}/\s*(?:not yet|no|hold|wait)\)"
+    r"|\bor\s+(?:would you rather|will you|do you want to)\b[^?]{0,80}\byourself\b"
+    r"|\bsay\s+(?:whether|if)\s+I\s+should\b|\bor would you rather wait\b", re.I)
+FORK = re.compile(r"\b(?:should (?:i|we)|do you want|would you rather|can you|will you|which)\b[^?]{0,220}\bor\b[^?]{0,160}\?", re.I)
+RECOMMENDS = re.compile(r"\b(?:i recommend|recommended?|my (?:pick|recommendation|call)|i'?d (?:go with|pick|recommend|choose|keep|do|suggest)"
+                        r"|i suggest|i'?m going with)\b|\(recommended\)", re.I)
+# An ask that must stay: production write, paid call, send, destructive step, another owner's PR or hold,
+# a Deploy TLDR write, a shared or TEST deploy, credentials or login, the end-of-session learning go.
+ASK_KIND = re.compile(
+    r"\b(?:prod(?:uction)?|live users?|paid|billable|credits?|spend|uninstall\w*|delet\w+|eras\w+|wip\w+|drop|force[- ]push"
+    r"|passwords?|2fa|credentials?|sign[- ]?in|log[- ]?in|send|post|dm|e-?mail|publish|submit for review|teammate'?s?"
+    r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|learning|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
+BACKGROUND_PROMPT = ("<hc", "<task-notification")
+
+
+def _strip_quoted(text):
+    """Quoted tool output, code fences, code spans and blockquoted drafts removed (hooks/bare-reference-guard.py)."""
+    try:
+        path = Path(__file__).resolve().parent.parent / "hooks" / "bare-reference-guard.py"
+        spec = importlib.util.spec_from_file_location("_bare_reference_guard", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.strip_quoted_code(text or "")
+    except Exception:
+        return re.sub(r"```.*?(?:```|\Z)|^\s*>.*$", " ", text or "", flags=re.S | re.M)
+
+
+def closing_asks(text):
+    """Sentences of a final reply that ask a go-or-hold or do-it-yourself question (stays on authorized work), or
+    a fork with no recommendation anywhere in the reply. Asks of an ASK_KIND stay and are never returned."""
+    text = _strip_quoted(text)
+    recommends = bool(RECOMMENDS.search(text))
+    out = []
+    for line in text.split("\n"):
+        for s in re.split(r"(?<=[.!?])\s+", line.strip()):
+            action = bool(ACTION_RE.match(s))
+            if not s or not (s.endswith("?") or action) or ASK_KIND.search(s):
+                continue
+            if GO_HOLD.search(s) or (not recommends and FORK.search(s)):
+                out.append(s[:200])
+    return out
+
+
+def action_surfaced(said):
+    """True when a line-1 style `Action needed:` line stands that is not itself a needless go-or-hold ask."""
+    for line in _strip_quoted(said or "").split("\n"):
+        if ACTION_RE.match(line) and not closing_asks(line):
+            return True
+    return False
+
+
+def background_turn(transcript):
+    """True when the turn answers a worker report or background notification, not a typed message."""
+    try:
+        lines = _transcript_index().tail_lines(transcript, 3000)
+    except OSError:
+        return False
+    first = ""
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") != "user" or e.get("isSidechain"):
+            continue
+        if isinstance(content, list):
+            content = " ".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+        if isinstance(content, str) and content.strip():
+            first = content.strip()
+    return first.startswith(BACKGROUND_PROMPT)
+
+
 def heartbeat_gate(root, sid, said, terminal="", transcript="", now=None):
     """The Stop decision: a block reason, or "" to let the turn end."""
     hb = heartbeat(root, sid, terminal, transcript, now)
     if not hb["findings"]:
         return ""
-    surfaced = bool(ACTION_RE.search(said or ""))
+    surfaced = action_surfaced(said)
     need = [x for x in hb["findings"] if not (surfaced and x.startswith(("DRAFT HOLD", "NOTHING MOVING")))]
     if not need:
         return ""
@@ -1067,6 +1143,16 @@ def hook(payload):
                     "- %s" % r["item"] for r in quiet) + "\nRelay each now, in this reply: what is ready or blocked, "
                 "its PR or link, and what Simon does next (references/parallelization.md § Keep every machine fed "
                 "from one queue). Fires once per result set.")})
+        asks = []
+        if os.environ.get("AGENT_DELEGATED_WORKER") != "1" and not background_turn(str(payload.get("transcript_path") or "")):
+            asks = closing_asks(str(payload.get("last_assistant_message") or "") or said)
+        if asks and _gate_once("ask", sid, "\n".join(asks)):
+            return json.dumps({"decision": "block", "reason": (
+                "Your reply ends with a question Simon should not have to answer:\n" + "\n".join("- " + a for a in asks) +
+                "\nA go-or-hold or do-it-yourself ask about authorized work: do the step and write \"Doing X now\". "
+                "A choice between options: lead with your recommended pick and its one-line why. An ask that must stay "
+                "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
+                "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
         rows, _ = collect(root, _ledger_text(root), sid)
         text = overdue_text(rows)
         if text and _gate_once("overdue", sid, "\n".join(sorted(r["id"] for r in rows if r["status"] == "overdue"))):

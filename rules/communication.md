@@ -17,7 +17,7 @@ per question and point he wrote, mid-run ones too, in his order, before status:*
 the new fact; worker progress is none (orchestrator skill).**
 **DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
-verdict on their report, then one fact per bullet; at most 5 lines, no preamble.** **DO put agent-doable multi-step work in ONE
+verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first.** **DO put agent-doable multi-step work in ONE
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
 NUMBER: per message, however many parts it answers: at most 5 bullets and 5 steps, each one line of
 at most 20 words.
@@ -52,7 +52,8 @@ with the PR status block.**
 **DO name the real thing:** the URL, the button label, the command, the flag, the file.
 **DON'T** write "the relevant page" or "the appropriate config".
 
-**DO rest a sent "never", "same day" or "ready to merge" claim on complete reads:** `references/code-best-practices.md` § Claims from complete reads.
+**DO rest each count, estimate, repo fact and sent "never" or "ready to merge" on a read this turn, else
+prefix `guess:`:** `references/code-best-practices.md` § Claims from complete reads.
 
 **DO get mechanically what you can** (a log, a version, a file) and **report a success in one line.**
 **DON'T** ask him to paste what you can read, celebrate or recap.

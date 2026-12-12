@@ -531,7 +531,7 @@ CASES = [
         ("open", "merge #77. ok ship it")]), True, NONE),
     ("HOLD a stalled check denies", dict(command=f"{M} 1186", turn=[("open", "merge #1186")],
                                          env={"GIT_COMMIT_GUARD_TEST_STALL": "8", "GIT_COMMIT_GUARD_WATCHDOG_S": "3"}),
-     True, "time limit"),
+     True, "time limit"), ("HOLD a stalled check names the route around, not the user", dict(command=f"{M} 1186", turn=[("open", "merge #1186")], env={"GIT_COMMIT_GUARD_TEST_STALL": "8", "GIT_COMMIT_GUARD_WATCHDOG_S": "3"}), True, "run the same command in the background"),
     ("HOLD no transcript denies", dict(command=f"{M} 1186"), True, "no message the user typed"),
     ("LOAD a decision slowed to 30 s by a loaded machine still decides (2026-12-10: #2089, #2042 timed out at load 27)",
      dict(command=f"{M} 1186", env={"GIT_COMMIT_GUARD_TEST_STALL": "30"}), True, "no message the user typed"),
