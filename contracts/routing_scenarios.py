@@ -732,3 +732,11 @@ HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py",
                                                        "orchestrator-walk-guard.py"]},
 ]
+
+# Connector-first context also reaches browser tools before navigation or a URL is available.
+HOOK_ROUTING += [
+    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py'],
+     'tool_input': {}, 'decides': {'connector-first-guard.py': 'allow'}}
+    for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
+                 'mcp__playwright__browser_snapshot', 'mcp__cua_repl__js')
+]

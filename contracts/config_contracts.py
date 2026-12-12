@@ -3192,7 +3192,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Agents use available connector routes before sending a dashboard fallback to a worker or opening a vendor dashboard.",
         "purpose": "PreToolUse advisory-deny adapter over bin/connector_fallback.py.",
         "criteria": [
-            "Check Bash dispatch and browser launches, Agent/Task briefs, and browser navigation through the shared owner; malformed payloads and unrelated tools pass.",
+            "Check Bash dispatch and browser launches, Agent/Task briefs, and browser navigation through the shared owner; the first Chrome, Playwright or CUA tool injects connector-first context when registry routes exist; malformed payloads and unrelated tools pass.",
             "Deny with resolver and record commands; grant no login, spend or production-write permission.",
             "HOOK_ROUTING pins browser-tool names and preview navigation; bin/connector_fallback.test.py tests actual decisions with an isolated registry.",
         ],
@@ -3201,10 +3201,11 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A browser fallback occurs only after registered API routes have failed, without disrupting app previews or ordinary browsing.",
         "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
         "criteria": [
-            "Read same-boundary providers and outcomes through connector_registry.py; api/env routes require project-matched failures newer than success and less than 24 hours old.",
+            "Read same-boundary providers and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
             "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
             "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
-            "Share checks between worker_launch.py and connector-first-guard.py; never open a key or connect to a vendor service.",
+            "Human login/dashboard asks require completed session resolver output for that provider and outcomes for every listed route, independently of skill signals; a successful route, an unrelated lookup or a command without a result does not clear the ask; empty lookups and local app sign-in controls pass (bin/connector_fallback.test.py, bin/skill_match.test.py, bin/routing_check.test.py).",
+            "Share checks between worker_launch.py, connector-first-guard.py and the Stop routing check; never open a key or connect to a vendor service.",
         ],
     },
     "hooks/outbound-message-guard.py": {

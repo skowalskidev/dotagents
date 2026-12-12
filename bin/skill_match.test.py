@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("skill_match", HERE / "skill_match.py")
 sm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sm)
@@ -53,6 +54,7 @@ class SkillMatchTests(unittest.TestCase):
                 use("Bash", "c1", command="codex exec -c 'apps.x.default_tools_approval_mode=\"approve\"' p"),
                 result("c1", "Permission denied by the auto-mode classifier"),
                 use("Bash", "rec1", command="python3 ~/.agents/bin/connector_registry.py record slack codex-app fail"),
+                result("rec1", "recorded fail for slack/codex-app at now"),
                 *after]
 
     def test_a_slack_read_that_asks_for_sign_in_with_routes_untried_flags(self):
@@ -62,7 +64,9 @@ class SkillMatchTests(unittest.TestCase):
     def test_a_slack_read_that_runs_the_ladder_to_the_end_passes(self):
         rows = sm.check(self.transcript(self.slack_read(
             use("Bash", "rec2", command="python3 ~/.agents/bin/connector_registry.py record slack chrome-web fail"),
+            result("rec2", "recorded fail for slack/chrome-web at now"),
             use("Bash", "rec3", command="python3 ~/.agents/bin/connector_registry.py record slack claude-ai fail"),
+            result("rec3", "recorded fail for slack/claude-ai at now"),
             say("Every route failed; run /mcp and sign in to claude.ai Slack."))))
         self.assertEqual(rows, [])
 

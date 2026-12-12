@@ -61,7 +61,101 @@ class ConnectorFirstTests(unittest.TestCase):
                                     'tool_name': tool, 'tool_input': data, 'cwd': str(self.cwd)}),
                                 capture_output=True, text=True, cwd=self.cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] if result.stdout else 'allow'
+        return json.loads(result.stdout)['hookSpecificOutput'].get('permissionDecision', 'allow') if result.stdout else 'allow'
+
+    def auth(self, entries):
+        path = self.base / 'session.jsonl'
+        path.write_text('\n'.join(json.dumps(entry) for entry in entries) + '\n')
+        return fallback.auth_problems(str(path))
+
+    def use(self, command, uid='resolve', tool='Bash'):
+        return {'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'name': tool, 'id': uid,
+             'input': {'cmd' if tool == 'exec_command' else 'command': command}}]}}
+
+    def result(self, text, uid='resolve', **extra):
+        return {'type': 'user', 'message': {'content': [
+            {'type': 'tool_result', 'tool_use_id': uid, 'content': text, **extra}]}}
+
+    def say(self, text):
+        return {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}
+
+    def ladder(self, provider='github', outcome='fail', json_output=False):
+        output = (json.dumps({'routes': [{'provider': provider, 'route': 'cli'}]}) if json_output else
+                  f'personal routes for {provider}.media.read, try in this order:\n1. {provider}/cli  [cli gh]  ok')
+        return [self.use(f'python3 connector_registry.py resolve {provider}.media.read'), self.result(output),
+                self.use(f'python3 connector_registry.py record {provider} cli {outcome}', 'record'),
+                self.result(f'recorded {outcome} for {provider}/cli at now', 'record')]
+
+    def test_login_gate_without_any_resolve_and_unmatched_prompt(self):
+        ask = self.say('Action needed: Sign in to GitHub to view the PR video.')
+        self.assertIn('resolve github.', ' '.join(self.auth([ask])))
+        for text in ('Action needed: Log-in to Hostinger hPanel.',
+                     'Action needed: Open the Hostinger dashboard.',
+                     '1. Sign in to GitHub.', '**Action needed:** Sign in to GitHub.',
+                     'Please sign in to ExampleVendor.'):
+            self.assertTrue(self.auth([self.say(text)]), text)
+
+    def test_login_gate_requires_resolver_output_and_completed_record(self):
+        ask = self.say('Please sign in to GitHub.')
+        for entries in (self.ladder()[:1], self.ladder()[:2], self.ladder()[:3],
+                        self.ladder()[:3] + [self.result('permission denied', 'record', is_error=True)]):
+            self.assertTrue(self.auth(entries + [ask]))
+        for as_json in (False, True):
+            self.assertFalse(self.auth(self.ladder(json_output=as_json) + [ask]))
+
+    def test_success_and_unrelated_resolve_do_not_authorize_login_ask(self):
+        ask = self.say('Action needed: Sign in to GitHub.')
+        self.assertIn('successful route', ' '.join(self.auth(self.ladder(outcome='ok') + [ask])))
+        self.assertIn('resolve github.', ' '.join(self.auth(self.ladder('slack') + [ask])))
+        self.assertTrue(self.auth([self.use('echo "connector_registry.py resolve github.media.read"'),
+                                   self.result('no personal route declares github.media.read; check tools'), ask]))
+
+    def test_empty_resolution_and_session_receipts_survive_user_turns(self):
+        entries = [self.use('python3 connector_registry.py resolve hostinger.metrics.read'),
+                   self.result('no personal route declares hostinger.metrics.read; check the host tool list', is_error=True),
+                   {'type': 'user', 'message': {'role': 'user', 'content': 'Continue.'}},
+                   self.say('Action needed: Open the Hostinger dashboard.')]
+        self.assertFalse(self.auth(entries))
+        # A later empty unrelated resolve cannot erase an outstanding route.
+        self.assertTrue(self.auth(self.ladder()[:2] + entries + [self.say('Sign in to GitHub.')]))
+
+    def test_auth_explanations_app_walks_and_old_requests_do_not_flag(self):
+        for text in ('No login required; GitHub fetch worked.', 'GitHub is already signed in.',
+                     'Do not sign in to GitHub.', 'The login screen renders correctly.',
+                     'Action needed: Tap Sign in on the localhost preview.'):
+            self.assertFalse(self.auth([self.say(text)]), text)
+        self.assertFalse(self.auth([self.say('Please sign in to GitHub.'), self.use('gh --version'),
+                                    self.say('The authenticated fetch worked.')]))
+
+    def test_native_codex_command_receipts(self):
+        entries = []
+        for item in self.ladder():
+            block = item['message']['content'][0]
+            if block['type'] == 'tool_use':
+                payload = {'type': 'function_call', 'name': 'exec_command', 'call_id': block['id'],
+                           'arguments': json.dumps({'cmd': block['input']['command']})}
+            else:
+                payload = {'type': 'function_call_output', 'call_id': block['tool_use_id'],
+                           'output': json.dumps({'exit_code': 0, 'output': block['content']})}
+            entries.append({'type': 'response_item', 'payload': payload})
+        entries.append({'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant',
+                         'content': [{'type': 'output_text', 'text': 'Please sign in to GitHub.'}]}})
+        self.assertFalse(self.auth(entries))
+        self.assertTrue(self.auth(entries[-1:]))
+
+    def test_browser_context_covers_read_click_and_cli_routes(self):
+        for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
+                     'mcp__playwright__browser_click', 'mcp__cua_repl__js'):
+            self.assertIn('resolve', fallback.browser_advice(tool, {}, str(self.cwd)))
+        with patch.object(fallback.shutil, 'which', return_value='/bin/gh'):
+            self.assertIn('github', fallback.browser_advice('mcp__chrome-devtools__new_page',
+                          {'url': 'https://github.com/user-attachments/assets/fixture'}, str(self.cwd)))
+        for kind in ('cli', 'mcp-http', 'codex-app', 'claude-connector'):
+            self.record['routes'][0]['kind'] = self.record['routes'][1]['kind'] = kind
+            self.save()
+            self.assertEqual(self.hook('mcp__chrome-devtools__navigate_page',
+                                      {'url': 'https://app.revenuecat.com'}), 'deny')
 
     def test_worker_dispatch_blocks_before_launch_with_control(self):
         args = type('Args', (), {'brief': self.brief, 'cwd': str(self.cwd), 'name': 'fixture',
