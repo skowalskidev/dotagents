@@ -23,6 +23,15 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("local-capacity.py")
+# Waits that only catch a hang scale with host load: AGENT_TEST_TIME_SCALE, which the contract suite sets per child
+# from its load-scaled timeout (hooks/config-contract.test.py run()), else 1. A child that starts in 2 s idle
+# missed an 8 s wait at load 37 on 8 CPUs and refused a landing (2026-12-13). No assertion here is about speed,
+# so a longer wait never weakens one.
+TIME_SCALE = max(1.0, float(os.environ.get("AGENT_TEST_TIME_SCALE") or 1))
+
+
+def wait_s(seconds: float) -> float:
+    return seconds * TIME_SCALE
 os.environ["AGENT_HEAVY_HOLD_FILE"] = os.path.join(tempfile.mkdtemp(), "heavy-hold.json")  # never this machine's hold
 # Every test reads the conservative profile unless it pins one: no registry, so never this box's own `dedicated`
 # (a run on a dedicated machine would otherwise waive the CPU lines the tests below check).
@@ -171,7 +180,7 @@ class GateTests(unittest.TestCase):
         for child in children:
             child.start()
         event.set()
-        answers = [queue.get(timeout=10) for _ in children]
+        answers = [queue.get(timeout=wait_s(10)) for _ in children]
         for child in children:
             child.join(10)
             self.assertEqual(child.exitcode, 0)
@@ -877,28 +886,28 @@ finally:
 import subprocess, sys
 from pathlib import Path
 result = subprocess.run([sys.executable, '-c', sys.argv[1], sys.argv[2]],
-                        capture_output=True, timeout=5)
+                        capture_output=True, timeout=%s)
 assert result.returncode == 75, result.stderr
 Path(sys.argv[3]).write_text('competitor excluded')
-"""
+""" % wait_s(5)
         wrapper = """
 import os, subprocess, sys
 fds = tuple(int(value) for value in
             os.environ.get('LOCAL_CAPACITY_LEGACY_FDS', '').split(',') if value)
 assert fds and all(fd > 0 for fd in fds)
 options = {'pass_fds': fds} if sys.argv[1] == 'preserve' else {}
-result = subprocess.run(sys.argv[2:], env=os.environ.copy(), timeout=10, **options)
+result = subprocess.run(sys.argv[2:], env=os.environ.copy(), timeout=%s, **options)
 sys.exit(result.returncode)
-"""
+""" % wait_s(10)
         for mode in ("preserve", "omit"):
             with self.subTest(mode=mode):
                 marker.unlink(missing_ok=True)
                 result = subprocess.run(
                     [sys.executable, str(SCRIPT), "--root", str(self.root),
                      "run", "--owner", "wrapper-test", "--", sys.executable, "-c", wrapper,
-                     mode, sys.executable, str(SCRIPT), "stage", "--timeout-seconds", "5",
+                     mode, sys.executable, str(SCRIPT), "stage", "--timeout-seconds", str(wait_s(5)),
                      "--", sys.executable, "-c", payload, competitor, str(lock_path), str(marker)],
-                    env=env, capture_output=True, text=True, timeout=20)
+                    env=env, capture_output=True, text=True, timeout=wait_s(20))
                 if mode == "preserve":
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(marker.read_text(), "competitor excluded")
@@ -929,7 +938,7 @@ sys.exit(result.returncode)
                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         group = None
         try:
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + wait_s(8)
             while time.monotonic() < deadline:
                 lease = gate.read_state(self.root)
                 if lease and lease["child"] and "pgid" in lease["child"]:
@@ -938,7 +947,7 @@ sys.exit(result.returncode)
                 time.sleep(0.05)
             self.assertIsNotNone(group)
             runner.kill()
-            runner.wait(timeout=5)
+            runner.wait(timeout=wait_s(5))
             fd = os.open(lock_path, os.O_RDONLY)
             try:
                 with self.assertRaises(BlockingIOError):
@@ -1190,7 +1199,7 @@ sys.exit(result.returncode)
                 "'gate',sys.executable,'-c','from pathlib import Path; Path(sys.argv[1]).touch()',sys.argv[3]],"
                 "pass_fds=(r,),start_new_session=True); os._exit(0)")
         parent = subprocess.run([sys.executable, "-c", code, str(SCRIPT), str(self.root), str(marker)],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=wait_s(5))
         self.assertEqual(parent.returncode, 0, parent.stderr)
         time.sleep(0.3)
         self.assertFalse(marker.exists())
@@ -1209,7 +1218,7 @@ sys.exit(result.returncode)
         runner = subprocess.Popen([sys.executable, "-c", code, str(SCRIPT), str(self.root)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         try:
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + wait_s(8)
             while time.monotonic() < deadline:
                 if (self.root / "lease.json").exists():
                     try:
@@ -1222,7 +1231,7 @@ sys.exit(result.returncode)
             else:
                 self.fail("runner did not record child")
             runner.send_signal(signal.SIGINT)
-            _, stderr = runner.communicate(timeout=10)
+            _, stderr = runner.communicate(timeout=wait_s(10))
             self.assertEqual(runner.returncode, 130, stderr)
             self.assertFalse(gate.group_alive(lease["child"]["pgid"]))
             current = gate.read_state(self.root)
@@ -1500,7 +1509,7 @@ class PriorityTests(unittest.TestCase):
                    LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_HOST_JSON=str(self.root / "host.json"))
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
-                              env=env, capture_output=True, text=True, timeout=20)
+                              env=env, capture_output=True, text=True, timeout=wait_s(20))
 
     def test_unreadable_simctl_defers_run_with_75_and_never_launches(self):
         """A failed simulator probe is unknown host state: exit 75 like the CPU probe, never 1 or a launch."""
@@ -1849,14 +1858,14 @@ class PriorityTests(unittest.TestCase):
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
         io_wait = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
-                                 env=env, capture_output=True, text=True, timeout=20)
+                                 env=env, capture_output=True, text=True, timeout=wait_s(20))
         self.assertEqual(io_wait.returncode, 0, io_wait.stdout)
         self.assertTrue(io_wait.stdout.startswith("GO idle=57% (min 20) load=200.0"), io_wait.stdout)
         (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
         defer = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
-                               env=env, capture_output=True, text=True, timeout=20)
+                               env=env, capture_output=True, text=True, timeout=wait_s(20))
         self.assertEqual(defer.returncode, gate.BUSY)
         self.assertTrue(defer.stdout.startswith("DEFER idle=8%"), defer.stdout)
         self.assertIn("CPU idle 8% is below 20%", defer.stdout)
@@ -1874,7 +1883,7 @@ class PriorityTests(unittest.TestCase):
             for args in (("run", "--owner", "prober", "--wait-min", "0", "--", sys.executable, "-c", "pass"), ("cpu",),
                          ("claim-sim", "--udid", SIM, "--owner", "prober")):
                 result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
-                                        env=env, capture_output=True, text=True, timeout=20)
+                                        env=env, capture_output=True, text=True, timeout=wait_s(20))
                 self.assertEqual(result.returncode, gate.BUSY, (args, result.stderr))
                 self.assertIn(message, result.stderr)
         self.assertIsNone(gate.read_state(self.root))
@@ -3205,7 +3214,7 @@ class SessionOwnershipTests(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
-                              capture_output=True, text=True, check=True, timeout=10)
+                              capture_output=True, text=True, check=True, timeout=wait_s(10))
 
     def test_parent_protects_nested_stack_but_not_sibling_or_unrelated_repository(self):
         workspaces = [str(path) for path in (self.nested, self.sibling, self.unrelated)]
@@ -3395,7 +3404,7 @@ class SessionOwnershipTests(unittest.TestCase):
             shutdown.assert_not_called()
         env = self.fake_host()
         retained = subprocess.run(["bash", str(gate.PORT_REGISTRY), "can-reap-workspace", str(self.nested)],
-                                  env=env, capture_output=True, text=True, timeout=10)
+                                  env=env, capture_output=True, text=True, timeout=wait_s(10))
         self.assertEqual(retained.returncode, 2, retained.stderr)
 
     def test_reap_requires_confirmed_absence_and_known_session_snapshot(self):
@@ -3405,11 +3414,11 @@ class SessionOwnershipTests(unittest.TestCase):
         broken.symlink_to(self.base / "absent-target")
         for path, expected in ((missing, 0), (self.nested, 1), (broken, 2)):
             result = subprocess.run(["bash", str(gate.PORT_REGISTRY), "can-reap-workspace", str(path)],
-                                    env=env, capture_output=True, text=True, timeout=10)
+                                    env=env, capture_output=True, text=True, timeout=wait_s(10))
             self.assertEqual(result.returncode, expected, (path, result.stderr))
         (self.base / "fake-bin/ps").write_text("#!/bin/sh\nexit 1\n")
         result = subprocess.run(["bash", str(gate.PORT_REGISTRY), "can-reap-workspace", str(missing)],
-                                env=env, capture_output=True, text=True, timeout=10)
+                                env=env, capture_output=True, text=True, timeout=wait_s(10))
         self.assertEqual(result.returncode, 2)
 
     @unittest.skipIf(os.getuid() == 0, "root bypasses directory permissions")
@@ -3418,7 +3427,7 @@ class SessionOwnershipTests(unittest.TestCase):
         self.checkout.chmod(0)
         try:
             result = subprocess.run(["bash", str(gate.PORT_REGISTRY), "can-reap-workspace", str(self.nested)],
-                                    env=env, capture_output=True, text=True, timeout=10)
+                                    env=env, capture_output=True, text=True, timeout=wait_s(10))
             self.assertEqual(result.returncode, 2, result.stderr)
         finally:
             self.checkout.chmod(0o755)
@@ -3460,7 +3469,7 @@ say() { :; }
 kill() { printf '%s\\n' "$*" >> "$SIGNALS"; }
 sleep() { :; }
 """ + sweep + "\nsweep\n"
-        result = subprocess.run(["bash"], input=program, env=env, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(["bash"], input=program, env=env, capture_output=True, text=True, timeout=wait_s(15))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(signals.read_text().splitlines(), ["-TERM 990001"])
         self.assertIn(str(self.nested), registry.read_text())
@@ -3484,7 +3493,7 @@ esac
         program = "TAB=\"$(printf '\\t')\"\nQUIET=1\nsay() { :; }\n" + sweep
         program += '\nkill_orphan_on_port() { printf "UNSAFE\\n"; }\nsweep\n'
         result = subprocess.run(["bash"], input=program, env={**os.environ, "REGISTRY_SH": str(fake),
-                                "TMP": str(self.base)}, capture_output=True, text=True, timeout=10)
+                                "TMP": str(self.base)}, capture_output=True, text=True, timeout=wait_s(10))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("UNSAFE", result.stdout)
 
@@ -3558,7 +3567,7 @@ esac
     def test_detector_recognizes_native_hosts_without_arguments_and_reconcile_retains_child_lane(self):
         env = self.fake_host()
         sessions = subprocess.run(["bash", str(gate.PORT_REGISTRY), "sessions"],
-                                  env=env, capture_output=True, text=True, check=True, timeout=10)
+                                  env=env, capture_output=True, text=True, check=True, timeout=wait_s(10))
         self.assertEqual(set(sessions.stdout.splitlines()), {str(self.checkout), str(self.checkout / "apps/api")})
         # Use only the Codex cwd to prove that host alone protects the nested lane.
         (self.base / "fake-bin/ps").write_text("#!/bin/sh\nprintf '103 codex\\n'\n")
@@ -3571,7 +3580,7 @@ esac
             "| %s | %s | %s | fixture | 2000-01-01T00:00:00Z | - |\n" % (port, path.name, path)
             for port, path in ((39001, self.nested), (39002, self.sibling), (39003, self.unrelated))) + "\n## Waiting\n")
         rows = subprocess.run(["bash", str(gate.PORT_REGISTRY), "list", "--tsv"],
-                              env=env, capture_output=True, text=True, check=True, timeout=10)
+                              env=env, capture_output=True, text=True, check=True, timeout=wait_s(10))
         self.assertEqual(len(rows.stdout.splitlines()), 1, rows.stdout)
         self.assertIn(str(self.nested), rows.stdout)
         self.assertNotIn(str(self.sibling), registry.read_text())
@@ -3597,18 +3606,18 @@ esac
                 ps.write_text(ps_text)
                 lsof.write_text(lsof_text.replace("#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in *-iTCP:*) exit 0 ;; esac\n", 1))
                 result = subprocess.run(["bash", str(gate.PORT_REGISTRY), "sessions"],
-                                        env=env, capture_output=True, text=True, timeout=10)
+                                        env=env, capture_output=True, text=True, timeout=wait_s(10))
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
                 registry = Path(env["PORT_REGISTRY_FILE"])
                 registry.write_text("## Held\n| 39001 | child | %s | fixture | 2000-01-01T00:00:00Z | - |\n" % self.nested)
                 rows = subprocess.run(["bash", str(gate.PORT_REGISTRY), "list", "--tsv"],
-                                      env=env, capture_output=True, text=True, check=True, timeout=10)
+                                      env=env, capture_output=True, text=True, check=True, timeout=wait_s(10))
                 self.assertIn(str(self.nested), rows.stdout)
                 self.assertIn("ownership unknown", rows.stderr)
         ps.write_text("#!/bin/sh\nprintf '101 codex-helper\\n102 /bin/zsh\\n'\n")
         result = subprocess.run(["bash", str(gate.PORT_REGISTRY), "sessions"],
-                                env=env, capture_output=True, text=True, check=True, timeout=10)
+                                env=env, capture_output=True, text=True, check=True, timeout=wait_s(10))
         self.assertEqual(result.stdout, "")  # A successful empty snapshot is genuinely unowned.
 
     def test_failed_git_probe_for_nested_candidate_prevents_sweep_and_keeps_port(self):
@@ -3627,7 +3636,7 @@ esac
         registry = Path(env["PORT_REGISTRY_FILE"])
         registry.write_text("## Held\n| 39001 | child | %s | fixture | 2000-01-01T00:00:00Z | - |\n" % self.nested)
         rows = subprocess.run(["bash", str(gate.PORT_REGISTRY), "list", "--tsv"],
-                              env=env, capture_output=True, text=True, check=True, timeout=10)
+                              env=env, capture_output=True, text=True, check=True, timeout=wait_s(10))
         self.assertIn(str(self.nested), rows.stdout)
         self.assertIn("ownership unknown", rows.stderr)
 

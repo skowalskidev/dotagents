@@ -589,6 +589,10 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     if "input" not in kw:
         kw.setdefault("stdin", subprocess.DEVNULL)
     kw.setdefault("timeout", RUN_TIMEOUT_S)
+    # The child's own hang waits scale by the same factor, read at launch (load climbs during a run): a child
+    # test multiplies each wait by AGENT_TEST_TIME_SCALE (bin/local-capacity.test.py wait_s).
+    scale = load_scaled_timeout(_host_load1(), os.cpu_count()) / RUN_TIMEOUT_BASE_S
+    kw["env"] = dict(kw.get("env") or os.environ, AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired:
@@ -4231,6 +4235,10 @@ def check_suite_timeout_scales_with_host_load() -> None:
             pass
         result = run(["sleep", "0.5"], timeout=10)
         check(result.returncode == 0, "run() overrode an explicit per-call timeout with the default")
+        probe = "import os; print(os.environ.get('AGENT_TEST_TIME_SCALE', ''), os.environ.get('KEEP', ''))"
+        seen = run([sys.executable, "-c", probe], timeout=30, env=dict(os.environ, KEEP="kept")).stdout.split()
+        check(len(seen) == 2 and float(seen[0]) >= 1.0 and seen[1] == "kept",
+              f"run() must pass AGENT_TEST_TIME_SCALE (>= 1) to each child, keeping a caller's env, got {seen}")
         RUN_TIMEOUT_S = 0.2
         try:
             run(["sleep", "1"])

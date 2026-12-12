@@ -1430,20 +1430,29 @@ def long_transcript_failures(only: str) -> tuple:
     the start of the session still counts (bin/transcript_index.py; 9 Dec 2026, 4+ timed-out merge checks)."""
     if only and only not in "long-transcript":
         return [], 0
+    import resource
     import time as _t
     failures = []
     big = long_transcript(TMP / "transcripts" / "long-orchestrator.jsonl", "merge #1186")
     timings = []
+
+    def child_cpu() -> float:
+        r = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return r.ru_utime + r.ru_stime
+
     for label in ("cold", "warm"):
-        start = _t.monotonic()
+        start, cpu0 = _t.monotonic(), child_cpu()
         reason = run(f"{M} 1186", session="long", transcript_file=big)
-        took = _t.monotonic() - start
-        timings.append(f"{label} {took:.2f}s")
+        took, cpu = _t.monotonic() - start, child_cpu() - cpu0
+        timings.append(f"{label} {took:.2f}s wall, {cpu:.2f}s cpu")
         if reason:
             failures.append(f"long-transcript {label}: the order typed first was not honored: {reason[:200]!r}")
-        limit = 5.0  # the merge check's target; the guard before the index took 16 s here, cold and warm
-        if took > limit:
-            failures.append(f"long-transcript {label}: the guard took {took:.1f}s on {LONG_MB} MB (limit {limit}s)")
+        # The budget is the guard's own CPU time: the regression it guards against (16 s of re-parsing, cold and
+        # warm, before the index) is CPU work, and CPU time does not grow when other processes share the cores.
+        # Wall time read 9.8 s at load 37 on 8 CPUs for a guard that takes 3 s idle (2026-12-13 landing refusal).
+        limit = 5.0
+        if cpu > limit:
+            failures.append(f"long-transcript {label}: the guard used {cpu:.1f}s of CPU on {LONG_MB} MB (limit {limit}s)")
     # A hold typed after the order, at the end of the same 150 MB session, still stops it (the index reads the tail).
     with open(big, "a") as f:
         f.write(json.dumps({"type": "user", "timestamp": "2026-03-01T11:00:00.000Z", "origin": {"kind": "human"},
