@@ -57,9 +57,13 @@ def make_home(tmp):
     proj.mkdir(parents=True)
     now = time.time()
 
-    def hook_err(ts, cmd):
-        return {"timestamp": iso(ts), "cwd": "/w", "attachment": {"type": "hook_non_blocking_error", "hookEvent": "Stop",
-                "hookName": "Stop", "command": cmd, "stderr": "Traceback\nKeyError: 'x'", "exitCode": 1}}
+    def hook_err(ts, cmd, event="Stop"):
+        return {"timestamp": iso(ts), "cwd": "/w", "attachment": {"type": "hook_non_blocking_error", "hookEvent": event,
+                "hookName": event, "command": cmd, "stderr": "Traceback\nKeyError: 'x'", "exitCode": 1}}
+
+    def hook_ok(ts, cmd, event="Stop"):
+        return {"timestamp": iso(ts), "cwd": "/w", "attachment": {"type": "hook_success", "hookEvent": event,
+                "hookName": event, "command": cmd, "stderr": "", "exitCode": "0"}}
 
     def mcp_err(ts, name, err):
         return {"timestamp": iso(ts), "attachment": {"type": "deferred_tools_delta", "failedMcpServers": [
@@ -73,6 +77,15 @@ def make_home(tmp):
         "s2.jsonl": [hook_err(now - 300, "$HOME/.agents/bin/crashy.py hook"), mcp_err(now - 300, "dead", "CONNECTION_CLOSED"),
                      mcp_err(now - 250, "repaired", "ENOENT: no such file or directory, posix_spawn '/bin/sh'"),
                      hook_err(now - 90000, "$HOME/.agents/bin/old.py hook"), hook_err(now - 90000, "$HOME/.agents/bin/old.py")],
+        # healed: crashed in two sessions, then ran clean after the repair (auto-resolves)
+        # halfhealed: crashed on Stop and UserPromptSubmit, ran clean only on UserPromptSubmit (still broken)
+        "s3.jsonl": [hook_err(now - 900, "$HOME/.agents/bin/healed.py hook"),
+                     hook_err(now - 900, "$HOME/.agents/bin/halfhealed.py hook"),
+                     hook_err(now - 890, "$HOME/.agents/bin/halfhealed.py hook", "UserPromptSubmit")],
+        "s4.jsonl": [hook_err(now - 800, "$HOME/.agents/bin/healed.py hook"),
+                     hook_err(now - 800, "$HOME/.agents/bin/halfhealed.py hook"),
+                     hook_ok(now - 700, "$HOME/.agents/bin/healed.py hook"),
+                     hook_ok(now - 700, "$HOME/.agents/bin/halfhealed.py hook", "UserPromptSubmit")],
     }
     for name, recs in sessions.items():
         (proj / name).write_text("".join(json.dumps(r) + "\n" for r in recs) + "not json\n")
@@ -95,9 +108,10 @@ def main():
         check("scan exits 1 when broken", rc == 1, out)
         for want in ("hooks/missing.sh", "file missing", "hooks/broken.py", "does not compile", "hooks/noexec.sh",
                      "not executable", "mcp:venvtool", "broken symlink", "recreate that virtualenv",
-                     "bin/crashy.py", "2 sessions", "mcp:dead"):
+                     "bin/crashy.py", "2 sessions", "mcp:dead", "bin/halfhealed.py"):
             check(f"finds {want}", want in out, out)
-        for bad in ("hooks/good.sh", "mcp:fine", "mcp:remote", "bin/old.py", "mcp:blip", "mcp:repaired", "SECRET_ARG"):
+        for bad in ("hooks/good.sh", "mcp:fine", "mcp:remote", "bin/old.py", "mcp:blip", "mcp:repaired", "SECRET_ARG",
+                    "bin/healed.py"):
             check(f"silent on {bad}", bad not in out, out)
         state = json.loads((home / ".agents" / "state" / "config-health.json").read_text())
         check("state keeps streaks", "hooks/missing.sh" in state["parts"] and state["parts"]["hooks/missing.sh"]["firstSeen"] > 0)
