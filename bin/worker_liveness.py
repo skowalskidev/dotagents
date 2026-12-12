@@ -314,12 +314,11 @@ def dispatch(address, text, **kwargs):
     result = confirm_send(address, text, **kwargs)
     if result.get('pending'):
         at = pending.get('at', time.time())
-        if time.time() - at <= 2 * QUIET_MIN * 60:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_file.write_text(path, json.dumps(dict(at=at, before=result.get('before'),
-                                                       created_ms=result.get('created_ms'), receipt=result.get('receipt'))), mode=0o600)
-            return result
-        result.update(pending=False, verdict='WEDGED')
+        # Send age says nothing about progress. The shared observer owns WEDGED deadlines.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps(dict(at=at, before=result.get('before'),
+                                                   created_ms=result.get('created_ms'), receipt=result.get('receipt'))), mode=0o600)
+        return result
     path.unlink(missing_ok=True)
     if not result['delivered']:
         result['next'] = ('python3 ~/.agents/bin/worker_launch.py relaunch ' + shlex.quote(address)

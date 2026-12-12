@@ -112,6 +112,26 @@ class Progress(unittest.TestCase):
             return subprocess.CompletedProcess(cmd,0,json.dumps(value),'')
         self.assertFalse(wl.confirm_send('box/t7','resume',before=12,run=run,sleep=lambda _:None)['delivered'])
 
+    def test_long_healthy_work_keeps_pending_receipt_without_resending(self):
+        sends=[]
+        progress=[0]
+        def run(cmd,**kw):
+            if cmd[1]=='get': value=self.term
+            elif cmd[1]=='read':
+                progress[0]+=1
+                value={'text':f'Completed {progress[0]} test groups\n• Working (esc to interrupt)'}
+            else:
+                sends.append(cmd)
+                value={'turn':12,'started':True}
+            return subprocess.CompletedProcess(cmd,0,json.dumps(value),'')
+        with patch.object(wl,'state_dir',return_value=self.root):
+            results=[]
+            for at in (100,2501,2502):
+                with patch.object(wl.time,'time',return_value=at):
+                    results.append(wl.dispatch('box/t7','run suite',run=run,sleep=lambda _:None))
+            self.assertEqual([r.get('pending') for r in results],[True,True,True])
+            self.assertEqual(len(sends),1)
+
     def test_done_idle_worker_never_acquires_a_progress_deadline(self):
         state={}
         term=dict(self.term,status='done')

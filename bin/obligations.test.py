@@ -529,6 +529,8 @@ with patch.object(ob, 'refused_config', return_value=[]):
     task = {'id': 'cron1', 'job_id': 'cron1', 'session': 'strict', 'armed_session': 'strict',
             'listed_session': 'strict', 'status': 'pending', 'cron': '* * * * *', 'recurring': True,
             'created': dt.datetime.now().isoformat(), 'prompt': 'readout', 'last_fired': None}
+    clock_before = os.environ.get('SCHEDULED_TASKS_NOW')
+    os.environ['SCHEDULED_TASKS_NOW'] = task['created']  # This case observes before its next minute, regardless of wall time.
     sched.save(r, [task])
     s = snap(r)
     check(ob.continuation_gate(s, '') == '', f'armed CronList-mirrored cron allows: {ob.continuation_gate(s, "")}')
@@ -538,6 +540,10 @@ with patch.object(ob, 'refused_config', return_value=[]):
     check(ob.continuation_gate(snap(r), '') == '', f'CronList hook supplies live mirror evidence: {ob.continuation_gate(snap(r), "")}')
     sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': []}})
     check('work' in ob.continuation_gate(snap(r), ''), 'missing CronList job clears old proof')
+    if clock_before is None:
+        os.environ.pop('SCHEDULED_TASKS_NOW', None)
+    else:
+        os.environ['SCHEDULED_TASKS_NOW'] = clock_before
 
     # PR reconciliation writes evidence, repoints the exact head and is idempotent.
     for state in ('MERGED', 'CLOSED'):
