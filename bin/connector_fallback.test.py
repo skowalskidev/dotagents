@@ -170,7 +170,9 @@ class ConnectorFirstTests(unittest.TestCase):
         # The billing-boundary check reads this host's live registry and login; it is not under test here.
         with patch.object(fallback, 'brief_problem', return_value=None), patch.object(
                 worker_launch, 'started', return_value=(True, '')), patch.object(
-                worker_launch, 'login_problem', return_value=''):
+                worker_launch, 'login_problem', return_value=''), patch.object(
+                worker_launch, 'repo_boundary', return_value='personal'), patch.object(
+                worker_launch, 'place_worker', return_value=(0, {'local': True, 'name': 'here'}, 'fixture')):
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 0)
         self.assertEqual(run.call_args.args[0][:2], ['hc', 'run'])
@@ -275,6 +277,49 @@ class ConnectorFirstTests(unittest.TestCase):
         run.assert_not_called()
         cmd = 'python3 worker_launch.py --name x --on remote --cwd /home/worker/remote-project ' + shlex.quote(self.brief)
         self.assertEqual(self.hook('Bash', {'command': cmd}), 'deny')
+
+    def test_automatic_remote_placement_rechecks_dispatch_context_before_auth(self):
+        # The source has no vendor route in its boundary; the dispatch project has one.
+        # The final remote path must never stand in for that local dispatch context.
+        source = self.base / 'unregistered-source'
+        self.ident.write_text(json.dumps({'workOrgMatch': 'WorkOrg',
+                                         'connectorRoots': {'personal': str(self.root)}}))
+        args = type('Args', (), {'brief': self.brief, 'cwd': str(source), 'name': 'fixture',
+                               'on': None, 'parent': None, 'wait': 0})()
+        check_brief = fallback.brief_problem
+        with patch.object(registry, 'origin', side_effect=lambda cwd: 'git@example.test:WorkOrg/app.git'
+                          if str(cwd) == str(source) else 'git@example.test:me/app.git'), patch.object(
+                worker_launch.Path, 'cwd', return_value=self.cwd), patch.object(
+                worker_launch, 'repo_boundary', return_value='personal'), patch.object(
+                worker_launch, 'place_worker', return_value=(0, {'local': False, 'name': 'remote'}, 'fixture')), \
+                patch.object(worker_launch, 'targets', return_value=('remote-ssh', 'remote-herdr')), patch.object(
+                worker_launch, 'remote_home', return_value='/home/worker'), patch.object(
+                fallback, 'brief_problem', wraps=check_brief) as checked, patch.object(
+                worker_launch, 'login_problem') as login:
+            run = unittest.mock.Mock()
+            rc, result = worker_launch.launch(args, run=run)
+        self.assertEqual(rc, 2)
+        self.assertIn('Connector-first', result['error'])
+        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(source), str(self.cwd)])
+        login.assert_not_called()
+        run.assert_not_called()
+        self.assertIsNone(args.on)
+        self.assertEqual(args.cwd, str(source))
+
+    def test_automatic_local_placement_keeps_source_connector_context(self):
+        args = type('Args', (), {'brief': 'Review the patch.', 'cwd': str(self.cwd), 'name': 'fixture',
+                               'on': None, 'parent': None, 'wait': 0})()
+        run = unittest.mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+        with patch.object(worker_launch, 'repo_boundary', return_value='personal'), patch.object(
+                worker_launch, 'place_worker', return_value=(0, {'local': True, 'name': 'here'}, 'fixture')), patch.object(
+                worker_launch, 'started', return_value=(True, '')), patch.object(
+                worker_launch, 'login_problem', return_value='') as login, patch.object(
+                fallback, 'brief_problem', return_value=None) as checked:
+            rc, _ = worker_launch.launch(args, run=run)
+        self.assertEqual(rc, 0)
+        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(self.cwd), str(self.cwd)])
+        login.assert_called_once()
+        self.assertNotIn('--on', run.call_args.args[0])
 
     def test_malformed_hook_and_offline_python_pass(self):
         self.assertEqual(self.hook('mcp__claude-in-chrome__navigate', {'url': 'https://[bad'}), 'allow')
