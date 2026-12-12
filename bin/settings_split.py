@@ -38,6 +38,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
+
 REPO = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))
 FETCH_EVERY_S = 600
 FETCH_TIMEOUT_S = 6
@@ -81,10 +84,7 @@ def split(repo=REPO, machine=MACHINE):
     merged = json.loads(machine.read_text()) if machine.exists() else {}
     merged.update(added)
     machine.parent.mkdir(parents=True, exist_ok=True)
-    tmp = machine.with_name(machine.name + ".tmp")
-    tmp.write_text(json.dumps(merged, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
-    tmp.replace(machine)
+    atomic_file.write_text(machine, json.dumps(merged, indent=2) + "\n", mode=0o600)
     path.write_text(committed_text)
     return sorted(added), []
 
