@@ -183,10 +183,37 @@ def test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary():
               f"cli: landable list wrong: {cli.stdout!r}")
 
 
+def test_a_refused_landing_reaches_its_owner_at_the_next_turn():
+    """2026-12-12: the marshal refused a branch (contract criteria red) and its owner heard nothing for 95 min,
+    because landable() skips blocked branches. A marshal refusal blocks the owner's next turn once, with the
+    note; the owner's own blocker does not; re-enqueueing clears it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config, state = make_repo(tmp), Path(tmp) / "state"
+        draft(config, "refused", minutes_ago=30)
+        draft(config, "parked", minutes_ago=30)
+        for b in ("refused", "parked"):
+            cb.claim(config, f"config-update/{b}", "s1")
+        cb.block(config, "config-update/parked", "s1", "waiting on main suite fix first")
+        cb.block(config, "config-update/refused", "marshal", "land check exit 1: criteria failed; fix it", by="marshal")
+        check(cb.failed_lands(config, "s1") == [("config-update/refused", "land check exit 1: criteria failed; fix it")],
+              f"failed_lands: expected only the marshal refusal, got {cb.failed_lands(config, 's1')}")
+        check(cb.failed_lands(config, "s2") == [], "failed_lands: another session's refusal leaked")
+        out = hook(config, "Stop", "s1", state, last_assistant_message="Waiting on the queue.")
+        check('"decision": "block"' in out and "config-update/refused" in out and "criteria failed" in out
+              and "config-update/parked" not in out,
+              f"turn boundary: the refusal was not surfaced to its owner: {out!r}")
+        data = cb.load(config, "config-update/refused")
+        cb.save(config, "config-update/refused", dict(data, status="queued"))
+        check(cb.failed_lands(config, "s1") == [], "a re-enqueued branch still reads as refused")
+        cb.block(config, "config-update/refused", "s1", "owner parked it for a main fix")
+        check(cb.failed_lands(config, "s1") == [], "the owner's own blocker still reads as a marshal refusal")
+
+
 def main():
     tests = [test_claim_from_worktree_add_and_stop_gate, test_gate_is_bounded_and_releases_on_landing,
              test_delegated_worker_is_never_blocked, test_adoptable_after_idle_window_and_adopt_transfers,
-             test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary]
+             test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary,
+             test_a_refused_landing_reaches_its_owner_at_the_next_turn]
     for t in tests:
         try:
             t()
