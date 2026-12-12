@@ -382,13 +382,6 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
     free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
-- **DO let `bin/worker_launch.py` place each launch when `--on` is omitted:** it calls
-  `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
-  on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` to set the platform;
-  otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
-  Use `--on here` for an explicit local override. Each launch prints one placement line with its reason.
-  NUMBER: zero omitted-`--on` launches bypass placement. TEST (`bin/worker_launch.test.py`): a busy Mac
-  and idle Linux send `--needs any` to Linux; `--needs macos` selects the busy Mac; `--on here` stays local.
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable
