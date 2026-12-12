@@ -46,6 +46,9 @@ if log:
         f.write(f"end {os.getcwd()} {time.time()}\\n")
 exits = os.environ.get("STUB_SUITE_EXITS", "").split(",")
 code = int(exits[n]) if n < len(exits) and exits[n] else 0
+bad = os.environ.get("STUB_SUITE_FAIL_IF_FILE")  # a break the affected criteria miss: every other run fails on it
+if bad and "--affected" not in sys.argv:
+    code = 1 if os.path.exists(bad) else 0
 if code == 1 and not os.environ.get("STUB_SUITE_SILENT"):
     print("FAIL  stub-criterion", file=sys.stderr)  # the real suite names each failing criterion
 sys.exit(code)
@@ -249,8 +252,10 @@ def test_a_post_merge_failure_reverts_the_landing_and_reports():
         out = r.stdout + r.stderr
         check(r.returncode == 0, f"revert: the landing itself must succeed: {out!r}")
         ran = calls_of(calls)
-        check(len(ran) == 3 and ran[0].startswith("--affected") and ran[1] == "" and ran[2] == "--last-failed",
-              f"revert: expected an affected pre-land run, one full post-merge run and one rerun, got {ran}")
+        check(len(ran) == 4 and ran[0].startswith("--affected") and ran[1] == "" and ran[2] == "--last-failed"
+              and ran[3] == "--only stub-criterion",
+              f"revert: expected an affected pre-land run, one full post-merge run, one rerun and one run of the "
+              f"failing criterion on the base, got {ran}")
         tip = repo.origin_main()
         check(tip != landed and git(repo.origin, "merge-base", "--is-ancestor", landed, tip) == "",
               "revert: no revert commit on top of the landing")
@@ -382,6 +387,112 @@ def test_a_post_merge_exit_naming_no_criterion_is_never_reverted():
         common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         rows = [json.loads(x) for x in (common / "agent-config-postmerge.jsonl").read_text().splitlines()]
         check(rows and rows[-1]["result"] == "unknown" and rows[-1]["exit"] == 1, f"no-criterion: row {rows}")
+
+
+def _land_three(repo, tmp, calls, names, files, **env):
+    """Land one worktree per name through the marshal's path (AGENT_LAND_BY_MARSHAL=1): each records a pending
+    post-merge and starts none. Returns the landed shas."""
+    shas = []
+    for name, filename in zip(names, files):
+        wt = repo.worktree(name, filename)
+        r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="",
+                     AGENT_LAND_POST_MERGE="async", AGENT_LAND_BY_MARSHAL="1", **env)
+        check(r.returncode == 0, f"coalesce: {name} did not land: {r.stderr!r}")
+        shas.append(git(wt, "rev-parse", "HEAD"))
+    return shas
+
+
+def _rows(repo):
+    common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    path = common / "agent-config-postmerge.jsonl"
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_three_landings_start_one_post_merge_not_three():
+    """Coalesced post-merge: under the marshal each landing records its sha as pending and starts no full suite;
+    one --post-merge-pending run covers all three on the newest sha and clears them (2026-12-12: each of 24
+    landings waited 14.1 min on average for the previous landing's own full suite). A run the marshal did not
+    start leaves the pending landings to it while it runs with entries queued."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        calls = Path(tmp) / "calls"
+        shas = _land_three(repo, tmp, calls, ("one", "two", "three"), ("one.txt", "two.txt", "three.txt"))
+        ran = calls_of(calls)
+        check(len(ran) == 3 and all(c.startswith("--affected") for c in ran),
+              f"coalesce: a landing under the marshal ran more than its affected criteria: {ran}")
+        check([p["sha"] for p in mod.read_pending(str(repo.config))] == shas,
+              f"coalesce: pending is not the three landings in order: {mod.read_pending(str(repo.config))}")
+        common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        import fcntl
+        marshal = os.open(common / "agent-config-marshal.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(marshal, fcntl.LOCK_EX)
+        (common / "agent-config-land-queue").mkdir()
+        entry = common / "agent-config-land-queue" / "config-update__later.json"
+        entry.write_text(json.dumps({"branch": "config-update/later", "head": "c" * 40, "finished_at": 0,
+                                     "enqueued_at": 0, "attempts": 0}))
+        try:
+            held = repo.run(repo.config, "--post-merge-pending", STUB_SUITE_CALLS=str(calls))
+        finally:
+            os.close(marshal)
+            entry.unlink()
+        check(len(calls_of(calls)) == 3 and len(mod.read_pending(str(repo.config))) == 3
+              and "the marshal runs one post-merge" in held.stdout,
+              f"coalesce: a direct run did not leave the pending landings to the running marshal: {held.stdout!r}")
+        r = repo.run(repo.config, "--post-merge-pending", "--from-marshal", STUB_SUITE_CALLS=str(calls))
+        ran = calls_of(calls)
+        check(r.returncode == 0 and ran[3:] == [""], f"coalesce: expected exactly one full suite, got {ran[3:]} {r.stderr!r}")
+        check(mod.read_pending(str(repo.config)) == [], "coalesce: the covered landings are still pending")
+        rows = _rows(repo)
+        check(rows and rows[-1]["result"] == "pass" and rows[-1]["sha"] == shas[-1] and rows[-1]["range"] == shas,
+              f"coalesce: no pass row covering all three on the newest sha: {rows}")
+        check(repo.origin_main() == shas[-1], "coalesce: a passing run moved main")
+
+
+def test_a_failing_range_reverts_only_the_landing_that_first_fails():
+    """A full-suite failure on a coalesced range runs only the failing criteria on the range's base and at each
+    landing, oldest first, confirms each failure once, and reverts only the landing that first fails."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        calls = Path(tmp) / "calls"
+        shas = _land_three(repo, tmp, calls, ("one", "two", "three"), ("one.txt", "breaks.txt", "three.txt"),
+                           STUB_SUITE_FAIL_IF_FILE="breaks.txt")
+        r = repo.run(repo.config, "--post-merge-pending", "--from-marshal", STUB_SUITE_CALLS=str(calls),
+                     STUB_SUITE_FAIL_IF_FILE="breaks.txt")
+        out = r.stdout + r.stderr
+        ran = calls_of(calls)[3:]
+        check(ran == ["", "--last-failed"] + ["--only stub-criterion"] * 4,
+              f"attribute: expected full, rerun, base, landing one, landing two twice; got {ran}")
+        files = git(repo.origin, "ls-tree", "--name-only", "main").split()
+        check("breaks.txt" not in files and "one.txt" in files and "three.txt" in files,
+              f"attribute: main should keep one and three and lose only the breaking landing: {files}")
+        check(f"auto-revert {shas[1][:12]}" in git(repo.origin, "log", "-1", "--format=%s", "main"),
+              f"attribute: the tip is not the revert of the second landing: {out!r}")
+        rows = _rows(repo)
+        check(len(rows) == 1 and rows[0]["result"] == "fail" and rows[0]["sha"] == shas[1] and rows[0]["revert"]
+              and rows[0]["range"] == shas, f"attribute: report row wrong: {rows}")
+        check(mod.read_pending(str(repo.config)) == [], "attribute: the range is still pending")
+
+
+def test_a_criterion_red_before_the_range_reverts_nothing():
+    """A failing criterion that already fails on the range's base was not broken by any landing in it: report it,
+    revert nothing (2026-12-12: nine landings were reverted one after another for one criterion that was red
+    before all of them, until its test was made hermetic)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        (repo.config / "breaks.txt").write_text("red before\n")
+        git(repo.config, "add", "breaks.txt")
+        git(repo.config, "commit", "-q", "-m", "chore: red main", "-m", FIXTURE_BODY)
+        git(repo.config, "push", "-q", "origin", "main")
+        calls = Path(tmp) / "calls"
+        shas = _land_three(repo, tmp, calls, ("one", "two"), ("one.txt", "two.txt"))
+        r = repo.run(repo.config, "--post-merge-pending", "--from-marshal", STUB_SUITE_CALLS=str(calls),
+                     STUB_SUITE_FAIL_IF_FILE="breaks.txt")
+        out = r.stdout + r.stderr
+        check(repo.origin_main() == shas[-1], f"red-before: main moved off the landings: {out!r}")
+        rows = _rows(repo)
+        check(len(rows) == 1 and rows[0]["result"] == "red-before" and rows[0]["failing"] == ["stub-criterion"],
+              f"red-before: expected one red-before row: {rows}")
+        check("already fails on main before these landings" in out, f"red-before: no report: {out!r}")
 
 
 def test_timeout_ends_non_zero_and_names_holder():
@@ -845,7 +956,7 @@ def test_a_yielding_process_holds_no_lock():
 
 
 def main():
-    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
+    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,

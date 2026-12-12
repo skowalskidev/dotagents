@@ -5,6 +5,7 @@ PostToolUse (Bash): a `git worktree add ... -b config-update/<slug>` claims the 
 Stop, every turn: a branch this session owns that is FINISHED (last commit over LAND_AFTER_MIN old, clean
 worktree, no lander running) blocks the turn's end until it lands, so each repair lands as soon as it is
 verified, one at a time, not at the session's end (Simon, 2026-12-10: "still waterfall not agile").
+Stop, every turn: a branch the land queue refused (cb.failed_lands) blocks once per refusal with the fix steps.
 Stop at the session's end (its last message gives the archive line): any unlanded owned branch with no
 recorded blocker blocks the end, the leftover pass. The block is naming the exact commands that end it (land with bin/config-land-check.py, or record a blocker
 with its next action, or a supersede with evidence). Loop safety: at most MAX_BLOCKS blocks per set of
@@ -43,7 +44,24 @@ def bounded(session, key):
     return True
 
 
+def refused(root, session):
+    """Block the turn once per refusal when the marshal refused a branch this session owns."""
+    rows = cb.failed_lands(root, session)
+    if not rows or not bounded(session, "refused:" + "|".join(f"{b}:{n[:80]}" for b, n in rows)):
+        return False
+    lines = "\n".join(f"  {b}: {n[:400]}" for b, n in rows)
+    reason = ("The land queue refused config-update branches this session owns; each waits on you, not on the "
+              "queue:\n" + lines + "\nFix each in its worktree (read the log the note names), commit, run "
+              "`config-land-check.py --root <worktree> --diff`, then `config_land_queue.py enqueue --root <worktree> "
+              "--reviewed <sha256>`. If you cannot fix it, record the blocker and its next action with "
+              "`config_branches.py block <branch> \"<blocker; next action>\"`.")
+    print(json.dumps({"decision": "block", "reason": reason}))
+    return True
+
+
 def land_now(root, session):
+    if refused(root, session):
+        return 0
     ready = [r for r in cb.landable(root, session) if cb.load(root, r[0]).get("session") == session]
     if not ready or not bounded(session, "land:" + ",".join(r[0] for r in ready)):
         return 0
