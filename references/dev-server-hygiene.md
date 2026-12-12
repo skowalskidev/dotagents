@@ -331,11 +331,12 @@ window): a waiting run re-probes every 10 s, so sampling runs only while work is
 never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`. A memory deferral also runs
 `session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle sessions).
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
-that memory back without a human. DON'T gate on the memory pressure level, compressor share, free RAM or
-swap IN USE: macOS keeps little RAM free, swap files persist after a squeeze, and
-`kern.memorystatus_vm_pressure_level` read 1 (normal) at 94% swap while paging 7-17 MiB/s (the fix for an
-`npm run build` deferred at pressure level 2 with CPU headroom; paging is the thrash signal, USE method:
-https://www.brendangregg.com/usemethod.html). DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,
+that memory back without a human. DO use `host_platform.memory_capacity` and
+`machine_allocator.thrash_reason` for the shared memory guard: macOS warning/critical pressure,
+measured swap at least 99% used, or available RAM below the machine's floor defers new work even
+with CPU headroom. Zero or unmeasured swap never counts as full. Use available RAM, not raw free RAM
+or compressor share. Keep the guard on pre-sampled and priority leases; root-scoped offline pressure
+fixtures never read the live host's memory. DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,
 Spotlight and mobileassetd bursts and zombies, so load read 118 to 208 on 8 cores at 51 to 66% idle and
 refused every heavy step, the prioritized one included, for hours. DO count CPU used by processes in
 macOS's background QoS band (`ps` priority 4 or lower: mdworker, mediaanalysisd, backupd) as idle: the
@@ -680,10 +681,9 @@ counts; a lease counts for 15 minutes (`STACK_START_GRACE_MIN`) before its conta
 Supabase with `-x` excluding every service the task does not use. WHY: the `supabase start` docs (supabase/cli
 `docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services". TEST: a third `stack-acquire` exits 75 naming the two running
 stacks.
-DO admit a stack start on CPU, load and swap paging, for every owner; the memory pressure level never defers it. WHY: a
-prioritized session's stack start deferred about 40 minutes at memory warning with 68% CPU idle.
-TEST: any owner at memory warning with CPU headroom is granted; CPU contention and a third stack over
-`max_stacks()` exit 75 for every owner.
+DO admit a stack start through the shared CPU, load, swap-paging and memory guards for every owner.
+TEST: memory warning defers even with CPU headroom; a healthy memory reading admits, while CPU
+contention and a third stack over `max_stacks()` exit 75 for every owner.
 
 DO stop idle stacks on events only, never on a timer. `stack-acquire` first stops every idle Supabase
 stack: one whose workspace has no live Claude session (`bin/port-registry.sh sessions`) and no commit,

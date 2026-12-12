@@ -862,7 +862,7 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
     dedicated, memory = dedicated_profile() if profile is None else profile
     # A remote placement and a locally started heavy job share one memory guard.
     # Fixture-driven samples remain deterministic and never probe the test host.
-    if not dedicated and sample is None:
+    if not dedicated and PRESSURE_FIXTURE is None:
         import machine_allocator
         memory_reason = machine_allocator.thrash_reason(host_platform.memory_capacity())
         if memory_reason:
@@ -2191,7 +2191,8 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         states = [read_state(root, slot=name) for name in SLOTS]
         held = [lease for lease in states if lease]
         allowance_held = allowance_token(root) if reason else None
-        priority_allowance = bool(reason and is_priority and child_pending and not allowance_held)
+        priority_allowance = bool(reason and is_priority and child_pending and not allowance_held
+                                  and host_reading(priority_allowance=True, sample=sample)[1] is None)
         if reason and not priority_allowance:
             _, holder = find_lease(root, lambda item: allowance_held is not None
                                    and secrets.compare_digest(item["token"], allowance_held))

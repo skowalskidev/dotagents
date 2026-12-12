@@ -36,7 +36,7 @@ SIM2 = "11111111-2222-3333-4444-555555555555"
 
 # Executed child interpreters do not inherit setUpModule mocks. Give both lifecycle fixtures one
 # coherent available host sample, so live CPU history or swap paging cannot defer their temp leases.
-CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); "
+CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); m=mock.patch.object(g.host_platform,'memory_capacity',return_value={}); m.start(); "
 
 
 REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
@@ -60,6 +60,9 @@ def setUpModule():
     paging = mock.patch.object(gate.host_platform, "swap_pages", return_value=None)
     paging.start()
     unittest.addModuleCleanup(paging.stop)
+    memory = mock.patch.object(gate.host_platform, "memory_capacity", return_value={})
+    memory.start()
+    unittest.addModuleCleanup(memory.stop)
     # Offline: no test reaches the host's Docker, its session park or its real stack leases. A test that needs
     # docker patches docker_json_lines itself (StackTests). Without this, a deferral test's reclaim path ran
     # the real idle sweep and stopped a live session's leased stack (2026-12-02).
@@ -383,24 +386,19 @@ class GateTests(unittest.TestCase):
         shut.assert_not_called()
         gate.release(self.root, token)
 
-    def test_free_memory_and_pressure_level_never_defer_admission(self):
-        """macOS keeps little memory free and its pressure level read normal at 94% swap: neither is read."""
-        real = subprocess.run
-        calls = []
-
-        def run(cmd, **kwargs):
-            calls.append(list(cmd))
-            if cmd[0] == "/usr/sbin/sysctl":
-                return mock.Mock(returncode=0, stdout="4\n")  # what a critical pressure sysctl would answer
-            return real(cmd, **kwargs)
-        with mock.patch.object(gate.subprocess, "run", side_effect=run):
-            token = gate.acquire(self.root, "build", os.getpid(), None)
-            line, reason = gate.host_reading()
-        gate.release(self.root, token)
-        self.assertIsNone(reason)
-        self.assertTrue(line.startswith("GO "))
-        self.assertFalse([cmd for cmd in calls if cmd[0] == "/usr/sbin/sysctl"])
-        self.assertFalse(hasattr(gate, "memory_pressure_level"))
+    def test_memory_pressure_defers_live_admission_but_not_offline_fixtures(self):
+        with mock.patch.object(gate.host_platform, "memory_capacity", return_value={"memory_pressure_level": 4}) as memory:
+            with self.assertRaisesRegex(gate.Busy, "memory pressure"):
+                gate.acquire(self.root, "build", os.getpid(), None)
+            self.assertIn("memory pressure", gate.host_reading(priority_allowance=True)[1])
+            fixture = self.root.parent / "pressure.json"
+            fixture.write_text('{"load":0,"cores":8}')
+            memory.reset_mock()
+            with mock.patch.object(gate, "PRESSURE_FIXTURE", fixture):
+                token = gate.acquire(self.root, "build", os.getpid(), None)
+                self.assertIsNone(gate.host_reading()[1])
+            gate.release(self.root, token)
+            memory.assert_not_called()
 
     def test_full_swap_and_low_available_ram_share_the_allocator_guard(self):
         memory = {"ram_gib": 16, "mem_available_gib": 8, "swap_total_gib": 8, "swap_free_gib": 33 / 1024}
