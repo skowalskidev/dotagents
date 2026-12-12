@@ -66,6 +66,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1012,6 +1013,42 @@ def worker_owner_reason(info: dict) -> str:
     return ""
 
 
+def process_birth(pid: int) -> str:
+    """PID-reuse guard using metadata only, never argv or environment."""
+    try:
+        if Path('/proc').is_dir():
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        r = subprocess.run(['ps', '-p', str(pid), '-o', 'lstart='], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ''
+    except (OSError, IndexError, subprocess.TimeoutExpired):
+        return ''
+
+
+def child_receipts(pid: int) -> dict:
+    """Snapshot only descendants of the completed owner before hc kills its program."""
+    import supervisor
+    return {p['pid']: birth for p in supervisor.descendants(supervisor.ps_table(), pid)
+            if (birth := process_birth(p['pid']))}
+
+
+def stop_owned_children(receipts: dict) -> dict:
+    """Graceful stop for per-session MCP/browser descendants that outlived hc kill.
+
+    Changed/reused PIDs are never signalled. No broad name matching and no SIGKILL.
+    """
+    out = {'signalled': [], 'changed_or_gone': []}
+    for pid, birth in receipts.items():
+        if pid <= 1 or pid == os.getpid() or process_birth(pid) != birth:
+            out['changed_or_gone'].append(pid)
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            out['signalled'].append(pid)
+        except OSError:
+            out['changed_or_gone'].append(pid)
+    return out
+
+
 def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, now: float) -> str:
     """'' when the finished worker terminal may be ended, else why it stays. The gates: its agent ended its turn
     over DONE_IDLE_HOURS ago, its transcript is on disk (the evidence the learning reads), it worked in this
@@ -1125,7 +1162,15 @@ def finished_workers(root: str, dry: bool) -> dict:
                     pid != term.get("_proof_pid") or worker_owner_reason(fresh):
                 why = "terminal changed during cleanup"
             else:
-                why = "" if hc("kill", addr)[0] == 0 else "hc kill failed"
+                children = child_receipts(pid)
+                # Snapshotting descendants can take time; repeat the status proof.
+                rc, latest = hc('get', addr, '--json')
+                if rc or not isinstance(latest, dict) or latest.get('status_ms') != term.get('_proof_status_ms'):
+                    why = 'terminal changed during child snapshot'
+                elif hc("kill", addr)[0] != 0:
+                    why = 'hc kill failed'
+                else:
+                    out.setdefault('children', {})[addr] = stop_owned_children(children)
         if why:
             out["kept"][f"{addr} {term.get('name') or ''}".strip()] = why
         else:

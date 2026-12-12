@@ -125,6 +125,14 @@ class Workers(unittest.TestCase):
         self.assertFalse(any(a[0] == "kill" for a in calls))
         self.assertIn("changed", out["kept"]["t2 pr-123"])
 
+    def test_children_are_signalled_only_with_the_same_birth_receipt(self):
+        with patch.object(r, 'process_birth', side_effect=lambda pid: {12001: 'same', 12002: 'new'}.get(pid, '')), \
+                patch.object(r.os, 'kill') as kill:
+            out = r.stop_owned_children({12001: 'same', 12002: 'old', 12003: 'gone'})
+        self.assertEqual(out['signalled'], [12001])
+        self.assertEqual(kill.call_count, 1)
+        self.assertEqual(kill.call_args.args, (12001, r.signal.SIGTERM))
+
 
 if __name__ == "__main__":
     unittest.main()
