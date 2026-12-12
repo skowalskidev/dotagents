@@ -963,14 +963,16 @@ def begin_stop(snapshot):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import atomic_file
     refused = refused_config(snapshot)
-    ids = sorted({str(r["id"]) for r in snapshot.rows if session_item(r, snapshot.sid)} |
-                 {f.split(":", 1)[0] for f in refused})
-    digest = hashlib.sha256("\n".join(ids).encode()).hexdigest()
     path = _stop_mark(snapshot.sid)
     try:
         old = json.loads(path.read_text())
     except (OSError, ValueError):
         old = {}
+    branches = {f.split(":", 1)[0] for f in refused if f.startswith("config-update/")}
+    if any(f.startswith("config queue ownership unavailable;") for f in refused):
+        branches.update(i for i in old.get("ids", []) if i.startswith("config-update/"))
+    ids = sorted({str(r["id"]) for r in snapshot.rows if session_item(r, snapshot.sid)} | branches)
+    digest = hashlib.sha256("\n".join(ids).encode()).hexdigest()
     same = old.get("digest") == digest
     mark = {"digest": digest, "ids": ids, "n": old.get("n", 0) + 1 if same else 1,
             "at": snapshot.now, "findings": old.get("findings", []) if same else [],

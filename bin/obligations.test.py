@@ -765,6 +765,25 @@ with patch.object(ob, 'refused_config', return_value=[]):
     check('manual-touch' in ob.continuation_gate(s, ''), 'manually re-dated Simon ask requires naming this session')
     check(ob.continuation_gate(s, 'Action needed: finish manual-touch phone walk') == '',
           'named manually re-dated Simon ask permits Stop')
+# A failed queue-ownership probe is diagnostic text, never another item ID.
+r = fixture(); s = snap(r, [IDLE])
+verdicts = []
+for attempt in range(4):
+    refusal = ['config queue ownership unavailable; next: inspect queue'] if attempt % 2 else []
+    with patch.object(ob, 'refused_config', return_value=refusal):
+        verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
+check(verdicts == [True, True, True, False], 'queue probe failures cannot reset the same item-ID refusal count')
+r = fixture(); s = snap(r, [IDLE])
+verdicts = []
+for attempt in range(4):
+    refusal = (['config queue ownership unavailable; next: inspect queue'] if attempt % 2 else
+               [f'config-update/refused: changed reason {attempt}'])
+    with patch.object(ob, 'refused_config', return_value=refusal):
+        verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
+check(verdicts == [True, True, True, False], 'unknown ownership retains known refused branch IDs across probe failures')
+with patch.object(ob, 'refused_config', return_value=[]):
+    check('Block 1 of 3' in ob.continuation_gate(s, ''), 'verified empty queue removes prior refused branch IDs')
+
 # An exhausted observation budget cannot erase the refusal attempt or prevent bounded give-up.
 r = fixture()
 mark_path = Path(_T) / 'early-stop-mark.json'
