@@ -377,7 +377,7 @@ try:
         rows = [{"type": "user", "cwd": str(c), "gitBranch": branch, "message": {"content": "do it"}} for c in cwds]
         rows.append({"type": "assistant", "cwd": str(cwds[-1]), "message": {"content": [{"type": "text", "text": last}]}})
         (tproj / f"{sid}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-        (tmp / f"get-{addr}.json").write_text(json.dumps({"address": addr, "status_ms": ms, "foreground": {"pid": pid}}))
+        (tmp / f"get-{addr}.json").write_text(json.dumps({"address": addr, "status_ms": ms, "status": {"state": status}, "foreground": {"pid": pid}}))
         return {"address": addr, "agent": "claude-code", "name": name, "state": "live", "status": status,
                 "cwd": str(repo)}
 
@@ -436,8 +436,8 @@ exit 0
     wk = (tick_rep.get("workers") or {}).get("kept", {})
     check("a worker whose PR is still open is kept", "t6" not in killed and "open" in wk.get("t6 open-worker", ""), wk)
     check("a working worker is kept", "t7" not in killed, wk)
-    check("a worker whose worktree is still there is kept", "t8" not in killed
-          and "still there" in wk.get("t8 pr-102-ship", ""), wk)
+    check("a worker whose worktree has unmerged work is kept", "t8" not in killed
+          and "unmerged" in wk.get("t8 pr-102-ship", ""), wk)
     check("a worker that finished under 2 h ago is kept", "t9" not in killed, wk)
     check("another machine's terminal is left to that machine's sweep", "box/t3" not in killed, calls)
     closed = [l for l in calls.splitlines() if "space.close" in l]

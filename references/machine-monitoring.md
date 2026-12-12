@@ -1,0 +1,75 @@
+# Machine status and health
+
+DO use `bin/machine_status.py` as the one collector for the local macOS machine and every machine
+from `hc machine ls`. The probe streams over `hc exec --on <name> -i python3 -`; it installs nothing
+and makes no remote writes. SSH identity and target come from Herdr, as in
+`references/remote-machine-setup.md`. Project cloud data stays in `references/production-monitoring.md`.
+Resolve a provider connector before any provider comparison; monitoring machines grants no cloud write.
+
+## Status and history
+
+DO run `python3 ~/.agents/bin/machine_status.py`; `--json` exposes safe metadata, `--cached` reads
+saved results, `--no-save` disables local persistence. CPU is a raw short sample, load is 1/5/15-minute,
+RAM used is total minus Linux MemAvailable or macOS free+inactive+speculative pages, and sizes are GiB.
+RSS totals overlap shared memory; they are process attribution, not physical RAM accounting.
+The table shows agent/build/container RSS, agent count, idle >=2h candidates, uptime, last observed OOM,
+inodes, zombies and failed units. JSON includes process PID/name/age/RSS/owner terminal, pressure,
+network rates where measured, Docker disk/cache summaries when its local daemon is already available,
+authentication alerts and native Claude account identity. Codex account identity stays unknown when
+its native status only confirms ChatGPT. Never read out token or keychain values to fill that gap.
+
+DO read existing sysstat `sar` records on Linux for the last 24 hours. Hourly bars show maxima on a
+fixed 0-100 scale, with dots for missing hours. Filesystem history requires sysstat filesystem collection;
+without it disk history begins with these snapshots. Mac history begins with these snapshots too.
+No historical bar is inferred from a current value. Local state under `state/machine-health/` is private:
+latest snapshot, seven days of metric samples, thirty days of bounded sanitized log metadata.
+No process argv, environment or raw log MESSAGE is printed or saved. Unknown probes stay unknown.
+
+DO cross-check a native reading with `free -m`/`vm_stat`/`sysctl vm.swapusage` and `df` at the same time.
+For provider charts compare the same timestamps, timezone, unit and RAM definition. Hostinger's official
+metrics endpoint supplies CPU, RAM, disk and traffic series; daily resolution is five minutes, while the
+installed sysstat collector here is ten minutes. No Hostinger route was resolved on 2026-12-12, so provider
+matching is unverified. A similar baseline or spike is corroboration, not exact provider equality.
+
+## Periodic triage and cleanup
+
+DO compose the collector with the existing reaper's owner rules. A done label or age alone never grants
+cleanup. Open PR resume points, current agents, pinned roles, obligations, live task outputs, dirty work
+and capacity leases remain protected. Keep transcripts and worktrees recoverable. Orphaned processes
+without proven owner ancestry are findings only. Never kill by executable name or age.
+
+DO inspect new kernel and systemd OOM events, failed units and journal errors since the last successful
+check, plus Mac Jetsam reports and memory pressure. Jetsam can represent a per-process limit; never
+attribute it to system-wide exhaustion from the filename alone. Permission failures and truncated logs
+are explicit gaps. Reuse `references/production-monitoring.md`'s onset, corroboration and root-cause method.
+An incident needing a new config rule runs `/sk:agent-config-update` then `/sk:agent-config-sync`.
+Do not add an agent daemon, LaunchAgent or package as an incidental repair.
+
+## Practice check, 2026-12-12
+
+The choice is native probes and existing history versus a new monitoring service or terminal dependency.
+
+| Source | Adoption signal | History / display | Use here |
+| --- | --- | --- | --- |
+| [Linux procfs](https://www.kernel.org/doc/html/latest/filesystems/proc.html) | Kernel owner | Native counters | Live Linux data |
+| [Apple Activity Monitor](https://support.apple.com/en-ie/guide/activity-monitor/actmntr34865/10.14/mac/15.0) | Platform owner | Memory pressure | Mac admission/triage |
+| [sysstat](https://github.com/sysstat/sysstat) | 3.4k stars; installed on both boxes | sar/sadf history | Reuse sar |
+| [node_exporter](https://github.com/prometheus/node_exporter) | Prometheus; 14k stars | Exporter; needs time-series storage | No new service |
+| [Netdata](https://github.com/netdata/netdata) | 81.9k stars | Agent and dashboards | No new service |
+| [Glances](https://github.com/nicolargo/glances) | 34.1k stars | Cross-platform terminal/server | Broad alternative |
+| [Rich](https://github.com/Textualize/rich) | 58.1k stars; Textualize | Terminal tables | stdlib text suffices |
+| [Hostinger metrics](https://github.com/hostinger/mcp/blob/main/types.d.ts) | Provider's own API | Daily 5m CPU/RAM/disk/traffic | Exact chart source, access unverified |
+
+Five product rows describe five different roles, not a vote for interchangeable tools. Three collection
+products (sysstat, node_exporter, Netdata) separate collection from historical storage. Native probes plus
+existing sysstat meet this task without a new service. Glances is the mainstream interactive alternative;
+Rich is the mainstream rendering alternative. Their extra installation is unnecessary for a static table
+and Unicode bars. A requirement for continuous sub-minute history would change this choice and need an
+explicit service/setup decision. Independent judges remain queued during draft mode.
+
+DO reserve memory before work grows, as [Bazel local resources](https://bazel.build/reference/command-line-reference#flag--local_resources)
+and [Kubernetes node pressure admission](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/)
+do. [systemd resource control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html)
+uses MemoryHigh for throttling and MemoryMax as the final bound. Existing dedicated-box caps and per-job
+scopes remain in place; memory headroom and pressure pause new work before those final limits. No finite
+admission policy guarantees that an arbitrary unmanaged process can never be killed.

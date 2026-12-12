@@ -41,6 +41,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
+
 STORE = Path(".context") / "scheduled-tasks.json"
 CATCH_UP_DAYS = 7          # Desktop scheduled tasks and anacron look back a bounded window
 RECURRING_EXPIRY_DAYS = 7  # CronCreate recurring tasks auto-expire after 7 days in this build
@@ -138,9 +141,7 @@ def load(root: Path) -> list[dict]:
 def save(root: Path, tasks: list[dict]) -> None:
     path = root / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"tasks": tasks}, indent=1) + "\n")
-    tmp.replace(path)
+    atomic_file.write_text(path, json.dumps({"tasks": tasks}, indent=1) + "\n")
 
 
 def aware(t: dt.datetime | None) -> str | None:

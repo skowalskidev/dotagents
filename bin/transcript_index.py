@@ -36,6 +36,9 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
+
 HOME = os.environ.get("TRANSCRIPT_INDEX_HOME", "")
 HEAD_BYTES = 4096
 CHUNK = 1 << 20
@@ -150,12 +153,9 @@ def fold(path: str, name: str, version, init, step, streams=()):
                 state = step(state, e, out)
             if fresh or new_offset != offset:
                 out.flush(set(streams))
-                tmp = Path(f"{base}.json.tmp")
-                tmp.write_text(json.dumps({"v": version, "offset": new_offset, "ino": st.st_ino, "head": head,
-                                           "tail": _tail(f, new_offset),
-                                           "path": os.path.realpath(path), "state": state}), encoding="utf-8")
-                os.chmod(tmp, 0o600)
-                os.replace(tmp, f"{base}.json")
+                atomic_file.write_text(f"{base}.json", json.dumps(
+                    {"v": version, "offset": new_offset, "ino": st.st_ino, "head": head, "tail": _tail(f, new_offset),
+                     "path": os.path.realpath(path), "state": state}), mode=0o600, encoding="utf-8")
             return state, out
         finally:
             lock.close()
