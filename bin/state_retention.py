@@ -62,12 +62,14 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 AGENTS_CODE = BIN.parent
 sys.path.insert(0, str(BIN))
+import atomic_file  # noqa: E402
 
 HOME = Path(os.path.expanduser("~"))
 AGENTS = Path(os.environ.get("AGENT_HOME") or HOME / ".agents")
@@ -272,9 +274,7 @@ def compact_ledger(root: Path, dry: bool = False) -> dict:
         kept_text = pre + "".join(e["text"] for e, k in zip(entries, keep) if k)
         if not dry:
             archive_append(root, "intent-ledger", "".join(e["text"] for e in gone))
-            tmp = path.with_name(".intent-ledger.md.compact")
-            tmp.write_text(kept_text)
-            os.replace(tmp, path)
+            atomic_file.write_text(path, kept_text)
         return {"bytes": before, "after": len(kept_text.encode()), "archived": len(gone), "kept": sum(keep)}
     finally:
         _unlock(path)
@@ -318,12 +318,9 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
             gone.append(line)
     if not gone:
         return {"bytes": before, "archived": 0}
-    tmp = path.with_name(".decisions.jsonl.compact")
-    tmp.write_text("".join(x + "\n" for x in out), encoding="utf-8")
-    probe = tmp.with_name(".decisions-probe")
-    probe.mkdir(exist_ok=True)
-    (probe / ".context").mkdir(exist_ok=True)
-    os.replace(tmp, probe / ".context" / "decisions.jsonl")
+    probe = Path(tempfile.mkdtemp(prefix=".decisions-probe.", dir=str(path.parent)))  # own name: never shared
+    (probe / ".context").mkdir()
+    (probe / ".context" / "decisions.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
     after = dl.replay(probe)
     same = all(after.get(i, {}).get("status") == state[i]["status"] and after.get(i, {}).get("pr") == state[i]["pr"]
                for i in keep_ids)
@@ -594,8 +591,8 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
                 out.append(line)
         if not gone:
             return {"bytes": before, "archived": 0}
-        probe = root / ".context" / ".obligations-probe"
-        (probe / ".context").mkdir(parents=True, exist_ok=True)
+        probe = Path(tempfile.mkdtemp(prefix=".obligations-probe.", dir=str(root / ".context")))  # own name
+        (probe / ".context").mkdir()
         (probe / ".context" / "obligations.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
         after_items, _ = ob.store_state(probe)
         shutil.rmtree(probe, ignore_errors=True)
@@ -603,9 +600,7 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
             return {"bytes": before, "archived": 0, "skipped": "replay differs"}
         if not dry:
             archive_append(root, "obligations", "".join(x + "\n" for x in gone))
-            tmp = path.with_name(".obligations.jsonl.compact")
-            tmp.write_text("".join(x + "\n" for x in out), encoding="utf-8")
-            os.replace(tmp, path)
+            atomic_file.write_text(path, "".join(x + "\n" for x in out), encoding="utf-8")
         return {"bytes": before, "archived": len(gone), "kept": len(out)}
 
 
@@ -647,11 +642,9 @@ def compact_transcript_indexes(dry: bool = False) -> dict:
                 out["typed_archived"] += 1
                 if not dry:
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = dest.with_suffix(".tmp")
-                    with open(typed, "rb") as src, gzip.open(tmp, "wb") as dst:
+                    with atomic_file.replacing(dest, mode=0o600) as tmp, open(typed, "rb") as src, \
+                            gzip.open(tmp, "wb") as dst:
                         shutil.copyfileobj(src, dst)
-                    os.chmod(tmp, 0o600)
-                    os.replace(tmp, dest)
         if idle >= SCRATCH_IDLE_D * DAY:
             for f in d.iterdir():
                 if f.name == "typed.typed" or not f.is_file():

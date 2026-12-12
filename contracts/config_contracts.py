@@ -160,6 +160,17 @@ CONTRACTS: dict[str, dict] = {
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
     },
+    "bin/atomic_file.py": {
+        "mission": "No session or hook crashes, or loses a state file, because another session wrote the same file at the same moment.",
+        "purpose": "The one atomic-replace writer for shared state files: a mkstemp temp beside the target, fsync, chmod, os.replace, and the temp removed on any error.",
+        "criteria": [
+            "Every write gets its own temp from tempfile.mkstemp in the target's directory (prefix <name>., suffix .tmp); no Python writer in bin/ replaces a shared file through a fixed temp name such as path.with_suffix('.tmp') (the fix for the 2026-12-11 parked.tmp Stop-hook crash, 6 times in 4 sessions).",
+            "mode=None gives the file 0o666 minus the umask, the mode a plain open() gives; a passed mode (0o600 for state that names machines, sessions or settings) is applied before os.replace.",
+            "On any exception the temp is unlinked and the target keeps its old content; replacing() commits only on a clean exit.",
+            "Stdlib only and runs under /usr/bin/python3 (3.9); callers import it from their own directory on sys.path.",
+            "bin/atomic_file.test.py runs 20 processes x 50 writes against one path with zero raises and valid final JSON, and runs the old fixed-name writer under the same load as a control that raises FileNotFoundError.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
@@ -621,6 +632,33 @@ CONTRACTS: dict[str, dict] = {
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
             "`hook` blocks a Stop once per (agent, last entry time) recorded under state/worker-liveness/, only for transcripts changed in the last 24 hours; it never blocks without recording, and fails open on a malformed payload.",
             "Python 3.9+, standard library only; keep bin/worker_liveness.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/machine_status.py": {
+        "mission": "Simon and agents can inspect every machine from one terminal without opening a vendor dashboard or exposing credentials.",
+        "purpose": "One read-only collector for native fleet metrics, sanitized log metadata, sysstat history and private local records.",
+        "criteria": [
+            "Probe the local Mac and every Herdr machine; unknown discovery or reads remain explicit unknowns, never zeros.",
+            "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
+            "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
+            "Read existing sysstat history without installing a service; retain seven days of samples and thirty days of safe event metadata in private state.",
+            "Keep bin/machine_status.test.py passing without reading live services or signalling any process.",
+        ],
+    },
+    "references/machine-monitoring.md": {
+        "mission": "Machine monitoring uses one accurate, safe method on macOS and Linux, with each uncertainty visible.",
+        "purpose": "Shared definitions, history, research and triage for status and periodic health skills.",
+        "criteria": [
+            "Defines CPU sampling, RAM and RSS accounting, units and missing history; requires time-aligned provider comparisons.",
+            "Keeps cleanup at the reaper owner boundary and points recurring config repairs to config-update and config-sync.",
+        ],
+    },
+    "skills/sk/skills/monitor-machine-status/SKILL.md": {
+        "mission": "Simon gets an accurate fleet status table on demand without visiting separate dashboards.",
+        "purpose": "Thin entry for the shared read-only machine status collector and its history.",
+        "criteria": [
+            "Runs bin/machine_status.py for every Herdr machine and the local Mac and composes references/machine-monitoring.md.",
+            "Labels missing data and provider differences and never treats stale counts as permission to kill.",
         ],
     },
     "bin/health-pulse.py": {
@@ -3267,7 +3305,10 @@ CONTRACTS: dict[str, dict] = {
             "-w/-g and dump-keychain -d, op read and item get --reveal, a bare env/printenv dump.",
             "Denies printed process arguments, where a launcher key can sit: ps with default columns, -O or a "
             "command/args field and no -c, and pgrep -f with -l or -a; ps metadata fields, ps -c, pgrep -l "
-            "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection).",
+            "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection). "
+            "The two common searches, a bare pgrep -fl/-af <pattern> and ps aux|-ef | grep <pattern>, are rewritten "
+            "in place (updatedInput) to pgrep -f <pattern> piped to ps pid/ppid/etime/comm, never denied; a "
+            "compound or unusual form keeps the deny.",
             "Allows a consumed value: redirected to a file, piped to a consumer, or captured by $(...) "
             "into an assignment or another command's argument. Help, status and list verbs pass.",
             "Judges what the shell runs, not text: awkward spacing, an absolute path, &&, ;, pipes, "
@@ -4103,7 +4144,7 @@ CONTRACTS: dict[str, dict] = {
             "The hook returns at once and starts one detached run; the repo sweep runs at most hourly per repo under a lock, Docker at most every 6 h; a merge/close command, `kick` (decision_ledger.py on a followed PR reading MERGED or CLOSED, obligations.py event merged) and `tick` skip that debounce.",
             "Cleanup needs no session to end: `tick` sweeps every repo of the machine from the nightly LaunchAgent on macOS (bin/nightly_learning.py run, after the learning) and from the hourly systemd user timer on Linux (`install-timer`, installed by dotfiles/cloud-setup.sh; Simon asked for automatic cleanup on both machines, 2026-12-10); no other cron, daemon or LaunchAgent.",
             "The idle clock reads only real writes (the worktree root, its .git file, the git dir's HEAD, index and HEAD log), never the git dir's own mtime, which a read-only git status moves (bin/session-reaper.test.py: a merged PR's idle worktree is removed although a git status just ran in it).",
-            "Ends a finished worker terminal (hc kill) only when its agent ended its turn over 2 h ago, its transcript is on disk, every worktree it worked in is gone and every PR it names (pr-N in its name, its branches, the links in its last reply) is MERGED or CLOSED with none open; closes a Herdr space only when its folder is gone and no agent in it is working or blocked; another machine's terminal is left to that machine's sweep.",
+            "Ends a finished worker terminal (hc kill) only when its agent ended its turn over 2 h ago, its process-bound Claude or Codex transcript is on disk, no open obligation, live background task or capacity hold belongs to it, and each remaining worktree is clean and merged. Retain open PR resume points; allow explicitly done helpers or superseded sources with a live replacement; recheck status and status_ms immediately before kill; gracefully stop only child PIDs captured under that owner with unchanged birth metadata, never a reused PID or a name-matched process (bin/session-reaper-workers.test.py); closes a Herdr space only when its folder is gone and no agent in it is working or blocked; another machine's terminal is left to that machine's sweep.",
             "Removes an ordinary worktree only when its tip is merged into origin/<default> (or a detached HEAD is in a remote-tracking ref), it is clean, unlocked, idle 24 h, no process cwd is inside, nothing nests inside, every ignored path is a generated cache, an identical copy of the main checkout's file or a .context under 20 MB, and every session that worked in it is learned from; uses git worktree remove without --force and deletes only a re-proven merged non-default branch.",
             "Never touches the main checkout, the session's own checkout, a Conductor-managed workspace (DB row or non-hidden child of a project folder) or a remote.",
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",

@@ -835,10 +835,9 @@ def land(root, remote, head, digest, base):
     entries = [e for e in record.get("verified", []) if isinstance(e, dict) and e.get("sha") != head]
     entries.append({"sha": head, "base": git(root, "rev-parse", base), "diffSha256": digest,
                     "checks": ["contract-suite", "secret-scan", "diff-review"], "at": now_iso()})
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"verified": entries[-KEEP:]}, f, indent=1)
-    os.replace(tmp, path)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import atomic_file
+    atomic_file.write_text(path, json.dumps({"verified": entries[-KEEP:]}, indent=1), encoding="utf-8")
     print(f"verified {head}")
 
     paths = git(root, "diff", "--name-only", base, head, check=False).replace("\n", " ")  # before main moves

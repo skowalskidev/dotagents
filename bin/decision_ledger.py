@@ -71,6 +71,7 @@ from pathlib import Path
 STORE = Path(".context") / "decisions.jsonl"
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
+import atomic_file  # noqa: E402
 
 DECISION_WORDS = re.compile(
     r"\b(?:merg\w*|land\w*|ship\w*|push\w*|deploy\w*|hold|wait|stop|cancel\w*|go|ok(?:ay)?|yes|approve\w*"
@@ -999,9 +1000,7 @@ def mark_prompted(root: Path, decisions: list, now_s: float | None = None) -> No
             keep[d["id"] + ":pr"] = d["pr"]
     try:
         (root / PROMPTED).parent.mkdir(parents=True, exist_ok=True)
-        tmp = (root / PROMPTED).with_name(PROMPTED.name + ".tmp")
-        tmp.write_text(json.dumps(keep))
-        os.replace(tmp, root / PROMPTED)
+        atomic_file.write_text(root / PROMPTED, json.dumps(keep))
     except OSError:
         pass
 

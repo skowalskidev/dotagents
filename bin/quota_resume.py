@@ -66,6 +66,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent))
+import atomic_file  # noqa: E402
 LABEL = 'com.agents.quota-resume'
 UNIT = 'agents-quota-resume'
 GRACE = 120                     # seconds after a stated reset before resuming
@@ -136,9 +138,7 @@ def read_json(path: Path, default=None):
 
 
 def write_json(path: Path, data) -> None:
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-    os.replace(tmp, path)
+    atomic_file.write_text(path, json.dumps(data, indent=1, sort_keys=True))
 
 
 # ------------------------------------------------------------------ readings
