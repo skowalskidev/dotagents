@@ -100,6 +100,17 @@ top of that, in this order, because the cheap sources kill the most tickets:
    problem, with one primary-source link, per `rules/engineering-standards.md` § Choose mainstream,
    widely-adopted tools. A part that departs from it states why the departure fits this case.
 
+7. **The project's own logs and history** for a claim about how a tool or workflow behaves: session
+   transcripts, hook and job logs, git history of the part, earlier sessions' decisions. A config or
+   tooling part is judged against these before any online source.
+
+**Name the root cause each part addresses, as a chain:** symptom, the mechanism that produced it, why
+any earlier fix did not hold (from git history), and what the part changes in that chain. A part that
+acts on the symptom alone is a patch: BUILD it only with a named reason (the cause is outside our
+control, the fix is urgent and the root fix is a recorded plan item, or the patch is the whole cost-right
+answer), else BUILD-CHANGED to the root fix. TEST: every BUILD row names its cause chain or its patch
+reason.
+
 **Corroborate before you rely on it.** One source is a lead. A claim that decides a verdict needs a
 second, independent confirmation, and a claim that flatters the conclusion you were drifting toward
 needs it most.

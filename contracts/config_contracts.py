@@ -1774,6 +1774,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
         "criteria": [
             "A config edit with no /sk:agent-config-update run (bin/skill_event.py: Skill tool, a Read of its SKILL.md, or a shell reader of it as Codex runs skills) is flagged, and so is one after only an echo of its path; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
+            "Once /sk:meta-dotagents-copilot-start-here-for-any-task has run, a later edit outside .context, the scratchpad and /tmp with no /sk:work-does-this-make-sense-to-build run and no `Not using /sk:work-does-this-make-sense-to-build: <reason>` line is flagged; an edit with no start-here run is not.",
         ],
     },
     "bin/draft_mode.py": {
