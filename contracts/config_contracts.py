@@ -601,7 +601,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
         "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED; as a Stop hook it blocks once per newly stalled worker.",
         "criteria": [
-            "DONE when the worker's transcript holds a SubagentHandback tool call; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
+            "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
             "`hook` blocks a Stop once per (agent, last entry time) recorded under state/worker-liveness/, only for transcripts changed in the last 24 hours; it never blocks without recording, and fails open on a malformed payload.",
@@ -1830,6 +1830,7 @@ CONTRACTS: dict[str, dict] = {
             "status prints one markdown table row per pending task (plan sections not done plus every open obligation, one row per #PR) sorted live > high > normal > low then oldest first, with Priority, linked Task, an 8-cell bar from stages done out of total, State or next step, Owner and Needs Simon? columns and rows past --max as +N more; the fixture of mixed priorities in bin/obligations.test.py checks the order and the bar.",
             "A READY or BLOCKED worker report (RELAY_RE; a plain done or a data request is not) is marked relay; Stop blocks once per result set when this turn's reply names none of an unrelayed report's PR, link or sender (bin/obligations.test.py, the 2026-12-10 replay).",
             "heartbeat: in a driving session (outside Herdr, or a Herdr terminal with no parent) Stop blocks while IDLE WORKER, STALLED SUBAGENT, LAND QUEUE STUCK (over 2x SUITE_P95_S since the last landing), DRAFT HOLD or NOTHING MOVING (open asks, no working worker, running subagent, fresh background task or pending timed task) stands; a line-1 Action needed clears DRAFT HOLD and NOTHING MOVING; at most HEARTBEAT_MAX_BLOCKS (3) blocks per finding set; a worker terminal gets none (bin/obligations.test.py, one case per 2026-12-11 cause).",
+            "Stop runs closing_asks on the final reply (quoted blocks, fences and drafts stripped) and blocks once per reply, never on a stop_hook_active continuation, a worker session or a background-event turn: a go-or-hold or do-it-yourself question, or a fork with no recommendation phrase anywhere in the reply, is flagged; an ask naming a production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, shared or TEST deploy, credentials or login is exempt; an Action needed line that is itself a flagged ask no longer clears DRAFT HOLD or NOTHING MOVING (bin/obligations.test.py, the 2026-12-09 and 2026-12-10 replays).",
         ],
     },
     "bin/work_queue.py": {
@@ -3684,6 +3685,7 @@ CONTRACTS: dict[str, dict] = {
             "A provider's repoFiles (repo-relative globs that never leave the repo) are reported by resolve as committed, local or main checkout files of the current repo, text and --json.",
             "Resolve returns only the session boundary's routes: unblocked first, open circuits last, routes serving the project before others, proven before untested, then declared order.",
             "Never exclude a same-boundary route for scope; record writes health.json under a lock, mode 600, same boundary only.",
+            "Resolve prints each route's last-success line (date, one sanitized note, expiry, EXPIRED, lifetime unknown or never succeeded here); record accepts --expires or --lifetime for ok only; a route's alsoServes lists it as a related route after the direct ones, exact or prefix match only.",
             "Resolve prints each route's key location (secret.path and secret.var names, text and --json) and never reads or prints a value; secret.var accepts identifiers only.",
             "A route secret is local {path, var} or a vault pointer {store, via, project, name, env}; resolve ranks local before vault unless storeOrder flips it, and blocks a pointer whose via route is undeclared.",
             "run hands a local or vault key only to the child process's environment; errors carry the status, never the token or the value.",

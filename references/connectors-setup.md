@@ -93,7 +93,8 @@ Keep host-specific authentication separate. A Conductor workspace does not merge
 - **Route** = a connector record (below) plus `id` (unique in the file), optional `capabilities`,
   `scope` (`shared-account`: one account any project of the boundary can use; `per-project`: a key for
   the projects in `serves`), `serves` (projects it is known to serve), optional `requires`
-  (`{"claudeAccount": "<email or identity-overlay key>"}`) and optional `recipe` (the exact steps).
+  (`{"claudeAccount": "<email or identity-overlay key>"}`), optional `recipe` (the exact steps) and
+  optional `alsoServes` (capability names this route also answers; see § Resolve, try, record).
 - **Provisioned set:** a per-project route is registered, guarded and launched for the projects in
   `serves`; a shared-account route for every repo of the root, or only for its `serves` list when it has
   one. Provisioning never adds a server somewhere new; the resolver still ranks every route.
@@ -115,6 +116,7 @@ reconnect a chat connector while a recorded fallback route for it worked; moved 
 python3 ~/.agents/bin/connector_registry.py resolve slack.send            # ordered routes for this repo
 python3 ~/.agents/bin/connector_registry.py record slack codex-app ok     # after a success
 python3 ~/.agents/bin/connector_registry.py record slack claude-ai fail --reason "not loaded on this login"
+python3 ~/.agents/bin/connector_registry.py record aws sso ok --reason "device-code SSO" --lifetime 8h   # or --expires <iso>
 python3 ~/.agents/bin/connector_registry.py list | roots | manifest | project <name>
 ```
 
@@ -141,6 +143,27 @@ DO record the outcome of every attempt, success and failure, with the failure re
 reason names a human-only cause (another login, missing consent) keeps the next session from trying it
 first. TEST: after a failed route, the next `resolve` in the same boundary lists it after every
 untried route for 24 h.
+
+Each route line also says how it last worked: `ok <date> (<note>); expires <iso>`, `EXPIRED <iso>`,
+`lifetime unknown` (it worked, no lapse recorded) or `never succeeded here`. The note is one sanitized
+line (long token-like runs masked, capped at 160 characters); put no value or account id in `--reason`.
+A route registered under another capability but declaring `alsoServes: ["<capability>"]` is listed after
+the direct routes as `related route: registered under <x>`; match is exact or prefix, never fuzzy. Try it
+like any other route (the fix for a deploy-pipeline route the cloud-read ladder never listed).
+
+### Auth ask: say how it worked, lead with a device code, record the lifetime
+
+DO make an auth ask (the human-only step in `rules/connectors.md` § The auth-gate protocol) carry:
+1. The route's last-success line from `resolve`: how it worked, when, and when it lapses or `lifetime unknown`
+   or `never succeeded here`. A lapsed login says so in the first line.
+2. A device-code link first when the provider supports it (AWS `sso login --use-device-code`, `gh auth login
+   --web`, RFC 8628 flows), with its expiry clock time; Simon can approve it from a phone. Start a fresh code
+   when he says he is ready, never earlier.
+3. After the human step, `record <provider> <route> ok --reason "<mechanism, who approved>" --lifetime <d>`
+   (or `--expires`) so the next ask knows when it lapses.
+DO offer a durable alternative, as one `Your call` line, only for a read-only role or a CI OIDC route.
+DON'T propose a longer session, a weaker MFA or a shared key as the durable route.
+TEST: an auth ask quotes the resolver's last-success line and a post-login record carries a lifetime.
 
 DO apply `bin/connector_fallback.py` before a dashboard/browser fallback in a worker brief, relay or
 navigation. Include the provider's complete resolver output (text or `--json`) and the sentence

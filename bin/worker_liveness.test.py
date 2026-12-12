@@ -53,7 +53,22 @@ with tempfile.TemporaryDirectory() as tmp:
         entry("assistant", "2026-12-09T10:00:00Z", [{"type": "tool_use", "name": "Bash",
                                                       "input": {"command": f"cd {repo} && flutter test"}}]),
         entry("assistant", "2026-12-09T10:00:05Z", [{"type": "text", "text": "Waiting for the test run to finish."}])],
-        description="notes feature")
+        description="notes feature", finished=False)
+    # Meta finished flag: a finished worker with no hand-back is STALLED at once, whatever its age.
+    write_agent(subs, "fin1", [
+        entry("assistant", "2026-12-09T11:58:00Z", [{"type": "text", "text": "Waiting for CI to finish."}])])
+    write_agent(subs, "finbg1", [
+        entry("assistant", "2026-12-09T11:57:00Z", [{"type": "tool_use", "name": "Bash",
+                                                      "input": {"command": "sleep 900", "run_in_background": True}}]),
+        entry("assistant", "2026-12-09T11:58:00Z", [{"type": "text", "text": "Waiting for the job."}])])
+    write_agent(subs, "finbgdone1", [
+        entry("assistant", "2026-12-09T11:57:00Z", [{"type": "tool_use", "name": "Bash",
+                                                      "input": {"command": "make", "run_in_background": True}}]),
+        entry("user", "2026-12-09T11:58:00Z", "<task-notification>job completed</task-notification>"),
+        entry("assistant", "2026-12-09T11:58:30Z", [{"type": "text", "text": "Waiting."}])])
+    write_agent(subs, "finok1", [
+        entry("assistant", "2026-12-09T11:58:00Z", [{"type": "tool_use", "name": "SubagentHandback",
+                                                      "input": {"message": "report"}}])])
     env = {**os.environ, "WORKER_LIVENESS_PROJECTS": str(projects), "WORKER_LIVENESS_STATE": str(state),
            "WORKER_LIVENESS_NOW": NOW}
 
@@ -71,13 +86,22 @@ with tempfile.TemporaryDirectory() as tmp:
     check(f"checkout {repo}, 2 uncommitted" in out, f"the stalled worker's checkout and dirty count are missing: {out}")
     check("Take each STALLED worker over in this turn" in out, f"no takeover instruction: {out}")
 
+    for agent, want in (("fin1", "STALLED"), ("finbg1", "WAITING"), ("finbgdone1", "STALLED"),
+                        ("finok1", "DONE"), ("run1", "RUNNING")):
+        r = run("check", "--session", SESSION, "--agent", agent)
+        check(r.stdout.startswith(want + " agent-" + agent), f"{agent} was not {want}: {r.stdout}")
+    r = run("check", "--session", SESSION, "--agent", "finbg1")
+    check(r.returncode == 0, f"a WAITING worker exited non-zero: {r.returncode}")
+    r = run("check", "--session", SESSION, "--agent", "fin1")
+    check(r.returncode == 1, f"a finished worker with no hand-back did not exit 1: {r.returncode}")
     r = run("check", "--session", SESSION, "--agent", "agent-run1", "--agent", "done1")
     check(r.returncode == 0 and "dead1" not in r.stdout, f"--agent did not filter: {r.returncode} {r.stdout}")
     r = run("check", "--session", SESSION, "--agent", "dead1", "--quiet-min", "200")
     check(r.returncode == 0 and "RUNNING agent-dead1" in r.stdout, f"--quiet-min was ignored: {r.stdout}")
     r = run("check", "--session", SESSION, "--json")
     rows = json.loads(r.stdout) if r.stdout.strip().startswith("[") else []
-    check({x["agent"]: x["verdict"] for x in rows} == {"done1": "DONE", "run1": "RUNNING", "dead1": "STALLED"},
+    got = {x["agent"]: x["verdict"] for x in rows}
+    check({k: got.get(k) for k in ("done1", "run1", "dead1")} == {"done1": "DONE", "run1": "RUNNING", "dead1": "STALLED"},
           f"--json verdicts wrong: {r.stdout}")
     r = run("check", "--session", "no-such-session")
     check(r.returncode == 2, f"a session with no workers did not exit 2: {r.returncode}")

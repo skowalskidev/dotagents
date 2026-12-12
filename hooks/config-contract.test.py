@@ -121,6 +121,8 @@ CRITERIA: list[tuple[str, str]] = [
      "(deep never carries), each commit diffed once however many heads reach it; "
      "a waiver records only quoting Simon's recorded words, or his logged merge order ([order <id>]) once every "
      "non-evidence stage has its receipt, and covers later non-Deep-path heads; "
+     "a turn paused only on non-server background work skips the gate until hand-back (a running dev server or watcher never does), "
+     "a no-PR throwaway branch clears only by an N/A gate naming that exact branch and head, never a wildcard; "
      "the refusal and the Stop block name each missing stage."),
     ("runtime-asks-met-only-in-production",
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
@@ -1054,7 +1056,10 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         ledger = repo / ".context" / "intent-ledger.md"
         check(long_ask in ledger.read_text(), "Capture lost a requirement at the end of a long prompt.")
         check("GAUNTLET UPDATE" in out, "The new request did not prompt a gauntlet update.")
-        check('"decision":"block"' in invoke("stop"), "A first request without a formal plan escaped reconciliation.")
+        first_block = invoke("stop")
+        check('"decision":"block"' in first_block, "A first request without a formal plan escaped reconciliation.")
+        check("only the entries since the newest reconcile" in first_block and "re-read" not in first_block,
+              "The reconcile block must point at the entries since the newest reconcile, not a whole-ledger re-read.")
         check(invoke("stop") == "", "An unchanged ledger repeatedly blocked Stop.")
         note("reconcile", "A verified; B and C remain open with next actions in the plan.")
         check(invoke("stop") == "", "A fresh reconciliation was rejected.")
@@ -2188,6 +2193,18 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # A push to a feature branch blocks Stop once, naming the branch and the harness.
         push("git add . && git push -u origin feature/x")
         check(record_count() == 1, "A feature-branch push was not recorded once.")
+        # A turn that ends only to wait on background work is paused: the ship gate fires at the real
+        # hand-back, and the pause does not spend the once-per-snapshot block (108 blocks on draft heads).
+        r = run("stop", {"stop_hook_active": False, "background_tasks": [{"id": "b1", "type": "local_bash"}]})
+        check(r.returncode == 0 and r.stdout == "", "The ship gate blocked a turn paused on background work: " + r.stdout[:200])
+        # A dev server or watcher never ends, so it does not pause the gate at a hand-back.
+        for srv in ({"id": "b2", "type": "local_bash", "command": "npm run dev"},
+                    {"id": "b3", "type": "local_bash", "command": "tail -f app.log"},
+                    {"id": "b4", "type": "local_bash", "command": "vite --port 3000"}):
+            r = run("stop", {"stop_hook_active": False, "background_tasks": [srv]})
+            check('"decision":"block"' in r.stdout, "A running dev server or watcher exempted the ship gate: %r" % srv)
+            pushes_marker = home / ".agents" / ".intent-ledger" / (sid + ".shipgate")
+            pushes_marker.unlink(missing_ok=True)
         out = stop()
         reason = json.loads(out)["reason"] if out else ""
         check('"decision":"block"' in out.replace(" ", ""), "A pushed branch with no gate record did not block Stop.")
@@ -2304,6 +2321,31 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(gate("feature/x", "HEAD", "PASS", "hotfix", "one allowlist file; skipped: matrix, prod data").returncode == 0,
               "A hotfix PASS with its reason and both hotfix receipts was refused.")
         check(stop() == "", "A gate record for the pushed head did not clear Stop.")
+        # A throwaway no-PR branch pushed only to dispatch a workflow is waived by an explicit, recorded N/A
+        # gate naming that exact branch and head, never a wildcard: a later branch inherits nothing.
+        git(repo, "checkout", "-q", "-b", "tmpdeploy-1")
+        commit(repo, "t1.txt")
+        push("git push -u origin tmpdeploy-1")
+        check('"decision":"block"' in stop(), "A throwaway branch with no waiver did not block Stop.")
+        check(gate("tmpdeploy-*", "HEAD", "N/A", "workflow-dispatch-only branch, no PR").returncode == 2,
+              "A wildcard branch waiver was accepted.")
+        r = gate("tmpdeploy-1", "HEAD", "N/A", "workflow-dispatch-only branch, no PR")
+        check(r.returncode == 0, "An exact-branch N/A waiver was refused: " + r.stderr)
+        check(stop() == "", "A recorded N/A waiver did not clear the throwaway branch.")
+        git(repo, "checkout", "-q", "-b", "tmpdeploy-2")
+        commit(repo, "t3.txt")
+        push("git push -u origin tmpdeploy-2")
+        out = stop()
+        check('"decision":"block"' in out and "tmpdeploy-2" in out, "An earlier branch's waiver covered a later branch.")
+        gate("tmpdeploy-2", "HEAD", "N/A", "workflow-dispatch-only branch, no PR")
+        git(repo, "checkout", "-q", "-b", "feature/pr-head")
+        commit(repo, "t2.txt")
+        push("git push -u origin feature/pr-head")
+        out = stop()
+        check('"decision":"block"' in out and "feature/pr-head" in out and "tmpdeploy-1" not in out,
+              "A prefix waiver hid a pushed PR head outside its prefix: " + out[:200])
+        gate("feature/pr-head", "HEAD", "N/A", "light", "contract fixture")
+        git(repo, "checkout", "-q", "feature/x")
         # A standard or deep PASS or BLOCKED names its unrun stages, so none hides behind the status.
         check(gate("feature/x", "HEAD", "PASS", "deep").returncode == 2,
               "A deep PASS with no stage statement was accepted.")

@@ -192,6 +192,7 @@ def test_reset_message_codex_and_no_paid_env():
         'limit_id': 'codex', 'primary': {'used_percent': 96.0, 'window_minutes': 300, 'resets_at': RESET},
         'secondary': None, 'plan_type': 'pro', 'rate_limit_reached_type': None}}}, separators=(',', ':')) + '\n')
     os.environ['QUOTA_CODEX_SESSIONS'] = str(tmp)
+    os.environ['AGENT_HOME'] = str(tmp / 'home')   # never the live meter in ~/.agents/state
     hit = qr.soft_stop('codex')
     check(hit and hit[1] == 96.0 and hit[2] == RESET, 'Codex workers soft-stop on their own reading: %r' % (hit,))
     e = Env()

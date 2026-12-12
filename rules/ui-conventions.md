@@ -11,20 +11,15 @@ Applies when building or editing a user interface: `.tsx`, `.jsx`, `.vue`, `.sve
 or API responses. If the task is not UI, skip this file.
 
 ### Button order — negative LEFT, positive RIGHT
-In any horizontal button pair, the **dismissive/negative** action goes on the **left** (first in the
-DOM) and the **affirmative/positive** action goes on the **right** (last). This applies to:
-- Cancel / Save, Cancel / Confirm, Discard / Apply, No / Yes, Back / Continue
-- icon pairs: the **✗ (X / cancel)** is left, the **✓ (Check / save)** is right
-
-Whenever you add or edit a button pair, order it this way; never put Save/Confirm/✓ before Cancel/✗.
-shadcn `AlertDialog` already does this (`AlertDialogCancel` then `AlertDialogAction`) — follow the
-same order in custom `DialogFooter`s and inline edit controls. (Vertical stacks are exempt — this is
-about left/right horizontal pairs.)
+In a horizontal button pair the dismissive action goes **left** (first in the DOM), the affirmative
+**right**: Cancel / Save, Back / Continue, ✗ / ✓. shadcn `AlertDialog` does this (`AlertDialogCancel`
+then `AlertDialogAction`); match it in custom `DialogFooter`s and inline edits. Vertical stacks are exempt.
 
 ### Label-first is the default for every region — new and edited (system rule)
 
 A "region" = any titled block (section/card header, modal, step, settings row). The default holds when
-a region is BUILT, not only edited — never left for a later sweep.
+a region is BUILT, not only edited — never left for a later sweep. A row in a list or a card in a set
+matches its siblings: when they all carry a description, so does the new one.
 
 **DO** default every region to one LABEL — its title alone, 2-5 words, no verb ("Voice").
 **DO** add a second block (`subtitle`/`description=`, or a `<p>` under the title) ONLY when it states
@@ -37,8 +32,7 @@ obviously does — new or edited. Delete it, don't shorten it; four cards need n
 step replaces the body.
 
 TEST: a title+subtitle region has NO subtitle, or one naming a cost/data/wrong-choice consequence.
-Count blocks before/after — no drop means you compressed, not deleted. e.g. the app-wide sweep kept
-only the billing, consent, dry-run and upload-limit subtitles.
+Count blocks before/after — no drop means you compressed, not deleted.
 
 ### Illustrations are generated images, not hand-drawn SVG
 **DO make every new illustration or scene a generated raster from the Codex subscription image
@@ -51,3 +45,8 @@ DO add brief motion tied to the person's action without being asked (a dismissed
 collapses, a state change cross-fades), only after checking the platform owner's guidance (Apple HIG
 Motion, Material motion); off under Reduce Motion. DON'T animate on every screen open (rings, charts).
 TEST: each new animation cites its guidance page and has a Reduce Motion path.
+
+### Build from what the app already has
+**DO build each new element from the app's existing component for its role, name it, and match a new
+treatment (empty or error state with a next step, spacing) on every sibling path:**
+`references/code-best-practices.md` § Mount a shared part. TEST: a screenshot shows it by its neighbours.

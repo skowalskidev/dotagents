@@ -1722,8 +1722,9 @@ a reconcile with nothing open then lets the learning run unasked. This fires at 
   # turn ends unblocked. Any new work, a plan or pivot entry, or no verdict keeps the block below.
   status_only && exit 0
   jq -cn --arg r "This worktree has recorded input newer than its last reconciliation. Before \
-finishing: re-read $LEDGER and the living gauntlet plan, account for every request and remaining \
-item, continue ready authorized work, and append the current outcomes with
+finishing: read the living gauntlet plan and only the entries since the newest reconcile in $LEDGER \
+(never the whole file: tail -n +\$(grep -n ' · reconcile\$' $LEDGER | tail -1 | cut -d: -f1) $LEDGER), \
+account for every request and remaining item, continue ready authorized work, and append the current outcomes with
   ~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>
 Config learning waits for the session's end; route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). \
 Record evidence for completed work and the next action for every real blocker or pause (not hypothetical checks; see rules/communication.md Close the session). An unapproved \
@@ -1770,6 +1771,11 @@ session made that has served its purpose. This fires at most once per branch tip
   # Ship gate: every pushed branch head needs a gate record. It runs even on a stop_hook_active
   # continuation (a reconciliation block must not hide it) and is bounded by a marker on the exact
   # set of open pushes, so only a new push or a newer head re-opens it.
+  # A turn that ends only to wait on background work is paused, not handed back: the gate fires at the real
+  # hand-back, never on each intermediate draft-PR head (the fix for 108 blocks, 2026-11 audit).
+  # A long-lived dev server or watcher never ends, so it must not exempt the hand-back: only a job that is
+  # not a server or watcher counts (its command, description or summary names serve, watch, dev, tail -f...).
+  [ "$(printf '%s' "$INPUT" | jq -r '[(.background_tasks // [])[] | select(((.command // .description // .summary // "") | tostring | test("(^|[ /:])(serve|server|watch|dev|start|preview)([ :]|$)|--watch|tail -f|http\\.server|vite|nodemon|uvicorn|webpack-dev|storybook|expo start|metro"; "i")) | not)] | length' 2>/dev/null)" -gt 0 ] 2>/dev/null && exit 0
   open="$(open_pushes)"
   [ -n "$open" ] || exit 0
   gsnap="$(printf '%s' "$open" | cksum)"
