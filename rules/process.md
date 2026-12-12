@@ -28,7 +28,7 @@ change, Defects first, Pre-merge end-to-end on a local stack and Native simulato
 DO skip Mac-only work with `bin/host_platform.py`'s reason: `references/remote-machine-setup.md` § Host platform.
 DO keep a work PR draft until merge prep: `references/git-pr-deploy.md` § CI runs once, at merge prep.
 DO push a finished fix rather than wait on a local slot, name the real blocker in every status and
-launch every ready stage at once on a priority ask: `references/parallelization.md` §§ Parallelize
+launch every ready stage at once: `references/parallelization.md` §§ Parallelize
 verification, across tasks AND stages.
 TEST: no routine per-edit/feature/commit/feedback runs; each heavy check names its head, which equals
 the pushed head or records why; at most 1 full judge round plus 2 delta passes per PR; at most 2
