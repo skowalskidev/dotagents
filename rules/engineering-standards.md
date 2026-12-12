@@ -71,10 +71,8 @@ goes in a local ignore layer, never the committed `.gitignore`, and only shared 
 
 ## Single source of truth — derive, don't duplicate (DRY / SRP)
 
-When a value, piece of state, or behaviour is used in more than one place, give it **one authoritative
-source** and derive every other use from it — never copy it into a second location that then has
-to be kept in sync, because it inevitably drifts. Design so things **cannot** get out of sync,
-rather than adding code to re-sync them.
+Give a value, state or behaviour used in more than one place **one authoritative source** and derive
+every other use from it; a synced copy drifts. Design so things **cannot** get out of sync.
 
 **"Centralise", "extract", "share and reuse", "make it DRY", "SRP" — I mean the same thing by all of
 these.** Find every place re-implementing that logic, behaviour or component; move it into ONE

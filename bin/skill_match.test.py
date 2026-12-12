@@ -150,6 +150,44 @@ class SkillMatchTests(unittest.TestCase):
         self.assertEqual(sm.check(self.transcript([ask, use("Write", "w1", file_path="/repo/.context/android-parity.md",
                                                             content="| State |"), say("Inventory written.")])), [])
 
+    # (e) An explicit "verify online / most popular practice" ask, typos and word order as typed, routes to the
+    # verify skill even as a question or a text-only turn; a skill run or a web search honours it.
+    BEST = "meta-verify-best-most-popular-approaches-online"
+    ASKS = (
+        "verify online the best most popular practice for this", "verfy onlne best most popular approches",
+        "research onlibne what the top apps do, best, most popular", "veify onilne the best approach",
+        "should the toggle sit left? double check online best most popular practices?",
+        "most popular best practice for the empty state, verifu online", "reasearch best / most popular patterns",
+        "look online for a faster way to import this", "check what is industry standard for the retry button?",
+        "the label reads odd, researhc best most popualar practices", "best practice for the reminder time?",
+        "veriify and research onlinbe whether we should round", "search online, is the best most popular option a tab bar?",
+        "do what is most popular and best, verify online", "verify best approach online and tell me",
+        "double-check online that this is the right default?", "is this right, best and most popular way? verify onlne",
+        "verifying online the best practice here", "also research online most popular ways to word that",
+        "veriy onilne best appraoch for the settings gear",
+    )
+    NEGATIVES = (
+        "look at the logs", "is the build online?", "check the popular tab renders", "the server is online again",
+        "run the very first test", "verify the migration ran", "search the repo for the helper", "add a popular items row",
+        "what is the best price for the plan?", "research notes are in the doc",
+    )
+
+    def test_e_an_explicit_best_practice_ask_routes_to_the_verify_skill(self):
+        for ask in self.ASKS:
+            self.assertIn(self.BEST, sm.required_line(ask), ask)
+        for ask in self.NEGATIVES:
+            self.assertNotIn(self.BEST, sm.required_line(ask), ask)
+
+    def test_e_a_question_or_text_only_turn_is_still_flagged_until_the_skill_or_a_web_call_runs(self):
+        ask = user("is rounding fine here? verify online best most popular practices?")
+        flagged = sm.check(self.transcript([ask, say("Rounding is fine.")]))
+        self.assertTrue(any(self.BEST in r for r in flagged), flagged)
+        for honour in (use("Skill", "s1", skill="sk:" + self.BEST), use("WebSearch", "w1", query="rounding ux"),
+                       use("WebFetch", "w2", url="https://developer.apple.com/design/")):
+            self.assertEqual(sm.check(self.transcript([ask, honour, say("Rounding is fine.")])), [], honour)
+        declined = say("Not using /sk:" + self.BEST + ": the owner's page was cited above.")
+        self.assertEqual(sm.check(self.transcript([ask, declined])), [])
+
 
 if __name__ == "__main__":
     unittest.main()

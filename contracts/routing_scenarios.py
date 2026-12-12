@@ -158,6 +158,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "what do popular apps do", "expect": "meta-verify-best-most-popular-approaches-online"},
     {"phrase": "is no data the best label", "expect": "meta-verify-best-most-popular-approaches-online"},
     {"phrase": "what's the industry standard", "expect": "meta-verify-best-most-popular-approaches-online"},
+    {"phrase": "research the most popular best approach online", "expect": "meta-verify-best-most-popular-approaches-online"},
     {"phrase": "should we build this", "expect": "work-does-this-make-sense-to-build"},
 
     # --- Proving before building ---------------------------------------------------

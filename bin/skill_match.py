@@ -54,6 +54,23 @@ SIGNALS = (
                           r"\blike the " + PLATFORMS + r" app\b|\bparity with\b", re.I),
      "evidence": re.compile(r"-parity\.md\b|Port parity")},
 )
+# An explicit "verify it online / best most popular practice" ask, typo-tolerant (the corpus spells online as
+# onlne, onlibne, onilne; verify as veify, veriify, verifu; research as reasearch, researhc; popular as popualar).
+# Kept for a prompt ending in "?" and for a turn with no edit or shell call, and honoured by a run of the skill
+# or by any WebSearch / WebFetch call (the fix for an explicit ask that no routing line ever named).
+_VERIFY = r"(?:(?!very\b)ve[ri]{1,3}[fy][a-z]{0,6}|re+a?s[ea]{0,2}r(?:ch|hc)\w*|search\w*|look(?:ing)?|double\W?check\w*)"
+_ONLINE = r"on[linbe]{3,6}"
+BEST_PRACTICE = re.compile(
+    r"\b" + _VERIFY + r"\b[^.\n]{0,60}\b" + _ONLINE + r"\b|\b" + _ONLINE + r"\b[^.\n]{0,40}\b" + _VERIFY + r"\b|"
+    r"\b(?:best|most)\W+(?:(?:and|or)\W+)?(?:(?:best|most)\W+)?popu\w+\W+(?:best\b|pra\w+|ap+r\w+|way|ways|apps?|choice|option|pattern|solution|stack)|"
+    r"\bbest\W+(?:(?:and|or)\W+)?(?:most\W+)?popu\w+|\bmost\W+popu\w+\W+best\b|"
+    r"\bbest\W+(?:pra\w{3,}|ap+r\w{3,})|\bindustry\W+standard\b", re.I)
+NEVER = re.compile(r"$^")
+SIGNALS += (
+    {"id": "best-practice-check", "skill": "sk:meta-verify-best-most-popular-approaches-online",
+     "rule": "rules/process.md: check a pick against the owner's page and the most popular practice online, then recommend",
+     "prompt": BEST_PRACTICE, "questions": True, "tools": ("WebSearch", "WebFetch"), "evidence": NEVER},
+)
 CONTINUED = re.compile(r"\s*This session is being continued from a previous conversation", re.I)
 AUTH_ASK = re.compile(r"/mcp\b|/login\b|\b(sign|log) ?in\b|\breconnect\b|\bre-?auth", re.I)
 ROUTE_LINE = re.compile(r"^\d+\. ([\w.-]+)/([\w.-]+)\s", re.M)
@@ -119,7 +136,7 @@ def match(prompt, catalog=None):
         if signal["prompt"].search(prompt):
             add(signal["skill"], signal["rule"], signal)
     if question_only(prompt):
-        return [m for m in found if m["why"] == "named in the prompt"]
+        return [m for m in found if m["why"] == "named in the prompt" or (m.get("signal") or {}).get("questions")]
     seq = words(prompt)
     for skill in catalog:
         hit = next((p for p in skill["phrases"] if _contains(seq, p)), None)
@@ -243,6 +260,8 @@ def _honored(m, later):
             if name == "Bash" and WORKER.search(str(tin.get("command", ""))) and short in blob:
                 return True
             # A signal's evidence is a command it ran or a file it read or wrote (a parity inventory).
+            if m.get("signal") and name in m["signal"].get("tools", ()):
+                return True
             if m.get("signal") and name in ("Bash", "Read", "Write", "Edit") and m["signal"]["evidence"].search(
                     str(tin.get("command") or tin.get("file_path") or "")):
                 return True
@@ -269,7 +288,8 @@ def evaluate(path, typed=None, last_only=False):
     for i, req in enumerate(reqs):
         acted = any(name in ACTIONS for name, _, _ in req["uses"])
         found = match(req["prompt"])
-        if not acted and not any(m["why"] == "named in the prompt" for m in found):
+        if not acted and not any(m["why"] == "named in the prompt" or (m.get("signal") or {}).get("questions")
+                                 for m in found):
             continue
         for m in found:
             rows.append((i, m, _honored(m, reqs[i:])))
