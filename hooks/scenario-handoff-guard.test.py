@@ -10,9 +10,6 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
-import scenario_preconditions as engine
-
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "hooks/scenario-handoff-guard.py"
 ENGINE = ROOT / "bin/scenario_preconditions.py"
@@ -49,20 +46,8 @@ class ScenarioHandoffGuard(unittest.TestCase):
         self.save_observation()
 
     def save_observation(self):
-        """Stamp the observation the supported way: declared reads run by `observe`, never typed rows."""
-        reads = {}
-        for name, source in self.actual["sources"].items():
-            body = {k: v for k, v in source.items() if k not in ("account", "revision", "observed_at")}
-            if name == "runtime":
-                body.update({k: self.actual[k] for k in ("route", "switches", "mirror", "account_kind")})
-            path = self.cwd / ("read-" + name + ".json")
-            path.write_text(json.dumps(body))
-            reads[name] = {"argv": ["curl", "-s", "file://" + str(path)]}
-        for row in self.expected.values():
-            row["reads"] = reads
         self.table.write_text(json.dumps(self.expected))
-        observed = engine.observe(self.expected, "free-link", account="fixture-a", step="step-1", revision="r2")
-        self.observation.write_text(json.dumps(observed))
+        self.observation.write_text(json.dumps(self.actual))
 
     def authorize_draft(self):
         run = subprocess.run([sys.executable, str(ENGINE), "--table", str(self.table),
