@@ -31,7 +31,7 @@ auth question names each route tried and its failure.
    identity and environment through existing evidence or one bounded read-only check per candidate path.
 3. Verify the exact requested action with tool schemas or CLI version/help and current official
    support. Use an authorized capable path within the same credential and write boundaries.
-Apply the catalog's Capability diagnosis and Connector-first browser and login checks sections. A fallback never authorizes bypassing a policy
+Apply the catalog's Capability diagnosis section. A fallback never authorizes bypassing a policy
 denial, installing a connector or moving credentials.
 
 DO scope results to host, profile and action. A signed-out test browser does not invalidate a working

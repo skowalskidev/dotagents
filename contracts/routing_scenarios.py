@@ -565,7 +565,7 @@ HOOK_ROUTING: list[dict] = [
     # The emulate viewport guard: an emulated viewport taller than the test window is denied
     # (references/browser-debugging.md § Fit the window). Landscape measures the width.
     *({"event": "PreToolUse", "tool": "mcp__chrome-devtools__emulate",
-       "expect": ["work-resource-guard.sh", "emulate-viewport-guard.py"],
+       "expect": ["work-resource-guard.sh", "emulate-viewport-guard.py", "connector-first-guard.py"],
        "tool_input": tool_input, "decides": {"emulate-viewport-guard.py": decision}}
       for tool_input, decision in (
           ({"pageId": 1, "viewport": "390x844x3,mobile,touch"}, "deny"),
@@ -737,7 +737,7 @@ HOOK_ROUTING += [
 
 # Connector-first context also reaches browser tools before navigation or a URL is available.
 HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py'],
+    {'event': 'PreToolUse', 'tool': tool, 'expect': ['work-resource-guard.sh', 'connector-first-guard.py'],
      'tool_input': {}, 'decides': {'connector-first-guard.py': 'allow'}}
     for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
                  'mcp__playwright__browser_snapshot', 'mcp__cua_repl__js')

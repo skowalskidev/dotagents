@@ -306,6 +306,8 @@ tool listing or blank browser never becomes a service-wide auth diagnosis.
 
 ## Connector-first browser and login checks
 
+DO apply this section alongside Capability diagnosis before reporting a route failed.
+
 DO resolve the exact service capability before the first account-service step. Browser tools receive
 connector-first context; UI walks, local previews and ordinary browsing remain available. Known vendor
 dashboards also require recorded API, CLI, MCP and app-route failures before fallback. The shared owner
