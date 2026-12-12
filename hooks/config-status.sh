@@ -104,6 +104,12 @@ ${nightly}
 # The supervisor's KPI (KPIS.md: stale items older than 1 h = 0): one line when its last pass missed it or no pass
 # ran for 3 h. Reads its kpi.json only; no ps or lsof at session start.
 supervisor="$(/usr/bin/python3 "$REPO/bin/supervisor.py" session-line 2>/dev/null)"
+# Broken config parts (KPIS.md: config parts broken past 24 h = 0): hooks and MCP servers that cannot start or
+# crash without blocking, failed scheduled jobs, a silent nightly run. Empty when healthy; about 1 s.
+health="$(/usr/bin/python3 "$REPO/bin/config_health.py" session-line 2>&1)"
+[ -n "$health" ] && msg="${msg}
+
+${health}"
 [ -n "$supervisor" ] && msg="${msg}
 
 ${supervisor}"
