@@ -880,10 +880,6 @@ the mirror result. With zero required switches, `mirror: not-applicable` also ne
 source's `mirror_absence_evidence`; `failed` and `skipped` always stop, even with an empty switch map.
 Never write credentials into either file. The checker reads evidence; the project's
 collector must perform the real reads, never synthesize a passing observation from the expected row.
-**DO declare each source's read in the scenario row's `reads` map and produce the observation with
-`scenario_preconditions.py observe --table <t> --scenario <s> --account <a> --step <id> --revision <r> --out <obs.json>`:**
-it runs each read-only argv itself (a non-read is refused), stamps `observed_at` and the output hash, and the check
-accepts only rows so stamped; N/A comes only from the table's `reads` entry, never an agent flag.
 Run before sending the step or starting the walk/capture:
 
 ```bash
