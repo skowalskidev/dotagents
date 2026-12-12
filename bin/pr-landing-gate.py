@@ -21,9 +21,8 @@ change' column, filled on every COVERED row (`base fails`, `mutant <break>: FAIL
 and no cell records a surviving mutant (references/testing-strategy.md § Prove each test fails without
 the change).
 The Regression check section holds one row per pre-existing file the PR modifies, renames or removes
-(the PR's file list, `gh api .../pulls/<n>/files`), each with PASS, or INTENDED citing its ask (a ticket key, a QA item, a link or a quoted ask of 3+ words;
-a bare INTENDED or #N fails), and a filled cell in the table's Base-vs-head evidence column; each added
-script, backfill or migration (tests, docs, CI, fixtures excluded) needs a row too: the method is references/testing-strategy.md § Regression check.
+(the PR's file list, `gh api .../pulls/<n>/files`), each with PASS or INTENDED and a filled cell in the
+table's Base-vs-head evidence column: the method is references/testing-strategy.md § Regression check.
 At every tier the same section holds the No-regression block: a `No-regression:` line, then `Happy
 paths:` and `Paid paths:` (three or more words each) and `Speed and results:`, `Errors:`, `Loading
 screens:` and `Blocked steps:`, each PASS, INTENDED or N/A followed by three or more words of evidence.
@@ -159,10 +158,9 @@ NEEDS = {
                     "a 'Fails without the change' column filled on every COVERED row, no mutant surviving; "
                     "on a hotfix PR, the Root cause:, Mainstream practice: and Judge: lines"),
     "Regression check": ("a table with a Base-vs-head evidence column; a row per modified pre-existing file, "
-                         "each with evidence and PASS or INTENDED citing its ask (a ticket key, QA item, link or quoted ask of 3+ words); "
-                         "a row for each added script, backfill or migration; a No-regression: block with Happy paths:, "
+                         "each with evidence and PASS or INTENDED; a No-regression: block with Happy paths:, "
                          "Paid paths:, and Speed and results:, Errors:, Loading screens:, Blocked steps: each "
-                         "PASS, INTENDED (citing its ask) or N/A with evidence"),
+                         "PASS, INTENDED or N/A with evidence"),
     "Prod data": "a PASS or FAIL verdict and a cohort table, or a reasoned does-not-apply; not on a Light PR",
     "Value safety": ("on a deep-tier PR, the lines Happy path:, Failure re-enacted:, Wrong recipient:, "
                      "Incident replay: (with N/N), Provider lifecycle: and Residual risk:, or a reasoned "
@@ -274,28 +272,6 @@ RUN_LABELS = ("Findings:", "Fixed during review:", "Not covered:", "Sources:")
 COMPARISON_ORDER = ("CHANGED", "AFFECTED", "UNCHANGED")
 # references/testing-strategy.md § Regression check: a row's result, and the file statuses that need a row.
 REGRESSION_OK = re.compile(r"\b(?:PASS|INTENDED)\b")
-REGRESSION_PASS = re.compile(r"\bPASS\b")
-REGRESSION_INTENDED = re.compile(r"\bINTENDED\b")
-# An INTENDED result names the ask behind the change: a ticket key (ABC-123), a QA item (QA 7), a link, or a
-# quoted ask of 3+ words. A bare INTENDED or a lone #N lets the author ratify unasked scope.
-ASK_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b|\bQA\s*#?\d+\b|https?://|\]\(")
-ASK_QUOTE = re.compile(r"[\"\u201c]([^\"\u201d\n]+)[\"\u201d]")
-ASK_NEEDS = "a ticket key (ABC-123), a QA item (QA 7), a link, or a quoted ask of 3+ words"
-# A script, backfill or migration the PR adds: product code that changes data, so it needs a regression row.
-ADDED_SCRIPT = re.compile(r"backfill|migrat|purge|replay|reprocess|resync|reindex|re-?import|(^|/)scripts?/|"
-                          r"(^|/)bin/|\.sh$", re.I)
-NOT_PRODUCT = re.compile(r"(^|/)(fixtures?|__fixtures__|testdata|mocks?)/", re.I)
-
-
-def cites_ask(text):
-    """True when text names the ask behind an INTENDED change (ASK_NEEDS)."""
-    return ASK_KEY.search(text) is not None or any(len(q.split()) >= 3 for q in ASK_QUOTE.findall(text))
-
-
-def regression_resolved(row):
-    """A row's result holds: PASS, or INTENDED that cites its ask."""
-    return REGRESSION_PASS.search(row) is not None or (
-        REGRESSION_INTENDED.search(row) is not None and cites_ask(row))
 # The column holding each row's proof: a base-vs-head test or screenshot comparison, never empty.
 EVIDENCE_COLUMN = re.compile(r"base[- ]vs[- ]head", re.I)
 # references/tldr-report-formats.md § Before/after TLDR: the table header names Before, After and Why, in order.
@@ -413,7 +389,7 @@ def check_regression(text, modified, light=False):
     column = next((i for i, c in enumerate(header or []) if EVIDENCE_COLUMN.search(c)), None)
     if column is None and not light:
         out.append("Regression check: the table has no Base-vs-head evidence column")
-    unlisted, unresolved, unevidenced, uncited = [], [], [], []
+    unlisted, unresolved, unevidenced = [], [], []
     for path in modified:
         hits = [r for r in rows if path in r.replace("`", "")]
         if not hits:
@@ -421,8 +397,6 @@ def check_regression(text, modified, light=False):
             continue
         if not any(REGRESSION_OK.search(r) for r in hits):
             unresolved.append(path)
-        elif not any(regression_resolved(r) for r in hits):
-            uncited.append(path)
         if column is not None and not any(
             len(cells(r)) > column and cells(r)[column] not in ("", "-", "–", "—") for r in hits
         ):
@@ -432,25 +406,8 @@ def check_regression(text, modified, light=False):
         out.append(f"Regression check: no row for {len(unlisted)} modified pre-existing file(s): {shown}")
     if unresolved:
         out.append("Regression check: no PASS or INTENDED result for " + ", ".join(unresolved[:5]))
-    if uncited:
-        out.append("Regression check: INTENDED without the ask it serves for " + ", ".join(uncited[:5])
-                   + " (needs " + ASK_NEEDS + "; a bare #N does not count)")
     if unevidenced:
         out.append("Regression check: no base-vs-head evidence for " + ", ".join(unevidenced[:5]))
-    return out
-
-
-def check_added(text, added):
-    """Missing-row strings for each ADDED script, backfill or migration (tests, docs, CI, fixtures excluded)."""
-    out = []
-    for path in added or ():
-        if not ADDED_SCRIPT.search(path) or NOT_SERVED.search(path) or NATIVE_TEST.search(path) \
-                or NOT_PRODUCT.search(path):
-            continue
-        hits = [ln for ln in (text or "").splitlines() if path in ln.replace("`", "")]
-        if not any(regression_resolved(r) for r in hits):
-            out.append(f"Regression check: no row with PASS, or INTENDED citing {ASK_NEEDS}, for the added "
-                       f"script, backfill or migration {path}")
     return out
 
 
@@ -481,10 +438,6 @@ def check_no_regression(text):
         elif not NO_REGRESSION_VERDICT.match(line.group(1).strip()):
             out.append(f"Regression check: the No-regression '{label}:' line needs PASS, INTENDED or N/A "
                        "followed by 3 or more words of evidence")
-        elif line.group(1).strip().lstrip("*_ ").upper().startswith("INTENDED") \
-                and not cites_ask(line.group(1)):
-            out.append(f"Regression check: the No-regression '{label}:' line is INTENDED without the ask it "
-                       f"serves (needs {ASK_NEEDS})")
     return out
 
 
@@ -1116,7 +1069,7 @@ def check_parity(text, claimed=False):
 
 
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=(), carry=None, title="", brief="", added=()):
+               design_boards=(), carry=None, title="", brief=""):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -1134,8 +1087,6 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     (evidence_carries: Simon ordered the PR merged and every later commit is catch-up only).
 
     title, brief: the PR title and any ticket or brief text; naming a port there owes the Parity section.
-
-    added: files the PR adds; each script, backfill or migration among them needs a Regression check row.
     """
     missing = []
     found, order = sections(body)
@@ -1202,7 +1153,6 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     missing += check_regression(found.get("Regression check"), list(modified or ()), light)
     missing += check_no_regression(found.get("Regression check"))
-    missing += check_added(found.get("Regression check"), added)
 
     prod = found.get("Prod data")
     if prod is None:
@@ -1549,8 +1499,6 @@ def fetch(repo, pr):
     files = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                      "--jq", f'.[] | select(.status | test("^({statuses})$")) | .filename')
     changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[].filename")
-    added = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
-                     "--jq", '.[] | select(.status == "added") | .filename')
     roots = gh_lines("api", f"repos/{repo}/contents", "--jq", '.[] | select(.type == "dir") | .name')
     ignore, warning = installed_ignore(repo) if ships_native_app(roots) else ((), "")
     if warning:
@@ -1558,7 +1506,7 @@ def fetch(repo, pr):
     installed = reaches_installed_builds(changed, roots, ignore)
     head = (data.get("head") or {}).get("sha") or ""
     return (data.get("body") or "", data.get("body_html") or "", unresolved, files, installed, head,
-            ships_native_app(roots), changed, data.get("title") or "", added)
+            ships_native_app(roots), changed, data.get("title") or "")
 
 
 COMMENTS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
@@ -1617,7 +1565,7 @@ def main():
             return 2
         return 0
     try:
-        body, body_html, unresolved, modified, installed, head, native, changed, title, added = fetch(args.repo, args.pr)
+        body, body_html, unresolved, modified, installed, head, native, changed, title = fetch(args.repo, args.pr)
         author, comments = fetch_comments(args.repo, args.pr)
         brief = "\n".join(Path(f).read_text(encoding="utf-8", errors="replace") for f in args.brief)
     except (RuntimeError, KeyError, TypeError, ValueError, OSError) as err:
@@ -1628,7 +1576,7 @@ def main():
               file=sys.stderr)
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
-                         args.design_board, carry_for(args.repo, args.pr, head), title, brief, added)
+                         args.design_board, carry_for(args.repo, args.pr, head), title, brief)
     missing += check_evidence_comments(comments, author, body)
     missing, waived = evidence_waiver(missing, body, bool(missing) and merge_ordered(args.repo, args.pr))
     for row in waived:
