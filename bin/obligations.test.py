@@ -338,6 +338,16 @@ def beat(live, subs="[]", tasks="0", land=""):
     return ob.heartbeat(hb_root, "hb", "t1")
 
 
+# a branch queued after hours with no landing is not stuck on arrival; one waiting past 2x p95 is
+QA = ob._queue_age
+OLD = [{"at": "2026-12-12T12:36:52+07:00"}]
+LAST = ob._local("2026-12-12T12:36:52+07:00")
+check(QA([{"enqueued_at": LAST + 9300}], OLD, LAST + 9350) == 50, "queued 50 s ago after a quiet stretch: age 50 s")
+check(QA([{"enqueued_at": LAST + 60}], OLD, LAST + 9000) == 9000 - 60, "queued long ago with no landing since: stuck")
+check(QA([{"enqueued_at": LAST - 600}], OLD, LAST + 100) == 100, "a landing after the enqueue resets the clock")
+check(QA([{}], [], 1000.0) == float("inf"), "no landing and no enqueue time: never")
+
+
 def kinds(hb):
     return [re.match(r"[A-Z][A-Z ]*[A-Z]", x).group(0) for x in hb["findings"]]
 
