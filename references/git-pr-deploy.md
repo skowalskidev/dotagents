@@ -777,10 +777,25 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
 - **Before landing:** `bin/config-land-check.py` runs `config-contract.test.py --affected <changed files>`:
   each criterion whose check names a changed file, plus the cross-file ones. A change to the suite runs
   them all.
-- **After landing:** the full suite runs once on the landed sha, detached, one at a time, at low priority
-  (the suite's own utility QoS clamp on macOS, `nice` on Linux). On a failure it reverts that landing on main through the same lander and reports, in
-  `<git-common-dir>/agent-config-postmerge.jsonl` and to the lander's terminal. Re-land the fix as a new
-  unit.
+- **After landing, coalesced:** each landing records its sha in `<git-common-dir>/agent-config-postmerge-pending.json`;
+  one full suite (`config-land-check.py --post-merge-pending`, one at a time, at low priority: the suite's own
+  utility QoS clamp on macOS, `nice` on Linux) covers every pending landing on the newest sha. The marshal
+  (`bin/config_land_queue.py`) runs it inline when its queue empties, or before the next landing once 5
+  landings or one 2 h old wait unverified, so a queue of N drains in N affected runs plus one full suite per
+  5 landings. A direct lander starts one detached, which leaves the batch to a marshal that has entries queued.
+  On a repeat failure the failing criteria alone (`--only`) run on the range's base and at each landing,
+  oldest first, each failure confirmed once; only the landing that first fails one is reverted (its own
+  before..sha), and a criterion already red on the base reverts nothing (`red-before`). Every verdict goes
+  to `<git-common-dir>/agent-config-postmerge.jsonl` and the lander's terminal. Re-land a fix as a new unit.
+  Practice: GitHub merge queue batching ([managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
+  Bors-NG batch and bisect ([bors docs](https://bors.tech/documentation/)), Actions concurrency
+  coalescing ([concurrency](https://docs.github.com/en/actions/using-jobs/using-concurrency)).
+  Evidence (2026-12-11/12): 24 landings each waited 14.1 min on average (5.6 h in all) for the previous
+  landing's full suite to free the suite lock, and nine landings were reverted in a row for one criterion
+  that was red before all of them.
+- **A running post-merge is never preempted:** it holds the suite lock to the end. Killing the ssh client
+  leaves the remote suite running on the host, the parallel load that made a post-merge revert a correct
+  landing (2026-12-03); scheduling it only when the queue is empty keeps landings from waiting behind it.
 - **One suite at a time, off the Mac:** every pre-land and post-merge suite takes `agent-config-suite.lock`
   in the shared Git directory, and runs on a registered remote Linux machine (`AGENT_LAND_SUITE_HOST`, default
   the first in the machine registry; `local` runs here). The commit goes over as a git bundle into a temporary
@@ -818,8 +833,9 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   and SessionStart lists every landable branch; the end-of-session pass only catches leftovers.
   A repair whose cited task check is red stays held: record it with `config_branches.py block`.
   Simon, 2026-12-08, on a repair in the way of his ask: "act on what I said, and the fix comes as a follow-up".
-TEST: two independent finished units land within one affected-only pre-land run each, and a post-merge
-failure leaves a revert on main plus a report (`bin/config-land-check.test.py`); a finished owned branch
+TEST: two independent finished units land within one affected-only pre-land run each, three marshal landings
+get one post-merge, and a failing range reverts only the landing that first fails (`bin/config-land-check.test.py`,
+`bin/config_land_queue.test.py`); a finished owned branch
 blocks the next turn with its land command (`bin/config_branches.test.py`); a holder with no progress past
 N loses the lock while a progressing one keeps it (`bin/config-land-check.test.py`).
 
