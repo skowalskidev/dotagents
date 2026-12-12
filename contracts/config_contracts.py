@@ -290,7 +290,6 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
-            "With no --on, reserve machine_allocator.place's platform-, boundary- and load-aware choice; infer macOS from native/home-config briefs or accept --needs macos|linux|any. Print one placement reason; --on here stays local (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before launch when bin/connector_fallback.py reports missing resolver output or recorded API failures.",
             "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches; preserve native permission review for the visible worker_launch.py relaunch command, verify terminal birth and parent before recovery, and carry the original task and newest instruction (bin/observed_progress.test.py).",
