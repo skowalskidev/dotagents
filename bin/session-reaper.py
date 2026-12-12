@@ -968,11 +968,19 @@ def worker_transcripts(info: dict, agent: str) -> list:
     if not isinstance(pid, int) or pid <= 1:
         return []
     if agent == "claude-code":
-        try:
-            sid = json.loads((AGENT_SESSIONS_DIR / f"{pid}.json").read_text()).get("sessionId", "")
-        except (OSError, ValueError, TypeError):
-            return []
-        return list(learning.PROJECTS.glob(f"*/{sid}.jsonl")) if re.fullmatch(r"[0-9a-f-]{36}", str(sid)) else []
+        # Herdr may foreground the native Python launcher. Claude's session
+        # record then belongs to its child, not that launcher PID. Bind only
+        # through live ancestry, never a cwd or newest-transcript guess.
+        import session_park
+        found = set()
+        for candidate in [pid, *session_park.descendants(pid)]:
+            try:
+                sid = json.loads((AGENT_SESSIONS_DIR / f"{candidate}.json").read_text()).get("sessionId", "")
+            except (OSError, ValueError, TypeError):
+                continue
+            if re.fullmatch(r"[0-9a-f-]{36}", str(sid)):
+                found.update(learning.PROJECTS.glob(f"*/{sid}.jsonl"))
+        return sorted(found)
     # Linux /proc is the exact process-to-rollout binding. lsof provides the same
     # metadata on macOS. A missing binding retains the terminal.
     paths = set()
