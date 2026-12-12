@@ -29,6 +29,8 @@ cannot land without someone stating how it gets reached.
 """
 
 SCENARIOS: list[dict] = [
+    {"phrase": "server status table", "expect": "monitor-machine-status"},
+    {"phrase": "show the histogram", "expect": "monitor-machine-status"},
     {"phrase": "advanced screenshot review", "expect": "ship-screenshot-changes"},
     {"phrase": "all conditional screenshot scenarios", "expect": "ship-screenshot-changes"},
     {"phrase": "screenshot coverage matrix", "expect": "ship-screenshot-changes"},
@@ -614,7 +616,7 @@ HOOK_ROUTING: list[dict] = [
     # session restart cannot silently drop a promised resume (bin/scheduled_tasks.py).
     {"event": "PostToolUse", "tool": "CronCreate", "expect": ["scheduled_tasks.py"]},
     {"event": "PostToolUse", "tool": "CronDelete", "expect": ["scheduled_tasks.py"]},
-    {"event": "PostToolUse", "tool": "CronList", "expect": []},
+    {"event": "PostToolUse", "tool": "CronList", "expect": ["scheduled_tasks.py"]},
     {"event": "PostToolUse", "tool": "mcp__x__SkillSearch", "expect": []},
     {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "session-reaper.py"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.

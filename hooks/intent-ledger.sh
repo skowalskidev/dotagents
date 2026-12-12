@@ -1237,7 +1237,7 @@ note)
   fi
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { rm -f "$snap"; echo "note: could not acquire the ledger lock" >&2; exit 2; }
   header_if_new "$LEDGER"
-  { printf '\n## %s · %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind"; cat "$src"; printf '\n'; } \
+  { printf '\n## %s · %s\n\n<!-- session: %s -->\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$SID"; cat "$src"; printf '\n'; } \
     >> "$LEDGER"
   rm -f "$orig_src" "$snap"
   # The learning note dies with the worktree; copy which sessions it covers to the durable record that
@@ -1624,19 +1624,8 @@ stop)
         exit 0
       fi
     fi
-    # Obligations: a fired trigger or an ownerless open ask blocks hand-back once per ledger snapshot.
-    due="$(python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
-    if [ -n "$due" ]; then
-      osnap="$(cksum < "$LEDGER")"
-      if [ "$(cat "$STATE/$SID.obligationgate" 2>/dev/null)" != "$osnap" ]; then
-        printf '%s\n' "$osnap" > "$STATE/$SID.obligationgate" 2>/dev/null || exit 0
-        jq -cn --arg l "$due" --arg r "Open asks are due in $LEDGER (a trigger fired, or no owner):" \
-          --arg t "Act on each now (start the agent, run the step, hand it to its owner), then append a reconcile whose \
-line for it reads done with evidence, or add | owner: <terminal> | when: <kind>:<token> to an ask still waiting. \
-This fires at most once per ledger snapshot." '{decision:"block",reason:($r + "\n" + $l + "\n" + $t)}'
-        exit 0
-      fi
-    fi
+    # bin/obligations.py hook owns Stop admission for every open item. Its bounded snapshot
+    # reconciles facts, checks each owner or wake, and also runs on stop_hook_active.
     # Runtime asks (references/planning-and-tracking.md § Runtime asks): a
     # deployed system's clause is met only by a production run after its deploy. While the newest
     # reconcile still lists one as `runtime: open`, block once per ledger snapshot, also on a
