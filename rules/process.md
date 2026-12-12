@@ -119,7 +119,7 @@ interrupt. On a blocker, do every other item first and stop with that one named.
 **DO run the do-it-better check (now, elsewhere, cheaper, parallel) before any BLOCKED, deferred or
 queued step or worker pause:** same file, § Do it better before deferring.
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
-done; every BLOCKED or deferred line names `tried: a/b/c/d`.
+done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
 **Work in fix → verify → fix loops until a clean pass**, using the batch timing above. Re-run the affected
 check after a failure; preserve passing evidence for unaffected scope. If a loop stops converging (the

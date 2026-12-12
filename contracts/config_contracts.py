@@ -1284,7 +1284,8 @@ CONTRACTS: dict[str, dict] = {
             "Holds the asked-for-work detail: named skills are the method, never the scope; independent items run in parallel; a verdict or plan never closes an item Simon asked to have done.",
             "Before a step is marked BLOCKED, deferred or queued, or a worker paused, one do-it-better pass checks now (an available "
             "machine or connector), elsewhere (a free eligible worker), cheaper (reuse proof, shortest job first on a shared resource) "
-            "and in parallel, takes the first that works with every gate held, and defers only as `deferred: <reason>; tried: a/b/c/d`.",
+            "in parallel, and done before (an earlier session's route past the same wall), takes the first that works with every gate held, "
+            "and defers only as `deferred: <reason>; tried: a/b/c/d/e`.",
             "Every plan opens with BOTH the user journey AND the system journey (a ticket and PR body "
             "too), above the technical detail, reflecting the plan's current trajectory (confirmed "
             "decisions + recommended defaults for open questions) and kept in sync on every change. The "
