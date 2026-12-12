@@ -205,7 +205,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A config-update branch is claimed at worktree add, its owner is blocked at Stop until it lands or a blocker with a next action or a supersede record exists, an idle ownerless branch is named adoptable, and two same-file landings both survive."),
     ("contract-suite-runs-criteria-in-parallel",
      "The suite runs its criteria in forked workers on the suite host, slowest recorded first, and a run on "
-     "several workers reports the same pass, failure, exception and load-timeout verdicts as a run on one."),
+     "several workers reports the same pass, failure, exception and load-timeout verdicts as a run on one; a "
+     "criterion that times CPU progress or a lock wait runs alone after the pool."),
     ("config-landing-serializes-concurrent-landers",
      "Two config landers on one machine queue on one landing lock held from the merge of the remote "
      "main to the push: both land with no lost race, a waiter names the holder, the wait ends with "
@@ -3798,6 +3799,8 @@ print(json.dumps([verdicts(1), verdicts(2)]))
     want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
     check(one == want, f"one worker gave the wrong verdicts: {one}")
     check(two == one, f"two workers disagree with one: {two} vs {one}")
+    for cid in SERIAL_CRITERIA:
+        check(cid in CRITERION_IDS, f"SERIAL_CRITERIA names {cid}, which is no criterion")
     check("AGENT_CONFIG_SUITE_JOBS" in (ROOT / "hooks/config-contract.test.py").read_text(),
           "the worker count must stay overridable with AGENT_CONFIG_SUITE_JOBS")
 
@@ -4404,6 +4407,12 @@ def _pool_worker(cid: str) -> tuple:
     return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
 
 
+# Criteria that time a process's CPU progress or a lock's wait: they run alone after the parallel pool, as
+# pytest-xdist keeps a group on one worker (2026-12-12: the lock-lease check took a progressing holder over
+# when 3 other workers held the 4-CPU host, and passed alone).
+SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
+
+
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
     (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
@@ -4414,11 +4423,15 @@ def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     import multiprocessing
     _POOL_CHECKS.clear()
     _POOL_CHECKS.update(checks)
-    order = sorted(runnable, key=lambda c: -durations.get(c, 1.0))
+    alone = [c for c in runnable if c in SERIAL_CRITERIA]
+    order = sorted((c for c in runnable if c not in SERIAL_CRITERIA), key=lambda c: -durations.get(c, 1.0))
     sys.stdout.flush()  # a forked worker must not inherit, and repeat, lines still in the parent's buffer
     sys.stderr.flush()
-    with multiprocessing.get_context("fork").Pool(jobs, maxtasksperchild=1) as pool:
-        yield from pool.imap_unordered(_pool_worker, order, chunksize=1)
+    if order:
+        with multiprocessing.get_context("fork").Pool(min(jobs, len(order)), maxtasksperchild=1) as pool:
+            yield from pool.imap_unordered(_pool_worker, order, chunksize=1)
+    for cid in alone:
+        yield run_criterion(cid, checks[cid.replace("-", "_")])
 
 
 def clean_tree() -> str:
