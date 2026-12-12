@@ -353,13 +353,57 @@ def test_the_marshal_reloads_when_a_landing_changes_its_script(tmp):
     check(q.marshal_pid(config) == 0, "reload: the marshal lock was still held across the re-exec")
 
 
+def test_wait_reports_this_attempt_only(tmp):
+    """`wait` answers for the attempt it saw queued: an older blocked row of the same branch never answers
+    (the hand-written status loops of 2026-12-12 matched any row for the branch name)."""
+    saved = (q.entries, q.history, q.marshal_pid)
+    state = {"queued": [{"branch": "config-update/x", "enqueued_at": 200.0}],
+             "history": [{"branch": "config-update/x", "result": "blocked", "enqueued_at": 100.0, "reason": "old"}],
+             "marshal": 4242}
+    ticks = []
+
+    def sleep(_):  # the entry leaves the queue one interval before its history row is written
+        ticks.append(1)
+        if state["queued"]:
+            state["queued"] = []
+        elif len(ticks) == 2:
+            state["history"].append({"branch": "config-update/x", "result": "landed", "enqueued_at": 200.0,
+                                     "sha": "abc123def4567"})
+
+    try:
+        q.entries = lambda root: state["queued"]
+        q.history = lambda root: state["history"]
+        q.marshal_pid = lambda root: state["marshal"]
+        code, msg = q.wait(tmp, "config-update/x", timeout=60, interval=0, sleep=sleep)
+        check(code == 0 and "abc123def456" in msg and ticks == [1, 1],
+              f"wait: this attempt landed (the older blocked row must not answer in between), got {code} {msg}")
+        state["history"].append({"branch": "config-update/y", "result": "blocked", "enqueued_at": 5.0,
+                                 "reason": "secret scan", "log": "/l"})
+        code, msg = q.wait(tmp, "config-update/y", timeout=60, interval=0, sleep=sleep)
+        check(code == 2 and "secret scan" in msg, f"wait: a branch already refused reports it, got {code} {msg}")
+        code, _ = q.wait(tmp, "config-update/none", timeout=60, interval=0, sleep=sleep)
+        check(code == 3, f"wait: a branch never queued exits 3, got {code}")
+        state.update(queued=[{"branch": "config-update/z", "enqueued_at": 9.0}], marshal=0)
+        code, msg = q.wait(tmp, "config-update/z", timeout=60, interval=0, sleep=sleep)
+        check(code == 4 and "kick" in msg, f"wait: queued with no marshal names kick, got {code} {msg}")
+        state.update(queued=[{"branch": "config-update/z", "enqueued_at": 9.0}], marshal=1)
+        clock = iter([0.0, 0.0, 61.0])
+        code, _ = q.wait(tmp, "config-update/z", timeout=60, interval=0, sleep=lambda _: None,
+                         clock=lambda: next(clock))
+        check(code == 124, f"wait: still queued past the timeout exits 124, got {code}")
+    finally:
+        q.entries, q.history, q.marshal_pid = saved
+    check(q.main(["--root", tmp, "wait", "--branch", "config-update/none", "--timeout", "1"]) == 3,
+          "wait: the CLI returns wait's exit code")
+
+
 if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_a_pipeline_fix_jumps_the_queue, test_the_marshal_reloads_when_a_landing_changes_its_script,
-                 test_enqueue_refuses_a_branch_the_land_check_would_refuse):
+                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)

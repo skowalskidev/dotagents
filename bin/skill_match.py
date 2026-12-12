@@ -74,9 +74,6 @@ SIGNALS += (
      "prompt": BEST_PRACTICE, "questions": True, "tools": ("WebSearch", "WebFetch"), "evidence": NEVER},
 )
 CONTINUED = re.compile(r"\s*This session is being continued from a previous conversation", re.I)
-AUTH_ASK = re.compile(r"/mcp\b|/login\b|\b(sign|log) ?in\b|\breconnect\b|\bre-?auth", re.I)
-ROUTE_LINE = re.compile(r"^\d+\. ([\w.-]+)/([\w.-]+)\s", re.M)
-RECORD = re.compile(r"connector_registry\.py\s+record\s+([\w.-]+)\s+([\w.-]+)\s+(ok|fail)\b")
 
 
 def _frontmatter(path):
@@ -283,16 +280,15 @@ def _honored(m, later):
 
 
 def ladder_gap(req):
-    """Routes a resolve listed that hold no recorded outcome when the reply asks Simon to sign in."""
-    if not AUTH_ASK.search(req["text"]):
-        return []
-    listed = []
+    """Per-request metrics use the same completed-result verdict as the session Stop check."""
+    import connector_fallback as connectors
+    state = connectors._receipt_init()
     for name, tin, uid in req["uses"]:
-        if name == "Bash" and re.search(r"connector_registry\.py\s+resolve\b", str(tin.get("command", ""))):
-            listed = ROUTE_LINE.findall(req["results"].get(uid, ""))
-    tried = {(p, r) for name, tin, _ in req["uses"] if name == "Bash"
-             for p, r, _ in RECORD.findall(str(tin.get("command", "")))}
-    return [p + "/" + r for p, r in listed if (p, r) not in tried]
+        connectors._receipt_step(state, {'message': {'content': [
+            {'type': 'tool_use', 'name': name, 'input': tin, 'id': uid},
+            {'type': 'tool_result', 'tool_use_id': uid, 'content': req['results'].get(uid, '')}]}}, None)
+    state['reply'] = req['text']
+    return connectors.auth_state_problems(state)
 
 
 def evaluate(path, typed=None, last_only=False):
@@ -317,15 +313,15 @@ def evaluate(path, typed=None, last_only=False):
 def check(path, typed=None):
     # Only the last request's verdicts are reported, and _honored reads only requests after it: read just that one.
     reqs, rows, gaps = evaluate(path, typed, last_only=True)
+    # Human access asks must not depend on the original prompt matching a service signal.
+    import connector_fallback
+    auth = connector_fallback.auth_problems(path)
     if not reqs:
-        return []
+        return auth
     last = len(reqs) - 1
     out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + "); invoke it or write "
            "`Not using /" + m["skill"] + ": <reason>`" for i, m, ok in rows if i == last and not ok]
-    if last in gaps:
-        out.append("connector ladder: asked Simon to sign in while route(s) " + ", ".join(gaps[last]) + " hold no "
-                   "recorded outcome; run each in order and record it first (rules/connectors.md)")
-    return out
+    return out + auth
 
 
 def adherence(path, typed=None):
