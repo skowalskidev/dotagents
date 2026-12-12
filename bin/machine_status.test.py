@@ -11,6 +11,14 @@ import machine_status as m
 
 
 class Status(unittest.TestCase):
+    def test_status_uses_raw_readers_without_allocator_cache_writes(self):
+        with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
+                patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:
+            row = m.raw_load()
+        load.assert_not_called()
+        self.assertEqual(row['cpu_idle_raw_percent'], 60)
+        self.assertEqual(row['swap_io_mib_s'], 2)
+
     def test_process_metadata_has_no_arguments_and_correct_kinds(self):
         rows = m.process_rows('12 1 90000 2048 S /usr/bin/claude\n13 12 80000 1024 Z /usr/bin/docker\n14 1 100 4096 S deno')
         self.assertEqual([r['kind'] for r in rows], ['agents', 'containers', 'builds'])

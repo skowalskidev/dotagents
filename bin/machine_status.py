@@ -279,6 +279,19 @@ def network_counters():
         return None
 
 
+def raw_load():
+    """Reuse native samples without the allocator's persisted conservative smoothing."""
+    linux = sys.platform.startswith('linux')
+    if linux:
+        steal, idle, swap = host_platform._linux_cpu()
+    else:
+        idle, swap = host_platform._mac_cpu()
+        steal = None
+    return {'cpu_idle_percent': idle, 'cpu_idle_raw_percent': idle, 'steal_percent': steal,
+            'swap_io_mib_s': swap, 'psi_cpu_some10': host_platform._psi_some10('cpu'),
+            'psi_memory_some10': host_platform._psi_some10('memory')}
+
+
 def network_rate(before, after, seconds):
     if before is None or after is None or seconds <= 0 or any(b > a for b, a in zip(before, after)):
         return {"rx_mib_s": None, "tx_mib_s": None, "iowait_percent": None}
@@ -308,10 +321,9 @@ def storage_metadata():
 def snapshot(since):
     now = time.time()
     counters, counter_at = network_counters(), time.monotonic()
-    load = host_platform.load()
+    load = raw_load()
     linux = sys.platform.startswith("linux")
-    raw_idle = (host_platform._linux_cpu() if linux else host_platform._mac_cpu())[1 if linux else 0]
-    load["cpu_idle_raw_percent"] = raw_idle
+    raw_idle = load['cpu_idle_raw_percent']
     if hasattr(host_platform, "memory_capacity"):
         memory = host_platform.memory_capacity()
     elif linux:
