@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score every config part by usage + hook denials, two-axis, from local transcripts, and render it.
+"""Score every config part by usage + hook denials, two-axis, from the local event log, and render it.
 
 The engine behind /sk:agent-config-metrics-self-analysis. Deterministic, stdlib only, no model calls,
 no network. It:
@@ -7,11 +7,12 @@ no network. It:
   - loads the canonical parts list from contracts/config_contracts.py (never a hardcoded copy — so a
     part added via /sk:agent-config-update appears here automatically; a parity check enforces it),
   - reads part_criticality.py (safety / planned-stub tags),
-  - reads usage straight from Claude Code's transcripts (~/.claude/projects/**/*.jsonl, subagent
-    transcripts included), the ONE data path: Skill calls, reference Reads, bin/ and hooks/ scripts
-    named in Bash commands, hook run records, tool errors, and hook denials,
-  - attributes each hook denial to the guard whose own message text it carries (fingerprints taken
-    from the string literals in hooks/ and .githooks/), and keeps the top 3 reasons per guard,
+  - derives usage from the event log bin/config_events.py extracts from Claude Code's transcripts
+    (~/.claude/projects/**/*.jsonl, subagent transcripts included), brought up to date first, the ONE
+    data path: skill_run, reference_read and config_script_run events, its per-day hook run counts,
+    tool_error and tool_denied events on those parts, and hook_block denials,
+  - takes each denial's guard from the event (config_events attributes it at extraction from the
+    string literals in hooks/ and .githooks/) and keeps the top 3 reasons per guard,
   - computes reachability (the static axis) so "dead" needs unreachable AND unused,
   - classifies each part: hot | healthy | underused | dead | erroring | instrumentation-gap |
     safety(healthy-by-design) | planned/stub,
@@ -19,7 +20,7 @@ no network. It:
     self-contained dashboard.
 
 Flags:
-  --days N       transcript window by file mtime (default 30; 0 = every transcript)
+  --days N       window by each event's own timestamp (default 30; 0 = the whole log)
   --projects DIR transcript root (default $CLAUDE_PROJECTS_DIR, else ~/.claude/projects)
   --html [PATH]  also write the HTML dashboard (default: ~/.agents/logs/config-metrics.html)
 
@@ -28,13 +29,15 @@ Run:  /usr/bin/python3 ~/.agents/bin/config-metrics.py [--days N] [--html]
 from __future__ import annotations
 
 import importlib.util
-import json
 import math
 import os
 import re
 import sys
 import time
 from collections import Counter
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config_events  # noqa: E402  the one event log; this file only derives the scoreboard from it
 
 _HOME = os.path.expanduser("~")
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +51,7 @@ LOW_CONF_N = 20      # denial rates below this denominator are flagged low-confi
 TOP_REASONS = 3
 # A deny whose text no current hook contains: the message was retired or reworded since.
 UNATTRIBUTED = "unattributed (retired or reworded message)"
+_KINDS = ("skill_run", "reference_read", "config_script_run", "tool_error", "tool_denied", "hook_block")
 
 
 def _load_module(path: str, name: str):
@@ -146,95 +150,14 @@ def _grep_blob(dirs: list[str]) -> str:
     return "\n".join(out)
 
 
-# ---------------------------------------------------------------------------- deny attribution
-_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.){18,})"|\'((?:[^\'\\\n]|\\.){18,})\'')
-_PLACEHOLDER = re.compile(r"\{[^}]*\}|%[-0-9.]*[sdrf]|\$\{[^}]*\}|\$\(\S*|\$\w+|\\[nt\"'\\]")
-_DENY_HEAD = re.compile(r"^PreToolUse:\S+ hook (?:blocking )?error:\s*")
-
-
-def _fingerprints(root: str = _ROOT) -> list[tuple[str, str]]:
-    """(chunk, hook path) pairs, longest first: static runs of 18+ characters from each hook's
-    string literals that appear in exactly ONE hook, so a match names the guard that wrote it."""
-    owners: dict[str, set[str]] = {}
-    for d in ("hooks", ".githooks"):
-        base = os.path.join(root, d)
-        if not os.path.isdir(base):
-            continue
-        for f in sorted(os.listdir(base)):
-            if ".test." in f or f.startswith("."):
-                continue
-            rel = f"{d}/{f}"
-            for m in _LITERAL.finditer(_read(os.path.join(base, f))):
-                lit = m.group(1) or m.group(2) or ""
-                for chunk in _PLACEHOLDER.split(lit):
-                    chunk = chunk.strip()
-                    if len(chunk) >= 18 and len(re.findall(r"[A-Za-z]{3,}", chunk)) >= 3:
-                        owners.setdefault(chunk, set()).add(rel)
-    pairs = [(c, next(iter(o))) for c, o in owners.items() if len(o) == 1]
-    return sorted(pairs, key=lambda x: -len(x[0]))
-
-
-def deny_reason(text: str) -> str | None:
-    """The reason text when a tool_result is a hook or git-hook denial, else None."""
-    if _DENY_HEAD.match(text):
-        return _DENY_HEAD.sub("", text, count=1)
-    if text.startswith(("Blocked:", "Blocked by ", "Blocked `")):
-        return text
-    return None
-
-
+# ---------------------------------------------------------------------------- deny reasons
 def _norm_reason(reason: str) -> str:
     first = reason.strip().split("\n", 1)[0]
     first = re.sub(r"\s+", " ", re.sub(r"\d+", "N", first))
     return first[:100]
 
 
-class Attributor:
-    def __init__(self, pairs: list[tuple[str, str]]):
-        self.pairs = pairs
-        self.cache: dict[str, str] = {}
-
-    def __call__(self, reason: str) -> str:
-        key = reason[:400]
-        hit = self.cache.get(key)
-        if hit is None:
-            hit = next((h for c, h in self.pairs if c in key), UNATTRIBUTED)
-            self.cache[key] = hit
-        return hit
-
-
-# ---------------------------------------------------------------------------- usage (transcripts)
-_PART_IN_CMD = re.compile(r"(?<![\w.-])((?:bin|hooks|\.githooks)/[\w.-]+\.(?:py|sh))\b")
-
-
-def _transcripts(root: str, days: int) -> list[str]:
-    cutoff = time.time() - days * 86400 if days > 0 else 0
-    out = []
-    for d, _, files in os.walk(root):
-        for f in files:
-            if f.endswith(".jsonl"):
-                p = os.path.join(d, f)
-                try:
-                    if os.path.getmtime(p) >= cutoff:
-                        out.append(p)
-                except OSError:
-                    pass
-    return out
-
-
-def _blocks(rec: dict) -> list:
-    msg = rec.get("message")
-    c = msg.get("content") if isinstance(msg, dict) else None
-    return c if isinstance(c, list) else []
-
-
-def _result_text(b: dict) -> str:
-    t = b.get("content")
-    if isinstance(t, list):
-        return " ".join(x.get("text", "") for x in t if isinstance(x, dict))
-    return t if isinstance(t, str) else ""
-
-
+# ---------------------------------------------------------------------------- usage (event log)
 def _bump(counts: dict, name: str, field: str, ts: str, n: int = 1) -> None:
     c = counts.setdefault(name, {"uses": 0, "errs": 0, "denials": 0, "last": ""})
     c[field] += n
@@ -242,75 +165,28 @@ def _bump(counts: dict, name: str, field: str, ts: str, n: int = 1) -> None:
         c["last"] = ts
 
 
-def parse_transcript(path: str, counts: dict, reasons: dict, attribute: Attributor) -> None:
-    """Fold one transcript into counts {name: {uses, errs, denials, last}} and reasons
-    {guard: Counter(normalized reason)}. Never raises on a bad file or line."""
-    tool_parts: dict[str, list[str]] = {}
-    try:
-        fh = open(path, encoding="utf-8", errors="replace")
-    except OSError:
-        return
-    with fh:
-        for line in fh:
-            # Cheap pre-filter: most lines carry none of the records counted here.
-            if '"tool_use"' not in line and '"tool_result"' not in line and '"hook_' not in line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            ts = rec.get("timestamp") or ""
-            att = rec.get("attachment")
-            if isinstance(att, dict) and str(att.get("type", "")).startswith("hook_"):
-                for m in _PART_IN_CMD.finditer(str(att.get("command") or "")):
-                    _bump(counts, m.group(1), "uses", ts)
-                continue
-            for b in _blocks(rec):
-                if not isinstance(b, dict):
-                    continue
-                bt = b.get("type")
-                if bt == "tool_use":
-                    name, inp, used = b.get("name") or "", b.get("input") or {}, []
-                    if not isinstance(inp, dict):
-                        continue
-                    if name == "Skill":
-                        arg = str(inp.get("skill") or inp.get("command") or "")
-                        skill = arg.split(":", 1)[1] if ":" in arg else arg
-                        if skill.strip():
-                            used.append(skill.strip())
-                    elif name == "Read":
-                        fp = str(inp.get("file_path") or "")
-                        if "/references/" in fp and fp.endswith(".md"):
-                            used.append("references/" + os.path.basename(fp))
-                    elif name == "Bash":
-                        cmd = str(inp.get("command") or "")
-                        used.extend(sorted({m.group(1) for m in _PART_IN_CMD.finditer(cmd)}))
-                    for u in used:
-                        _bump(counts, u, "uses", ts)
-                    if b.get("id") and used:
-                        tool_parts[b["id"]] = used
-                elif bt == "tool_result":
-                    text = _result_text(b)
-                    reason = deny_reason(text) if text else None
-                    if reason is not None:
-                        guard = attribute(reason)
-                        if guard != UNATTRIBUTED:
-                            _bump(counts, guard, "denials", ts)
-                        reasons.setdefault(guard, Counter())[_norm_reason(reason)] += 1
-                    elif b.get("is_error"):
-                        for u in tool_parts.get(b.get("tool_use_id") or "", []):
-                            _bump(counts, u, "errs", ts)
-
-
-def collect(root: str = PROJECTS, days: int = DEFAULT_DAYS) -> tuple[dict, dict, int]:
-    attribute = Attributor(_fingerprints())
+def collect(root: str = PROJECTS, days: int = DEFAULT_DAYS, state: str | None = None) -> tuple[dict, dict, int]:
+    """(counts {name: {uses, errs, denials, last}}, reasons {guard: Counter(normalized reason)}, transcripts with
+    events in the window), derived from the event log after bringing it up to date from the transcripts under root."""
+    config_events.update(projects=root, state=state)
+    since = time.time() - days * 86400 if days > 0 else None
     counts: dict = {}
     reasons: dict = {}
-    files = _transcripts(root, days)
-    for p in files:
-        parse_transcript(p, counts, reasons, attribute)
+    files = set()
+    for e in config_events.query(_KINDS, since, state):
+        kind, comp, ts = e["kind"], e.get("component") or "", e.get("ts") or ""
+        files.add(e["source_ref"]["file"])
+        if kind in ("skill_run", "reference_read", "config_script_run"):
+            _bump(counts, comp, "uses", ts)
+        elif kind in ("tool_error", "tool_denied"):
+            _bump(counts, comp, "errs", ts)
+        elif kind == "hook_block" and e.get("outcome") == "denied":
+            guard = UNATTRIBUTED if comp == config_events.UNATTRIBUTED else comp
+            if guard != UNATTRIBUTED:
+                _bump(counts, guard, "denials", ts)
+            reasons.setdefault(guard, Counter())[_norm_reason(e.get("reason") or "")] += 1
+    for part, (n, day) in config_events.hook_runs(since, state).items():
+        _bump(counts, part, "uses", day, n)
     return counts, reasons, len(files)
 
 
@@ -455,7 +331,7 @@ tr.dead td,tr.erroring td{color:#dc2626}tr.safety td,tr.hot td{color:var(--mut)}
 section{margin-top:28px}
 </style></head><body>
 <h1>dotagents config metrics</h1>
-<p class=sub>Per-part usage, hook denials and their reasons, from local transcripts.</p>
+<p class=sub>Per-part usage, hook denials and their reasons, from the local event log.</p>
 <div>{{CHIPS}}</div>
 <section><h2>Most used</h2>{{BARS}}</section>
 <section><h2>Hook denials</h2>

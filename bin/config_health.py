@@ -9,15 +9,16 @@ days and an MCP server (`pal`) failed to start in every session for 19 days (2,0
 session happened to rebuild it. Nothing reported either, because a hook that exits non-zero (not 2) is a
 non-blocking error: the action goes ahead and nothing is stored or alerted (code.claude.com/docs/en/hooks).
 
-WHAT IT CHECKS (stdlib only, read-only, about 1 s):
+WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s):
   static     every hook command in settings.json (+ settings.local.json) and every stdio MCP server command in
              ~/.claude.json resolves to an existing executable (symlinks followed, so a venv whose interpreter
              vanished fails), each script's shebang interpreter exists, and each Python hook compiles.
-  transcript the structured failure records Claude Code itself writes: `hook_non_blocking_error` attachments
-             (a hook that crashed) and `deferred_tools_delta.failedMcpServers` (a server that did not start), in
-             sessions active in the last --hours. A hook failing in 2+ sessions or 3+ times is broken; an MCP
-             server only in 2+ sessions (a long session repeats its one start failure in every record), and
-             never when the command its ENOENT names exists now (that session started before the repair).
+  events     the hook_error (outcome error: a hook that crashed) and mcp_failed (a server that did not start)
+             events in the last --hours of the event log bin/config_events.py extracts from the transcripts, brought
+             up to date first (at most SESSION_BUDGET_S at session start). A hook failing in 2+ sessions or 3+
+             times is broken; an MCP server only in 2+ sessions (a long session repeats its one start failure in
+             every record), and never when the command its ENOENT names exists now (that session started before
+             the repair). The extractor failing or stalling (config_events.py freshness) is a broken part too.
   jobs       every launchd job named com.agents.* whose last exit was non-zero. The nightly run's own dead man's
              switch (no success in STALE_DAYS) stays with bin/nightly_learning.py session-line, its one owner;
              each session start runs both, and every nightly run starts with this scan, so each watches the other.
@@ -38,7 +39,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import glob
 import json
 import os
 import re
@@ -49,11 +49,16 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config_events  # noqa: E402  the event log every transcript finding is derived from
+
 HOME = Path(os.environ.get("CONFIG_HEALTH_HOME", str(Path.home())))
 REPO = HOME / ".agents"
 STATE_JSON = REPO / "state" / "config-health.json"
 LESSONS = REPO / "state" / "config-health.md"
 PROJECTS = HOME / ".claude" / "projects"
+EVENTS = REPO / "state" / "config-events"
+SESSION_BUDGET_S = 1.0  # session-start scans extract at most this long; the rest waits for the next run
 CLAUDE_JSON = HOME / ".claude.json"
 HOURS = 24
 MIN_SESSIONS, MIN_COUNT = 2, 3
@@ -193,49 +198,45 @@ def _add(parts, key, kind, why, owner, ts, session, fix=None):
         p["fix"] = fix
 
 
-def transcript_findings(hours: float = HOURS) -> list[dict]:
+def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> list[dict]:
+    """Failures derived from the event log (bin/config_events.py), brought up to date first; the extractor's own
+    failure or stall is a finding too, so this check cannot go quiet by losing its input."""
     since = _now() - hours * 3600
     parts: dict[str, dict] = {}
-    for f in glob.glob(str(PROJECTS / "*" / "*.jsonl")):
-        try:
-            if os.path.getmtime(f) < since:
-                continue
-            fh = open(f, errors="replace")
-        except OSError:
+    extractor = None
+    try:
+        config_events.update(projects=PROJECTS, state=EVENTS, home=HOME, budget_s=budget_s)
+    except Exception as exc:  # noqa: BLE001 - a broken extractor is a broken part, never a silent gap
+        extractor = f"update failed ({type(exc).__name__}: {str(exc)[:120]})"
+    extractor = extractor or config_events.freshness(PROJECTS, EVENTS) or None
+    for e in config_events.query(("hook_error", "mcp_failed"), since, EVENTS):
+        ts = config_events.parse_ts(e.get("ts") or "")
+        if ts is None:
             continue
-        session = os.path.basename(f)
-        with fh:
-            for line in fh:
-                if '"hook_non_blocking_error"' not in line and '"failedMcpServers"' not in line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                    ts = dt.datetime.fromisoformat(rec.get("timestamp", "").replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-                if ts < since:
-                    continue
-                att = rec.get("attachment") or {}
-                if att.get("type") == "hook_non_blocking_error":
-                    m = PART_RE.search(att.get("command") or "") or PART_RE.search(att.get("stderr") or "")
-                    raw = m.group(1) if m else (att.get("hookName") or "unknown hook")
-                    if raw.startswith(".claude/hooks/"):
-                        raw = os.path.join(rec.get("cwd") or "", raw)
-                    last = (att.get("stderr") or "").strip().splitlines()[-1:] or ["non-zero exit"]
-                    _add(parts, _short(raw), f"hook ({att.get('hookEvent') or att.get('hookName')})",
-                         last[0][:140], _owner(raw), ts, session)
-                elif att.get("type") == "deferred_tools_delta":
-                    for s in att.get("failedMcpServers") or []:
-                        err = s.get("error") or s.get("errorCode") or "failed to start"
-                        path = re.search(r"posix_spawn '([^']+)'", err)
-                        if path and os.path.exists(path.group(1)):
-                            continue  # the missing command exists now: a session older than the repair
-                        _add(parts, f"mcp:{s.get('name') or '?'}", "mcp server", (s.get("errorCode") or err)[:140],
-                             _owner(path.group(1)) if path else "outside", ts, session,
-                             _fix_hint(path.group(1)) if path else "check the server's own install or remove its entry")
-    return [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
-            for p in parts.values()
-            if len(p["sessions"]) >= MIN_SESSIONS or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
+        comp, session = e.get("component") or "unknown hook", e.get("session_id") or e["source_ref"]["file"]
+        if e["kind"] == "hook_error":
+            if e.get("outcome") != "error":
+                continue  # timeouts and cancels are kept in the log; a crash is what this check reports
+            key = f"{e.get('cwd_project') or '?'}/{comp}" if comp.startswith(".claude/") else comp
+            owner = "config" if config_events.is_config_component(comp) else "outside"
+            _add(parts, key, f"hook ({e.get('hook_event')})", (e.get("reason") or "non-zero exit")[:140], owner, ts,
+                 session)
+        else:
+            err = e.get("reason") or ""
+            path = config_events._SPAWN.search(err)
+            spawn = os.path.join(str(HOME), path.group(1)[2:]) if path and path.group(1).startswith("~/") else (
+                path.group(1) if path else None)
+            if spawn and os.path.exists(spawn):
+                continue  # the missing command exists now: a session older than the repair
+            _add(parts, comp, "mcp server", (e.get("error_class") or err)[:140],
+                 _owner(spawn) if spawn else "outside", ts, session,
+                 _fix_hint(spawn) if spawn else "check the server's own install or remove its entry")
+    out = [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
+           for p in parts.values()
+           if len(p["sessions"]) >= MIN_SESSIONS or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
+    if extractor:
+        out.append({"part": "bin/config_events.py", "kind": "event extractor", "why": extractor, "owner": "config"})
+    return out
 
 
 def job_findings() -> list[dict]:
@@ -254,8 +255,8 @@ def job_findings() -> list[dict]:
     return out
 
 
-def scan(hours: float = HOURS) -> dict:
-    found = {f["part"]: f for f in static_findings() + transcript_findings(hours) + job_findings()}
+def scan(hours: float = HOURS, budget_s: float | None = None) -> dict:
+    found = {f["part"]: f for f in static_findings() + transcript_findings(hours, budget_s) + job_findings()}
     try:
         prev = json.loads(STATE_JSON.read_text())
     except (OSError, ValueError):
@@ -303,7 +304,7 @@ def session_line() -> str:
     except (OSError, ValueError):
         state = {}
     if _now() - (state.get("scannedAt") or 0) > SCAN_STALE_S:
-        state = scan()
+        state = scan(budget_s=SESSION_BUDGET_S)
     else:  # static and job checks are cheap and definitive: always fresh at session start
         for f in static_findings() + job_findings():
             state.setdefault("parts", {}).setdefault(f["part"], {**f, "firstSeen": _now(), "lastSeen": _now()})

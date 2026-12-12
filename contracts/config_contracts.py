@@ -588,15 +588,31 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/config_health.py": {
         "mission": "Simon never finds a broken config part himself: a hook, MCP server or scheduled job that stops working is named within one session start or one nightly run, and the nightly run repairs config-owned parts unattended.",
-        "purpose": "Read-only scan of settings.json hook commands, ~/.claude.json stdio MCP commands, the failure records Claude Code writes in transcripts and com.agents.* launchd exit codes; writes state/config-health.json and state/config-health.md and prints a SessionStart block.",
+        "purpose": "Read-only scan of settings.json hook commands, ~/.claude.json stdio MCP commands, the hook_error and mcp_failed events of the event log (bin/config_events.py) and com.agents.* launchd exit codes; writes state/config-health.json and state/config-health.md and prints a SessionStart block.",
         "criteria": [
             "Finds a hook or MCP command that cannot start: missing file, broken symlink (a venv interpreter that vanished), not executable, missing shebang interpreter, or a Python hook that does not compile.",
-            "Finds a part the transcripts record failing in the last 24 h: hook_non_blocking_error in 2+ sessions or 3+ times, failedMcpServers in 2+ sessions; skips an ENOENT whose command exists now.",
+            "Finds a part the event log records failing in the last 24 h, after bringing the log up to date (at most 1 s at session start): a hook_error with outcome error in 2+ sessions or 3+ times, an mcp_failed in 2+ sessions; skips an ENOENT whose command exists now; never parses a transcript itself.",
+            "Reports bin/config_events.py as a broken config part when its update raises or its freshness line fires.",
             "Finds every com.agents.* launchd job whose last exit status is non-zero; the nightly run's own staleness line stays with bin/nightly_learning.py.",
             "Marks a part under ~/.agents as config and anything else as outside with a named fix; prints part names and failing paths only, never a command's arguments or environment.",
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
             "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
             "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/config_events.py": {
+        "mission": "Every config failure, denial and run Simon could ask about stays on record with its own time, its reason and a pointer back to the transcript line, after Claude Code deletes the transcript.",
+        "purpose": "Incremental extractor from ~/.claude/projects transcripts to state/config-events/events-YYYY-MM.jsonl, the source of truth bin/config_health.py and bin/config-metrics.py derive their findings and scoreboard from; plus query, stats and the freshness dead man's switch.",
+        "criteria": [
+            "Writes only allowlisted fields: id, ts, kind, component, outcome, error_class, hook_event, reason, input_shape, session_id, host, cc_version, git_branch, cwd_project (basename) and source_ref {file, uuid, offset}; input_shape holds keys and lengths, never a value (bin/config_events.test.py).",
+            "Extracts eight kinds: hook_error, hook_block, mcp_failed, tool_error (config parts and MCP servers only), tool_denied, skill_run, reference_read, config_script_run; hook successes are per-transcript daily counts in watermarks.json, never events.",
+            "id is the sha1 of transcript file, record uuid (byte offset without one), kind and index, and ts is the record's own timestamp string; neither passes through scrub(), and a session id is stored unchanged.",
+            "reason is at most 300 characters after masking data_broker.REDACT and dotfiles/secret-scan.sh credential formats on a 4,000-character window and showing the home folder as ~; a tool_denied reason is a fixed sentence per outcome, never the denied command.",
+            "A run reads only bytes appended since each transcript's recorded offset, up to the last complete line; an unchanged transcript is never opened; a rewritten or shorter transcript, or lost watermarks, replays from byte 0 and adds no id already in the log.",
+            "At each start a log is cut back to the size the last watermark save recorded, so a crash between append and save adds no duplicate; one update holds update.lock at a time and a second caller returns skipped.",
+            "freshness prints one line when the newest transcript activity is more than 6 h newer than the last complete extract, or an update has held its lock for more than 6 h; it prints nothing otherwise.",
+            "A no-change update finishes in under 0.5 s on a 10 GB, 3,000-transcript store; update refuses a state dir recorded for another projects root.",
+            "Python 3.9+, standard library only; keep bin/config_events.test.py passing under /usr/bin/python3, including its control that fails against a mutant without dedupe.",
         ],
     },
     "bin/wait_beacon.py": {
@@ -4289,12 +4305,12 @@ CONTRACTS: dict[str, dict] = {
     # --- Config metrics scoreboard (local transcripts only) ---------------------------------------
     "bin/config-metrics.py": {
         "mission": "Every config part gets an honest usage + health verdict, and a dead part reads as a broken trigger to fix.",
-        "purpose": "Score every part two-axis from local transcripts, list each guard's denials with its top reasons, render the scoreboard + HTML dashboard.",
+        "purpose": "Score every part two-axis from the local event log (bin/config_events.py), list each guard's denials with its top reasons, render the scoreboard + HTML dashboard.",
         "criteria": [
             "Loads the parts list ONLY from contracts/config_contracts.py, never a hardcoded copy.",
-            "Reads usage only from the local transcripts under ~/.claude/projects (or CLAUDE_PROJECTS_DIR): no network, no cloud store, stdlib only under /usr/bin/python3.",
-            "Counts per part: Skill calls, reference Reads, bin/ and hooks/ scripts named in Bash commands or hook run records, tool errors on those calls, and hook denials.",
-            "Attributes a denial to the one guard whose own message literal it carries, keeps the top 3 reasons per guard, and puts a deny no current hook wrote in an unattributed bucket, never on a part.",
+            "Reads usage only from the event log after config_events.update() over ~/.claude/projects (or CLAUDE_PROJECTS_DIR, or --projects); never parses a transcript itself: no network, no cloud store, stdlib only under /usr/bin/python3.",
+            "Counts per part: skill_run, reference_read and config_script_run events, the event log's daily hook run counts, tool_error and tool_denied events on those parts, and hook_block denials, within --days of each event's own timestamp.",
+            "Takes a denial's guard from the event (attributed at extraction to the one hook whose message literal it carries), keeps the top 3 reasons per guard, and puts a deny no current hook wrote in an unattributed bucket, never on a part.",
             "Classifies dead only when a part is both unreachable AND unused; reports safety and planned/stub parts (from part_criticality.py) as expected-dormant, never as defects.",
             "Denial rates carry a Wilson lower bound and a low_confidence flag below 20 events.",
         ],
