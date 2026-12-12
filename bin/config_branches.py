@@ -26,6 +26,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
+
 # 4 h: past the longest leased suite run plus its queue (65 min) with margin, and the cadence of the
 # config repo's own fetch stamp; a live session's Stop hook refreshes the heartbeat every turn, so only a
 # session idle for the whole window loses the claim, and adopting is a merge plus a validated landing.
@@ -61,9 +64,7 @@ def load(root, branch):
 def save(root, branch, data):
     path = record_path(root, branch)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(dict(data, branch=branch), indent=1))
-    os.replace(tmp, path)
+    atomic_file.write_text(path, json.dumps(dict(data, branch=branch), indent=1))
 
 
 def unlanded(root):

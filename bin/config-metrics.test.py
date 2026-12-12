@@ -1,95 +1,132 @@
 #!/usr/bin/env python3
-"""Pure-logic tests for the incremental read in config-metrics.py — the quota fix.
+"""Tests for config-metrics.py: the local-transcript scorer.
 
-No Firestore, no network: the aggregator imports firebase_admin only lazily inside its store
-functions, so the module loads and its tally/merge/score logic runs under plain python3. What these
-guard is the correctness the quota fix hinges on:
-  - a cold seed folds every event in and sets the watermark to the newest ts,
-  - a warm re-read at the same second does NOT double-count the boundary events,
-  - a later second advances the watermark and resets the boundary id set,
-  - the outbox is layered on for scoring only, never persisted into the tally,
-  - score() from a cumulative tally yields the same fields it always did.
+Stdlib only, no network. A small fixture transcript holds one Skill call, one reference Read, one
+bin/ script run through Bash that errors, and one hook denial worded the way
+hooks/secret-echo-guard.py words it. The checks prove:
+  - the Skill call counts as a use of that skill, by folder name,
+  - the reference Read and the bin/ mention count as uses, and the error lands on the bin part,
+  - the denial is attributed to secret-echo-guard.py from its own message text, with its reason,
+  - a denial whose text no hook contains goes to the unattributed bucket, not to a part,
+  - score() and the CLI print a scoreboard and the per-guard reasons from that fixture.
 
-Run:  /usr/bin/python3 ~/.agents/bin/config-metrics.py.test  ->  no, run this file directly:
-      /usr/bin/python3 ~/.agents/bin/config-metrics.test.py
+Run:  /usr/bin/python3 ~/.agents/bin/config-metrics.test.py
 """
 import importlib.util
+import io
+import json
 import os
+import subprocess
 import sys
+import tempfile
+from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location("config_metrics", os.path.join(HERE, "config-metrics.py"))
+SRC = os.path.join(HERE, "config-metrics.py")
+_spec = importlib.util.spec_from_file_location("config_metrics", SRC)
 m = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(m)
 
-_fails: list[str] = []
+_fails: list = []
+_checks = 0
 
 
 def check(cond: bool, msg: str) -> None:
+    global _checks
+    _checks += 1
     if not cond:
         _fails.append(msg)
 
 
-def ev(name, kind="tool_call", ts="", count=1):
-    return {"part_name": name, "kind": kind, "ts": ts, "count": count}
+SKILL = "agent-config-metrics-self-analysis"
+DENY = ("PreToolUse:Bash hook error: Blocked: `ps with command arguments` can print a credential value "
+        "into the transcript. rules/security.md: never surface a secret value.")
+RETIRED = "PreToolUse:Bash hook error: Blocked: a message no hook in this repo has ever written."
 
 
-# --- cold seed: empty tally, two events at different seconds --------------------------------------
-tally = {"watermark": "", "counts": {}, "watermark_ids": []}
-e1, e2 = ev("skill-a", ts="2026-08-20T10:00:00Z"), ev("skill-a", ts="2026-08-20T10:00:05Z")
-m._advance_and_merge(tally, [e1, e2], ["id1", "id2"])
-check(tally["counts"]["skill-a"]["uses"] == 2, "cold seed should count both events")
-check(tally["watermark"] == "2026-08-20T10:00:05Z", "watermark should be the newest ts")
-check(tally["watermark_ids"] == ["id2"], "watermark_ids should hold only the id at the max second")
+def rec(ts, role, blocks):
+    return {"type": role, "timestamp": ts, "message": {"role": role, "content": blocks}}
 
-# --- warm re-read overlap: boundary already skipped by _fetch_since, new event same second --------
-# Simulate _fetch_since having dropped id2 (in watermark_ids); a fresh e3 shares that exact second.
-e3 = ev("skill-a", ts="2026-08-20T10:00:05Z")
-m._advance_and_merge(tally, [e3], ["id3"])
-check(tally["counts"]["skill-a"]["uses"] == 3, "same-second new event counts once, no double-count")
-check(sorted(tally["watermark_ids"]) == ["id2", "id3"], "same-second ids should union, not replace")
-check(tally["watermark"] == "2026-08-20T10:00:05Z", "watermark unchanged when max ts is unchanged")
 
-# --- later second advances the watermark and resets the boundary set -----------------------------
-e4 = ev("skill-a", ts="2026-08-20T10:00:09Z")
-m._advance_and_merge(tally, [e4], ["id4"])
-check(tally["watermark"] == "2026-08-20T10:00:09Z", "a newer ts advances the watermark")
-check(tally["watermark_ids"] == ["id4"], "advancing the second replaces watermark_ids")
+def fixture(root: str) -> str:
+    proj = os.path.join(root, "-Users-x-proj")
+    os.makedirs(proj)
+    path = os.path.join(proj, "s1.jsonl")
+    lines = [
+        rec("2026-12-01T10:00:00Z", "user", [{"type": "text", "text": "run config metrics"}]),
+        rec("2026-12-01T10:00:01Z", "assistant", [{"type": "tool_use", "id": "t1", "name": "Skill",
+                                                  "input": {"skill": "sk:" + SKILL}}]),
+        rec("2026-12-01T10:00:02Z", "assistant", [{"type": "tool_use", "id": "t2", "name": "Read",
+                                                  "input": {"file_path": "/Users/x/.agents/references/research.md"}}]),
+        rec("2026-12-01T10:00:03Z", "assistant", [{"type": "tool_use", "id": "t3", "name": "Bash",
+                                                  "input": {"command": "python3 ~/.agents/bin/kpi.py --days 1"}}]),
+        rec("2026-12-01T10:00:04Z", "user", [{"type": "tool_result", "tool_use_id": "t3", "is_error": True,
+                                             "content": "Traceback: boom"}]),
+        rec("2026-12-01T10:00:05Z", "assistant", [{"type": "tool_use", "id": "t4", "name": "Bash",
+                                                  "input": {"command": "ps -eo pid,command"}}]),
+        rec("2026-12-01T10:00:06Z", "user", [{"type": "tool_result", "tool_use_id": "t4", "is_error": True,
+                                             "content": [{"type": "text", "text": DENY}]}]),
+        rec("2026-12-01T10:00:07Z", "assistant", [{"type": "tool_use", "id": "t5", "name": "Bash",
+                                                  "input": {"command": "echo hi"}}]),
+        rec("2026-12-01T10:00:08Z", "user", [{"type": "tool_result", "tool_use_id": "t5", "is_error": True,
+                                             "content": RETIRED}]),
+    ]
+    with open(path, "w", encoding="utf-8") as fh:
+        for r in lines:
+            fh.write(json.dumps(r) + "\n")
+        fh.write("not json\n")  # a bad line is skipped, never fatal
+    return proj
 
-# --- no new events is a no-op --------------------------------------------------------------------
-before = (tally["watermark"], sorted(tally["watermark_ids"]), tally["counts"]["skill-a"]["uses"])
-m._advance_and_merge(tally, [], [])
-after = (tally["watermark"], sorted(tally["watermark_ids"]), tally["counts"]["skill-a"]["uses"])
-check(before == after, "empty batch must not change the tally")
 
-# --- kinds tally into the right buckets; last tracks the max ts ----------------------------------
-t2 = {"watermark": "", "counts": {}, "watermark_ids": []}
-m._apply_event(t2["counts"], ev("hooks/x.py", kind="hook_deny", ts="2026-08-20T09:00:00Z", count=2))
-m._apply_event(t2["counts"], ev("hooks/x.py", kind="error", ts="2026-08-20T09:00:01Z"))
-m._apply_event(t2["counts"], ev("hooks/x.py", kind="prompt", ts="2026-08-20T08:59:00Z", count=3))
-c = t2["counts"]["hooks/x.py"]
-check(c["denials"] == 2 and c["errs"] == 1 and c["uses"] == 3, "each kind lands in its own bucket")
-check(c["last"] == "2026-08-20T09:00:01Z", "last should be the max ts seen, not the last applied")
+with tempfile.TemporaryDirectory() as td:
+    fixture(td)
+    counts, reasons, n = m.collect(td, 0)
+    check(n == 1, "one fixture transcript is read, got %d" % n)
+    check(counts.get(SKILL, {}).get("uses") == 1, "the Skill call counts once under the skill folder name: %r" % counts.get(SKILL))
+    check(counts.get("references/research.md", {}).get("uses") == 1, "the reference Read counts as a use")
+    kpi = counts.get("bin/kpi.py", {})
+    check(kpi.get("uses") == 1 and kpi.get("errs") == 1, "the bin/ run counts a use and its error: %r" % kpi)
+    guard = counts.get("hooks/secret-echo-guard.py", {})
+    check(guard.get("denials") == 1, "the deny is attributed to secret-echo-guard.py from its text: %r" % guard)
+    check(guard.get("last") == "2026-12-01T10:00:06Z", "last carries the deny's timestamp")
+    top = dict((g, t) for g, _, t in m.top_reasons(reasons))
+    check(top.get("hooks/secret-echo-guard.py", [("", 0)])[0][0].startswith("Blocked: `ps with command arguments`"),
+          "the guard's top reason is its own deny text: %r" % top.get("hooks/secret-echo-guard.py"))
+    check(m.UNATTRIBUTED in top and m.UNATTRIBUTED not in counts,
+          "a deny no hook wrote is unattributed and never scored as a part")
+    check(sum(c.get("denials", 0) for c in counts.values()) == 1, "only the attributed deny is counted on a part")
 
-# --- score() from a cumulative tally: fields preserved, hook denial dual-key kept -----------------
-parts = ["skills/sk/skills/skill-a/SKILL.md", "hooks/x.py", "references/foo.md"]
-counts = {
-    "skill-a": {"uses": 12, "errs": 0, "denials": 0, "last": "2026-08-20T10:00:09Z"},
-    "hooks/x.py": {"uses": 0, "errs": 0, "denials": 2, "last": "2026-08-20T09:00:00Z"},
-}
-reach = {p: True for p in parts}
-rows = {r["part"]: r for r in m.score(parts, counts, reach, m._criticality())}
-check(rows["skills/sk/skills/skill-a/SKILL.md"]["uses"] == 12, "skill uses read by folder name")
-check(rows["skills/sk/skills/skill-a/SKILL.md"]["classification"] == "hot", "12 uses -> hot")
-check(rows["skills/sk/skills/skill-a/SKILL.md"]["last_used"] == "2026-08-20T10:00:09Z", "last_used preserved")
-# hooks/x.py: p == uname, so the p+uname denial lookup doubles it, exactly as the original did.
-check(rows["hooks/x.py"]["denials"] == 4, "hook denial dual-key behaviour preserved (2+2)")
-check(rows["references/foo.md"]["classification"] == "instrumentation-gap",
-      "reachable + zero usage -> instrumentation-gap, never dead")
+    parts = ["skills/sk/skills/%s/SKILL.md" % SKILL, "hooks/secret-echo-guard.py", "references/foo.md"]
+    rows = {r["part"]: r for r in m.score(parts, counts, {p: True for p in parts}, None)}
+    check(rows[parts[0]]["uses"] == 1 and rows[parts[0]]["classification"] == "underused", "1 use -> underused")
+    check(rows["hooks/secret-echo-guard.py"]["denials"] == 1, "a hook's denials are counted once, not doubled")
+    check(rows["references/foo.md"]["classification"] == "instrumentation-gap",
+          "reachable + zero usage -> instrumentation-gap, never dead")
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        m.print_scoreboard(list(rows.values()), reasons, n, 0)
+    out = buf.getvalue()
+    check("hooks/secret-echo-guard.py" in out and "Hook denials" in out, "the scoreboard lists the guard and its reasons")
+
+    html = os.path.join(td, "out", "dash.html")
+    p = subprocess.run(["/usr/bin/python3", SRC, "--projects", td, "--days", "0", "--html", html],
+                       capture_output=True, text=True, timeout=120)
+    check(p.returncode == 0, "the CLI exits 0 under /usr/bin/python3: %s" % p.stderr[-400:])
+    check("transcripts (all transcripts)" in p.stdout and SKILL in p.stdout,
+          "the CLI prints a scoreboard from the fixture: %s" % p.stdout[:300])
+    check(os.path.exists(html) and "Hook denials" in open(html, encoding="utf-8").read(),
+          "--html writes the dashboard with the deny table")
+    bad = subprocess.run(["/usr/bin/python3", SRC, "--days", "x"], capture_output=True, text=True, timeout=60)
+    check(bad.returncode == 2, "a non-numeric --days is refused with exit 2")
+
+src = open(SRC, encoding="utf-8").read()
+for banned in ("firebase", "firestore", "outbox", "aggregates", "agents-log"):
+    check(banned not in src.lower(), "config-metrics.py carries no cloud path: found %r" % banned)
 
 if _fails:
     print("FAIL config-metrics.test.py:")
     for f in _fails:
         print("  -", f)
     sys.exit(1)
-print("ok config-metrics.test.py — %d checks passed" % 21)
+print("ok config-metrics.test.py — %d checks passed" % _checks)

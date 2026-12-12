@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""Score every config part by usage + error rate, two-axis, and render it.
+"""Score every config part by usage + hook denials, two-axis, from local transcripts, and render it.
 
-The self-analysis engine behind /sk:agent-config-metrics-self-analysis. Deterministic, no model
-calls (like superspeed-analyse.py backs its skill). It:
+The engine behind /sk:agent-config-metrics-self-analysis. Deterministic, stdlib only, no model calls,
+no network. It:
 
   - loads the canonical parts list from contracts/config_contracts.py (never a hardcoded copy — so a
     part added via /sk:agent-config-update appears here automatically; a parity check enforces it),
   - reads part_criticality.py (safety / planned-stub tags),
-  - reads usage from the dotagents store INCREMENTALLY: a persisted cumulative tally
-    (aggregates/tally) plus only the session_events at/after its watermark, never a full re-scan,
-    then layers the local outbox on top for scoring,
+  - reads usage straight from Claude Code's transcripts (~/.claude/projects/**/*.jsonl, subagent
+    transcripts included), the ONE data path: Skill calls, reference Reads, bin/ and hooks/ scripts
+    named in Bash commands, hook run records, tool errors, and hook denials,
+  - attributes each hook denial to the guard whose own message text it carries (fingerprints taken
+    from the string literals in hooks/ and .githooks/), and keeps the top 3 reasons per guard,
   - computes reachability (the static axis) so "dead" needs unreachable AND unused,
   - classifies each part: hot | healthy | underused | dead | erroring | instrumentation-gap |
-    new/unmeasured | safety(healthy-by-design) | planned/stub,
-  - writes the rollup to aggregates/* (so the local + hosted console read one computed result),
-  - prints a terminal scoreboard, and with --html writes a self-contained dashboard.
+    safety(healthy-by-design) | planned/stub,
+  - prints a terminal scoreboard plus the per-guard deny reasons, and with --html writes a
+    self-contained dashboard.
 
-Subcommands / flags:
-  (default)      print the scoreboard + write aggregates/latest
-  --html [PATH]  also write a self-contained HTML dashboard (default: ~/.agents/metrics/dashboard.html)
-  --backfill     seed usage from historical ~/.claude/projects/*/*.jsonl transcripts
-  --import-logs  one-time import of legacy ~/.agents/logs/*.jsonl into their Firestore collections
+Flags:
+  --days N       transcript window by file mtime (default 30; 0 = every transcript)
+  --projects DIR transcript root (default $CLAUDE_PROJECTS_DIR, else ~/.claude/projects)
+  --html [PATH]  also write the HTML dashboard (default: ~/.agents/logs/config-metrics.html)
 
-Runs under the metrics venv (needs firebase-admin to read/write Firestore). With no project
-configured it degrades to the local outbox and prints a "configure a project" notice — never errors.
+Run:  /usr/bin/python3 ~/.agents/bin/config-metrics.py [--days N] [--html]
 """
 from __future__ import annotations
 
@@ -33,16 +33,21 @@ import math
 import os
 import re
 import sys
+import time
+from collections import Counter
 
 _HOME = os.path.expanduser("~")
-_CLAUDE = os.path.join(_HOME, ".agents")
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # Resolve the config root: in a worktree, prefer the worktree's contracts; else ~/.agents.
 _ROOT = os.path.dirname(_HERE)
-OUTBOX = os.path.join(_CLAUDE, "metrics", "outbox.jsonl")
-DASHBOARD = os.path.join(_CLAUDE, "metrics", "dashboard.html")
-NEW_GRACE_DAYS = 14  # a part younger than this with no usage is 'new/unmeasured', not 'dead'
+# Transcripts are Claude Code's runtime data, never under the config root.
+PROJECTS = os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(_HOME, ".claude", "projects")
+DASHBOARD = os.path.join(_HOME, ".agents", "logs", "config-metrics.html")
+DEFAULT_DAYS = 30
 LOW_CONF_N = 20      # denial rates below this denominator are flagged low-confidence
+TOP_REASONS = 3
+# A deny whose text no current hook contains: the message was retired or reworded since.
+UNATTRIBUTED = "unattributed (retired or reworded message)"
 
 
 def _load_module(path: str, name: str):
@@ -95,11 +100,9 @@ def _part_type(path: str) -> str:
 
 
 def _part_name_for_usage(path: str) -> str:
-    """The name usage events record, so scoreboard keys line up with event part_name."""
+    """The key usage is counted under, so scoreboard rows line up with transcript counts."""
     if path.startswith("skills/") and path.endswith("/SKILL.md"):
         return os.path.basename(os.path.dirname(path))  # skill folder name
-    if path.startswith("references/"):
-        return path  # references/foo.md — matches the recorder
     return path
 
 
@@ -107,11 +110,7 @@ def _part_name_for_usage(path: str) -> str:
 def _reachability(parts: list[str]) -> dict[str, bool]:
     reach: dict[str, bool] = {}
     settings = _read(os.path.join(_ROOT, "settings.json"))
-    routing = ""
-    try:
-        routing = _read(os.path.join(_ROOT, "contracts", "routing_scenarios.py"))
-    except Exception:
-        pass
+    routing = _read(os.path.join(_ROOT, "contracts", "routing_scenarios.py"))
     # index of reference citations across skills + rules + references
     cite_blob = _grep_blob(["skills", "rules", "references"])
     for p in parts:
@@ -147,159 +146,172 @@ def _grep_blob(dirs: list[str]) -> str:
     return "\n".join(out)
 
 
-# ---------------------------------------------------------------------------- usage (from the store)
-def _firestore():
-    key = os.environ.get("AGENT_METRICS_SA_KEY") or os.path.join(
-        _HOME, ".config", "firebase-keys", "dotagents.json")
-    if not os.path.exists(key):
-        return None
-    try:
-        import firebase_admin
-        from firebase_admin import credentials, firestore
-        try:
-            app = firebase_admin.get_app("dotagents-read")
-        except ValueError:
-            with open(key) as fh:
-                proj = json.load(fh).get("project_id")
-            app = firebase_admin.initialize_app(credentials.Certificate(key),
-                                                {"projectId": proj}, name="dotagents-read")
-        return firestore.client(app)
-    except Exception:
-        return None
+# ---------------------------------------------------------------------------- deny attribution
+_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.){18,})"|\'((?:[^\'\\\n]|\\.){18,})\'')
+_PLACEHOLDER = re.compile(r"\{[^}]*\}|%[-0-9.]*[sdrf]|\$\{[^}]*\}|\$\(\S*|\$\w+|\\[nt\"'\\]")
+_DENY_HEAD = re.compile(r"^PreToolUse:\S+ hook (?:blocking )?error:\s*")
 
 
-TALLY_DOC = "tally"  # aggregates/tally — the persisted cumulative counts + read watermark
+def _fingerprints(root: str = _ROOT) -> list[tuple[str, str]]:
+    """(chunk, hook path) pairs, longest first: static runs of 18+ characters from each hook's
+    string literals that appear in exactly ONE hook, so a match names the guard that wrote it."""
+    owners: dict[str, set[str]] = {}
+    for d in ("hooks", ".githooks"):
+        base = os.path.join(root, d)
+        if not os.path.isdir(base):
+            continue
+        for f in sorted(os.listdir(base)):
+            if ".test." in f or f.startswith("."):
+                continue
+            rel = f"{d}/{f}"
+            for m in _LITERAL.finditer(_read(os.path.join(base, f))):
+                lit = m.group(1) or m.group(2) or ""
+                for chunk in _PLACEHOLDER.split(lit):
+                    chunk = chunk.strip()
+                    if len(chunk) >= 18 and len(re.findall(r"[A-Za-z]{3,}", chunk)) >= 3:
+                        owners.setdefault(chunk, set()).add(rel)
+    pairs = [(c, next(iter(o))) for c, o in owners.items() if len(o) == 1]
+    return sorted(pairs, key=lambda x: -len(x[0]))
 
 
-def _apply_event(counts: dict, e: dict) -> None:
-    """Fold one event into the per-part-name tally, by the same rules score() has always used."""
-    name = e.get("part_name")
-    if not name:
-        return
+def deny_reason(text: str) -> str | None:
+    """The reason text when a tool_result is a hook or git-hook denial, else None."""
+    if _DENY_HEAD.match(text):
+        return _DENY_HEAD.sub("", text, count=1)
+    if text.startswith(("Blocked:", "Blocked by ", "Blocked `")):
+        return text
+    return None
+
+
+def _norm_reason(reason: str) -> str:
+    first = reason.strip().split("\n", 1)[0]
+    first = re.sub(r"\s+", " ", re.sub(r"\d+", "N", first))
+    return first[:100]
+
+
+class Attributor:
+    def __init__(self, pairs: list[tuple[str, str]]):
+        self.pairs = pairs
+        self.cache: dict[str, str] = {}
+
+    def __call__(self, reason: str) -> str:
+        key = reason[:400]
+        hit = self.cache.get(key)
+        if hit is None:
+            hit = next((h for c, h in self.pairs if c in key), UNATTRIBUTED)
+            self.cache[key] = hit
+        return hit
+
+
+# ---------------------------------------------------------------------------- usage (transcripts)
+_PART_IN_CMD = re.compile(r"(?<![\w.-])((?:bin|hooks|\.githooks)/[\w.-]+\.(?:py|sh))\b")
+
+
+def _transcripts(root: str, days: int) -> list[str]:
+    cutoff = time.time() - days * 86400 if days > 0 else 0
+    out = []
+    for d, _, files in os.walk(root):
+        for f in files:
+            if f.endswith(".jsonl"):
+                p = os.path.join(d, f)
+                try:
+                    if os.path.getmtime(p) >= cutoff:
+                        out.append(p)
+                except OSError:
+                    pass
+    return out
+
+
+def _blocks(rec: dict) -> list:
+    msg = rec.get("message")
+    c = msg.get("content") if isinstance(msg, dict) else None
+    return c if isinstance(c, list) else []
+
+
+def _result_text(b: dict) -> str:
+    t = b.get("content")
+    if isinstance(t, list):
+        return " ".join(x.get("text", "") for x in t if isinstance(x, dict))
+    return t if isinstance(t, str) else ""
+
+
+def _bump(counts: dict, name: str, field: str, ts: str, n: int = 1) -> None:
     c = counts.setdefault(name, {"uses": 0, "errs": 0, "denials": 0, "last": ""})
-    kind = e.get("kind")
-    ts = e.get("ts", "")
-    if kind in ("tool_call", "prompt"):
-        c["uses"] += int(e.get("count", 1) or 1)
-    elif kind == "error":
-        c["errs"] += 1
-    elif kind == "hook_deny":
-        c["denials"] += int(e.get("count", 1) or 1)
+    c[field] += n
     if ts and ts > c["last"]:
         c["last"] = ts
 
 
-def _outbox_events() -> list[dict]:
-    """Events still queued locally, not yet flushed to Firestore. Layered on top of the persisted
-    tally for scoring only — never merged into it, since they flush to the store and get counted from
-    there on a later run (safe on this single-writer machine: the shared outbox drains atomically, so
-    the watermark never overtakes an event still sitting in it)."""
-    events: list[dict] = []
-    if os.path.exists(OUTBOX):
-        try:
-            for ln in open(OUTBOX, encoding="utf-8"):
-                if not ln.strip():
+def parse_transcript(path: str, counts: dict, reasons: dict, attribute: Attributor) -> None:
+    """Fold one transcript into counts {name: {uses, errs, denials, last}} and reasons
+    {guard: Counter(normalized reason)}. Never raises on a bad file or line."""
+    tool_parts: dict[str, list[str]] = {}
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with fh:
+        for line in fh:
+            # Cheap pre-filter: most lines carry none of the records counted here.
+            if '"tool_use"' not in line and '"tool_result"' not in line and '"hook_' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            ts = rec.get("timestamp") or ""
+            att = rec.get("attachment")
+            if isinstance(att, dict) and str(att.get("type", "")).startswith("hook_"):
+                for m in _PART_IN_CMD.finditer(str(att.get("command") or "")):
+                    _bump(counts, m.group(1), "uses", ts)
+                continue
+            for b in _blocks(rec):
+                if not isinstance(b, dict):
                     continue
-                rec = json.loads(ln)
-                if rec.get("_collection") == "session_events":
-                    rec.pop("_collection", None)
-                    events.append(rec)
-        except Exception:
-            pass
-    return events
+                bt = b.get("type")
+                if bt == "tool_use":
+                    name, inp, used = b.get("name") or "", b.get("input") or {}, []
+                    if not isinstance(inp, dict):
+                        continue
+                    if name == "Skill":
+                        arg = str(inp.get("skill") or inp.get("command") or "")
+                        skill = arg.split(":", 1)[1] if ":" in arg else arg
+                        if skill.strip():
+                            used.append(skill.strip())
+                    elif name == "Read":
+                        fp = str(inp.get("file_path") or "")
+                        if "/references/" in fp and fp.endswith(".md"):
+                            used.append("references/" + os.path.basename(fp))
+                    elif name == "Bash":
+                        cmd = str(inp.get("command") or "")
+                        used.extend(sorted({m.group(1) for m in _PART_IN_CMD.finditer(cmd)}))
+                    for u in used:
+                        _bump(counts, u, "uses", ts)
+                    if b.get("id") and used:
+                        tool_parts[b["id"]] = used
+                elif bt == "tool_result":
+                    text = _result_text(b)
+                    reason = deny_reason(text) if text else None
+                    if reason is not None:
+                        guard = attribute(reason)
+                        if guard != UNATTRIBUTED:
+                            _bump(counts, guard, "denials", ts)
+                        reasons.setdefault(guard, Counter())[_norm_reason(reason)] += 1
+                    elif b.get("is_error"):
+                        for u in tool_parts.get(b.get("tool_use_id") or "", []):
+                            _bump(counts, u, "errs", ts)
 
 
-def _load_tally(db) -> dict:
-    """The persisted cumulative tally: {watermark ts, counts{name:{uses,errs,denials,last}},
-    watermark_ids[]}. Empty shell when absent (cold start) or unreadable — never raises."""
-    shell = {"watermark": "", "counts": {}, "watermark_ids": []}
-    if db is None:
-        return shell
-    try:
-        snap = db.collection("aggregates").document(TALLY_DOC).get()
-        if snap.exists:
-            d = snap.to_dict() or {}
-            return {"watermark": d.get("watermark", "") or "",
-                    "counts": d.get("counts", {}) or {},
-                    "watermark_ids": d.get("watermark_ids", []) or []}
-    except Exception:
-        pass
-    return shell
-
-
-def _fetch_since(db, tally: dict) -> tuple[list[dict], list[str]]:
-    """Only the session_events not yet folded into the tally. Cold start (no watermark) streams the
-    whole collection ONCE to seed it; every run after reads just ts >= watermark, minus the boundary
-    ids already counted. Returns (event dicts, their doc ids), aligned. Never raises — a store error
-    (e.g. quota) degrades to nothing new, exactly as the old full read did."""
-    if db is None:
-        return [], []
-    try:
-        col = db.collection("session_events")
-        wm = tally.get("watermark", "")
-        if not wm:
-            docs = list(col.stream())  # cold seed — the one and only full read
-        else:
-            from google.cloud.firestore_v1.base_query import FieldFilter
-            docs = list(col.where(filter=FieldFilter("ts", ">=", wm)).stream())
-        seen = set(tally.get("watermark_ids", []))
-        events, ids = [], []
-        for d in docs:
-            if d.id in seen:
-                continue  # boundary event already counted last run
-            events.append(d.to_dict())
-            ids.append(d.id)
-        return events, ids
-    except Exception:
-        return [], []
-
-
-def _advance_and_merge(tally: dict, events: list[dict], ids: list[str]) -> None:
-    """Fold new store events into the cumulative tally and advance the read watermark. watermark_ids
-    holds every id at exactly the watermark second, so the next ts>=watermark re-read skips them
-    instead of double-counting the boundary."""
-    for e in events:
-        _apply_event(tally["counts"], e)
-    if not events:
-        return
-    old_wm = tally.get("watermark", "")
-    max_ts = max((e.get("ts", "") for e in events if e.get("ts")), default=old_wm)
-    if not max_ts:
-        return
-    ids_at_max = [i for e, i in zip(events, ids) if e.get("ts", "") == max_ts]
-    if max_ts == old_wm:
-        tally["watermark_ids"] = sorted(set(tally.get("watermark_ids", [])) | set(ids_at_max))
-    else:
-        tally["watermark_ids"] = ids_at_max
-    tally["watermark"] = max_ts
-
-
-def _save_tally(db, tally: dict) -> None:
-    if db is None:
-        return
-    try:
-        db.collection("aggregates").document(TALLY_DOC).set({
-            "watermark": tally.get("watermark", ""),
-            "counts": tally.get("counts", {}),
-            "watermark_ids": tally.get("watermark_ids", []),
-            "schema_version": 1,
-        })
-    except Exception:
-        pass
-
-
-def _counts_for_scoring(db) -> dict:
-    """The cumulative per-part-name tally to score from: the persisted tally advanced by any new
-    store events (and persisted back), then the local outbox layered on top for this run only."""
-    tally = _load_tally(db)
-    new_events, new_ids = _fetch_since(db, tally)
-    if new_events:
-        _advance_and_merge(tally, new_events, new_ids)
-        _save_tally(db, tally)
-    counts = {k: dict(v) for k, v in tally.get("counts", {}).items()}  # copy — keep outbox out of the tally
-    for e in _outbox_events():
-        _apply_event(counts, e)
-    return counts
+def collect(root: str = PROJECTS, days: int = DEFAULT_DAYS) -> tuple[dict, dict, int]:
+    attribute = Attributor(_fingerprints())
+    counts: dict = {}
+    reasons: dict = {}
+    files = _transcripts(root, days)
+    for p in files:
+        parse_transcript(p, counts, reasons, attribute)
+    return counts, reasons, len(files)
 
 
 def _wilson_low(pos: int, n: int) -> float:
@@ -316,17 +328,12 @@ def _wilson_low(pos: int, n: int) -> float:
 
 # ---------------------------------------------------------------------------- scoring
 def score(parts: list[str], counts: dict, reach: dict[str, bool], crit) -> list[dict]:
-    # counts is the cumulative per-part-name tally: {name: {uses, errs, denials, last}}
-    def _c(name: str) -> dict:
-        return counts.get(name, {})
-
+    # counts is the per-part-name tally: {name: {uses, errs, denials, last}}
     rows = []
     for p in parts:
         uname = _part_name_for_usage(p)
-        u = _c(uname).get("uses", 0)
-        er = _c(uname).get("errs", 0)
-        dn = _c(p).get("denials", 0) + _c(uname).get("denials", 0)  # hooks keyed by full path
-        last = {uname: _c(uname).get("last", "")}
+        c = counts.get(uname, {})
+        u, er, dn, last = c.get("uses", 0), c.get("errs", 0), c.get("denials", 0), c.get("last", "")
         total = u + dn
         deny_rate = _wilson_low(dn, total) if total else 0.0
         reachable = reach.get(p, True)
@@ -350,7 +357,7 @@ def score(parts: list[str], counts: dict, reach: dict[str, bool], crit) -> list[
         rows.append({
             "part": p, "type": _part_type(p), "uses": u, "errors": er, "denials": dn,
             "deny_rate_wilson": round(deny_rate, 3), "low_confidence": total < LOW_CONF_N,
-            "reachable": reachable, "last_used": last.get(uname, ""),
+            "reachable": reachable, "last_used": last,
             "classification": cls, "inputs": _inputs_hint(p),
         })
     return rows
@@ -369,28 +376,37 @@ def _inputs_hint(p: str) -> str:
     return "present in the config tree"
 
 
+def top_reasons(reasons: dict) -> list[tuple[str, int, list[tuple[str, int]]]]:
+    """[(guard, deny count, top 3 (reason, n))], most denials first; unattributed last."""
+    rows = [(g, sum(c.values()), c.most_common(TOP_REASONS)) for g, c in reasons.items()]
+    return sorted(rows, key=lambda r: (r[0] == UNATTRIBUTED, -r[1]))
+
+
 # ---------------------------------------------------------------------------- render
-def print_scoreboard(rows: list[dict], have_store: bool) -> None:
+def print_scoreboard(rows: list[dict], reasons: dict, n_files: int, days: int) -> None:
     order = {"erroring": 0, "dead": 1, "instrumentation-gap": 2, "underused": 3,
-             "new/unmeasured": 4, "planned/stub": 5, "healthy": 6, "hot": 7, "safety": 8}
+             "planned/stub": 5, "healthy": 6, "hot": 7, "safety": 8}
     rows = sorted(rows, key=lambda r: (order.get(r["classification"], 9), -r["uses"]))
-    if not have_store:
-        print("⚠  No metrics project reachable — showing config inventory only (0 usage). "
-              "Configure dotagents (see references/dotagents-setup.md) to collect data.\n")
-    from collections import Counter
     counts = Counter(r["classification"] for r in rows)
-    print("dotagents config metrics — %d parts" % len(rows))
+    window = "all transcripts" if days <= 0 else "last %d days" % days
+    print("dotagents config metrics — %d parts, %d transcripts (%s)" % (len(rows), n_files, window))
     print("  " + "  ".join("%s:%d" % (k, counts[k]) for k in sorted(counts)))
     print()
-    print("%-52s %-10s %5s %5s %6s  %s" % ("part", "class", "uses", "errs", "deny", "reach"))
+    print("%-52s %-10s %5s %5s %5s %6s  %s" % ("part", "class", "uses", "errs", "deny", "rate", "reach"))
     for r in rows:
-        print("%-52s %-10s %5d %5d %6.2f  %s" % (
-            r["part"][:52], r["classification"][:10], r["uses"], r["errors"],
+        print("%-52s %-10s %5d %5d %5d %6.2f  %s" % (
+            r["part"][:52], r["classification"][:10], r["uses"], r["errors"], r["denials"],
             r["deny_rate_wilson"], "yes" if r["reachable"] else "NO"))
+    tops = top_reasons(reasons)
+    if tops:
+        print("\nHook denials — top %d reasons per guard" % TOP_REASONS)
+        for guard, n, top in tops:
+            print("  %-48s %5d" % (guard, n))
+            for reason, k in top:
+                print("      %5d  %s" % (k, reason))
 
 
-def write_html(rows: list[dict], path: str) -> None:
-    from collections import Counter
+def write_html(rows: list[dict], reasons: dict, path: str) -> None:
     counts = Counter(r["classification"] for r in rows)
     rows_sorted = sorted(rows, key=lambda r: -r["uses"])
     def esc(s): return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -400,17 +416,22 @@ def write_html(rows: list[dict], path: str) -> None:
         % (esc(r["part"]), min(400, r["uses"] * 8), r["uses"])
         for r in rows_sorted[:25])
     trows = "".join(
-        "<tr class='%s'><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%d</td><td>%.2f</td><td>%s</td></tr>"
+        "<tr class='%s'><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%.2f</td><td>%s</td></tr>"
         % (esc(r["classification"]), esc(r["part"]), esc(r["type"]), esc(r["classification"]),
-           r["uses"], r["errors"], r["deny_rate_wilson"], "yes" if r["reachable"] else "NO")
+           r["uses"], r["errors"], r["denials"], r["deny_rate_wilson"], "yes" if r["reachable"] else "NO")
         for r in sorted(rows, key=lambda r: (r["classification"], -r["uses"])))
+    drows = "".join(
+        "<tr><td>%s</td><td>%d</td><td>%s</td></tr>"
+        % (esc(g), n, "<br>".join("%d &middot; %s" % (k, esc(r)) for r, k in top))
+        for g, n, top in top_reasons(reasons))
     chips = " ".join("<span class='chip'>%s: %d</span>" % (esc(k), counts[k]) for k in sorted(counts))
-    html = _HTML_TEMPLATE.replace("{{CHIPS}}", chips).replace("{{BARS}}", bars).replace("{{ROWS}}", trows)
+    html = (_HTML_TEMPLATE.replace("{{CHIPS}}", chips).replace("{{BARS}}", bars)
+            .replace("{{ROWS}}", trows).replace("{{DENIES}}", drows))
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(html)
-    except Exception:
+    except OSError:
         pass
 
 
@@ -428,190 +449,50 @@ h1{font-size:20px;margin:0 0 4px}.sub{color:var(--mut);margin:0 0 16px}
 .bar .track i{display:block;height:10px;background:var(--acc);border-radius:3px}
 .bar .n{flex:0 0 40px;text-align:right;color:var(--mut)}
 table{border-collapse:collapse;width:100%;margin-top:16px;font-size:12px}
-th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)}
+th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--mut);font-weight:600}
 tr.dead td,tr.erroring td{color:#dc2626}tr.safety td,tr.hot td{color:var(--mut)}
 section{margin-top:28px}
 </style></head><body>
 <h1>dotagents config metrics</h1>
-<p class=sub>per-part usage &amp; health · best/worst · classification. Data from dotagents.</p>
+<p class=sub>Per-part usage, hook denials and their reasons, from local transcripts.</p>
 <div>{{CHIPS}}</div>
 <section><h2>Most used</h2>{{BARS}}</section>
+<section><h2>Hook denials</h2>
+<table><tr><th>guard</th><th>denials</th><th>top reasons</th></tr>
+{{DENIES}}</table></section>
 <section><h2>All parts</h2>
-<table><tr><th>part</th><th>type</th><th>class</th><th>uses</th><th>errs</th><th>deny</th><th>reach</th></tr>
+<table><tr><th>part</th><th>type</th><th>class</th><th>uses</th><th>errs</th><th>deny</th><th>rate</th><th>reach</th></tr>
 {{ROWS}}</table></section>
 <p class=sub style=margin-top:24px>Generated by bin/config-metrics.py --html</p>
 </body></html>"""
 
 
-# ---------------------------------------------------------------------------- aggregates write
-def write_aggregates(db, rows: list[dict]) -> None:
-    if db is None:
-        return
-    try:
-        import datetime as dt
-        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        db.collection("aggregates").document("latest").set(
-            {"generated": now, "parts": rows, "schema_version": 1})
-    except Exception:
-        pass
-
-
-def _sibling(mod_file: str, name: str):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(_HERE, mod_file))
-    m = importlib.util.module_from_spec(spec)  # type: ignore
-    spec.loader.exec_module(m)  # type: ignore
-    return m
-
-
-def import_logs() -> int:
-    """One-time: push legacy ~/.agents/logs/*.jsonl into their Firestore collections, then soft-
-    archive the local files to logs/migrated/. Nothing is deleted (soft-archive policy)."""
-    writer = _sibling("agents-log.py", "agents_log").write_events
-    logs_dir = os.path.join(_CLAUDE, "logs")
-    mapping = {
-        "retro-triggers.jsonl": "retro_triggers",
-        "intent-reconcile.jsonl": "intent_reconcile",
-        "isolate-runs.jsonl": "isolate_runs",
-    }
-    moved = 0
-    archive = os.path.join(logs_dir, "migrated")
-    for fname, coll in mapping.items():
-        path = os.path.join(logs_dir, fname)
-        if not os.path.exists(path):
-            continue
-        rows = []
-        for ln in open(path, encoding="utf-8"):
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                rows.append(json.loads(ln))
-            except Exception:
-                continue
-        if rows:
-            writer(coll, rows, strict=False)  # trusted counts-only schema; keep fields, scrub strings
-            print("imported %d rows -> %s" % (len(rows), coll))
-        try:
-            os.makedirs(archive, exist_ok=True)
-            os.rename(path, os.path.join(archive, fname))
-            moved += 1
-        except Exception:
-            pass
-    print("import-logs done: %d files soft-archived to logs/migrated/" % moved)
-    return 0
-
-
-def backfill(days: int = 30, cap: int = 8000) -> int:
-    """Seed usage from historical transcripts (bounded, personal-boundary only, capped to respect the
-    free-tier write quota). Reuses the recorder's parser so backfilled events match live ones."""
-    rec = _sibling("config-metrics-record.py", "config_metrics_record")
-    writer = _sibling("agents-log.py", "agents_log").write_events
-    ident = rec._identity()
-    proj_dir = os.path.join(_HOME, ".claude", "projects")  # Claude Code's transcripts, not the config's
-    if not os.path.isdir(proj_dir):
-        print("no projects/ dir to backfill from")
-        return 0
-    import time
-    cutoff = time.time() - days * 86400
-    files = []
-    for root, _, fs in os.walk(proj_dir):
-        for f in fs:
-            if f.endswith(".jsonl"):
-                p = os.path.join(root, f)
-                try:
-                    if os.path.getmtime(p) >= cutoff:
-                        files.append(p)
-                except Exception:
-                    pass
-    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    total = 0
-    for p in files:
-        if total >= cap:
-            print("backfill cap %d reached; stopping (run again for older data)" % cap)
-            break
-        cwd_guess = "/" + os.path.basename(os.path.dirname(p)).replace("-", "/")
-        boundary = rec._boundary(cwd_guess, ident)
-        sid = "backfill_" + os.path.splitext(os.path.basename(p))[0][:20]
-        events = rec.parse_transcript(p, sid, boundary)
-        # Historical cwd reconstruction is imperfect, so never trust it to gate request text:
-        # backfill stores the config-part SIGNAL only, dropping intent unconditionally.
-        for e in events:
-            e.pop("intent", None)
-        if events:
-            writer("session_events", events)
-            total += len(events)
-    print("backfill: wrote %d events from %d transcripts (last %d days)" % (total, len(files), days))
-    return 0
-
-
-def prune() -> int:
-    """Delete docs whose expireAt has passed — the billing-free equivalent of a Firestore TTL policy.
-    The Admin SDK bypasses the TTL/billing requirement; plain deletes are free within quota. Run it
-    periodically (nothing expires until the retention horizon, so it is a no-op until then)."""
-    db = _firestore()
-    if db is None:
-        print("no metrics project reachable — nothing to prune")
-        return 0
-    import datetime as dt
-    from google.cloud.firestore_v1.base_query import FieldFilter
-    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    collections = ["session_events", "sessions", "runs", "retro_triggers",
-                   "intent_reconcile", "isolate_runs", "pipeline_health"]
-    total = 0
-    for coll in collections:
-        deleted = 0
-        while True:
-            docs = list(db.collection(coll)
-                        .where(filter=FieldFilter("expireAt", "<", now)).limit(400).stream())
-            if not docs:
-                break
-            batch = db.batch()
-            for d in docs:
-                batch.delete(d.reference)
-            batch.commit()
-            deleted += len(docs)
-            if len(docs) < 400:
-                break
-        if deleted:
-            print("pruned %d expired docs from %s" % (deleted, coll))
-        total += deleted
-    print("prune done: %d expired docs deleted (billing-free TTL equivalent)" % total)
-    return 0
+def _flag(argv: list[str], name: str, default):
+    if name not in argv:
+        return default
+    i = argv.index(name)
+    return argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("--") else default
 
 
 def main(argv: list[str]) -> int:
-    if "--prune" in argv:
-        return prune()
-    if "--import-logs" in argv:
-        return import_logs()
-    if "--backfill" in argv:
-        i = argv.index("--backfill")
-        days = 30
-        if i + 1 < len(argv) and argv[i + 1].isdigit():
-            days = int(argv[i + 1])
-        return backfill(days=days)
-    want_html = "--html" in argv
-    html_path = DASHBOARD
-    if want_html:
-        i = argv.index("--html")
-        if i + 1 < len(argv) and not argv[i + 1].startswith("--"):
-            html_path = argv[i + 1]
+    days_arg = _flag(argv, "--days", str(DEFAULT_DAYS))
+    if not str(days_arg).isdigit():
+        print("--days takes a whole number (0 = every transcript)", file=sys.stderr)
+        return 2
+    days = int(days_arg)
+    root = _flag(argv, "--projects", PROJECTS)
+    html_path = _flag(argv, "--html", DASHBOARD) if "--html" in argv else None
 
     parts = _contracts_parts()
     if not parts:
         print("Could not load the parts list from contracts/config_contracts.py.", file=sys.stderr)
         return 1
-    crit = _criticality()
-    reach = _reachability(parts)
-    db = _firestore()
-    counts = _counts_for_scoring(db)
-    rows = score(parts, counts, reach, crit)
-
-    print_scoreboard(rows, have_store=(db is not None))
-    write_aggregates(db, rows)
-    if want_html:
-        write_html(rows, html_path)
+    counts, reasons, n_files = collect(root, days)
+    rows = score(parts, counts, _reachability(parts), _criticality())
+    print_scoreboard(rows, reasons, n_files, days)
+    if html_path:
+        write_html(rows, reasons, html_path)
         print("\nHTML dashboard: %s" % html_path)
     return 0
 
