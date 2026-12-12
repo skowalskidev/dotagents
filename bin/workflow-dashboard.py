@@ -397,7 +397,6 @@ def initial_plan(title, plan, root):
         '## Tasks\n\n- Record the approved scope and acceptance criteria.\n'
         + AFTER_RUN_TASK_LINE + '\n\n'
         '## Decisions & rationale\n\n- Ordinary task tracking starts with the independent judge off.\n\n'
-        '## Declined options\n\n| Option | Cost of not doing it | Re-raise when |\n|---|---|---|\n| _none yet_ | | |\n\n'
         '## Risks & assumptions\n\n- This skeleton is not an approved implementation plan.\n\n'
         '## Sources\n\n- Task intake; replace with the real prompt, tickets and references.\n\n'
         '## Execution notes\n\n- Dashboard initialized before task routing.\n\n'

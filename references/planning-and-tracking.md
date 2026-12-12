@@ -66,13 +66,6 @@ from a review round passes; judged against the goal, it undoes it.
   scope cut): how it serves that goal. DON'T accept "criterion met" as that sentence.
 - **DO put a rule that reduces the goal in the question block, before it is built.** It does not wait
   for a reviewer to notice.
-- **DO tag every plan row with its source: `ask` (Simon's words), `report` (the reporter's own words) or
-  `proposal` (an agent's idea).** A proposal row that adds a prompt, threshold, state or guard needs its
-  own named yes with its realistic-use evidence; a bulk "go" on the plan never covers proposal rows, and
-  a `report` or `ask` row needs no extra yes. QA tables show the reporter's words beside each fix.
-  TEST: every built row has a tag; zero proposal rows built on a list-wide go (the fix for a research
-  agent's confirm prompt that rode a bulk go into the build, then was dropped a day later with the work
-  around it).
 - TEST: every decided rule carries a how-it-serves line, and a rule with no line, or a line that says
   it reduces the goal, has a question against it (the fix for a review-round rule that hid an upgrade
   prompt, built and judged met, when the ticket's purpose was to encourage upgrades).
@@ -209,10 +202,6 @@ Durability tiers, most durable first: the ticket/tracker outlives everything; th
 `.context/` survives a restart but dies with the worktree, so promote the decisions and human input to
 the ticket before teardown (§ Promotion before teardown below). The survives-a-restart guarantee and
 the no-`/tmp` rule are process.md's, above.
-
-DO record each recommended option Simon declines in the plan's Declined options table (option | cost of not
-doing it, from code or measurement | re-raise when), say that cost in the same reply, and re-raise it once
-when the signal fires.
 
 ### Delegated and deferred asks: owner, trigger, evidence
 
