@@ -1025,8 +1025,10 @@ def continuation_gate(snapshot, said):
             findings.append(f"{label}: next: name Simon's exact step in the Action needed block")
             continue
         owner = r.get("owner", "")
-        # Even an armed wake cannot hide an idle worker that still owns open work.
-        term = next((t for t in snapshot.terms or [] if owner in (t.get("address"), t.get("name"))), None)
+        # Even an armed wake cannot hide an idle worker that still owns open work. A self owner ("t1", "me")
+        # names this session, never the Herdr terminal that happens to be addressed t1.
+        term = next((t for t in snapshot.terms or [] if owner_kind(owner) == "worker"
+                     and owner in (t.get("address"), t.get("name"))), None)
         if term and term.get("status") in ("idle", "done"):
             findings.append(f"{label}: owner {owner} idle with open work; next: hc send {owner} the next action or take it over")
             continue
