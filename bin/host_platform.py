@@ -32,6 +32,9 @@ import platform
 import shutil
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
+
 REASONS = {
     'macos': 'needs macOS',
     'ios-simulator': 'needs macOS with Xcode (xcrun simctl); hand iOS checks to a Mac host',
@@ -303,9 +306,7 @@ def smoothed_idle(idle, now=None):
         ewma, last = ewma + weight * (value - ewma), at
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(rows[-30:]))
-        tmp.replace(path)
+        atomic_file.write_text(path, json.dumps(rows[-30:]))
     except OSError:
         return idle
     return round(min(idle, ewma), 1)

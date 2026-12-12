@@ -85,6 +85,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_file  # noqa: E402
 import host_platform  # noqa: E402
 
 BUSY = 75
@@ -277,10 +278,7 @@ def reserve(placements, now_ts, task=None, label=None):
 
 
 def _write_rows(path, rows):
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(rows))
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    atomic_file.write_text(path, json.dumps(rows), mode=0o600)
 
 
 def timing_path():
@@ -298,10 +296,7 @@ def read_registry():
 def write_registry(data):
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    atomic_file.write_text(path, json.dumps(data, indent=2, sort_keys=True) + '\n', mode=0o600)
 
 
 # Each machine's role lives in this registry (one untracked 0600 file per machine, like chezmoi's machine data):
@@ -1398,7 +1393,8 @@ def push_hold(machine, plan, run=subprocess.run):
         return True
     target = '~/.local/state/agents/heavy-hold.json'
     script = ('rm -f %s' % target if plan is None else
-              'mkdir -p ~/.local/state/agents && cat > %s.tmp && mv %s.tmp %s' % (target, target, target))
+              # mktemp, never a fixed name: two sessions holding one box would share a temp (bin/atomic_file.py)
+              'mkdir -p ~/.local/state/agents && t=$(mktemp %s.XXXXXX) && cat > "$t" && mv "$t" %s' % (target, target))
     try:
         out = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'], script],
                   input='' if plan is None else json.dumps(plan), capture_output=True, text=True, timeout=20,
