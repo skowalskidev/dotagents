@@ -184,10 +184,40 @@ def test_enqueue_refuses_bad_input(tmp):
             pass
 
 
+def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
+    """2026-12-12: two branches waited in the queue and were then refused for a missing `Practice:` URL. With the
+    land check present in the checkout, enqueue runs its commit-body rule at once."""
+    import shutil
+    config = make_repo(tmp)
+    bare = draft(config, "bare")
+    (bare / "bin").mkdir(exist_ok=True)
+    shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
+    try:
+        q.enqueue(bare, HASH, "s1")
+        FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")
+    except ValueError as e:
+        check("land check would refuse" in str(e), f"refusal does not say why: {e}")
+    body = ("fix(bare): add the lines\n\nEvidence: 2026-12-12 a refused landing.\nPrior fix: abc1234.\n"
+            "Practice: https://example.com/doc\nKPI: speed +\n")
+    (bare / "bare2.txt").write_text("x")
+    git(bare, "add", "bare2.txt")
+    subprocess.run(["git", "-C", str(bare), "commit", "-q", "-m", body], check=True)
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        q.enqueue(bare, HASH, "s1")
+    except ValueError as e:
+        FAILS.append(f"enqueue refused a branch whose commit carries the lines: {e}")
+    finally:
+        os.close(lock)
+
+
 if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
-                 test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input):
+                 test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
+                 test_enqueue_refuses_a_branch_the_land_check_would_refuse):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)
