@@ -35,28 +35,13 @@ python3 ~/.agents/bin/superspeed-analyse.py <run-dir>
 That yields idle capacity, imbalance ratio, cache read/write ratio, inference concurrency, ownership
 leaks, duplicated reads, reconcile rework, failed slices, and a fan-out-worth-it verdict.
 
-**Clear the cloud backlog only when explicitly assigned cloud-backlog analysis.** Local report
-aggregation does not trigger this step. Routine participants publish locally and never query or
-drain it. Check connector identity and write authorization first.
-Every dispatch records a `runs` row with
-`optimized: false` in the `dotagents` store, so an un-analysed run is never lost when you skip
-this step. When you do run it, also pull the backlog and analyse it in aggregate — a finding that
-recurs across runs is a config defect, not a one-off:
+**Read the cross-run view only when assigned aggregate analysis.** The local scoreboard counts part
+usage and each guard's denials with their top reasons across recent sessions; a finding that recurs
+across runs is a config defect, not a one-off:
 
 ```bash
-~/.config/claude-metrics-venv/bin/python - <<'PY'
-import firebase_admin, os
-from firebase_admin import credentials, firestore
-from google.cloud.firestore_v1.base_query import FieldFilter
-app=firebase_admin.initialize_app(credentials.Certificate(os.path.expanduser("~/.config/firebase-keys/dotagents.json")))
-db=firestore.client(app)
-for d in db.collection("runs").where(filter=FieldFilter("optimized","==",False)).stream():
-    print(d.id, d.to_dict())
-PY
+/usr/bin/python3 ~/.agents/bin/config-metrics.py --days 7
 ```
-
-Mark a reviewed run `optimized: true` only when that write is authorized. Route recurring confirmed
-findings to the assigned coordinator; processing evidence alone does not mean a fix was implemented.
 
 **2. Then read what the numbers cannot see.** The analysis knows timings; it does not know intent.
 Open the artifacts available for this task and look for the things only reading finds. Missing files
