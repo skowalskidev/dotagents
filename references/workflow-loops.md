@@ -63,6 +63,16 @@ DON'T leave a raw input only in chat, a decision only in a reply, or a clause on
 TEST: every ledger ask and every input it pasted or linked has a Sources line; every clause maps to a
 task or a Decisions line; every dropped clause or chosen option names who and when.
 
+DO record each item of a teammate's or tester's report (a QA list, review notes, a bug thread) as
+its own row with the reporter's exact words in quotes, its link, and then `reading:` with your
+interpretation; fix, refute or ask from the quote, never from the reading alone. Each verdict
+(fix, refute, intended) carries its evidence: the code line, data read or build behaviour checked;
+a thread's tone is never evidence, and an item is never parked as "v2" without that. When the quote is
+ambiguous, ask the reporter's meaning before building. DON'T merge, renumber or paraphrase items in
+place of their words. TEST: every report-driven fix, refutation and status row cites a quoted item
+and link (the fix for a QA list misread four times: an invented "reopen to connect" state, an item
+listed under the wrong number, a default change shipped as a QA fix with no QA source, and a criticism list given verdicts from the thread alone).
+
 DO quote, in every builder, worker or reviewer brief, the clause IDs and words it serves, and list
 the clauses of the same ask it leaves to another owner. A brief derived from an investigation, plan
 or earlier hand-back is a summary: check it against the ask's clause list before dispatch and restore
