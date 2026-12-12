@@ -107,6 +107,17 @@ def terminal_rows(terms, details, procs, now):
     return rows
 
 
+def memory_kinds(procs):
+    """Attribute per-session MCP/browser children to agents while keeping builds separate."""
+    totals = {k: 0.0 for k in ('agents', 'builds', 'containers', 'other')}
+    for p in procs:
+        kind = p['kind']
+        if p.get('terminal') and kind != 'builds':
+            kind = 'agents'
+        totals[kind] += p['rss_mib']
+    return {k: round(v, 1) for k, v in totals.items()}
+
+
 def journal_summary(text, since):
     """Retain only timestamps, unit names and fixed classifications, never MESSAGE."""
     rows, oom, latest, errors, seen = [], 0, None, 0, set()
@@ -359,8 +370,7 @@ def snapshot(since):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         details = dict(pool.map(detail, local))
     terminals = terminal_rows(local, details, procs, now)
-    totals = {kind: round(sum(p["rss_mib"] for p in procs if p["kind"] == kind), 1)
-              for kind in ("agents", "builds", "containers", "other")}
+    totals = memory_kinds(procs)
     if linux:
         uptime = number(Path("/proc/uptime").read_text().split()[0])
     else:
@@ -459,8 +469,9 @@ def render(rows, samples=None):
                      fmt(r.get("ram_used_gib")) + "/" + fmt(r.get("ram_total_gib")),
                      fmt(r.get("swap_used_gib")) + "/" + fmt(r.get("swap_total_gib")),
                      fmt(r.get("disk_used_gib"), digits=0) + "/" + fmt(r.get("disk_total_gib"), digits=0) + " (" + fmt(r.get("disk_percent"), "%") + ")",
-                     "/".join(fmt(totals.get(k, 0) / 1024) for k in ("agents", "builds", "containers")),
-                     str(r["agent_processes"]) + "/" + str(r["stale_candidates"]),
+                     "/".join(fmt(totals.get(k, 0) / 1024 if r.get('processes_available', True) else None)
+                              for k in ("agents", "builds", "containers")),
+                     str(r["agent_processes"] if r.get('processes_available', True) else '?') + "/" + str(r["stale_candidates"]),
                      fmt(r.get("uptime_s") / 3600 if r.get("uptime_s") is not None else None),
                      dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%m-%d %H:%M") if stamp else ("Jetsam " + dt.datetime.fromtimestamp(jetsam, dt.timezone.utc).strftime("%m-%d %H:%M") if jetsam else "unknown/none in 7d")])
     widths = [max(len(str(row[i])) for row in [columns, *body]) for i in range(len(columns))]
@@ -476,6 +487,10 @@ def render(rows, samples=None):
         out.append("  inodes=" + fmt(r.get("inode_percent"), "%") + " zombies=" + str(r.get("zombies")) +
                    " failed units=" + str(r["logs"].get("failed_units", "n/a")) +
                    " log unknown=" + str(r["logs"].get("unknown", [])))
+        io = r.get('io_network', {})
+        out.append('  network RX/TX MiB/s=' + fmt(io.get('rx_mib_s'), digits=3) + '/' +
+                   fmt(io.get('tx_mib_s'), digits=3) + ' I/O wait=' + fmt(io.get('iowait_percent'), '%') +
+                   ' Docker/cache metadata: --json storage_metadata')
     return "\n".join(out)
 
 
