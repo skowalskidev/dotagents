@@ -42,10 +42,9 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
-                                Stop: blocks once per overdue set, once when the reply promises a timed check
-                                with no task scheduled this turn (CronCreate, recorded by scheduled_tasks.py), and
-                                once when a READY or BLOCKED worker report that arrived this turn goes unrelayed
-                                (the reply names none of its PR, link or sender).
+                                Stop: every open item needs its own named Simon-only step, busy owner plus ETA,
+                                or armed wake. Three unchanged refusals give up, log a KPI miss and surface next prompt.
+                                Prompt, Stop and heartbeat reconcile facts in one bounded snapshot.
 
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
 session re-reads (https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents); Temporal
@@ -65,7 +64,7 @@ from pathlib import Path
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
                           Path(__file__).resolve().parent.parent / "state" / "obligation-events.jsonl"))
-KINDS = ("landed", "ready", "merged")
+KINDS = ("landed", "ready", "merged", "stop-miss")
 MAX_AGE_S = 14 * 86400
 DEFAULT_WITHIN_H = 4
 REGISTRY = LOG.parent / "obligation-ledgers.txt"
@@ -79,11 +78,11 @@ OWNER = re.compile(r"\bowner:\s*([^|]+?)\s*(?:\||$)", re.I)
 WHEN = re.compile(r"\bwhen:\s*(landed|ready|merged):\s*([^|]+?)\s*(?:\||$)", re.I)
 
 
-def event(kind, text, path=LOG, now=None):
+def event(kind, text, path=LOG, now=None, **details):
     if kind not in KINDS:
         raise SystemExit("kind is one of " + ", ".join(KINDS))
     path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"t": time.time() if now is None else now, "kind": kind, "text": text[:4000]}
+    row = {"t": time.time() if now is None else now, "kind": kind, "text": text[:4000], **details}
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
     return row
@@ -118,7 +117,7 @@ def key(line):
     return re.sub(r"\W+", " ", line.split("->")[0]).strip().lower()
 
 
-def reconciles(ledger_text):
+def reconciles(ledger_text, with_session=False):
     """[(epoch, [lines])] for every reconcile note, oldest first, outside fenced (quoted) prompt text."""
     fence, cur, out = False, None, []
     for line in ledger_text.splitlines():
@@ -129,13 +128,16 @@ def reconciles(ledger_text):
             continue
         m = HEADING.match(line)
         if m:
-            cur = (_stamp(m.group(1)), []) if m.group(2) == "reconcile" else None
+            cur = [_stamp(m.group(1)), [], ""] if m.group(2) == "reconcile" else None
             if cur:
                 out.append(cur)
             continue
+        tag = re.match(r"^<!-- session: ([\w.-]+) -->$", line)
+        if cur is not None and tag:
+            cur[2] = tag[1]
         if cur is not None and line.strip().startswith("-"):
             cur[1].append(line.strip())
-    return out
+    return [(r[0], r[1], r[2]) if with_session else (r[0], r[1]) for r in out]
 
 
 def open_lines(ledger_text):
@@ -307,19 +309,31 @@ def thread(line):
     return "#" + m.group(1) if m else key(line)
 
 
-def ledger_items(ledger_text, now=None, include_old=False):
+def session_ledger(ledger_text, session):
+    """New notes carry provenance; preserve anonymous history without borrowing explicitly foreign notes."""
+    selected = []
+    for section in re.split(r"(?=^## \d{4}-)", ledger_text, flags=re.M):
+        owner = re.search(r"^<!-- session: ([\w.-]+) -->$", section, re.M)
+        if not session or not owner or owner[1] == session:
+            selected.append(section)
+    return "".join(selected)
+
+
+def ledger_items(ledger_text, now=None, include_old=False, session=""):
     """Latest line per thread across EVERY reconcile (a newer note need not repeat older clauses), still open or
     blocked. Age is since that exact line first appeared, so a rewritten line counts as progress."""
     now = _now(now)
     latest, first = {}, {}
-    for stamp, lines in reconciles(ledger_text):
+    for stamp, lines, author in reconciles(ledger_text, with_session=True):
+        if session and author and author != session:
+            continue
         for line in lines:
             k = thread(line)
             if k in latest and latest[k][1] == line:
                 continue
-            latest[k], first[k] = (stamp, line), stamp
+            latest[k], first[k] = (stamp, line, author), stamp
     out, old = [], 0
-    for k, (stamp, line) in latest.items():
+    for k, (stamp, line, author) in latest.items():
         st = STATE_RE.search(line)
         if not st or st.group(1).lower() == "done" or not stamp:
             continue
@@ -328,10 +342,11 @@ def ledger_items(ledger_text, now=None, include_old=False):
             continue
         owner = OWNER.search(line)
         when = WHEN_ANY.search(line)
-        out.append({"id": k, "source": "ledger", "owner": owner.group(1).strip() if owner else "",
+        out.append({"id": k, "source": "ledger", "session": author, "owner": owner.group(1).strip() if owner else "",
                     "item": line.split("->")[0].strip("- ").strip()[:160],
                     "next": line.split("->", 1)[1].split("|")[0].split(":", 1)[-1].strip()[:160],
                     "state": st.group(1).lower(), "when": (when.group(1).lower(), when.group(2).strip()) if when else None,
+                    "task_id": when.group(2).strip() if when and when.group(1).lower() in ("task", "cron") else "",
                     "since": first[k], "pr": k[1:] if k.startswith("#") else ""})
     return out, old
 
@@ -346,25 +361,30 @@ def store_rows(root):
 class store_lock:
     """The store's flock: store_add appends under it, bin/state_retention.py rewrites under it."""
 
-    def __init__(self, root):
+    def __init__(self, root, blocking=True):
         self.path = Path(root) / STORE.with_name(STORE.name + ".lock")
+        self.blocking = blocking
 
     def __enter__(self):
         import fcntl
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.f = open(self.path, "a")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB))
+        except BaseException:
+            self.f.close()
+            raise
         return self
 
     def __exit__(self, *exc):
         self.f.close()
 
 
-def store_add(root, row):
+def store_add(root, row, blocking=True):
     path = Path(root) / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {"ts": _now(), **row}
-    with store_lock(root), open(path, "a", encoding="utf-8") as f:
+    with store_lock(root, blocking), open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
     return row
 
@@ -379,14 +399,22 @@ def store_state(root):
                 if o["state"] == "open" and o.get("pr") and o.get("pr") == r.get("pr") and o.get("from") == r.get("from"):
                     o["state"] = "superseded"
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
-        elif t in ("close", "block"):
+        elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
             hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
             for o in hits:
+                if r.get("session"):
+                    o["touched_session"] = r["session"]
+                if t == "update":
+                    o.update(r.get("changes", {}))
+                    o["since"] = r["ts"]
+                    continue
                 o["state"] = "closed" if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
                 if r.get("owner"):
                     o["owner"] = r["owner"]
+            if t == "update" and target in overrides and overrides[target]["t"] == "update":
+                r = {**r, "changes": {**overrides[target].get("changes", {}), **r.get("changes", {})}}
             overrides[target] = r  # also a ledger thread, an order or a scheduled task: applied in collect()
     return items, overrides
 
@@ -500,17 +528,20 @@ def owner_alive(owner, terminals):
     return False
 
 
-def collect(root, ledger_text="", session="", now=None, include_old=False):
+def collect(root, ledger_text="", session="", now=None, include_old=False, complete=False, facts=None):
     """Every open obligation as {id, source, owner, kind, item, next, age_min, status} where status is overdue,
     waiting, worker, simon or blocked."""
     now = _now(now)
     items, overrides = store_state(root)
-    rows, old = ledger_items(ledger_text, now, include_old) if ledger_text else ([], 0)
+    rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session)
-    prs = pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
+    items = {k: o for k, o in items.items() if not session or not o.get("session") or o["session"] == session
+             or o.get("touched_session") == session}
+    prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
         "open", "blocked")] + [d["pr"] for d in orders])
+           )
     shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
-    terms = live_terminals() if any(owner_kind(d["owner"]) == "worker" for d in rows) else None
+    terms = live_terminals() if facts is None and any(owner_kind(d["owner"]) == "worker" for d in rows) else None
     out = []
 
     def push(d, status):
@@ -520,20 +551,26 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
         if o and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
-            d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
-            status = "simon" if owner_kind(d["owner"]) == "simon" else (
-                "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
+            if o.get("session"):
+                d["touched_session"] = o["session"]
+            if o["t"] == "update":
+                d.update(o.get("changes", {}))
+                d["since"] = o["ts"]
+            else:
+                d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
+                status = "simon" if owner_kind(d["owner"]) == "simon" else (
+                    "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
         d["age_min"] = int((now - d["since"]) / 60) if d.get("since") else 0
         d["status"], d["kind"] = status, owner_kind(d.get("owner"))
         out.append(d)
         return d
 
     for d in rows:
-        if d["pr"] and prs.get(d["pr"]) in ("MERGED", "CLOSED") and not LONG_RUNNING.search(d["item"] + d["next"]) \
+        if not complete and d["pr"] and prs.get(d["pr"]) in ("MERGED", "CLOSED") and not LONG_RUNNING.search(d["item"] + d["next"]) \
                 and not (d["when"] and d["when"][0] == "time"):
             continue
         kind, age_s = owner_kind(d["owner"]), now - d["since"]
-        if d["id"] in shown and not (kind == "worker" and owner_alive(d["owner"], terms) is False):
+        if not complete and d["id"] in shown and not (kind == "worker" and owner_alive(d["owner"], terms) is False):
             continue  # the intent-ledger hook already shows it as OBLIGATIONS DUE
         if d["state"] == "blocked" or kind == "simon":
             push(d, "simon" if kind == "simon" else "blocked")
@@ -556,9 +593,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+        if not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
             continue
-        d = {"id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
+        d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
         kind = owner_kind(d["owner"])
         if kind == "simon":
@@ -569,12 +606,12 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
             push(d, "blocked")  # push() re-dates it from the block and resurfaces it after DEFAULT_WITHIN_H
 
     for dcs in orders:
-        if dcs["pr"] and prs.get(dcs["pr"]) in ("MERGED", "CLOSED"):
+        if not complete and dcs["pr"] and prs.get(dcs["pr"]) in ("MERGED", "CLOSED"):
             continue
         since = _local(dcs.get("ts")) or now
         kind = "merge order" if dcs["action"] == "merge" else "order"
         d = {"id": "o-" + dcs["id"], "source": "decision", "owner": "t1", "pr": dcs["pr"], "since": since,
-             "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
+             "session": dcs.get("session", ""), "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
         if dcs["action"] != "merge":
             d["next"] = (f"carry it out ({dcs.get('target_text') or dcs['quote']})"[:160] + "; when a guard or tool "
                          "blocks it, try every other allowed route before asking him")
@@ -595,13 +632,420 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
 
     for t, kind, when in _scheduled(root):
-        if kind not in ("overdue", "pending"):
+        if session and t.get("session") and t["session"] != session and t.get("armed_session") != session:
+            continue
+        awaiting_result = t.get("last_fired") and not t.get("result")
+        if kind not in ("overdue", "pending") and not awaiting_result:
             continue
         d = {"id": "task-" + str(t.get("id")), "source": "scheduled", "owner": "t1", "pr": "",
-             "item": t["prompt"][:120], "next": f"run its prompt, then scheduled_tasks.py done {t.get('id')}",
+             "session": t.get("armed_session") or t.get("session", ""), "item": t["prompt"][:120], "next": f"run its prompt, then scheduled_tasks.py done {t.get('id')}",
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
     return out, old
+
+
+# One event snapshot, shared by reconciliation and Stop admission. No retries or polling.
+RECONCILE_BUDGET_S = 6.0  # leaves 4 s for local replay/output inside the installed 10 s hook
+
+
+class ObligationSnapshot:
+    def __init__(self, root, sid, terminal="", transcript="", now=None, deadline=None):
+        self.root, self.sid, self.terminal, self.transcript = Path(root), sid, terminal, transcript
+        self.now, self.deadline = _now(now), deadline if deadline is not None else time.monotonic() + RECONCILE_BUDGET_S
+        self.terms, self.screens, self.prs = None, {}, {}
+        self.tasks = _scheduled(root)
+        self.refresh()
+
+    def refresh(self):
+        text = _ledger_text(self.root)
+        with store_lock(self.root, blocking=False):
+            self.rows, _ = collect(self.root, text, self.sid, self.now, include_old=True, complete=True, facts={})
+            _, overrides = store_state(self.root)
+        for line, why in due(session_ledger(text, self.sid), events(), self.now):
+            if not DONE.search(line):
+                continue
+            # Preserve the old due gate's evidence requirement when replacing its once-only Stop block.
+            owner = OWNER.search(line)
+            self.rows.append({"id": thread(line), "source": "ledger", "owner": owner[1].strip() if owner else "",
+                              "item": line.split("->")[0].strip("- "), "next": why, "since": self.now,
+                              "status": "waiting", "pr": ""})
+        import hashlib
+        for ask in ask_verdicts(ledger_asks(text, self.sid), text, self.now):
+            if ask["verdict"] != "none":
+                continue  # reconciled open/blocked clauses already appear in collect
+            ident = "ask-" + hashlib.sha256((str(ask["ts"]) + ask["ask"]).encode()).hexdigest()[:12]
+            override = overrides.get(ident, {})
+            if override.get("t") == "close" and override.get("ts", 0) >= ask["ts"]:
+                continue
+            pr = PR_RE.search(ask["ask"])
+            row = {"id": ident, "source": "ask", "session": self.sid, "owner": ask.get("owner") or self.terminal or "orchestrator",
+                   "item": ask["ask"], "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
+                   "since": ask["ts"], "status": "waiting"}
+            if override.get("t") == "update":
+                row.update(override.get("changes", {}))
+            self.rows.append(row)
+
+    def read(self, command, limit=1.0, env=None):
+        left = min(limit, self.deadline - time.monotonic())
+        if left <= 0:
+            return None
+        try:
+            p = subprocess.run(command, capture_output=True, text=True, timeout=left,
+                               stdin=subprocess.DEVNULL, env=env)
+            return p.stdout if p.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def observe(self):
+        self.refused = refused_config(self)  # local ownership evidence before any remote probe spends the budget
+        stub = os.environ.get("OBLIGATIONS_LIVE")
+        raw = stub if stub is not None else self.read(["hc", "ls", "--json"])
+        try:
+            data = json.loads(raw or "null")
+            self.terms = data.get("terminals") if isinstance(data, dict) else data
+        except (ValueError, AttributeError):
+            self.terms = None
+        numbers = sorted({str(r["pr"]) for r in self.rows if session_item(r, self.sid) and r.get("pr") and str(r["pr"]).isdigit()})
+        stub = os.environ.get("OBLIGATIONS_PR_STATES")
+        if stub is not None:
+            self.prs = {n: v if isinstance(v, dict) else {"state": v} for n, v in json.loads(stub or "{}").items()}
+        elif numbers:
+            url = self.read(["git", "-C", str(self.root), "remote", "get-url", "origin"])
+            m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url or "")
+            if m:
+                query = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m[1]), json.dumps(m[2]), " ".join(
+                    f"p{n}:pullRequest(number:{n}){{state headRefOid url}}" for n in numbers[:100]))
+                raw = self.github_read(query)
+                try:
+                    repo = ((json.loads(raw or "{}").get("data") or {}).get("repository") or {})
+                    self.prs = {n: repo["p" + n] for n in numbers if repo.get("p" + n)}
+                except (ValueError, AttributeError):
+                    pass
+        return self
+
+    def github_read(self, query):
+        # Resolve the boundary and exact CLI profile before consuming a token. Values stay in memory.
+        registry = Path(__file__).resolve().parent / "connector_registry.py"
+        raw = self.read([sys.executable, str(registry), "resolve", "github", "--cwd", str(self.root), "--json"])
+        try:
+            routes = json.loads(raw or "{}").get("routes", [])
+        except ValueError:
+            return None
+        for route in routes:
+            if route.get("kind") != "cli" or route.get("blocker"):
+                continue
+            code = ("import sys; sys.path.insert(0,sys.argv[1]); import connector_registry as c; "
+                    "r=c.locate(sys.argv[2],sys.argv[3],sys.argv[4])[1]; "
+                    "print((r.get('cli') or {}).get('profile',''))")
+            profile = self.read([sys.executable, "-c", code, str(registry.parent), route["provider"], route["route"], str(self.root)])
+            if not profile or not profile.strip():
+                continue  # no profile means no identity proof, never use whichever gh login happens to be active
+            token = self.read(["gh", "auth", "token", "--user", profile.strip()])
+            answer = None
+            if token:
+                env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST", "GITHUB_TOKEN")}
+                env.update(GH_TOKEN=token.strip(), GH_HOST="github.com")
+                answer = self.read(["gh", "api", "graphql", "-f", f"query={query}"], 2.0, env=env)
+            self.read([sys.executable, str(registry), "record", route["provider"], route["route"],
+                       "ok" if answer else "fail", "--cwd", str(self.root), "--reason",
+                       "bounded obligation PR snapshot" if answer else "PR snapshot unavailable on this profile"])
+            if answer:
+                return answer
+        return None
+
+    def busy(self, owner):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import worker_liveness as wl
+        t = next((t for t in self.terms or [] if owner in (t.get("address"), t.get("name"))), None)
+        if not t:
+            return False
+        address = t["address"]
+        if address not in self.screens:
+            raw = self.read(["hc", "read", address, "--json"], 0.5)
+            try:
+                self.screens[address] = json.loads(raw or "{}").get("text", "")
+            except (ValueError, AttributeError):
+                self.screens[address] = ""
+        return wl.inspect_terminal(t, self.screens[address])["verdict"] == "RUNNING"
+
+
+def reconcile_obligations(snapshot, prompt=""):
+    """Append fact-backed updates to the existing event store, never edit a human's ledger."""
+    root, sid, now = snapshot.root, snapshot.sid, snapshot.now
+    changed = []
+    for r in snapshot.rows:
+        reports = [(sender, body) for sender, body in handoffs(prompt) if "REPORT TO ORCHESTRATOR:" in body and
+                   ((re.search(r"\bitem:\s*" + re.escape(r["id"]) + r"\s*(?:\||$)", body, re.I)) or
+                    (r.get("pr") and str(r["pr"]) in PR_RE.findall(body)))]
+        if not session_item(r, sid) and not reports:
+            continue
+        changes, evidence = {}, ""
+        fact = snapshot.prs.get(str(r.get("pr")), {})
+        if fact.get("state") in ("MERGED", "CLOSED"):
+            # A merge completes a PR task; it only triggers a post-deploy check, never proves its result.
+            if not LONG_RUNNING.search(r["item"] + r.get("next", "")):
+                evidence = f"PR #{r['pr']} {fact['state']} {fact.get('url', '')} {fact.get('headRefOid', '')}".strip()
+                changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now,
+                                                "session": sid, "evidence": evidence}, blocking=False))
+                continue
+        head = fact.get("headRefOid")
+        if head and head != r.get("head"):
+            changes["head"] = head
+            changes["next"] = SHA_RE.sub(head, r.get("next", ""))
+            evidence = f"PR #{r['pr']} head {head}"
+        task = next((t for t, _, _ in snapshot.tasks if r["id"] == "task-" + str(t.get("id"))
+                     or r.get("task_id") in (t.get("id"), t.get("job_id")) and r.get("task_id")), None)
+        if task and task.get("last_fired") and task.get("result") and (
+                (_local(task.get("result_at", "")) or 0) >= (_local(task["last_fired"]) or now)):
+            changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now, "session": sid,
+                                            "evidence": f"task {task['id']} fired {task['last_fired']}; {task['result']}"}, blocking=False))
+            continue
+        owner = r.get("owner", "")
+        if owner_kind(owner) == "worker" and not owner.startswith("agent-") and owner_alive(owner, snapshot.terms) is False:
+            changes.update(owner=snapshot.terminal or "orchestrator",
+                           next=f"re-dispatch {r['item']}: {changes.get('next', r.get('next', ''))}")
+            evidence = f"fresh hc ls: {owner} ended or retired"
+        for sender, body in handoffs(prompt):
+            named = re.search(r"\bitem:\s*([^|\n]+)", body, re.I)
+            matches = (named and named[1].strip() == r["id"]) or (r.get("pr") and
+                       str(r["pr"]) in PR_RE.findall(body))
+            if matches and "REPORT TO ORCHESTRATOR:" in body:
+                changes.update(next=next_for(body, sender, {}), report=body[:1000], owner=snapshot.terminal or "orchestrator")
+                evidence = f"worker report from {sender}"
+        # Replayed reports and unchanged heads produce no extra progress rows.
+        if changes and any(r.get(k) != v for k, v in changes.items()):
+            changed.append(store_add(root, {"t": "update", "id": r["id"], "ts": now, "session": sid,
+                                            "changes": changes, "evidence": evidence}, blocking=False))
+    snapshot.refresh()
+    return changed
+
+
+def _named(row, text):
+    """An exact item id/title or #PR identifies a single obligation; no global Action needed waiver."""
+    if row.get("pr") and re.search(r"#%s\b" % re.escape(str(row["pr"])), text):
+        return True
+    return any(token and re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", text, re.I)
+               for token in (row.get("id"), row.get("item")))
+
+
+def action_block(said):
+    lines = _strip_quoted(said or "").splitlines()
+    start = next((i for i, l in enumerate(lines) if ACTION_RE.match(l)), None)
+    if start is None:
+        return ""
+    block = [lines[start]]
+    for line in lines[start + 1:]:
+        if not line.strip():
+            continue
+        if not re.match(r"\s*(?:[-*]|\d+[.)])\s", line):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def armed_wake(row, snapshot):
+    for t, kind, _ in snapshot.tasks:
+        linked = row["id"] == "task-" + str(t.get("id")) or row.get("task_id") in (t.get("id"), t.get("job_id")) and row.get("task_id")
+        if linked and kind == "pending" and t.get("armed_session") == snapshot.sid and t.get("listed_session") == snapshot.sid:
+            return True
+    wake = row.get("wake") or {}
+    if wake.get("kind") == "gh-event" and wake.get("expires", 0) > snapshot.now:
+        return _listener_identity(wake.get("pid"), snapshot) == wake.get("identity") and bool(wake.get("identity"))
+    if wake.get("kind") == "quota":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import quota_resume as qr
+        try:
+            timer = json.loads((qr.state() / "timer.json").read_text())
+            pending = any(c.get("session") == snapshot.sid and c.get("status") == "pending" for c in qr.checkpoints())
+            cmd = (["launchctl", "print", f"gui/{os.getuid()}/{qr.LABEL}"] if sys.platform == "darwin" else
+                   ["systemctl", "--user", "is-active", qr.UNIT + ".timer"])
+            return pending and timer.get("due", 0) > snapshot.now and snapshot.read(cmd) is not None
+        except (OSError, ValueError):
+            return False
+    return False
+
+
+def _listener_identity(pid, snapshot):
+    """Exact executable, birth, same agent ancestry and repository. Never retain or print argv."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    raw = snapshot.read(["ps", "-p", str(pid), "-o", "comm=,lstart=,args="])
+    fields = (raw or "").strip().split(None, 6)
+    if len(fields) != 7 or Path(fields[0]).name != "gh":
+        return None
+    import shlex
+    try:
+        args = shlex.split(fields[-1])
+    except ValueError:
+        return None
+    if len(args) < 3 or Path(args[0]).name != "gh" or args[1:3] != ["event", "listen"]:
+        return None
+    origin = snapshot.read(["git", "-C", str(snapshot.root), "remote", "get-url", "origin"])
+    repo = re.search(r"github\.com[:/]([^/]+/[^/\s]+?)(?:\.git)?\s*$", origin or "")
+    if not repo or not any(a in ("--repo=" + repo[1], "--repo", "-R") and
+                           (a.startswith("--repo=") or i + 1 < len(args) and args[i + 1] == repo[1])
+                           for i, a in enumerate(args)):
+        return None
+    table = snapshot.read(["ps", "-A", "-o", "pid=,ppid=,comm="])
+    processes = {}
+    for line in (table or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            processes[int(parts[0])] = (int(parts[1]), Path(parts[2]).name)
+
+    def nearest_agent(start):
+        seen = set()
+        while start in processes and start not in seen:
+            seen.add(start)
+            parent, name = processes[start]
+            if name in ("claude", "codex"):
+                return start
+            start = parent
+        return None
+    mine = nearest_agent(os.getpid())
+    if mine is None or nearest_agent(pid) != mine:
+        return None
+    import hashlib
+    return hashlib.sha256(raw.strip().encode()).hexdigest()
+
+
+def refused_config(snapshot):
+    if hasattr(snapshot, "refused"):
+        return snapshot.refused
+    common = snapshot.read(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse",
+                            "--path-format=absolute", "--git-common-dir"])
+    if not common:
+        return ["config queue ownership unavailable; next: inspect config_land_queue.py status and restore the bounded Git read"]
+    common = Path(common.strip())
+    snapshot.common = common
+    latest = {}
+    try:
+        for line in (common / "agent-config-land-history.jsonl").read_text().splitlines():
+            r = json.loads(line)
+            latest[r["branch"]] = r
+    except (OSError, ValueError, KeyError):
+        pass
+    findings = []
+    for path in (common / "agent-config-branches").glob("*.json"):
+        try:
+            r = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        branch = r.get("branch", "")
+        last = latest.get(branch, {})
+        mine = snapshot.sid and snapshot.sid in (r.get("session"), r.get("queued_by"), last.get("by"))
+        if mine and r.get("status") in ("blocked", "refused") and last.get("result") in ("blocked", "refused"):
+            findings.append(f"{branch}: {r.get('note') or last.get('reason')}; next: fix its worktree, review --diff and enqueue again")
+    return findings
+
+
+HEARTBEAT_MAX_BLOCKS = 3
+
+
+def session_item(row, sid):
+    """A legacy row belongs to nobody here until this session explicitly touches or re-owns it."""
+    return bool(sid and sid in (row.get("session"), row.get("touched_session")))
+
+
+def waits_on_simon(row):
+    return owner_kind(row.get("owner")) == "simon" or bool(re.search(r"\bsimon\b", row.get("next", ""), re.I))
+
+
+def _stop_mark(sid):
+    return LOG.parent / "obligation-gates" / (re.sub(r"[^\w.-]", "", sid or "nosession") + ".continuation")
+
+
+def bounded_stop(snapshot, findings):
+    """Three interventions for an unchanged set, then a recorded miss instead of a livelock."""
+    import hashlib
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import atomic_file
+    findings = sorted(set(findings))
+    digest = hashlib.sha256("\n".join(findings).encode()).hexdigest()
+    path = _stop_mark(snapshot.sid)
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        old = {}
+    if not findings:
+        if old.get("pending_notice"):
+            old.update(digest="", n=0, logged=False)
+            atomic_file.write_text(path, json.dumps(old))
+        else:
+            path.unlink(missing_ok=True)
+        return ""
+    same = old.get("digest") == digest
+    count = old.get("n", 0) + 1 if same else 1
+    mark = {"digest": digest, "n": count, "at": snapshot.now, "findings": findings,
+            "pending_notice": old.get("pending_notice", False),
+            "notice_findings": old.get("notice_findings", old.get("findings", [])) if old.get("pending_notice") else [],
+            "logged": old.get("logged", False) if same else False}
+    if count > HEARTBEAT_MAX_BLOCKS and not mark["logged"]:
+        event("stop-miss", "KPI MISS: Stop gave up after 3 unchanged refusals: " + "; ".join(findings),
+              session=snapshot.sid, kpi="stop_gate_give_up", now=snapshot.now)
+        mark.update(logged=True, pending_notice=True, notice_findings=sorted(set(mark["notice_findings"] + findings)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(mark))
+    if count > HEARTBEAT_MAX_BLOCKS:
+        return ""
+    return ("Open work prevents Stop:\n" + "\n".join("- " + f for f in findings) +
+            f"\nBlock {count} of {HEARTBEAT_MAX_BLOCKS}; finish or reassign each item.")
+
+
+def stop_miss_notice(sid):
+    path = _stop_mark(sid)
+    try:
+        mark = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ""
+    if not mark.get("pending_notice"):
+        return ""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import atomic_file
+    mark["pending_notice"] = False
+    atomic_file.write_text(path, json.dumps(mark))
+    return "STOP KPI MISS: the prior turn exceeded three unchanged refusals. Resume the named actions now:\n" + "\n".join(
+        "- " + f for f in mark.get("notice_findings", mark.get("findings", [])))
+
+
+def continuation_gate(snapshot, said):
+    """Session-owned items need their own next actor or wake, with bounded intervention."""
+    findings = list(refused_config(snapshot))
+    action = action_block(said)
+    old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
+    own_simon = False
+    for r in snapshot.rows:
+        if not session_item(r, snapshot.sid):
+            continue
+        label = f"{r['id']} ({r['item']})"
+        if waits_on_simon(r):
+            own_simon = True
+            if _named(r, action) and action_surfaced(action):
+                continue
+            findings.append(f"{label}: next: name Simon's exact step in the Action needed block")
+            continue
+        owner = r.get("owner", "")
+        # Even an armed wake cannot hide an idle worker that still owns open work.
+        term = next((t for t in snapshot.terms or [] if owner in (t.get("address"), t.get("name"))), None)
+        if term and term.get("status") in ("idle", "done"):
+            findings.append(f"{label}: owner {owner} idle with open work; next: hc send {owner} the next action or take it over")
+            continue
+        if armed_wake(r, snapshot):
+            continue
+        eta = any(_named(r, line) and re.search(r"\bETA\s*[:=]?\s*\d", line, re.I) for line in said.splitlines())
+        if eta and owner_kind(owner) == "worker" and snapshot.busy(owner):
+            continue
+        # Agent-tool workers use worker_liveness, and must be linked by id and fresh tool activity this turn.
+        sub = next((s for s in _subagents(snapshot.sid, snapshot.transcript, snapshot.now)
+                    if owner in (s.get("agent"), "agent-" + str(s.get("agent")))), None) if owner.startswith("agent-") else None
+        start, _ = turn_window(snapshot.transcript)
+        if eta and sub and sub.get("verdict") == "RUNNING" and (_local(sub.get("last_at")) or 0) >= (start or snapshot.now):
+            continue
+        findings.append(f"{label}: next: {r.get('next') or 'do the step'}; prove a busy owner with ETA or arm its wake")
+    if own_simon and old_simon and "obligations.py open" not in action:
+        findings.append("Unchanged Simon asks: next: add an obligations.py open pointer in Action needed for the older items")
+    return bounded_stop(snapshot, findings)
+
 
 
 # --- Heartbeat: one owner that will not let a driving session go quiet (Simon, 2026-12-11: "you really need to fix
@@ -618,7 +1062,6 @@ def collect(root, ledger_text="", session="", now=None, include_old=False):
 # Practice: a supervisor checks its children on every exit event and restarts or escalates (Erlang/OTP supervision,
 # https://www.erlang.org/doc/system/sup_princ.html); a control loop reconciles desired against actual state on every
 # event (https://kubernetes.io/docs/concepts/architecture/controller/).
-HEARTBEAT_MAX_BLOCKS = 3       # Stop blocks per unchanged finding set; past it the turn ends and the KPI counts it
 SUITE_P95_S = float(os.environ.get("AGENT_SUITE_P95_S", 3600))  # full config suite on the loaded Mac: ~1 h (11 Dec)
 TASK_FRESH_MIN = 10            # a background task that wrote output this recently is moving
 SUBAGENT_WINDOW_H = 2          # subagent transcripts older than this are history, not live work
@@ -656,7 +1099,7 @@ def _subagents(sid, transcript, now):
         if not d:
             return []
         at = dt.datetime.fromtimestamp(now, dt.timezone.utc)
-        return [wl.inspect(f, wl.QUIET_MIN, at) for f in d.glob("agent-*.jsonl")
+        return [wl.inspect(f, wl.QUIET_MIN, at, checkout=False) for f in d.glob("agent-*.jsonl")
                 if now - f.stat().st_mtime < SUBAGENT_WINDOW_H * 3600]
     except Exception:
         return []
@@ -681,18 +1124,22 @@ def _fresh_tasks(sid, now):
     return n
 
 
-def _land_queue(sid, now):
+def _land_queue(sid, now, snapshot=None):
     """(queued branches this session put in the config land queue, seconds since the last landing) or None."""
     stub = os.environ.get("OBLIGATIONS_LAND")
     if stub is not None:
         return tuple(json.loads(stub)) if stub else None
-    import subprocess
-    try:
-        common = Path(subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse",
-                                      "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True,
-                                     timeout=5).stdout.strip())
-    except Exception:
-        return None
+    if snapshot is not None:
+        common = getattr(snapshot, "common", None)
+        if common is None:
+            return None
+    else:
+        try:
+            common = Path(subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse",
+                                          "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True,
+                                         timeout=1).stdout.strip())
+        except Exception:
+            return None
     q = common / "agent-config-land-queue"
     try:
         mine = [json.loads(f.read_text()) for f in q.glob("*.json")]
@@ -767,16 +1214,19 @@ def _draft_release(sid):
         return None
 
 
-def heartbeat(root, sid, terminal="", transcript="", now=None):
+def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     """{drives, open, moving, findings} for a session. open: its asks and obligations that no verdict closed and
     that do not wait on Simon; moving: what is progressing now; findings: the five stall causes, each with its fix."""
     now = _now(now)
-    terms = live_terminals()
+    if snapshot is None:
+        snapshot = ObligationSnapshot(root, sid, terminal, transcript, now).observe()
+        reconcile_obligations(snapshot)
+    terms = snapshot.terms
     out = {"drives": _drives(terms, terminal), "open": [], "moving": [], "findings": []}
     if not out["drives"]:
         return out
     text = _ledger_text(root)
-    rows, _ = collect(root, text, sid, now)
+    rows = snapshot.rows
     out["open"] = [f"{r['item'][:90]} (owner {r.get('owner') or 'none'}; next: {(r.get('next') or '?')[:80]})"
                    for r in rows if r["status"] in ("overdue", "worker", "waiting")]
     day = now - 86400
@@ -803,7 +1253,7 @@ def heartbeat(root, sid, terminal="", transcript="", now=None):
         if s.get("verdict") == "STALLED":
             f.append(f"STALLED SUBAGENT {s['agent'][:8]} \"{s.get('description', '')[:50]}\": silent "
                      f"{s.get('age_min')} min; take it over now (bin/worker_liveness.py check)")
-    land = _land_queue(sid, now)
+    land = _land_queue(sid, now, snapshot)
     if land and land[1] > 2 * SUITE_P95_S:
         hours = "never" if land[1] == float("inf") else f"{land[1] / 3600:.1f} h ago"
         f.append(f"LAND QUEUE STUCK: {len(land[0])} config branch(es) queued, last landing {hours} (over 2x the "
@@ -912,31 +1362,9 @@ def background_turn(transcript):
 
 def heartbeat_gate(root, sid, said, terminal="", transcript="", now=None):
     """The Stop decision: a block reason, or "" to let the turn end."""
-    hb = heartbeat(root, sid, terminal, transcript, now)
-    if not hb["findings"]:
-        return ""
-    surfaced = action_surfaced(said)
-    need = [x for x in hb["findings"] if not (surfaced and x.startswith(("DRAFT HOLD", "NOTHING MOVING")))]
-    if not need:
-        return ""
-    import hashlib
-    mark = LOG.parent / "obligation-gates" / f"{sid or 'nosession'}.heartbeat"
-    digest = hashlib.sha256("\n".join(x.split(":")[0] + x.split(":")[1][:40] for x in need).encode()).hexdigest()
-    try:
-        seen = json.loads(mark.read_text())
-    except (OSError, ValueError):
-        seen = {}
-    count = seen.get("n", 0) + 1 if seen.get("digest") == digest else 1
-    try:
-        mark.parent.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"digest": digest, "n": count, "at": now or time.time()}))
-    except OSError:
-        pass
-    if count > HEARTBEAT_MAX_BLOCKS:
-        event("ready", f"heartbeat gave up after {HEARTBEAT_MAX_BLOCKS} blocks: {need[0][:120]}")
-        return ""
-    return ("HEARTBEAT (bin/obligations.py heartbeat; references/planning-and-tracking.md § Heartbeat):\n"
-            + "\n".join("- " + x for x in need) + f"\nAct on each in this turn. Block {count} of {HEARTBEAT_MAX_BLOCKS}.")
+    snapshot = ObligationSnapshot(root, sid, terminal, transcript, now).observe()
+    reconcile_obligations(snapshot)
+    return continuation_gate(snapshot, said)
 
 
 def handoffs(prompt):
@@ -970,12 +1398,18 @@ def record_handoffs(root, prompt, session=""):
     made = []
     for sender, text in handoffs(prompt):
         pr = PR_RE.search(text)
+        named = re.search(r"\bitem:\s*([^|\n]+)", text, re.I)
+        existing, _ = collect(root, _ledger_text(root), session, include_old=True, complete=True, facts={})
+        if "REPORT TO ORCHESTRATOR:" in text and any(
+                (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]) for r in existing):
+            event("ready", f"{sender} {text[:400]}")
+            continue  # reconcile_obligations updates the identified item instead of inventing a second one
         url = URL_RE.search(text)
         row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6], "relay": bool(RELAY_RE.search(text)),
                                "url": url.group(0).rstrip(").,>") if url else "",
                                "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "",
                                "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders),
-                               "session": session})
+                               "session": session}, blocking=False)
         event("ready", f"{sender} {text[:400]}")
         made.append(row)
     return made
@@ -1108,26 +1542,50 @@ def _root(cwd):
 
 def _ledger_text(root):
     try:
-        return (Path(root) / ".context" / "intent-ledger.md").read_text(encoding="utf-8")
+        path = Path(root) / ".context" / "intent-ledger.md"
+        config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
+        if Path(root).resolve() == config or config in Path(root).resolve().parents:
+            slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
+            path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
+        return path.read_text(encoding="utf-8")
     except OSError:
         return ""
 
 
 def hook(payload):
+    deadline = time.monotonic() + RECONCILE_BUDGET_S
     root = _root(payload.get("cwd"))
     sid = str(payload.get("session_id") or "")
     ev = payload.get("hook_event_name")
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
         register(ledger.resolve())  # every session's ledger joins the ledger of ledgers (`index`)
+    snapshot = None
+    if ev in ("UserPromptSubmit", "Stop"):
+        if ev == "Stop":
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import scheduled_tasks
+            start, _ = turn_window(str(payload.get("transcript_path") or ""))
+            scheduled_tasks.on_result(root, sid, str(payload.get("last_assistant_message") or ""), start)
+        snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""),
+                                      str(payload.get("transcript_path") or ""), deadline=deadline).observe()
+        reconcile_obligations(snapshot, str(payload.get("prompt") or ""))
+    if ev == "Stop" and payload.get("stop_hook_active"):
+        # Admission is evaluated on every attempt, including stop_hook_active. No retry loop in the hook.
+        said = str(payload.get("last_assistant_message") or "")
+        reason = continuation_gate(snapshot, said)
+        if reason:
+            return json.dumps({"decision": "block", "reason": reason})
     if ev == "UserPromptSubmit":
         record_handoffs(root, str(payload.get("prompt") or ""), sid)
-        rows, _ = collect(root, _ledger_text(root), sid)
+        rows = snapshot.rows
         text = overdue_text(rows)
+        miss = stop_miss_notice(sid)
+        text = "\n".join(x for x in (miss, text) if x)
         simon = sum(r["status"] == "simon" for r in rows)
         beat = ""
         if "<hc" in str(payload.get("prompt") or ""):  # a Herdr child-exit or idle note is a heartbeat event
-            hb = heartbeat(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
+            hb = heartbeat(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""), snapshot=snapshot)
             beat = "\n".join("HEARTBEAT " + x for x in hb["findings"])
         if text or simon or beat:
             return (text + "\n" if text else "") + (f"NEEDS SIMON: {simon} open item(s); list them with "
@@ -1161,14 +1619,10 @@ def hook(payload):
                 "A choice between options: lead with your recommended pick and its one-line why. An ask that must stay "
                 "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
                 "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
-        rows, _ = collect(root, _ledger_text(root), sid)
-        text = overdue_text(rows)
-        if text and _gate_once("overdue", sid, "\n".join(sorted(r["id"] for r in rows if r["status"] == "overdue"))):
-            return json.dumps({"decision": "block", "reason": text + "\nFires once per overdue set."})
-        beat = heartbeat_gate(root, sid, said, os.environ.get("HC_TERMINAL_ID", ""),
-                              str(payload.get("transcript_path") or ""))
-        if beat:
-            return json.dumps({"decision": "block", "reason": beat})
+        # Per-item admission above shares a three-refusal cap and a durable next-prompt recovery notice.
+        reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said)
+        if reason:
+            return json.dumps({"decision": "block", "reason": reason})
     return ""
 
 
@@ -1523,12 +1977,22 @@ def main(argv):
     ad.add_argument("--next", required=True)
     ad.add_argument("--owner", default="t1")
     ad.add_argument("--source", default="promise")
+    ad.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
+    ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
     ad.add_argument("--root")
+    wk = sub.add_parser("wake", help="bind an existing obligation to a verified event listener or quota timer")
+    wk.add_argument("id")
+    wk.add_argument("--kind", choices=("gh-event", "quota"), required=True)
+    wk.add_argument("--pid", type=int)
+    wk.add_argument("--until", help="ISO expiry for a background gh event listen")
+    wk.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
+    wk.add_argument("--root")
     for name in ("close", "block"):
         c = sub.add_parser(name)
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
         c.add_argument("--owner", default="")
+        c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
         c.add_argument("--root")
     sub.add_parser("hook")
     hb = sub.add_parser("heartbeat", help="the five stall checks for a driving session; exit 1 on any finding")
@@ -1569,9 +2033,17 @@ def main(argv):
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
-            out = hook(json.loads(sys.stdin.read() or "{}"))
-        except Exception:
-            out = ""  # fails open: a hook error never stops a turn
+            payload = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            return 0
+        if not isinstance(payload, dict):
+            return 0
+        try:
+            out = hook(payload)
+        except Exception as exc:
+            out = (json.dumps({"decision": "block", "reason": "Stop evidence unavailable: " + type(exc).__name__ +
+                              "; next: run obligations.py heartbeat and repair the failed check"})
+                   if payload.get("hook_event_name") == "Stop" else "")
         if out:
             print(out)
         return 0
@@ -1580,6 +2052,20 @@ def main(argv):
         print(json.dumps(out) if a.json else "\n".join(out["findings"]) or
               f"heartbeat: {len(out['open'])} open, {len(out['moving'])} moving, no stall")
         return 1 if out["findings"] else 0
+    if a.cmd == "wake":
+        root = _root(a.root)
+        snap = ObligationSnapshot(root, a.session)
+        wake = {"kind": a.kind}
+        if a.kind == "gh-event":
+            wake.update(pid=a.pid, identity=_listener_identity(a.pid, snap), expires=_local(a.until or "") or 0)
+            if not wake["identity"] or wake["expires"] <= snap.now:
+                raise SystemExit("wake: needs a live gh event listen pid and a future --until")
+        elif not armed_wake({"id": a.id, "wake": wake}, snap):
+            raise SystemExit("wake: this session has no pending checkpoint behind a live quota timer")
+        store_add(root, {"t": "update", "id": a.id, "session": a.session, "changes": {"wake": wake},
+                         "evidence": "verified " + a.kind})
+        print("wake bound: " + a.id)
+        return 0
     if a.cmd == "asks":
         root = _root(a.root)
         text = _ledger_text(root)
@@ -1614,6 +2100,7 @@ def main(argv):
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":
             print(json.dumps(store_add(root, {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
+                                              "session": a.session, "task_id": a.task,
                                               "owner": a.owner, "item": a.item, "next": a.next, "pr": (
                                                   PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")})))
             return 0
@@ -1622,7 +2109,7 @@ def main(argv):
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
         for i in ids:
-            row = {"t": a.cmd, "id": i, "evidence": why, "reason": why}
+            row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:
                 row["owner"] = a.owner
             print(json.dumps(store_add(root, row)))
