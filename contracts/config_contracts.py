@@ -160,6 +160,17 @@ CONTRACTS: dict[str, dict] = {
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
     },
+    "bin/atomic_file.py": {
+        "mission": "No session or hook crashes, or loses a state file, because another session wrote the same file at the same moment.",
+        "purpose": "The one atomic-replace writer for shared state files: a mkstemp temp beside the target, fsync, chmod, os.replace, and the temp removed on any error.",
+        "criteria": [
+            "Every write gets its own temp from tempfile.mkstemp in the target's directory (prefix <name>., suffix .tmp); no Python writer in bin/ replaces a shared file through a fixed temp name such as path.with_suffix('.tmp') (the fix for the 2026-12-11 parked.tmp Stop-hook crash, 6 times in 4 sessions).",
+            "mode=None gives the file 0o666 minus the umask, the mode a plain open() gives; a passed mode (0o600 for state that names machines, sessions or settings) is applied before os.replace.",
+            "On any exception the temp is unlinked and the target keeps its old content; replacing() commits only on a clean exit.",
+            "Stdlib only and runs under /usr/bin/python3 (3.9); callers import it from their own directory on sys.path.",
+            "bin/atomic_file.test.py runs 20 processes x 50 writes against one path with zero raises and valid final JSON, and runs the old fixed-name writer under the same load as a control that raises FileNotFoundError.",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), records its sha for hooks/git-commit-guard.py and pushes it, one lander at a time.",
@@ -175,7 +186,9 @@ CONTRACTS: dict[str, dict] = {
             "Every caller yields (local-capacity.py background-wait) BEFORE it takes the landing, suite or post-merge lock and never while holding one, so a yielding process queues nobody (bin/config-land-check.test.py test_a_yielding_process_holds_no_lock).",
             "Each lock is a lease: the holder's heartbeat renews progress only while its process tree burns CPU or it waits on another lock; a waiter takes over a lock whose holder pid is dead or whose progress is older than the suite p95 (agent-config-suite-times.jsonl, default 127 min) by atomically replacing the lock file and logging to agent-config-lock-takeovers.jsonl, and the replaced holder exits 75; a progressing holder keeps the lock (bin/config-land-check.test.py test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it).",
             "A waiting lander prints the holder's pid, branch, root and start time; after --lock-wait seconds (default 1800) it exits 75 naming the holder and pushes nothing. The kernel releases the lock when its holder exits, killed included.",
-            "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing starts the full suite once on the landed sha, detached and run from the main checkout (so removing the lander worktree never strands it), one at a time, at low priority, reusing a recorded full pass on the same tree, and on a failure naming a criterion reruns only those criteria once (--last-failed), then on a repeat failure reverts that landing on main through the lander and reports it (agent-config-postmerge.jsonl, the lander terminal); a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted.",
+            "Before landing runs only the contract criteria the diff affects (config-contract.test.py --affected; a change to the suite runs all); after the landing records the landed sha and the main before it in agent-config-postmerge-pending.json, and one coalesced full suite (--post-merge-pending, run from the main checkout's own script so removing the lander worktree never strands it, one at a time, at low priority, reusing a recorded full pass on the same tree) covers every pending landing on the newest sha; on a failure naming a criterion it reruns only those criteria once (--last-failed), and a non-zero exit naming no criterion is reported unknown with the suite output in the log and never reverted (bin/config-land-check.test.py test_three_landings_start_one_post_merge_not_three).",
+            "Under the marshal (AGENT_LAND_BY_MARSHAL=1) a landing starts no post-merge; a run the marshal did not start exits leaving the pending landings to it while it runs with entries queued and post_merge_due reports no cap reached (POST_MAX_PENDING 5 landings or POST_MAX_AGE_S 2 h).",
+            "A repeat full-suite failure runs only the failing criteria (--only) on the range's base and then at each pending landing, oldest first, confirming each failure with one rerun there; it reverts only each landing that first fails a criterion (its own before..sha, newest first, through the landing lock) and reports one fail row per reverted landing; a criterion that already fails on the base reverts nothing and is reported red-before; an --only run with no verdict reverts nothing and is reported unknown; a revert pushed but not activated is still reported (bin/config-land-check.test.py test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing).",
             "The suite's timeout scales with host load (1800 s idle, times 1-minute load per CPU, capped at 3600 s) and kills the suite's process group; a whole-suite timeout, or a suite exit 75 meaning only load timeouts failed, says it timed out under load and gets exactly one retry (the --last-failed criteria for exit 75), while a real failure gets none. The secret scan and the merge with the remote main are unchanged.",
             "The lander holding agent-config-land.lock holds agent-config-suite-first.lock for its re-check; every other suite caller gives a freed suite lock back while that is held, so a landing waits for at most the suite already running (bin/config-land-check.test.py test_a_landing_takes_the_suite_lock_before_queued_validations).",
             "Two branches that edit one file at different lines both survive the second landing, and a same-line clash exits non-zero and pushes nothing (bin/config-land-check.test.py), so a landing never overwrites another lander's change.",
@@ -619,6 +632,33 @@ CONTRACTS: dict[str, dict] = {
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
             "`hook` blocks a Stop once per (agent, last entry time) recorded under state/worker-liveness/, only for transcripts changed in the last 24 hours; it never blocks without recording, and fails open on a malformed payload.",
             "Python 3.9+, standard library only; keep bin/worker_liveness.test.py passing under /usr/bin/python3.",
+        ],
+    },
+    "bin/machine_status.py": {
+        "mission": "Simon and agents can inspect every machine from one terminal without opening a vendor dashboard or exposing credentials.",
+        "purpose": "One read-only collector for native fleet metrics, sanitized log metadata, sysstat history and private local records.",
+        "criteria": [
+            "Probe the local Mac and every Herdr machine; unknown discovery or reads remain explicit unknowns, never zeros.",
+            "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
+            "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
+            "Read existing sysstat history without installing a service; retain seven days of samples and thirty days of safe event metadata in private state.",
+            "Keep bin/machine_status.test.py passing without reading live services or signalling any process.",
+        ],
+    },
+    "references/machine-monitoring.md": {
+        "mission": "Machine monitoring uses one accurate, safe method on macOS and Linux, with each uncertainty visible.",
+        "purpose": "Shared definitions, history, research and triage for status and periodic health skills.",
+        "criteria": [
+            "Defines CPU sampling, RAM and RSS accounting, units and missing history; requires time-aligned provider comparisons.",
+            "Keeps cleanup at the reaper owner boundary and points recurring config repairs to config-update and config-sync.",
+        ],
+    },
+    "skills/sk/skills/monitor-machine-status/SKILL.md": {
+        "mission": "Simon gets an accurate fleet status table on demand without visiting separate dashboards.",
+        "purpose": "Thin entry for the shared read-only machine status collector and its history.",
+        "criteria": [
+            "Runs bin/machine_status.py for every Herdr machine and the local Mac and composes references/machine-monitoring.md.",
+            "Labels missing data and provider differences and never treats stale counts as permission to kill.",
         ],
     },
     "bin/health-pulse.py": {
@@ -1788,6 +1828,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
         "criteria": [
             "A config edit with no /sk:agent-config-update run (bin/skill_event.py: Skill tool, a Read of its SKILL.md, or a shell reader of it as Codex runs skills) is flagged, and so is one after only an echo of its path; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
+            "Once /sk:meta-dotagents-copilot-start-here-for-any-task has run, a later edit outside .context, the scratchpad and /tmp with no /sk:work-does-this-make-sense-to-build run and no `Not using /sk:work-does-this-make-sense-to-build: <reason>` line is flagged; an edit with no start-here run is not.",
         ],
     },
     "bin/draft_mode.py": {
@@ -3264,7 +3305,10 @@ CONTRACTS: dict[str, dict] = {
             "-w/-g and dump-keychain -d, op read and item get --reveal, a bare env/printenv dump.",
             "Denies printed process arguments, where a launcher key can sit: ps with default columns, -O or a "
             "command/args field and no -c, and pgrep -f with -l or -a; ps metadata fields, ps -c, pgrep -l "
-            "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection).",
+            "and pgrep -f PIDs pass (references/dev-server-hygiene.md § Private process inspection). "
+            "The two common searches, a bare pgrep -fl/-af <pattern> and ps aux|-ef | grep <pattern>, are rewritten "
+            "in place (updatedInput) to pgrep -f <pattern> piped to ps pid/ppid/etime/comm, never denied; a "
+            "compound or unusual form keeps the deny.",
             "Allows a consumed value: redirected to a file, piped to a consumer, or captured by $(...) "
             "into an assignment or another command's argument. Help, status and list verbs pass.",
             "Judges what the shell runs, not text: awkward spacing, an absolute path, &&, ;, pipes, "
@@ -3384,7 +3428,8 @@ CONTRACTS: dict[str, dict] = {
             "The marshal lands entries oldest finished first, one at a time, records each landed sha and its finished-to-landed lag in agent-config-land-history.jsonl, removes the merged worktree and branch, and exits when the queue is empty; a second marshal exits at once.",
             "A branch another lander already put on origin/main is recorded as landed, never blocked. A head that moved after review is never landed; a failed land check becomes a config_branches.py block with its log path and the marshal goes on to the next entry; exit 75 retries at most MAX_ATTEMPTS (3) times, RETRY_AFTER_S (300 s) apart, then blocks.",
             "waiting lists unlanded, non-superseded branches past the window with queued, blocked or not-queued state; lag reports p50/p90 against the 30 min SLO in KPIS.md.",
-            "bin/config_land_queue.test.py pins each of these with a fake land command.",
+            "Each land check runs with AGENT_LAND_BY_MARSHAL=1, so a landing only records its post-merge as pending; before each landing and when the queue empties the marshal runs one config-land-check.py --post-merge-pending --from-marshal inline when config-land-check.py post_merge_due says so (queue empty, 5 pending landings, or one 2 h old), so a queue of N runs N affected-criteria suites and one full suite per 5 landings; kick starts the marshal for pending landings with an empty queue, and status lists them (bin/config_land_queue.test.py test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue).",
+            "bin/config_land_queue.test.py pins each of these with a fake land command and a fake post-merge command.",
         ],
     },
     "KPIS.md": {
