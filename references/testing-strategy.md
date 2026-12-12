@@ -168,7 +168,9 @@ DO count as heavy: an app build on any platform, a full suite, a repo-wide analy
 device, simulator or emulator boot and walk (seeding and install included), a screenshot or video
 capture, a judge round, a stage skill, a simulation and a CI wait.
 DO start a heavy check only once every planned build item AND every review/fix round has landed on one
-head. A review stage still to run counts as a pending fix round: its findings move the head.
+head, and every open decision or research item that can change the code under test (a package choice, a
+design question awaiting Simon) is resolved; a spike or POC run that answers that decision is not a heavy
+check of the build. A review stage still to run counts as a pending fix round: its findings move the head.
 DO queue the fixes found during a walkthrough or feedback round and rebuild once per round, never
 once per fix. TEST: a round of N fixes shows one rebuild.
 DO between edits run only cheap targeted checks: the affected test file, a narrow unit, analyze or a
@@ -370,6 +372,9 @@ bypasses for anything blocking a fast loop:
   environment makes every stale record suddenly eligible, so you can fire real side effects at
   abandoned test data. Never ship the fast-forward without an "only these subjects" guard —
   and treat "non-allowlisted subject produces zero side effects" as its own test scenario.
+- **DO count an uncommitted local walk workaround as a bypass:** list it in the walk plan and run sign-in
+  plus the first screen on that exact build before handing over a step (the fix for a local workaround
+  that hung sign-in on the person's walk).
 - **Audit what already exists before flipping the switch.** Distinct from seeding: what stale
   records will my test mode wake up? Delete them or prove the allowlist blocks them.
 - **Seed preconditions directly.** Keep a cheat sheet mapping each precondition to its direct-write
@@ -1283,6 +1288,8 @@ raised per-run cap and a rollback that kept the job each failed their test).
 
 ## Reproduce a reported bug first, then prove the root cause
 
+**DO read what the code does now (file:line, or the platform's doc) before changing behaviour,** so a fix never
+reworks a rule already built that way.
 **DO reproduce every reported bug on the unchanged code before writing its fix:** one failing test or
 scripted run showing the user's symptom. It is the recorded concrete diagnostic § Defects first
 allows; record its command and output in the plan.

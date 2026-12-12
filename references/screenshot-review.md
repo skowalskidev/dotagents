@@ -871,10 +871,23 @@ images from `references/workflow-loops.md` § Build from a supplied design sourc
 pass table proves the page renders whole, not that it matches the design.
 `design-board.py check <board.html> <dir>` is the preset for design boards;
 `bin/mockup-shots.py` stays the per-state capture for mockup shells and does not replace this check.
+A document a stakeholder reads also passes § Stakeholder document pass.
 TEST: every artifact hand-off carries a pass table whose rows cover every switchable state of the file
 actually opened, and re-running the command on that file exits 0 A PR evidence hand-off also lists, per video,
 its scenario, its TLDR and the sampled first-UI, action and last frames, each matching that TLDR (§ Record
 useful walkthroughs).
+
+## Stakeholder document pass
+
+Part of § Hand-off check for any report, PDF or deck a stakeholder reads. DO pass it before hand-off:
+- No page or section repeats another.
+- Page 1 states the outcome and names each feature by what it does, not by a label or ticket name.
+- Every product claim matches the current build, read from code.
+- Screenshots are whole screens, never cropped components, shot on a seeded lived-in account (rule:
+  `skills/sk/skills/ship-mockup-before-after/SKILL.md` § realistic data; not restated here).
+- Final state only: no "corrected" or "previously" notes.
+TEST: the pass table has these rows PASS for the file actually opened (the fix for a handoff PDF rebuilt
+about nine times over three days for repeats, a vague cover, empty-data and cropped shots).
 
 ## Research basis
 
