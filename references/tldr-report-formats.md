@@ -182,6 +182,13 @@ answer), check the person you address is the one acting now, and state as done o
 (never "I'll …" for work an agent can finish first). Under a draft shown to Simon, add one
 `Covers:` line naming each of their asks the draft answers, and any it leaves open.
 
+**DO write a draft Simon sends as himself to a client or the client's team as delivered outcomes:**
+list what now works, drawn from the whole delivered feature list (the plan's done rows, merged PRs),
+not from this session's last fixes. DON'T list bugs found or fixed in his own work unless the reader
+asked about one. TEST: every done feature row appears or is named left out on purpose, and no line
+reports a defect in his delivery (the fix for "you missed some stuff i did like autofill", "omit the
+bugs" and "no fixes mention just a clean handover").
+
 **DON'T** open with a greeting run-up or context the reader already has, add the `Action needed`
 line (that shape is for Simon), recap, or close with "let me know if you have questions". Offer
 detail in one clause ("details on request") only when it exists.
