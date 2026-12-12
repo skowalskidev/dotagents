@@ -572,6 +572,19 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/supervisor.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/config_health.py": {
+        "mission": "Simon never finds a broken config part himself: a hook, MCP server or scheduled job that stops working is named within one session start or one nightly run, and the nightly run repairs config-owned parts unattended.",
+        "purpose": "Read-only scan of settings.json hook commands, ~/.claude.json stdio MCP commands, the failure records Claude Code writes in transcripts and com.agents.* launchd exit codes; writes state/config-health.json and state/config-health.md and prints a SessionStart block.",
+        "criteria": [
+            "Finds a hook or MCP command that cannot start: missing file, broken symlink (a venv interpreter that vanished), not executable, missing shebang interpreter, or a Python hook that does not compile.",
+            "Finds a part the transcripts record failing in the last 24 h: hook_non_blocking_error in 2+ sessions or 3+ times, failedMcpServers in 2+ sessions; skips an ENOENT whose command exists now.",
+            "Finds every com.agents.* launchd job whose last exit status is non-zero; the nightly run's own staleness line stays with bin/nightly_learning.py.",
+            "Marks a part under ~/.agents as config and anything else as outside with a named fix; prints part names and failing paths only, never a command's arguments or environment.",
+            "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
+            "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
+            "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/wait_beacon.py": {
         "mission": "Simon's task list tells a wait that is queued for a reason apart from a task that is stuck, so he never kills a healthy queued landing or trusts a dead one.",
         "purpose": "Publishes a heartbeat file per waiting process (<pid>.json under $HERDR_WAITS_DIR or ~/.local/state/herdr/waits) that Herdr's Agents list reads to show queued with the reason.",
@@ -1284,7 +1297,8 @@ CONTRACTS: dict[str, dict] = {
             "Holds the asked-for-work detail: named skills are the method, never the scope; independent items run in parallel; a verdict or plan never closes an item Simon asked to have done.",
             "Before a step is marked BLOCKED, deferred or queued, or a worker paused, one do-it-better pass checks now (an available "
             "machine or connector), elsewhere (a free eligible worker), cheaper (reuse proof, shortest job first on a shared resource) "
-            "and in parallel, takes the first that works with every gate held, and defers only as `deferred: <reason>; tried: a/b/c/d`.",
+            "in parallel, and done before (an earlier session's route past the same wall), takes the first that works with every gate held, "
+            "and defers only as `deferred: <reason>; tried: a/b/c/d/e`.",
             "Every plan opens with BOTH the user journey AND the system journey (a ticket and PR body "
             "too), above the technical detail, reflecting the plan's current trajectory (confirmed "
             "decisions + recommended defaults for open questions) and kept in sync on every change. The "
@@ -3430,6 +3444,7 @@ CONTRACTS: dict[str, dict] = {
                      "Names every config-update/* branch that is not on origin/main at each session start, "
                      "so the active session can reconcile ownership and resume authorized work without a generic land-or-drop question.",
             "Lists every landable branch (bin/config_branches.py landable) under LANDABLE with its land command, to land at that turn boundary, oldest first, one at a time.",
+            "Prints bin/config_health.py session-line (a CONFIG BROKEN block naming each broken hook, MCP server or launchd job), empty when healthy; a checker crash shows as its own CONFIG BROKEN line.",
             "Warns under LANDING LAG with each finished branch waiting over 1 h (bin/config_land_queue.py waiting --minutes 60) and its queued, blocked or not-queued state, with the status, enqueue and kick steps.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",

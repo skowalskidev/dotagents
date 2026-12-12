@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Find config parts that are broken right now, before anyone has to notice.
+
+  config_health.py scan [--hours 24] [--json]   full check; writes state/config-health.json and state/config-health.md
+  config_health.py session-line                 one SessionStart block when a part is broken, else nothing
+
+WHY: a Homebrew Python upgrade on 2026-11-21 broke two virtualenvs. A metrics hook stopped writing for 21
+days and an MCP server (`pal`) failed to start in every session for 19 days (2,021 failure records) until a
+session happened to rebuild it. Nothing reported either, because a hook that exits non-zero (not 2) is a
+non-blocking error: the action goes ahead and nothing is stored or alerted (code.claude.com/docs/en/hooks).
+
+WHAT IT CHECKS (stdlib only, read-only, about 1 s):
+  static     every hook command in settings.json (+ settings.local.json) and every stdio MCP server command in
+             ~/.claude.json resolves to an existing executable (symlinks followed, so a venv whose interpreter
+             vanished fails), each script's shebang interpreter exists, and each Python hook compiles.
+  transcript the structured failure records Claude Code itself writes: `hook_non_blocking_error` attachments
+             (a hook that crashed) and `deferred_tools_delta.failedMcpServers` (a server that did not start), in
+             sessions active in the last --hours. A hook failing in 2+ sessions or 3+ times is broken; an MCP
+             server only in 2+ sessions (a long session repeats its one start failure in every record), and
+             never when the command its ENOENT names exists now (that session started before the repair).
+  jobs       every launchd job named com.agents.* whose last exit was non-zero. The nightly run's own dead man's
+             switch (no success in STALE_DAYS) stays with bin/nightly_learning.py session-line, its one owner;
+             each session start runs both, and every nightly run starts with this scan, so each watches the other.
+
+OUTPUT: state/config-health.json keeps each broken part's streak (first seen, last seen, count); a part that
+passes drops out. state/config-health.md lists the open parts in the config-lessons shape that
+bin/nightly_learning.py reads, so the nightly run repairs them unattended; session-line prints them for the
+running session. A part under ~/.agents is `config` (repair under rules/self-healing-config.md); anything
+else is `outside` (a tool's own install, a project hook) and gets its fix named for Simon.
+Never prints a command's arguments or environment: only a part's name and the path that failed.
+"""
+# mainstream: Healthchecks.io (10.6k stars, BSD-3, https://healthchecks.io/docs/) and Prometheus absent_over_time
+# (https://prometheus.io/docs/prometheus/latest/querying/functions/) are the standard dead man's switch; both need
+# an external account or an always-on server, which this single-user config avoids (rules/process.md: no
+# persistent process). `claude mcp list` (Claude Code's own health check) spawns every server, ~60 s, too slow for
+# session start. This reads the failure records Claude Code already writes and applies the same absence rule.
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.environ.get("CONFIG_HEALTH_HOME", str(Path.home())))
+REPO = HOME / ".agents"
+STATE_JSON = REPO / "state" / "config-health.json"
+LESSONS = REPO / "state" / "config-health.md"
+PROJECTS = HOME / ".claude" / "projects"
+CLAUDE_JSON = HOME / ".claude.json"
+HOURS = 24
+MIN_SESSIONS, MIN_COUNT = 2, 3
+SCAN_STALE_S = 6 * 3600  # session-line refreshes a scan older than this
+INTERPRETERS = {"bash", "sh", "zsh", "python", "python3", "node", "uv", "uvx", "deno", "bun", "npx"}
+PART_RE = re.compile(r"((?:\$HOME/|~/|/)[^\s'\"]*?(?:hooks|bin)/[\w.@-]+|\.claude/hooks/[\w.@-]+)")
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _iso(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _expand(s: str) -> str:
+    return os.path.expanduser(s.replace("${HOME}", str(HOME)).replace("$HOME", str(HOME)))
+
+
+def _owner(path: str) -> str:
+    return "config" if _expand(path).startswith(str(REPO) + os.sep) else "outside"
+
+
+def _short(path: str) -> str:
+    p = _expand(path)
+    return p[len(str(REPO)) + 1:] if p.startswith(str(REPO) + os.sep) else p.replace(str(HOME), "~")
+
+
+def _resolve(word: str) -> str | None:
+    """Absolute path of a command word, following PATH; None when it does not exist."""
+    word = _expand(word)
+    if os.sep in word:
+        return word if os.path.exists(word) else None
+    return shutil.which(word)
+
+
+def check_command(cmd: str) -> tuple[str, str] | None:
+    """(path, why) when a command cannot run, else None. Checks the script a command names, not its flags."""
+    try:
+        words = shlex.split(_expand(cmd))
+    except ValueError:
+        return None
+    words = [w for w in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+    if not words:
+        return None
+    exe = words[0]
+    base = os.path.basename(exe)
+    if base in INTERPRETERS or re.match(r"python3(\.\d+)?$", base):
+        if _resolve(exe) is None:
+            return (exe, f"interpreter `{exe}` not found")
+        script = next((w for w in words[1:] if not w.startswith("-")), None)
+        if not script or os.sep not in script:
+            return None  # a module or inline code: nothing to check
+    else:
+        script = exe
+    path = _expand(script)
+    if not os.path.isabs(path):
+        return None  # relative to a project directory: the transcript scan covers it
+    if not os.path.exists(path):
+        return (path, "file missing" if not os.path.lexists(path) else "broken symlink (its target is gone)")
+    if script == exe and not os.access(path, os.X_OK):
+        return (path, "not executable")
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(200).split(b"\n", 1)[0].decode("utf-8", "replace")
+    except OSError as exc:
+        return (path, f"unreadable: {exc.strerror}")
+    if script == exe and head.startswith("#!"):
+        sb = head[2:].split()
+        interp = sb[1] if sb and os.path.basename(sb[0]) == "env" and len(sb) > 1 else (sb[0] if sb else "")
+        if interp and _resolve(interp) is None:
+            return (path, f"shebang interpreter `{interp}` not found")
+    if path.endswith(".py"):
+        try:
+            compile(Path(path).read_text(encoding="utf-8", errors="replace"), path, "exec")
+        except SyntaxError as exc:
+            return (path, f"does not compile (line {exc.lineno})")
+    return None
+
+
+def _settings_files() -> list[Path]:
+    return [p for p in (REPO / "settings.json", REPO / "settings.local.json",
+                        HOME / ".claude" / "settings.local.json") if p.is_file()]
+
+
+def _fix_hint(cmd: str) -> str:
+    if re.search(r"/\.?[\w-]*venv[\w-]*/bin/python", cmd):
+        return "recreate that virtualenv against the current python3, then reinstall its requirements"
+    return "reinstall the tool or remove its entry"
+
+
+def static_findings() -> list[dict]:
+    out, seen = [], set()
+    for f in _settings_files():
+        try:
+            hooks = json.loads(f.read_text()).get("hooks") or {}
+        except (OSError, ValueError):
+            out.append({"part": _short(str(f)), "kind": "settings", "why": "not valid JSON", "owner": _owner(str(f))})
+            continue
+        for event, groups in hooks.items():
+            for g in groups or []:
+                for h in g.get("hooks") or []:
+                    hit = check_command(h.get("command") or "")
+                    if hit and hit[0] not in seen:
+                        seen.add(hit[0])
+                        out.append({"part": _short(hit[0]), "kind": f"hook ({event})", "why": hit[1],
+                                    "owner": _owner(hit[0])})
+    try:
+        cj = json.loads(CLAUDE_JSON.read_text())
+    except (OSError, ValueError):
+        cj = {}
+    servers = dict(cj.get("mcpServers") or {})
+    for proj in (cj.get("projects") or {}).values():
+        servers.update({k: v for k, v in ((proj or {}).get("mcpServers") or {}).items() if k not in servers})
+    for name, spec in servers.items():
+        cmd = (spec or {}).get("command")
+        if not cmd or spec.get("type") not in (None, "stdio"):
+            continue
+        if _resolve(cmd) is None:
+            broken_link = os.path.lexists(_expand(cmd))
+            out.append({"part": f"mcp:{name}", "kind": "mcp server",
+                        "why": f"command {'is a broken symlink' if broken_link else 'missing'}: {_short(cmd)}",
+                        "owner": _owner(cmd), "fix": _fix_hint(cmd)})
+    return out
+
+
+def _add(parts, key, kind, why, owner, ts, session, fix=None):
+    p = parts.setdefault(key, {"part": key, "kind": kind, "why": why, "owner": owner, "count": 0,
+                               "sessions": set(), "first": ts, "last": ts})
+    p["count"] += 1
+    p["sessions"].add(session)
+    if ts >= p["last"]:
+        p["why"], p["last"] = why, ts
+    p["first"] = min(p["first"], ts)
+    if fix:
+        p["fix"] = fix
+
+
+def transcript_findings(hours: float = HOURS) -> list[dict]:
+    since = _now() - hours * 3600
+    parts: dict[str, dict] = {}
+    for f in glob.glob(str(PROJECTS / "*" / "*.jsonl")):
+        try:
+            if os.path.getmtime(f) < since:
+                continue
+            fh = open(f, errors="replace")
+        except OSError:
+            continue
+        session = os.path.basename(f)
+        with fh:
+            for line in fh:
+                if '"hook_non_blocking_error"' not in line and '"failedMcpServers"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    ts = dt.datetime.fromisoformat(rec.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    continue
+                if ts < since:
+                    continue
+                att = rec.get("attachment") or {}
+                if att.get("type") == "hook_non_blocking_error":
+                    m = PART_RE.search(att.get("command") or "") or PART_RE.search(att.get("stderr") or "")
+                    raw = m.group(1) if m else (att.get("hookName") or "unknown hook")
+                    if raw.startswith(".claude/hooks/"):
+                        raw = os.path.join(rec.get("cwd") or "", raw)
+                    last = (att.get("stderr") or "").strip().splitlines()[-1:] or ["non-zero exit"]
+                    _add(parts, _short(raw), f"hook ({att.get('hookEvent') or att.get('hookName')})",
+                         last[0][:140], _owner(raw), ts, session)
+                elif att.get("type") == "deferred_tools_delta":
+                    for s in att.get("failedMcpServers") or []:
+                        err = s.get("error") or s.get("errorCode") or "failed to start"
+                        path = re.search(r"posix_spawn '([^']+)'", err)
+                        if path and os.path.exists(path.group(1)):
+                            continue  # the missing command exists now: a session older than the repair
+                        _add(parts, f"mcp:{s.get('name') or '?'}", "mcp server", (s.get("errorCode") or err)[:140],
+                             _owner(path.group(1)) if path else "outside", ts, session,
+                             _fix_hint(path.group(1)) if path else "check the server's own install or remove its entry")
+    return [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
+            for p in parts.values()
+            if len(p["sessions"]) >= MIN_SESSIONS or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
+
+
+def job_findings() -> list[dict]:
+    out = []
+    fake = os.environ.get("CONFIG_HEALTH_LAUNCHCTL")  # tests: a file holding `launchctl list` output
+    try:
+        listing = (Path(fake).read_text() if fake else
+                   subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, subprocess.SubprocessError):
+        listing = ""
+    for line in listing.splitlines():
+        cols = line.split("\t")
+        if len(cols) == 3 and cols[2].startswith("com.agents.") and cols[1] not in ("0", "-"):
+            out.append({"part": f"launchd:{cols[2]}", "kind": "scheduled job",
+                        "why": f"last exit status {cols[1]}", "owner": "config"})
+    return out
+
+
+def scan(hours: float = HOURS) -> dict:
+    found = {f["part"]: f for f in static_findings() + transcript_findings(hours) + job_findings()}
+    try:
+        prev = json.loads(STATE_JSON.read_text())
+    except (OSError, ValueError):
+        prev = {}
+    now = _now()
+    parts = {}
+    for key, f in found.items():
+        old = (prev.get("parts") or {}).get(key) or {}
+        first = min(x for x in (old.get("firstSeen"), f.get("first"), now) if x)
+        parts[key] = {**{k: v for k, v in f.items() if k not in ("first", "last")},
+                      "firstSeen": first, "lastSeen": f.get("last", now)}
+    state = {"scannedAt": now, "hours": hours, "parts": parts,
+             "resolvedThisScan": sorted(set(prev.get("parts") or {}) - set(parts))}
+    STATE_JSON.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_JSON.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+    os.replace(tmp, STATE_JSON)
+    _write_lessons(parts)
+    return state
+
+
+def _line(p: dict) -> str:
+    extra = f", {p['count']} failures in {p['sessions']} sessions" if p.get("count") else ""
+    fix = f"; fix: {p['fix']}" if p.get("fix") and p["owner"] == "outside" else ""
+    return f"{p['part']} [{p['kind']}, {p['owner']}]: {p['why']} (since {_iso(p['firstSeen'])[:10]}{extra}){fix}"
+
+
+def _write_lessons(parts: dict) -> None:
+    body = "".join(f"- open · config health · {_line(p)}. Mechanism: a part that fails without blocking is "
+                   "silent; repair the owning source and confirm `config_health.py scan` no longer lists it.\n"
+                   for p in sorted(parts.values(), key=lambda x: x["part"]))
+    text = ("# Config health findings (bin/config_health.py; regenerated each scan)\n\n" + body) if body else ""
+    old = LESSONS.read_text() if LESSONS.exists() else ""
+    if text == old:
+        return  # unchanged content keeps its mtime, so the nightly run does not re-learn it
+    if text:
+        LESSONS.write_text(text)
+    elif LESSONS.exists():
+        LESSONS.unlink()
+
+
+def session_line() -> str:
+    try:
+        state = json.loads(STATE_JSON.read_text())
+    except (OSError, ValueError):
+        state = {}
+    if _now() - (state.get("scannedAt") or 0) > SCAN_STALE_S:
+        state = scan()
+    else:  # static and job checks are cheap and definitive: always fresh at session start
+        for f in static_findings() + job_findings():
+            state.setdefault("parts", {}).setdefault(f["part"], {**f, "firstSeen": _now(), "lastSeen": _now()})
+    parts = sorted((state.get("parts") or {}).values(), key=lambda p: (p["owner"] != "config", p["part"]))
+    if not parts:
+        return ""
+    lines = "\n".join(f"- {_line(p)}" for p in parts)
+    return (f"CONFIG BROKEN ({len(parts)} part{'s' if len(parts) != 1 else ''}; bin/config_health.py, KPIS.md: "
+            f"config parts broken past 24 h = 0):\n{lines}\n"
+            "Repair each `config` part under rules/self-healing-config.md (at session end, or now when it blocks "
+            "this task); the nightly run also repairs them. Give Simon one line per `outside` part with its fix.")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("scan")
+    s.add_argument("--hours", type=float, default=HOURS)
+    s.add_argument("--json", action="store_true")
+    sub.add_parser("session-line")
+    a = ap.parse_args(argv)
+    if a.cmd == "scan":
+        state = scan(a.hours)
+        if a.json:
+            print(json.dumps(state, indent=1, sort_keys=True))
+        else:
+            parts = list(state["parts"].values())
+            print(f"config health: {len(parts)} broken" + "".join(f"\n- {_line(p)}" for p in parts))
+            for r in state["resolvedThisScan"]:
+                print(f"resolved: {r}")
+        return 1 if state["parts"] else 0
+    try:
+        out = session_line()
+    except Exception as exc:  # noqa: BLE001 - a broken checker must say so, never stay silent
+        out = f"CONFIG BROKEN: bin/config_health.py itself failed ({type(exc).__name__}: {exc})"
+    if out:
+        print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

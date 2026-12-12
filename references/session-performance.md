@@ -247,6 +247,28 @@ SLO, else a STALE line when the last success is over 3 days old. Relay that line
 TEST: `bin/nightly_learning.test.py`; `nightly_learning.py status` names the bookmark, last run and
 next slot; a missed night leaves the mark unmoved until a run succeeds.
 
+## Config health: find broken parts before anyone notices
+
+Owned by `KPIS.md` (config parts broken past 24 h = 0). WHY: one Python upgrade on 2026-11-21 broke two
+virtualenvs; a metrics hook wrote nothing for 21 days and an MCP server failed in every session for 19 days,
+because a hook or server that fails without blocking is silent (code.claude.com/docs/en/hooks).
+
+DO read `bin/config_health.py` output as recorded evidence under `rules/self-healing-config.md`: it lists every
+hook or MCP server command that cannot start (missing file, broken venv symlink, missing shebang interpreter,
+a Python hook that does not compile), every part the transcripts record failing (`hook_non_blocking_error`
+in 2+ sessions or 3+ times, `failedMcpServers` in 2+ sessions) and every failed `com.agents.*` launchd job.
+- **Session start:** `hooks/config-status.sh` prints its `CONFIG BROKEN` block (empty when healthy). Queue each
+  `config` part in `.context/config-lessons.md` and repair it at session end, or at once when it blocks the task.
+  Give Simon one line per `outside` part (a tool's own install, a project hook) with the fix it names.
+- **Nightly:** every run starts with a scan; `state/config-health.md` is a lessons source, and the run repairs
+  `config` parts before any learning (hook changes go to proposals, as every hook change does).
+- **Closed:** a part leaves the list the first scan it passes (`resolved:` lines). DON'T mark a repair done
+  before `config_health.py scan` stops listing it.
+DO add a check here when a new class of silent failure is found (a sink that stops writing, a new launcher):
+one detector in `config_health.py`, one fixture case in its test, never a reminder in prose.
+TEST: `bin/config_health.test.py` finds each class, stays silent on a healthy config, a stale session's
+already-repaired ENOENT and a one-session MCP blip, and fails against a checker that skips any detector.
+
 ## Finish a config repair
 
 DO report the outcome using the existing communication rules: what changed, verification and any
