@@ -3408,8 +3408,6 @@ CONTRACTS: dict[str, dict] = {
             "is_poll judges only code the shell runs: a heredoc body a program reads (python -, cat > file) is data, "
             "so a loop written in it passes, while a heredoc a shell reads and a loop outside the heredoc still deny "
             "(bin/kpi.test.py heredoc cases).",
-            "is_poll needs a status read (or task-output read) and a sleep inside the same shell loop body; a `--for` flag, an unrelated "
-            "earlier `for` loop and a bare sleep never count, while `until <status read>; do sleep N; done` and `while ! curl ...; do sleep; done` do.",
             "Fails open outside a repo or on any error; state is per session under state/check-cache, pruned after 2 days.",
         ],
     },

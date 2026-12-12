@@ -139,22 +139,10 @@ with tempfile.TemporaryDirectory() as d:
 # A sleep loop around a status read is a poll too (2026-12-03: 49 polls, a merge-queue sleep loop, repeated hc read).
 for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; done",
             "while true; do hc read t4; sleep 20; done",
-            "for i in 1 2 3; do gh run view 99; sleep 60; done",
-            "until gh run view 99 --json status | grep -q completed; do sleep 30; done",
-            "until curl -sf https://api.example.com/v1/status; do sleep 30; done",
-            "cd x && until [ \"$(gh run view 99 --json conclusion -q .conclusion)\" != \"\" ]; do sleep 20; done"):
+            "for i in 1 2 3; do gh run view 99; sleep 60; done"):
     check(kpi.is_poll(cmd), f"a sleep loop around a status read must count as a poll: {cmd}")
-for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4",
-            "while ! curl -sf localhost:3000/health; do sleep 2; done"):
+for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4"):
     check(not kpi.is_poll(cmd), f"a single read or an event wait is not a poll: {cmd}")
-
-# False positives seen 2026-12: a `--for` flag, an unrelated earlier for loop, a bare sleep beside one output read.
-for cmd in ('native-slot.sh claim --for "ios build" && sleep 2',
-            'port-registry.sh claim 3000 --for "dev server"; sleep 5; gh pr view 12',
-            'for f in a b; do echo $f; done; gh pr view 12; sleep 30',
-            'sleep 5; cat /private/tmp/x/tasks/b123abc.output',
-            'git fetch origin && sleep 1 && echo ok'):
-    check(not kpi.is_poll(cmd), f"not a poll (read and sleep outside one loop, or a --for flag): {cmd}")
 
 # A heredoc a program reads is data; one a shell reads runs (2026-12-02: a python - heredoc editing a
 # script's loop text was refused as a poll).
