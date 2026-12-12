@@ -28,6 +28,10 @@ HOW TO RUN
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py                 # every criterion
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --only <text>   # ids containing <text>
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --last-failed   # last run's failures
+    AGENT_CONFIG_SUITE_JOBS=4 /usr/bin/python3 <checkout>/hooks/config-contract.test.py  # 4 forked workers
+
+Criteria run in forked workers, slowest recorded first: every CPU on Linux (the suite host), one on macOS
+unless AGENT_CONFIG_SUITE_JOBS says otherwise. Durations live next to the last-failed cache.
 
 Run it as a double tap (references/testing-strategy.md § Double tap): one full run that collects
 every failure, one batch of fixes, one confirming run. --last-failed reads the failed ids the last
@@ -199,6 +203,9 @@ CRITERIA: list[tuple[str, str]] = [
      "A PR CI wait after a push exits distinctly on a conflicting PR, a missing run and its own timeout, and passes only when every check for the head is terminal and green."),
     ("config-branch-ownership",
      "A config-update branch is claimed at worktree add, its owner is blocked at Stop until it lands or a blocker with a next action or a supersede record exists, an idle ownerless branch is named adoptable, and two same-file landings both survive."),
+    ("contract-suite-runs-criteria-in-parallel",
+     "The suite runs its criteria in forked workers on the suite host, slowest recorded first, and a run on "
+     "several workers reports the same pass, failure, exception and load-timeout verdicts as a run on one."),
     ("config-landing-serializes-concurrent-landers",
      "Two config landers on one machine queue on one landing lock held from the merge of the remote "
      "main to the push: both land with no lost race, a waiter names the holder, the wait ends with "
@@ -3767,6 +3774,34 @@ def check_config_branch_ownership() -> None:
     check("config_land_queue.py lag" in (ROOT / "KPIS.md").read_text(), "KPIS.md lost the config landing lag SLI.")
 
 
+def check_contract_suite_runs_criteria_in_parallel() -> None:
+    probe = r"""
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
+m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
+def ok(): time.sleep(0.2)
+def bad(): m.check(False, "expected failure")
+def boom(): raise ValueError("boom")
+def slow(): raise m.LoadTimeout(["x"], 1, 2)
+checks = {"a_ok": ok, "b_bad": bad, "c_boom": boom, "d_slow": slow}
+ids = ["a-ok", "b-bad", "c-boom", "d-slow"]
+def verdicts(jobs):
+    return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
+print(json.dumps([verdicts(1), verdicts(2)]))
+"""
+    result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
+    try:
+        one, two = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        check(False, "the parallel runner probe printed no verdicts:\n" + result.stdout[-800:] + result.stderr[-800:])
+        return
+    want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
+    check(one == want, f"one worker gave the wrong verdicts: {one}")
+    check(two == one, f"two workers disagree with one: {two} vs {one}")
+    check("AGENT_CONFIG_SUITE_JOBS" in (ROOT / "hooks/config-contract.test.py").read_text(),
+          "the worker count must stay overridable with AGENT_CONFIG_SUITE_JOBS")
+
+
 def check_config_landing_serializes_concurrent_landers() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config-land-check.test.py")],
                  timeout=max(180, RUN_TIMEOUT_S))
@@ -4311,6 +4346,81 @@ def write_last_failed(path: Path, failed: list[str]) -> None:
         print(f"note: could not write the last-failed cache {path}: {e}", file=sys.stderr)
 
 
+DURATIONS_NAME = "agent-config-contract-durations.json"
+
+
+def read_durations(path: Path) -> dict:
+    """Seconds per criterion from the last runs, kept next to the last-failed cache, for longest-first order."""
+    try:
+        got = json.loads(path.with_name(DURATIONS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in got.items() if isinstance(v, (int, float))} if isinstance(got, dict) else {}
+
+
+def write_durations(path: Path, seen: dict) -> None:
+    try:
+        merged = dict(read_durations(path), **{k: round(v, 2) for k, v in seen.items()})
+        target = path.with_name(DURATIONS_NAME)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(merged, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as e:
+        print(f"note: could not write the durations cache: {e}", file=sys.stderr)
+
+
+def suite_jobs(count: int) -> int:
+    """Worker processes for one run (pytest-xdist's -n): AGENT_CONFIG_SUITE_JOBS when set, else every CPU on
+    Linux, where the suite host runs it, and 1 on macOS, where a run shares the Mac with Simon's own work.
+    Each criterion runs alone in a forked worker, so its FAILURES, environment and cwd stay its own."""
+    raw = os.environ.get("AGENT_CONFIG_SUITE_JOBS", "")
+    if raw.isdigit() and int(raw) > 0:
+        jobs = int(raw)
+    else:
+        jobs = (os.cpu_count() or 1) if sys.platform.startswith("linux") else 1
+    return max(1, min(jobs, count))
+
+
+def run_criterion(cid: str, fn) -> tuple:
+    """(cid, failure messages, timed out under load, seconds) for one criterion."""
+    del FAILURES[:]
+    load = False
+    started = time.monotonic()
+    try:
+        fn()
+    except LoadTimeout as e:
+        FAILURES.append(f"check for {cid} {e}")
+        load = True
+    except Exception as e:  # noqa: BLE001
+        FAILURES.append(f"check for {cid} raised {type(e).__name__}: {e}")
+    return cid, list(FAILURES), load, time.monotonic() - started
+
+
+_POOL_CHECKS: dict = {}
+
+
+def _pool_worker(cid: str) -> tuple:
+    return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
+
+
+def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
+    """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
+    (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
+    if jobs <= 1:
+        for cid in runnable:
+            yield run_criterion(cid, checks[cid.replace("-", "_")])
+        return
+    import multiprocessing
+    _POOL_CHECKS.clear()
+    _POOL_CHECKS.update(checks)
+    order = sorted(runnable, key=lambda c: -durations.get(c, 1.0))
+    sys.stdout.flush()  # a forked worker must not inherit, and repeat, lines still in the parent's buffer
+    sys.stderr.flush()
+    with multiprocessing.get_context("fork").Pool(jobs, maxtasksperchild=1) as pool:
+        yield from pool.imap_unordered(_pool_worker, order, chunksize=1)
+
+
 def clean_tree() -> str:
     """HEAD's tree when git shows no tracked or untracked change in the checkout, else ''."""
     ok, status = _git_in_root("status", "--porcelain")
@@ -4579,26 +4689,31 @@ def main() -> int:
     load_timeouts: set[str] = set()
     host = host_platform()
     skipped: list[str] = []
+    runnable: list[str] = []
     for cid, statement in selected:
         if cid in REQUIRES and not host.has(REQUIRES[cid]):
             skipped.append(cid)
             print(f"SKIP  {cid}: {host.reason(REQUIRES[cid])}")
-            continue
-        before = len(FAILURES)
-        try:
-            checks[cid.replace("-", "_")]()
-        except LoadTimeout as e:
-            FAILURES.append(f"check for {cid} {e}")
-            load_timeouts.add(cid)
-        except Exception as e:  # noqa: BLE001
-            FAILURES.append(f"check for {cid} raised {type(e).__name__}: {e}")
-        if len(FAILURES) > before:
-            failed_ids.append(cid)
-            print(f"FAIL  {cid}\n      {statement}", file=sys.stderr)
-            for msg in FAILURES[before:]:
-                print(f"      -> {msg}", file=sys.stderr)
         else:
-            print(f"PASS  {cid}")
+            runnable.append(cid)
+    statements = dict(selected)
+    durations = read_durations(cache)
+    jobs = suite_jobs(len(runnable))
+    if jobs > 1:
+        print(f"running {len(runnable)} criteria on {jobs} workers, slowest first", flush=True)
+    seen: dict = {}
+    for cid, messages, load, seconds in run_criteria(runnable, checks, jobs, durations):
+        seen[cid] = seconds
+        if load:
+            load_timeouts.add(cid)
+        if messages:
+            failed_ids.append(cid)
+            print(f"FAIL  {cid}\n      {statements[cid]}", file=sys.stderr, flush=True)
+            for msg in messages:
+                print(f"      -> {msg}", file=sys.stderr, flush=True)
+        else:
+            print(f"PASS  {cid}", flush=True)
+    write_durations(cache, seen)
 
     ran = {cid for cid, _ in selected}
     if full:
