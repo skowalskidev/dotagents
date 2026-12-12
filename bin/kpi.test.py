@@ -147,9 +147,11 @@ with tempfile.TemporaryDirectory() as d:
 # A sleep loop around a status read is a poll too (2026-12-03: 49 polls, a merge-queue sleep loop, repeated hc read).
 for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; done",
             "while true; do hc read t4; sleep 20; done",
-            "for i in 1 2 3; do gh run view 99; sleep 60; done"):
+            "for i in 1 2 3; do gh run view 99; sleep 60; done",
+            "while true; do python3 ~/.agents/bin/config_land_queue.py status | grep x; sleep 240; done"):
     check(kpi.is_poll(cmd), f"a sleep loop around a status read must count as a poll: {cmd}")
-for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4"):
+for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4",
+            "python3 ~/.agents/bin/config_land_queue.py wait --branch config-update/x"):
     check(not kpi.is_poll(cmd), f"a single read or an event wait is not a poll: {cmd}")
 
 # A heredoc a program reads is data; one a shell reads runs (2026-12-02: a python - heredoc editing a

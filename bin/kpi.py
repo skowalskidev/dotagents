@@ -75,7 +75,7 @@ def check_segments(cmd):
 
 # A status read a waiter repeats: a PR, a run, a worker's screen, the fleet, a remote ref.
 STATUS_READ = re.compile(r"\bgh (pr|run) (view|checks|list|status)\b|\bgh api\b|\bhc (read|ls)\b|\bherdr-app ls\b"
-                         r"|\bgit (fetch|ls-remote)\b")
+                         r"|\bgit (fetch|ls-remote)\b|config_land_queue\.py (--root \S+ )?status\b")
 SLEEP_LOOP = re.compile(r"\b(until|while|for)\b[\s\S]*\bsleep\b")
 
 
