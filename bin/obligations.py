@@ -43,7 +43,7 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
                                 Stop: every open item needs its own named Simon-only step, busy owner plus ETA,
-                                or armed wake. Idle owned work and refused config landings block every attempt.
+                                or armed wake. Three unchanged refusals give up, log a KPI miss and surface next prompt.
                                 Prompt, Stop and heartbeat reconcile facts in one bounded snapshot.
 
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
@@ -64,7 +64,7 @@ from pathlib import Path
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
                           Path(__file__).resolve().parent.parent / "state" / "obligation-events.jsonl"))
-KINDS = ("landed", "ready", "merged")
+KINDS = ("landed", "ready", "merged", "stop-miss")
 MAX_AGE_S = 14 * 86400
 DEFAULT_WITHIN_H = 4
 REGISTRY = LOG.parent / "obligation-ledgers.txt"
@@ -78,11 +78,11 @@ OWNER = re.compile(r"\bowner:\s*([^|]+?)\s*(?:\||$)", re.I)
 WHEN = re.compile(r"\bwhen:\s*(landed|ready|merged):\s*([^|]+?)\s*(?:\||$)", re.I)
 
 
-def event(kind, text, path=LOG, now=None):
+def event(kind, text, path=LOG, now=None, **details):
     if kind not in KINDS:
         raise SystemExit("kind is one of " + ", ".join(KINDS))
     path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"t": time.time() if now is None else now, "kind": kind, "text": text[:4000]}
+    row = {"t": time.time() if now is None else now, "kind": kind, "text": text[:4000], **details}
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
     return row
@@ -117,7 +117,7 @@ def key(line):
     return re.sub(r"\W+", " ", line.split("->")[0]).strip().lower()
 
 
-def reconciles(ledger_text):
+def reconciles(ledger_text, with_session=False):
     """[(epoch, [lines])] for every reconcile note, oldest first, outside fenced (quoted) prompt text."""
     fence, cur, out = False, None, []
     for line in ledger_text.splitlines():
@@ -128,13 +128,16 @@ def reconciles(ledger_text):
             continue
         m = HEADING.match(line)
         if m:
-            cur = (_stamp(m.group(1)), []) if m.group(2) == "reconcile" else None
+            cur = [_stamp(m.group(1)), [], ""] if m.group(2) == "reconcile" else None
             if cur:
                 out.append(cur)
             continue
+        tag = re.match(r"^<!-- session: ([\w.-]+) -->$", line)
+        if cur is not None and tag:
+            cur[2] = tag[1]
         if cur is not None and line.strip().startswith("-"):
             cur[1].append(line.strip())
-    return out
+    return [(r[0], r[1], r[2]) if with_session else (r[0], r[1]) for r in out]
 
 
 def open_lines(ledger_text):
@@ -321,14 +324,16 @@ def ledger_items(ledger_text, now=None, include_old=False, session=""):
     blocked. Age is since that exact line first appeared, so a rewritten line counts as progress."""
     now = _now(now)
     latest, first = {}, {}
-    for stamp, lines in reconciles(session_ledger(ledger_text, session)):
+    for stamp, lines, author in reconciles(ledger_text, with_session=True):
+        if session and author and author != session:
+            continue
         for line in lines:
             k = thread(line)
             if k in latest and latest[k][1] == line:
                 continue
-            latest[k], first[k] = (stamp, line), stamp
+            latest[k], first[k] = (stamp, line, author), stamp
     out, old = [], 0
-    for k, (stamp, line) in latest.items():
+    for k, (stamp, line, author) in latest.items():
         st = STATE_RE.search(line)
         if not st or st.group(1).lower() == "done" or not stamp:
             continue
@@ -337,7 +342,7 @@ def ledger_items(ledger_text, now=None, include_old=False, session=""):
             continue
         owner = OWNER.search(line)
         when = WHEN_ANY.search(line)
-        out.append({"id": k, "source": "ledger", "owner": owner.group(1).strip() if owner else "",
+        out.append({"id": k, "source": "ledger", "session": author, "owner": owner.group(1).strip() if owner else "",
                     "item": line.split("->")[0].strip("- ").strip()[:160],
                     "next": line.split("->", 1)[1].split("|")[0].split(":", 1)[-1].strip()[:160],
                     "state": st.group(1).lower(), "when": (when.group(1).lower(), when.group(2).strip()) if when else None,
@@ -398,6 +403,8 @@ def store_state(root):
             target = str(r.get("id", ""))
             hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
             for o in hits:
+                if r.get("session"):
+                    o["touched_session"] = r["session"]
                 if t == "update":
                     o.update(r.get("changes", {}))
                     o["since"] = r["ts"]
@@ -528,7 +535,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     items, overrides = store_state(root)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session)
-    items = {k: o for k, o in items.items() if not session or not o.get("session") or o["session"] == session}
+    items = {k: o for k, o in items.items() if not session or not o.get("session") or o["session"] == session
+             or o.get("touched_session") == session}
     prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
         "open", "blocked")] + [d["pr"] for d in orders])
            )
@@ -543,6 +551,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         if o and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
+            if o.get("session"):
+                d["touched_session"] = o["session"]
             if o["t"] == "update":
                 d.update(o.get("changes", {}))
                 d["since"] = o["ts"]
@@ -601,7 +611,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         since = _local(dcs.get("ts")) or now
         kind = "merge order" if dcs["action"] == "merge" else "order"
         d = {"id": "o-" + dcs["id"], "source": "decision", "owner": "t1", "pr": dcs["pr"], "since": since,
-             "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
+             "session": dcs.get("session", ""), "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
         if dcs["action"] != "merge":
             d["next"] = (f"carry it out ({dcs.get('target_text') or dcs['quote']})"[:160] + "; when a guard or tool "
                          "blocks it, try every other allowed route before asking him")
@@ -628,7 +638,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         if kind not in ("overdue", "pending") and not awaiting_result:
             continue
         d = {"id": "task-" + str(t.get("id")), "source": "scheduled", "owner": "t1", "pr": "",
-             "item": t["prompt"][:120], "next": f"run its prompt, then scheduled_tasks.py done {t.get('id')}",
+             "session": t.get("armed_session") or t.get("session", ""), "item": t["prompt"][:120], "next": f"run its prompt, then scheduled_tasks.py done {t.get('id')}",
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
     return out, old
@@ -668,7 +678,7 @@ class ObligationSnapshot:
             if override.get("t") == "close" and override.get("ts", 0) >= ask["ts"]:
                 continue
             pr = PR_RE.search(ask["ask"])
-            row = {"id": ident, "source": "ask", "owner": ask.get("owner") or self.terminal or "orchestrator",
+            row = {"id": ident, "source": "ask", "session": self.sid, "owner": ask.get("owner") or self.terminal or "orchestrator",
                    "item": ask["ask"], "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
                    "since": ask["ts"], "status": "waiting"}
             if override.get("t") == "update":
@@ -695,7 +705,7 @@ class ObligationSnapshot:
             self.terms = data.get("terminals") if isinstance(data, dict) else data
         except (ValueError, AttributeError):
             self.terms = None
-        numbers = sorted({str(r["pr"]) for r in self.rows if r.get("pr") and str(r["pr"]).isdigit()})
+        numbers = sorted({str(r["pr"]) for r in self.rows if session_item(r, self.sid) and r.get("pr") and str(r["pr"]).isdigit()})
         stub = os.environ.get("OBLIGATIONS_PR_STATES")
         if stub is not None:
             self.prs = {n: v if isinstance(v, dict) else {"state": v} for n, v in json.loads(stub or "{}").items()}
@@ -764,6 +774,11 @@ def reconcile_obligations(snapshot, prompt=""):
     root, sid, now = snapshot.root, snapshot.sid, snapshot.now
     changed = []
     for r in snapshot.rows:
+        reports = [(sender, body) for sender, body in handoffs(prompt) if "REPORT TO ORCHESTRATOR:" in body and
+                   ((re.search(r"\bitem:\s*" + re.escape(r["id"]) + r"\s*(?:\||$)", body, re.I)) or
+                    (r.get("pr") and str(r["pr"]) in PR_RE.findall(body)))]
+        if not session_item(r, sid) and not reports:
+            continue
         changes, evidence = {}, ""
         fact = snapshot.prs.get(str(r.get("pr")), {})
         if fact.get("state") in ("MERGED", "CLOSED"):
@@ -924,13 +939,87 @@ def refused_config(snapshot):
     return findings
 
 
+HEARTBEAT_MAX_BLOCKS = 3
+
+
+def session_item(row, sid):
+    """A legacy row belongs to nobody here until this session explicitly touches or re-owns it."""
+    return bool(sid and sid in (row.get("session"), row.get("touched_session")))
+
+
+def waits_on_simon(row):
+    return owner_kind(row.get("owner")) == "simon" or bool(re.search(r"\bsimon\b", row.get("next", ""), re.I))
+
+
+def _stop_mark(sid):
+    return LOG.parent / "obligation-gates" / (re.sub(r"[^\w.-]", "", sid or "nosession") + ".continuation")
+
+
+def bounded_stop(snapshot, findings):
+    """Three interventions for an unchanged set, then a recorded miss instead of a livelock."""
+    import hashlib
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import atomic_file
+    findings = sorted(set(findings))
+    digest = hashlib.sha256("\n".join(findings).encode()).hexdigest()
+    path = _stop_mark(snapshot.sid)
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        old = {}
+    if not findings:
+        if old.get("pending_notice"):
+            old.update(digest="", n=0, logged=False)
+            atomic_file.write_text(path, json.dumps(old))
+        else:
+            path.unlink(missing_ok=True)
+        return ""
+    same = old.get("digest") == digest
+    count = old.get("n", 0) + 1 if same else 1
+    mark = {"digest": digest, "n": count, "at": snapshot.now, "findings": findings,
+            "pending_notice": old.get("pending_notice", False),
+            "notice_findings": old.get("notice_findings", old.get("findings", [])) if old.get("pending_notice") else [],
+            "logged": old.get("logged", False) if same else False}
+    if count > HEARTBEAT_MAX_BLOCKS and not mark["logged"]:
+        event("stop-miss", "KPI MISS: Stop gave up after 3 unchanged refusals: " + "; ".join(findings),
+              session=snapshot.sid, kpi="stop_gate_give_up", now=snapshot.now)
+        mark.update(logged=True, pending_notice=True, notice_findings=sorted(set(mark["notice_findings"] + findings)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(mark))
+    if count > HEARTBEAT_MAX_BLOCKS:
+        return ""
+    return ("Open work prevents Stop:\n" + "\n".join("- " + f for f in findings) +
+            f"\nBlock {count} of {HEARTBEAT_MAX_BLOCKS}; finish or reassign each item.")
+
+
+def stop_miss_notice(sid):
+    path = _stop_mark(sid)
+    try:
+        mark = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ""
+    if not mark.get("pending_notice"):
+        return ""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import atomic_file
+    mark["pending_notice"] = False
+    atomic_file.write_text(path, json.dumps(mark))
+    return "STOP KPI MISS: the prior turn exceeded three unchanged refusals. Resume the named actions now:\n" + "\n".join(
+        "- " + f for f in mark.get("notice_findings", mark.get("findings", [])))
+
+
 def continuation_gate(snapshot, said):
-    """Every open item independently has a next actor or an armed wake. Repeated Stop keeps refusing."""
+    """Session-owned items need their own next actor or wake, with bounded intervention."""
     findings = list(refused_config(snapshot))
     action = action_block(said)
+    old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
+    own_simon = False
     for r in snapshot.rows:
+        if not session_item(r, snapshot.sid):
+            continue
         label = f"{r['id']} ({r['item']})"
-        if owner_kind(r.get("owner")) == "simon":
+        if waits_on_simon(r):
+            own_simon = True
             if _named(r, action) and action_surfaced(action):
                 continue
             findings.append(f"{label}: next: name Simon's exact step in the Action needed block")
@@ -953,7 +1042,9 @@ def continuation_gate(snapshot, said):
         if eta and sub and sub.get("verdict") == "RUNNING" and (_local(sub.get("last_at")) or 0) >= (start or snapshot.now):
             continue
         findings.append(f"{label}: next: {r.get('next') or 'do the step'}; prove a busy owner with ETA or arm its wake")
-    return "Open work prevents Stop:\n" + "\n".join("- " + f for f in findings) if findings else ""
+    if own_simon and old_simon and "obligations.py open" not in action:
+        findings.append("Unchanged Simon asks: next: add an obligations.py open pointer in Action needed for the older items")
+    return bounded_stop(snapshot, findings)
 
 
 
@@ -1489,6 +1580,8 @@ def hook(payload):
         record_handoffs(root, str(payload.get("prompt") or ""), sid)
         rows = snapshot.rows
         text = overdue_text(rows)
+        miss = stop_miss_notice(sid)
+        text = "\n".join(x for x in (miss, text) if x)
         simon = sum(r["status"] == "simon" for r in rows)
         beat = ""
         if "<hc" in str(payload.get("prompt") or ""):  # a Herdr child-exit or idle note is a heartbeat event
@@ -1526,7 +1619,7 @@ def hook(payload):
                 "A choice between options: lead with your recommended pick and its one-line why. An ask that must stay "
                 "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
                 "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
-        # Per-item admission above replaces the overdue-set and heartbeat give-up waivers at Stop.
+        # Per-item admission above shares a three-refusal cap and a durable next-prompt recovery notice.
         reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said)
         if reason:
             return json.dumps({"decision": "block", "reason": reason})

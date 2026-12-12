@@ -308,8 +308,12 @@ closes a firing. Keep a post-deploy runtime check open after its trigger merges.
 retired terminal's items to the current orchestrator; update the item a worker report names. An unknown
 probe proves neither completion nor a dead owner. Manual close remains for judgement calls.
 
-DO refuse every Stop, including `stop_hook_active`, until EACH open item has one of:
-- A Simon-only owner and its exact step named in the final reply's `Action needed:` block.
+DO check Stop, including `stop_hook_active`, against items this session created, re-owned or touched.
+An untagged legacy row stays outside this session's gate until a session-tagged update or named worker
+report touches it. Each in-scope item needs one of:
+- A Simon-only ask created or re-dated this session, named in the final reply's `Action needed:` block.
+  Group unchanged older asks behind an `obligations.py open` pointer. A terminal idle while blocked
+  on Simon, or whose next step names Simon, is a human wait rather than actionable idle work.
 - A live owner proven busy now by `bin/worker_liveness.py` and a non-idle Herdr screen, with an ETA
   on the item's line. The orchestrator's own working turn cannot count as its future worker.
 - A matching armed wake: CronCreate followed by CronList, a live background `gh event listen`, or
@@ -325,8 +329,10 @@ wait, cancelled task or unarmed timer supplies no proof.
 DO act on each refusal's named item and next action. An idle worker owning open work refuses Stop
 even beside an unrelated busy job or wake. A config branch this session queued and the marshal
 refused also refuses Stop until its owner repairs and re-enqueues it. Preserve other sessions' work.
-NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget;
-there is no polling loop or automatic give-up waiver. Orchestrator waits stay in the background.
+NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget.
+Refuse at most 3 times per unchanged finding set. The fourth Stop logs a session-scoped `stop-miss`
+KPI miss and allows the turn to end; the next prompt resurfaces each item and its next action.
+Keep waits in the background, with no polling loop.
 TEST: `bin/obligations.test.py` covers idle work, Simon-only allow, armed cron allow, refused branch,
 PR state/head, fired results, retired owner and worker report updates; `bin/scheduled_tasks.test.py`
 and `bin/worker_liveness.test.py` retain the scheduler and transcript controls.

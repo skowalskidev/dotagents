@@ -330,7 +330,7 @@ check(ob.unrelayed(rr, "r1", "Queued the SRE recheck.", T + 60) == [], "a report
 # Heartbeat, one case per cause of 2026-12-11 (Simon: "you really need to fix config because things keep going quiet").
 hb_root = Path(tempfile.mkdtemp())
 (hb_root / ".context").mkdir()
-ob.store_add(hb_root, {"t": "open", "id": "phb1", "source": "promise", "owner": "t1", "item": "land the config train",
+ob.store_add(hb_root, {"t": "open", "id": "phb1", "session": "hb", "source": "promise", "owner": "t1", "item": "land the config train",
                        "next": "run the land check", "pr": ""})
 TOP = [{"address": "t1", "agent": "claude-code", "parent": None, "status": "working"}]
 
@@ -378,6 +378,7 @@ check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a", "config-up
 check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a"], ob.SUITE_P95_S]))) == [],
       "a queue inside 2x p95 is fine")
 # 2. draft mode held every check with the exit word asked only in chat
+ob._stop_mark("hb").unlink(missing_ok=True)
 (hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
 h = beat(TOP, tasks="1")
 check(kinds(h) == ["DRAFT HOLD"] and "2 change(s)" in h["findings"][0], f"draft rows are a hold: {h['findings']}")
@@ -405,11 +406,13 @@ h = beat(TOP, tasks="1")
 check(kinds(h) == ["MERGE ORDERED", "DRAFT RELEASED"] and "1 queued change(s)" in h["findings"][1],
       f"an exit typed in another session releases the draft hold: {h['findings']}")
 (hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
-# An unchanged set stays refused; each individual snapshot remains bounded.
+# An unchanged set gives up after three interventions and records the miss.
 (hb_root / ".context" / "x-plan.md").unlink()
 os.environ["OBLIGATIONS_TASKS"] = "0"
+ob.store_add(hb_root, {"t": "open", "id": "cap-task", "session": "cap", "source": "promise", "owner": "t1",
+                       "item": "finish cap task", "next": "finish it", "pr": ""})
 got = [ob.heartbeat_gate(hb_root, "cap", "quiet") != "" for _ in range(5)]
-check(got == [True] * 5, f"every Stop refuses the unchanged agent-doable work: {got}")
+check(got == [True, True, True, False, False], f"three refusals then bounded give-up: {got}")
 # a worker (a Herdr terminal with a parent) is driven, not a driver: no heartbeat for it
 os.environ["OBLIGATIONS_LIVE"] = json.dumps(TOP + [{"address": "t9", "agent": "claude-code", "parent": "t1"}])
 check(ob.heartbeat(hb_root, "w", "t9")["findings"] == [], "a worker session gets no heartbeat findings")
@@ -469,6 +472,7 @@ import worker_liveness as wl
 
 def fixture(item='review #2261', owner='t9', **extra):
     r = Path(tempfile.mkdtemp())
+    ob._stop_mark('strict').unlink(missing_ok=True)
     (r / '.context').mkdir()
     os.environ['CLAUDE_PROJECT_DIR'] = str(r)
     ob.store_add(r, {'t': 'open', 'id': 'work', 'owner': owner, 'session': 'strict',
@@ -486,10 +490,10 @@ BUSY = {**IDLE, 'status': 'working'}
 with patch.object(ob, 'refused_config', return_value=[]):
     r = fixture()
     s = snap(r, [IDLE])
-    for _ in range(5):
+    for _ in range(1):
         reason = ob.continuation_gate(s, 'No action needed. #2261 owner t9 ETA 21:10')
         check('t9 idle' in reason and 'work' in reason and 'hc send t9' in reason,
-              'idle worker with open PR refuses every Stop and names the next action')
+              'idle worker with open PR produces its named refusal and next action')
     s = snap(r, [BUSY]); s.screens['t9'] = '› Ask Codex to do anything\nWorking (3s • esc to interrupt)'
     check(ob.continuation_gate(s, '#2261 owner t9 ETA 21:10') == '', f'busy worker proven by worker_liveness plus item ETA allows: {ob.continuation_gate(s, chr(35)+"2261 owner t9 ETA 21:10")}')
     check('work' in ob.continuation_gate(s, '#2261 running'), 'no item ETA refuses')
@@ -672,5 +676,72 @@ r = fixture(); (r / ob.STORE).unlink()
 (r / '.context' / 'intent-ledger.md').write_text('## ' + utc(1) + ' · reconcile\n- incomplete claim -> done: done | owner: t9\n')
 s = snap(r, [IDLE])
 check(any('evidence' in x['next'] for x in s.rows), 'delegated done without evidence stays open in the new gate')
+# t1 review: scoped gates, compact human asks and bounded recovery.
+with patch.object(ob, 'refused_config', return_value=[]):
+    r = fixture(owner='simon')
+    (r / ob.STORE).unlink()
+    for i in range(58):
+        ob.store_add(r, {'t': 'open', 'id': 'old-human-' + str(i), 'owner': 'simon', 'source': 'promise',
+                         'item': 'old human ask ' + str(i), 'next': 'Simon decides', 'pr': ''})
+    five_lines = ('Action needed: review your pending decisions.\n'
+                  '- Older asks: obligations.py open\n'
+                  '- The list retains the exact item and next step.\n'
+                  '- No repeated decisions needed.\n'
+                  '- Reply on the item you choose.')
+    s = snap(r)
+    check(len(s.rows) == 58 and ob.continuation_gate(s, five_lines) == '',
+          '58 legacy Simon rows plus a five-line Action needed block allow')
+    ob.store_add(r, {'t': 'open', 'id': 'new-human', 'session': 'strict', 'owner': 'simon', 'source': 'promise',
+                     'item': 'approve new production write', 'next': 'approve it', 'pr': ''})
+    s = snap(r)
+    check('new-human' in ob.continuation_gate(s, five_lines), 'new Simon item still requires per-item naming')
+    named = 'Action needed: approve new-human production write.\n- Older asks: obligations.py open'
+    check(ob.continuation_gate(s, named) == '', 'named new item plus older-items pointer allows')
+    check('obligations.py open' in ob.continuation_gate(s, 'Action needed: approve new-human production write'),
+          'new items plus old Simon asks require a pointer for the old group')
+    r = fixture(next="waiting on Simon's #2261 phone walk")
+    s = snap(r, [IDLE])
+    check(ob.continuation_gate(s, 'Action needed: complete the #2261 phone walk') == '',
+          'idle terminal whose PR waits on Simon is human-blocked, not actionable idle work')
+    # Legacy agent rows stay outside this session until a session-tagged update touches them.
+    r = fixture(); (r / ob.STORE).unlink()
+    ob.store_add(r, {'t': 'open', 'id': 'legacy', 'owner': 't9', 'source': 'promise',
+                     'item': 'legacy agent work', 'next': 'finish it', 'pr': ''})
+    s = snap(r, [IDLE]); ob.reconcile_obligations(s)
+    check(ob.continuation_gate(s, '') == '' and len(ob.store_rows(r)) == 1,
+          'untagged legacy work neither blocks this session nor gets auto-reowned by it')
+    ob.store_add(r, {'t': 'update', 'id': 'legacy', 'session': 'strict', 'changes': {'next': 'resume this work'}})
+    s = snap(r, [IDLE])
+    check('legacy' in ob.continuation_gate(s, ''), 'session-tagged touch puts legacy work inside the gate')
+    # Simultaneous notes cannot borrow another note's session by sharing its timestamp.
+    stamp = utc(1)
+    text = ('## ' + stamp + ' · reconcile\n- anonymous legacy -> open: preserve | owner: t9\n'
+            '## ' + stamp + ' · reconcile\n<!-- session: strict -->\n- current ask -> open: finish | owner: t1\n')
+    rows = ob.ledger_items(text, T, True, 'strict')[0]
+    check({x['id']: x['session'] for x in rows} == {'anonymous legacy': '', 'current ask': 'strict'},
+          'same-timestamp notes keep exact section provenance')
+    # The fourth unchanged refusal ends the turn once, with a durable miss and next-prompt recovery notice.
+    r = fixture(); s = snap(r, [IDLE])
+    verdicts = [bool(ob.continuation_gate(s, 'No action needed')) for _ in range(4)]
+    check(verdicts == [True, True, True, False], 'unchanged finding set allows the fourth Stop')
+    misses = [e for e in ob.events() if e.get('kind') == 'stop-miss' and e.get('session') == 'strict']
+    check(misses and misses[-1].get('kpi') == 'stop_gate_give_up', 'bounded give-up logs an explicit KPI miss')
+    count = len(misses); ob.continuation_gate(s, 'No action needed')
+    check(len([e for e in ob.events() if e.get('kind') == 'stop-miss' and e.get('session') == 'strict']) == count,
+          'unchanged give-up does not log another miss on every Stop')
+    with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([IDLE])):
+        out = ob.hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'strict', 'cwd': str(r), 'prompt': 'status'})
+        check('STOP KPI MISS' in out and 'work' in out and 'hc send t9' in out,
+              'next prompt surfaces the missed item and its next action')
+        out = ob.hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'strict', 'cwd': str(r), 'prompt': 'status'})
+        check('STOP KPI MISS' not in out, 'the next-prompt recovery notice is acknowledged once')
+
+r = fixture(); s = snap(r, [IDLE])
+with patch.object(ob, 'refused_config', return_value=[]):
+    for _ in range(3): ob.continuation_gate(s, '')
+    rows = s.rows; s.rows = []
+    check(ob.continuation_gate(s, '') == '', 'resolved finding set clears its intervention count')
+    s.rows = rows
+    check('Block 1 of 3' in ob.continuation_gate(s, ''), 'reopened work receives a new bounded intervention set')
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
