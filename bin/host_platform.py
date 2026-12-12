@@ -406,7 +406,7 @@ def _swap_used_percent(info):
 def memory_capacity(info=None):
     """Linux memory admission inputs shared by placement and heavy-step admission.
 
-    None is unmeasured. Linux exposes fixed SwapTotal/SwapFree in KiB; no swap
+    None is unmeasured. The _meminfo reader exposes fixed SwapTotal/SwapFree in bytes; no swap
     means zero total and must never be treated as full swap.
     """
     if info is None and platform.system() == 'Darwin':
@@ -414,8 +414,8 @@ def memory_capacity(info=None):
     info = _meminfo() if info is None and Path('/proc/meminfo').exists() else (info or {})
     return {'mem_available_gib': _gib(info.get('MemAvailable')),
             'ram_gib': _gib(info.get('MemTotal')),
-            'swap_total_gib': info.get('SwapTotal', 0) / 1024 ** 2 if info else None,
-            'swap_free_gib': info.get('SwapFree', 0) / 1024 ** 2 if info else None,
+            'swap_total_gib': info.get('SwapTotal', 0) / 1024 ** 3 if info else None,
+            'swap_free_gib': info.get('SwapFree', 0) / 1024 ** 3 if info else None,
             'psi_memory_some10': _psi_some10('memory')}
 
 

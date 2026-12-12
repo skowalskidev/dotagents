@@ -115,8 +115,8 @@ class HardwareAndLoadTests(unittest.TestCase):
 
     def test_linux_swap_capacity_is_precise_and_no_swap_is_not_full(self):
         import host_platform
-        reading = host_platform.memory_capacity({"MemTotal": 16 * 1024 ** 2, "MemAvailable": 8 * 1024 ** 2,
-                                               "SwapTotal": 8 * 1024 ** 2, "SwapFree": 33 * 1024})
+        reading = host_platform.memory_capacity({"MemTotal": 16 * 1024 ** 3, "MemAvailable": 8 * 1024 ** 3,
+                                               "SwapTotal": 8 * 1024 ** 3, "SwapFree": 33 * 1024 ** 2})
         self.assertEqual(reading["swap_free_gib"], 33 / 1024)
         self.assertEqual(reading["swap_total_gib"], 8)
         self.assertEqual(host_platform.memory_capacity({"SwapTotal": 0, "SwapFree": 0})["swap_total_gib"], 0)
