@@ -3197,6 +3197,8 @@ CONTRACTS: dict[str, dict] = {
             "Fires only on a send-shaped Slack or Gmail action (send, reply, post, schedule, forward, draft); reads, searches, canvases, labels, deletes and a draft-id-only send pass. Plain text, forwardText and htmlBody are measured.",
             "The deny reason names each problem, the bullet-shape Fix with an example, that only Simon's own typed ask allows more, and references/tldr-report-formats.md § Message for someone else.",
             "One of Simon's last 3 typed prompts (hooks/git-commit-guard.py typed_messages, with pasted blocks removed) that bin/outbound_message.py asks_for_length matches allows one over-cap message per prompt, recorded in state/outbound-long-sends.json; the same text again passes, a different one is denied. His short typed send word after a draft shown in the session allows that exact text. Agent text, a peer relay, a pasted block, a file the agent writes and an older prompt allow nothing.",
+            "A Slack send or draft with a thread_ts is denied, naming the exact slack_read_thread call, unless the transcript holds a read of that channel and thread after Simon's latest typed prompt; a top-level post and a missing transcript pass.",
+            "A sentence with I'll, we'll or I will plus an agent-doable verb and no once, after, if or when adds advisory context (bin/outbound_message.py promises); it never denies, because the verb list is narrow.",
             "Called with arguments, it exits 2 naming bin/outbound_message.py check. Fails open on a malformed payload.",
             "hooks/outbound-message-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
         ],
