@@ -40,7 +40,7 @@ CHECK = re.compile(r"\.test\.(py|ts|js|sh)\b|\bvitest\b|deno (task )?test|\bplay
                    r"|(npm|pnpm|yarn|bun) (run )?test\b|xcodebuild\b[^|;&]*\btest|test-without-building"
                    r"|swift test|go test|cargo test|\btsc\b|typecheck|deno (check|lint)|\beslint\b")
 TASK_OUTPUT = re.compile(r"/tasks/[A-Za-z0-9_-]+\.output")
-SLEEP = re.compile(r"\bsleep\b")
+WAIT_LOOP = re.compile(r"\b(until|while)\b|\bsleep\b")
 # A check whose result depends on state outside the repo (a browser, a simulator, a seeded stack): never cached.
 STATEFUL = re.compile(r"\bplaywright\b|xcodebuild|test-without-building|\bcypress\b|\bdetox\b|\be2e\b")
 # A segment that only reads or names a file runs no check, even when a test file is in it.
@@ -73,31 +73,10 @@ def check_segments(cmd):
     return out
 
 
-# A status read a waiter repeats: a PR, a run, an HTTP health probe, a worker's screen, the fleet, a remote ref.
+# A status read a waiter repeats: a PR, a run, a worker's screen, the fleet, a remote ref.
 STATUS_READ = re.compile(r"\bgh (pr|run) (view|checks|list|status)\b|\bgh api\b|\bhc (read|ls)\b|\bherdr-app ls\b"
-                         r"|\bgit (fetch|ls-remote)\b"
-                         # a remote status read; a local readiness wait (localhost, 127.0.0.1) is no poll
-                         r"|\bcurl\b(?![^|;&\n]*(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0))")
-# A loop keyword or its `done`, only where a shell reads a command: a `--for "x"` flag or a quoted word is no loop.
-LOOP_WORD = re.compile(r"(?:^|[;&|({\n!]|\bdo\b|\bthen\b)\s*(until|while|for|done)\b(?![-=])")
-
-
-def loop_bodies(cmd):
-    """Each shell loop as (keyword, text from its keyword through its matching done), nested loops included."""
-    marks = [(m.start(1), m.end(1), m.group(1)) for m in LOOP_WORD.finditer(cmd)]
-    out = []
-    for i, (start, _end, word) in enumerate(marks):
-        if word == "done":
-            continue
-        depth = 0
-        stop = len(cmd)
-        for _s, e, w in marks[i:]:
-            depth += -1 if w == "done" else 1
-            if depth == 0:
-                stop = e
-                break
-        out.append((word, cmd[start:stop]))
-    return out
+                         r"|\bgit (fetch|ls-remote)\b")
+SLEEP_LOOP = re.compile(r"\b(until|while|for)\b[\s\S]*\bsleep\b")
 
 
 # A heredoc: the line that opens it (up to the end of that line), its delimiter, and its body up to the
@@ -115,19 +94,12 @@ def shell_code(cmd):
 
 def is_poll(cmd):
     """A wait done by re-reading: a loop on a background task's output file, or a sleep loop around a status
-    read, both inside the SAME loop (`until <read>; do sleep N; done` counts; a bare sleep or an unrelated
-    `for` earlier in the command does not). The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
+    read. The event-driven waits replace it: the harness notification, `hc wait --children any|all`,
     `hc wait <t>`, `gh run watch`, `gh pr checks --watch`, `gh pr merge --auto`. Judged on
     shell_code, so a heredoc a program reads as data never counts."""
     cmd = shell_code(cmd)
-    for word, body in loop_bodies(cmd):
-        if STATUS_READ.search(body) and SLEEP.search(body):
-            return True
-        if TASK_OUTPUT.search(body) and (word != "for" or SLEEP.search(body)):
-            return True
-    return False
-
-
+    return bool((TASK_OUTPUT.search(cmd) and WAIT_LOOP.search(cmd))
+                or (STATUS_READ.search(cmd) and SLEEP_LOOP.search(cmd)))
 STOP_BLOCK = re.compile(r"Stop hook (feedback|blocking error)")
 # A reply that corrects delivered work: the rework signal of DORA's change-fail and rework rates.
 # A reply saying an ask was missed or has to be repeated: the ask-coverage SLI (KPIS.md).
