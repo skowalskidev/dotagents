@@ -108,9 +108,9 @@ MUST_FIRE = [
     ("ps command field", "ps -axo pid,command", "ps with command arguments"),
     ("ps attached args field", "ps -oargs= -p 3", "ps with command arguments"),
     ("ps -O adds to default columns", "ps -O rss -p 3", "ps with command arguments"),
-    ("ps aux piped to grep", "ps aux | grep node", "ps with command arguments"),
-    ("pgrep -fl", "pgrep -fl node", "pgrep -f"),
-    ("pgrep -af", "pgrep -af next", "pgrep -f"),
+    ("ps aux piped to grep, then a chain", "ps aux | grep node && echo hi", "ps with command arguments"),
+    ("pgrep -fl in a chain", "pgrep -fl node; echo done", "pgrep -f"),
+    ("pgrep -af with a substitution", "pgrep -af $(whoami)", "pgrep -f"),
 ]
 
 MUST_NOT_FIRE = [
@@ -198,11 +198,28 @@ MUST_NOT_FIRE = [
     ("ps counted, not printed", "ps aux | wc -l"),
     ("pgrep names", "pgrep -l node"),
     ("pgrep -f pids only", "pgrep -f next-server"),
+    ("the rewritten private listing", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}"),
     # robustness: fail open
     ("empty command", ""),
     ("malformed unterminated quote", "echo 'oops stripe config"),
     ("malformed unterminated substitution", "echo $(gh auth"),
 ]
+
+
+# The two searches agents reach for first are rewritten in place, never denied (127 denials in four weeks).
+MUST_REWRITE = [
+    ("pgrep -fl", "pgrep -fl node", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}"),
+    ("pgrep -af quoted", "pgrep -af 'next dev'", "pgrep -f 'next dev' | paste"),
+    ("ps aux | grep", "ps aux | grep node", "pgrep -f node | paste"),
+    ("ps -ef | grep -v grep", "ps -ef | grep vite | grep -v grep", "pgrep -f vite | paste"),
+]
+
+
+def rewrite(command: str):
+    payload = {"tool_name": "Bash", "tool_input": {"command": command, "description": "d"}}
+    p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True, capture_output=True)
+    out = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+    return out
 
 
 def run(command: str) -> str:
@@ -213,7 +230,8 @@ def run(command: str) -> str:
         return f"CRASH rc={p.returncode} {p.stderr[-200:]}"
     if not p.stdout.strip():
         return ""
-    return json.loads(p.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    out = json.loads(p.stdout)["hookSpecificOutput"]
+    return out.get("permissionDecisionReason") or "REWRITE " + out.get("updatedInput", {}).get("command", "")
 
 
 def main() -> int:
@@ -230,6 +248,14 @@ def main() -> int:
             passes += 1
         else:
             failures.append(f"MUST NOT FIRE: {label}: {cmd!r} -> {reason[:120]!r}")
+    for label, cmd, expect in MUST_REWRITE:
+        out = rewrite(cmd)
+        new = out.get("updatedInput", {})
+        if (expect in new.get("command", "") and "permissionDecision" not in out and new.get("description") == "d"
+                and not run(new["command"])):
+            passes += 1
+        else:
+            failures.append(f"MUST REWRITE: {label}: {cmd!r} -> {json.dumps(out)[:160]}")
     # Non-Bash tools and a garbage payload are never touched.
     for raw in ('{"tool_name": "Read", "tool_input": {"command": "gh auth token"}}', "not json"):
         p = subprocess.run([sys.executable, str(GUARD)], input=raw, text=True, capture_output=True)
