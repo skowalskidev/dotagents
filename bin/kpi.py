@@ -52,22 +52,27 @@ MUTATES = re.compile(r"\bsed\b[^|;&]*\s-i\b|\bgit (merge|pull|checkout|switch|re
                      r"|\bpatch\b|\bmv\b|\bcp\b|\brm\b|>\s*[^&\s]"
                      r"|\.write_text\(|\.write\(|open\([^)]*['\"][wa]")
 SEGMENT = re.compile(r"&&|\|\||;|\n")
-ENV_PREFIX = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*")
+ENV_PREFIX = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*(\s+|$))*")
+# A command substitution runs its own command: `n=$(grep x a.test.py)` is a grep, not a check. `$((` is
+# arithmetic and stays in its segment.
+SUBSTITUTION = re.compile(r"\$\((?!\()|`")
+# Quoted text is an argument, never the program: `gate "vitest passed"` runs no test.
+QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 
 
 def check_segments(cmd):
     """The segments of a shell command that run a check (not read or name one), with the cd in effect.
     The one parser both bin/kpi.py and hooks/check-cache-guard.py use."""
     out, cwd = [], ""
-    for raw in SEGMENT.split(cmd):
-        seg = ENV_PREFIX.sub("", raw.strip())
+    for raw in SEGMENT.split(SUBSTITUTION.sub("\n", cmd)):
+        seg = ENV_PREFIX.sub("", raw.strip().rstrip(")").strip())
         words = seg.split()
         if not words:
             continue
         if words[0] == "cd" and len(words) > 1:
             cwd = words[1]
             continue
-        if words[0] in READERS or not CHECK.search(seg.split("|")[0]):
+        if words[0] in READERS or not CHECK.search(QUOTED.sub("", seg.split("|")[0])):
             continue
         out.append((cwd, re.sub(r"\s+", " ", seg.split("|")[0].strip())))
     return out

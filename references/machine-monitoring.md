@@ -31,6 +31,24 @@ metrics endpoint supplies CPU, RAM, disk and traffic series; daily resolution is
 installed sysstat collector here is ten minutes. No Hostinger route was resolved on 2026-12-12, so provider
 matching is unverified. A similar baseline or spike is corroboration, not exact provider equality.
 
+## Cadence and findings
+
+DO use `bin/machine_health.py run --root <workspace> --owner <terminal>` for a read-only pass with
+local records, or `--cleanup` to delegate cleanup to the existing reaper. The orchestrator's existing
+`obligations.py heartbeat` calls `start_due` only for a driving session: its first event at least two
+hours after the previous attempt starts one detached pass. This is event-driven, not a promise to
+sample while the orchestrator is inactive. The allowed `nightly_learning.py run` launchd event also
+starts a forced read-only pass before learning, even if quotas skip learning; its existing cleanup
+still runs after learning. No new background service is installed.
+
+DO keep one machine-health obligation in the driving workspace, addressed to its orchestrator. New
+or changed findings refresh that item; a quiet next window does not erase an unresolved OOM incident.
+The owner closes it after triage. Report low available memory, native pressure, swap >=95% used,
+disk >=90%, inodes >=95%, new OOM/Jetsam events, errors, failed units, zombies, login gaps and idle
+candidates. CPU utilization alone is not an error on a dedicated box. Admission remains owned by
+machine_allocator.py/local-capacity.py, separate from these diagnostic thresholds.
+`AGENT_MACHINE_HEALTH=off` disables triggers for offline tests and explicit holds.
+
 ## Periodic triage and cleanup
 
 DO compose the collector with the existing reaper's owner rules. A done label or age alone never grants
