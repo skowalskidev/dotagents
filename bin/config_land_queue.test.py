@@ -104,6 +104,7 @@ def test_enqueue_hands_off_and_marshal_lands_oldest_first(tmp):
     import fcntl
     fcntl.flock(lock, fcntl.LOCK_EX)
     q.enqueue(newer, HASH, "s1")
+    check(cb.load(config, "config-update/newer").get("queued_by") == "s1", "the queue submitter survives a later refusal")
     q.enqueue(older, HASH, "s2")
     check(cb.load(config, "config-update/newer").get("status") == "queued", "enqueue did not mark the branch queued")
     check(cb.stop_gate(config, "s1") == [], "the Stop gate still holds the owner of a queued branch")

@@ -250,7 +250,7 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 - DO act on every OVERDUE line before anything else in the turn, or mark it:
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
-  thread counts as progress. Stop blocks once per overdue set.
+  thread counts as progress. Stop admission uses the per-item evidence below.
 - DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
   "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). Stop blocks once
   when the turn's reply promises one and neither was registered that turn.
@@ -301,13 +301,38 @@ tasks) and names one fix per stall:
 | DRAFT RELEASED | Simon typed an exit in any session after this one's draft entry (`bin/human_record.py`) | run the queued rows now, in implementation mode |
 | NOTHING MOVING | asks are open and no worker works, no subagent runs, no background task wrote output in 10 min, no timed task is pending | drive one now, or make line 1 `Action needed: <the exact step>` |
 
-Stop blocks while a finding stands; a line-1 `Action needed:` clears DRAFT HOLD and NOTHING MOVING.
-NUMBER: at most 3 blocks per unchanged finding set, then the give-up is logged as an event.
-TEST: `python3 ~/.agents/bin/obligations.test.py` (one case per finding).
-WHY: on 11 Dec 2026 workers sat at done, draft mode held checks with the ask only in chat, the land queue
-stalled 3 h behind a hung suite lock, subagents sat about 20 min on background jobs, and the
-orchestrator stopped driving after a handover. Simon: "you really need to fix config because things keep
-going quiet".
+DO run one bounded reconciliation on every prompt, Stop and heartbeat. PR MERGED/CLOSED records closure
+with evidence; an OPEN head change repoints its exact SHA; a scheduled firing closes only after its
+result is posted as `Task <id> result: PASS|FAIL|DONE|OBSERVED <finding> | evidence: <source>`. A progress note never
+closes a firing. Keep a post-deploy runtime check open after its trigger merges. Re-own an ended or
+retired terminal's items to the current orchestrator; update the item a worker report names. An unknown
+probe proves neither completion nor a dead owner. Manual close remains for judgement calls.
+
+DO refuse every Stop, including `stop_hook_active`, until EACH open item has one of:
+- A Simon-only owner and its exact step named in the final reply's `Action needed:` block.
+- A live owner proven busy now by `bin/worker_liveness.py` and a non-idle Herdr screen, with an ETA
+  on the item's line. The orchestrator's own working turn cannot count as its future worker.
+- A matching armed wake: CronCreate followed by CronList, a live background `gh event listen`, or
+  the session's pending quota checkpoint and native timer. A saved promise alone supplies no wake.
+
+DO link timed follow-ups with `obligations.py add "<item>" --next "<action>" --task <task-id>`;
+ledger clauses use `when: task:<task-id>`. Bind an existing event wait with
+`obligations.py wake <item-id> --kind gh-event --pid <live-pid> --until <ISO-expiry>` or use
+`--kind quota` for the existing quota timer. Event listener identity includes its process birth;
+the listener must share this native agent's ancestry and target this repository. A reused PID, expired
+wait, cancelled task or unarmed timer supplies no proof.
+
+DO act on each refusal's named item and next action. An idle worker owning open work refuses Stop
+even beside an unrelated busy job or wake. A config branch this session queued and the marshal
+refused also refuses Stop until its owner repairs and re-enqueues it. Preserve other sessions' work.
+NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget;
+there is no polling loop or automatic give-up waiver. Orchestrator waits stay in the background.
+TEST: `bin/obligations.test.py` covers idle work, Simon-only allow, armed cron allow, refused branch,
+PR state/head, fired results, retired owner and worker report updates; `bin/scheduled_tasks.test.py`
+and `bin/worker_liveness.test.py` retain the scheduler and transcript controls.
+Practice: [Kubernetes controllers](https://kubernetes.io/docs/concepts/architecture/controller/)
+reconcile observed and desired state; [Stop hooks](https://code.claude.com/docs/en/hooks#stop)
+return a blocking decision with a next action. This check takes one snapshot per event.
 
 ## Asked-for work ends built
 

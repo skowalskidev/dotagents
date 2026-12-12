@@ -16,9 +16,12 @@ spec = importlib.util.spec_from_file_location("ob", Path(__file__).resolve().par
 ob = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ob)
 FAILS = []
+CHECKS = 0
 
 
 def check(cond, msg):
+    global CHECKS
+    CHECKS += 1
     if not cond:
         FAILS.append(msg)
 
@@ -179,7 +182,7 @@ tr.write_text("\n".join(json.dumps(e) for e in [
 out = ob.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": str(root), "transcript_path": str(tr)})
 check('"block"' in out and "13:00 UTC" in out, f"the Stop hook blocks the unregistered promise: {out}")
 check(ob.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": str(root), "transcript_path": str(tr),
-               "stop_hook_active": True}) == "", "never blocks a stop_hook_active continuation")
+               "stop_hook_active": True}) != "", "a stop_hook_active continuation still refuses open agent-doable work")
 (root / ".context" / "scheduled-tasks.json").write_text(json.dumps({"tasks": [
     {"id": "abc123", "job_id": "abc123", "cron": "0 20 8 12 *", "prompt": "re-read the flip at 13:00 UTC", "recurring": False,
      "created": local(0), "session": "s1", "armed_session": "s1", "status": "pending", "last_fired": None,
@@ -356,8 +359,8 @@ def kinds(hb):
 h = beat(TOP)
 check(kinds(h) == ["NOTHING MOVING"], f"open ask with nothing moving is a finding: {h['findings']}")
 check(ob.heartbeat_gate(hb_root, "hb", "Handed over; all good.") != "", "the Stop is blocked while nothing moves")
-check(ob.heartbeat_gate(hb_root, "hb", "Action needed: approve the prod write for #12\n- rest") == "",
-      "a surfaced human step (line 1 Action needed) lets the turn end")
+check(ob.heartbeat_gate(hb_root, "hb", "Action needed: approve the prod write for #12\n- rest") != "",
+      "an unrelated Action needed cannot excuse the open config task")
 check(ob.heartbeat_gate(hb_root, "hb", "No action needed\n- done") != "", "'No action needed' is not a surfaced step")
 check(kinds(beat(TOP, tasks="1")) == [], "a background task writing output counts as moving")
 # 1. workers finished, sat at done, nobody reassigned them
@@ -379,8 +382,8 @@ check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a"], ob.SUITE_
 h = beat(TOP, tasks="1")
 check(kinds(h) == ["DRAFT HOLD"] and "2 change(s)" in h["findings"][0], f"draft rows are a hold: {h['findings']}")
 check(ob.heartbeat_gate(hb_root, "hb", "Moved the X.") != "", "a draft hold not surfaced blocks the Stop")
-check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") == "",
-      "the Action needed line surfaces the hold")
+check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") != "",
+      "surfacing a hold alone cannot excuse agent-doable work")
 # 2b. a logged merge order releases its PR's draft rows (2026-12-11: orders for #2116, #2121, #2128 and #2129 sat
 # behind DRAFT HOLD for hours while every reply asked Simon to type implement)
 import decision_ledger as _dl  # noqa: E402
@@ -402,11 +405,11 @@ h = beat(TOP, tasks="1")
 check(kinds(h) == ["MERGE ORDERED", "DRAFT RELEASED"] and "1 queued change(s)" in h["findings"][1],
       f"an exit typed in another session releases the draft hold: {h['findings']}")
 (hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
-# the block is bounded: an unchanged finding set blocks at most HEARTBEAT_MAX_BLOCKS times, then is logged
+# An unchanged set stays refused; each individual snapshot remains bounded.
 (hb_root / ".context" / "x-plan.md").unlink()
 os.environ["OBLIGATIONS_TASKS"] = "0"
-got = [ob.heartbeat_gate(hb_root, "cap", "quiet") != "" for _ in range(ob.HEARTBEAT_MAX_BLOCKS + 1)]
-check(got == [True] * ob.HEARTBEAT_MAX_BLOCKS + [False], f"at most {ob.HEARTBEAT_MAX_BLOCKS} blocks per set: {got}")
+got = [ob.heartbeat_gate(hb_root, "cap", "quiet") != "" for _ in range(5)]
+check(got == [True] * 5, f"every Stop refuses the unchanged agent-doable work: {got}")
 # a worker (a Herdr terminal with a parent) is driven, not a driver: no heartbeat for it
 os.environ["OBLIGATIONS_LIVE"] = json.dumps(TOP + [{"address": "t9", "agent": "claude-code", "parent": "t1"}])
 check(ob.heartbeat(hb_root, "w", "t9")["findings"] == [], "a worker session gets no heartbeat findings")
@@ -458,5 +461,216 @@ os.environ["AGENT_DELEGATED_WORKER"] = "1"
 check("ends with a question" not in stop("q4", "go ahead", ASK), "a delegated worker is never flagged")
 os.environ.pop("AGENT_DELEGATED_WORKER")
 
-print("\n".join("FAIL " + f for f in FAILS) or "obligations: PASS")
+# 12 Dec: every obligation has its own evidence, on every Stop, and facts reconcile without manual closes.
+from unittest.mock import patch
+import scheduled_tasks as sched
+import worker_liveness as wl
+
+
+def fixture(item='review #2261', owner='t9', **extra):
+    r = Path(tempfile.mkdtemp())
+    (r / '.context').mkdir()
+    os.environ['CLAUDE_PROJECT_DIR'] = str(r)
+    ob.store_add(r, {'t': 'open', 'id': 'work', 'owner': owner, 'session': 'strict',
+                     'source': 'promise', 'item': item, 'next': 'finish the review', 'pr': '2261', **extra})
+    return r
+
+
+def snap(r, terms=(), prs=None):
+    with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps(list(terms)), OBLIGATIONS_PR_STATES=json.dumps(prs or {})):
+        return ob.ObligationSnapshot(r, 'strict', 't1', now=T).observe()
+
+
+IDLE = {'address': 't9', 'agent': 'codex', 'state': 'live', 'status': 'done', 'parent': 't1'}
+BUSY = {**IDLE, 'status': 'working'}
+with patch.object(ob, 'refused_config', return_value=[]):
+    r = fixture()
+    s = snap(r, [IDLE])
+    for _ in range(5):
+        reason = ob.continuation_gate(s, 'No action needed. #2261 owner t9 ETA 21:10')
+        check('t9 idle' in reason and 'work' in reason and 'hc send t9' in reason,
+              'idle worker with open PR refuses every Stop and names the next action')
+    s = snap(r, [BUSY]); s.screens['t9'] = '› Ask Codex to do anything\nWorking (3s • esc to interrupt)'
+    check(ob.continuation_gate(s, '#2261 owner t9 ETA 21:10') == '', f'busy worker proven by worker_liveness plus item ETA allows: {ob.continuation_gate(s, chr(35)+"2261 owner t9 ETA 21:10")}')
+    check('work' in ob.continuation_gate(s, '#2261 running'), 'no item ETA refuses')
+    s.screens['t9'] = '› Ask Codex to do anything'
+    check('work' in ob.continuation_gate(s, '#2261 ETA 21:10'), 'stale working status at idle prompt refuses')
+    ob.store_add(r, {'t': 'open', 'id': 'other', 'owner': 't1', 'session': 'strict', 'source': 'promise',
+                     'item': 'finish unrelated task', 'next': 'do it', 'pr': ''})
+    s = snap(r, [BUSY]); s.screens['t9'] = 'Working (1s • esc to interrupt)'
+    check('other' in ob.continuation_gate(s, '#2261 ETA 21:10'), 'one busy worker cannot cover another obligation')
+    r = fixture(owner='simon')
+    s = snap(r)
+    check(ob.continuation_gate(s, 'Action needed: approve #2261 production write') == '', f'all Simon-only items named allows: {ob.continuation_gate(s, "Action needed: approve #2261 production write")}')
+    check(ob.continuation_gate(s, 'Action needed: approvals\n\n1. Approve #2261 production write') == '',
+          'CommonMark blank line before the named action list remains inside the block')
+    check('work' in ob.continuation_gate(s, 'Action needed: approve #9999'), 'unrelated Action needed cannot waive an item')
+    check('work' in ob.continuation_gate(s, 'Action needed: approve #9999\n\n#2261 is waiting'), 'naming outside Action needed block refuses')
+    ob.store_add(r, {'t': 'open', 'id': 'foreign', 'owner': 't2', 'session': 'another-session',
+                     'source': 'promise', 'item': 'other session task', 'next': 'preserve', 'pr': ''})
+    check(len(snap(r).rows) == 1, 'other sessions stored obligations stay outside this Stop')
+
+    # An armed cron must match the item, the session and a live CronList mirror.
+    r = fixture(task_id='cron1', pr='')
+    task = {'id': 'cron1', 'job_id': 'cron1', 'session': 'strict', 'armed_session': 'strict',
+            'listed_session': 'strict', 'status': 'pending', 'cron': '* * * * *', 'recurring': True,
+            'created': dt.datetime.now().isoformat(), 'prompt': 'readout', 'last_fired': None}
+    sched.save(r, [task])
+    s = snap(r)
+    check(ob.continuation_gate(s, '') == '', f'armed CronList-mirrored cron allows: {ob.continuation_gate(s, "")}')
+    sched.save(r, [{**task, 'listed_session': None}])
+    check('work' in ob.continuation_gate(snap(r), ''), 'persisted unmirrored cron refuses')
+    sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': [{'id': 'cron1'}]}})
+    check(ob.continuation_gate(snap(r), '') == '', f'CronList hook supplies live mirror evidence: {ob.continuation_gate(snap(r), "")}')
+    sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': []}})
+    check('work' in ob.continuation_gate(snap(r), ''), 'missing CronList job clears old proof')
+
+    # PR reconciliation writes evidence, repoints the exact head and is idempotent.
+    for state in ('MERGED', 'CLOSED'):
+        r = fixture()
+        s = snap(r, prs={'2261': {'state': state, 'headRefOid': 'a' * 40, 'url': 'https://example.test/pr/2261'}})
+        ob.reconcile_obligations(s)
+        check(not s.rows and state in ob.store_rows(r)[-1]['evidence'], f'{state} PR closes with evidence')
+        before = len(ob.store_rows(r)); ob.reconcile_obligations(s)
+        check(len(ob.store_rows(r)) == before, 'reconciliation adds no repeated closure')
+    r = fixture(head='a' * 40, next='review ' + 'a' * 40)
+    s = snap(r, prs={'2261': {'state': 'OPEN', 'headRefOid': 'b' * 40}})
+    ob.reconcile_obligations(s)
+    check(s.rows[0]['head'] == 'b' * 40 and 'b' * 40 in s.rows[0]['next'], 'moved PR head repoints next action')
+    before = len(ob.store_rows(r)); ob.reconcile_obligations(s)
+    check(len(ob.store_rows(r)) == before, 'unchanged head does not fake progress')
+    r = fixture('smoke after deploy #2261')
+    s = snap(r, prs={'2261': {'state': 'MERGED'}}); ob.reconcile_obligations(s)
+    check(len(s.rows) == 1, 'merge triggers a post-deploy smoke but does not prove its runtime result')
+
+    # A firing without a posted result remains open; a posted result closes both linked rows.
+    r = fixture('readout', task_id='cron1', pr='')
+    fired = dt.datetime.fromtimestamp(T - 1).isoformat()
+    sched.save(r, [{**task, 'status': 'done', 'last_fired': fired, 'result': None}])
+    s = snap(r); ob.reconcile_obligations(s)
+    check(len(s.rows) == 2, 'fired cron without a result cannot silently vanish')
+    sched.save(r, [{**task, 'status': 'done', 'last_fired': fired, 'result': 'PASS https://example.test/result',
+                    'result_at': dt.datetime.fromtimestamp(T).isoformat()}])
+    s = snap(r); ob.reconcile_obligations(s)
+    check(not s.rows and 'task cron1 fired' in ob.store_rows(r)[-1]['evidence'], 'fired task with result closes readout')
+
+    for terms in ([], [{**IDLE, 'state': 'ended'}], [{**IDLE, 'agent': 'zsh'}]):
+        r = fixture(); s = snap(r, terms); ob.reconcile_obligations(s)
+        check(s.rows[0]['owner'] == 't1' and 're-dispatch' in s.rows[0]['next'], 'ended or retired owner re-owned to orchestrator')
+    r = fixture(); s = snap(r); s.terms = None; ob.reconcile_obligations(s)
+    check(s.rows[0]['owner'] == 't9', 'unknown terminal inventory does not declare an owner dead')
+    report = '<hc from="t9">REPORT TO ORCHESTRATOR: item: work | #2261 READY at ccccccc</hc>'
+    ob.reconcile_obligations(s, report)
+    check(len(s.rows) == 1 and 'ccccccc' in s.rows[0]['next'] and s.rows[0]['owner'] == 't1', 'worker report updates its named item')
+    ob.record_handoffs(r, report, 'strict')
+    check(len(ob.collect(r, '', 'strict', facts={})[0]) == 1, 'named worker report creates no duplicate obligation')
+
+# Refused branch: real queue-history and branch-record fixture, no touches to live branch state.
+r = fixture()
+common = r / 'git-common'; (common / 'agent-config-branches').mkdir(parents=True)
+(common / 'agent-config-land-history.jsonl').write_text(json.dumps({'branch': 'config-update/refused', 'result': 'blocked'}) + '\n')
+(common / 'agent-config-branches' / 'refused.json').write_text(json.dumps(
+    {'branch': 'config-update/refused', 'session': 'strict', 'status': 'blocked', 'note': 'check failed'}))
+s = snap(r); s.rows = []; del s.refused
+with patch.object(s, 'read', return_value=str(common)):
+    reason = ob.continuation_gate(s, 'No action needed')
+    check('config-update/refused' in reason and 'enqueue again' in reason, 'refused config branch refuses Stop immediately')
+    s.sid = 'other'
+    check(ob.continuation_gate(s, '') == '', 'another session refused branch is preserved')
+    record_path = common / 'agent-config-branches' / 'refused.json'
+    record = json.loads(record_path.read_text()); record['queued_by'] = 'other'; record_path.write_text(json.dumps(record))
+    check('config-update/refused' in ob.continuation_gate(s, ''), 'the actual queue submitter is responsible even when another session drafted')
+
+# Wiring: prompt, Stop (also the continuation), and heartbeat all reconcile on one bounded snapshot.
+for ev in ('UserPromptSubmit', 'Stop'):
+    r = fixture()
+    with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
+        ob.hook({'hook_event_name': ev, 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True,
+                 'last_assistant_message': 'No action needed'})
+        check(ob.store_state(r)[0]['work']['state'] == 'closed', ev + ' reconciles merged PR')
+r = fixture()
+with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
+    ob.heartbeat(r, 'strict', 't1')
+    check(ob.store_state(r)[0]['work']['state'] == 'closed', 'heartbeat reconciles merged PR')
+r = fixture()
+with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([IDLE])), patch.object(ob, 'refused_config', return_value=[]):
+    out = ob.hook({'hook_event_name': 'Stop', 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True})
+    check('idle with open work' in out, 'stop_hook_active cannot bypass open idle work')
+# Snapshot deadlines apply to all subprocess probes together.
+s = snap(r); s.deadline = time.monotonic() - 1
+with patch.object(ob.subprocess, 'run', side_effect=AssertionError('probe after deadline')):
+    check(s.read(['hc', 'ls']) is None, 'exhausted budget starts no probe')
+check(wl.inspect_terminal(BUSY, '›\nWorking (1s • esc to interrupt)')['verdict'] == 'RUNNING', 'Codex input prompt while busy is allowed')
+check(wl.inspect_terminal(BUSY, '›')['verdict'] == 'STALLED', 'idle input prompt with stale status refuses')
+
+# Review regressions: an Agent-tool owner is not a missing Herdr terminal.
+r = fixture(owner='agent-live')
+s = snap(r)
+with patch.dict(os.environ, OBLIGATIONS_SUBAGENTS=json.dumps([
+        {'agent': 'live', 'verdict': 'RUNNING', 'last_at': dt.datetime.fromtimestamp(T).isoformat()}])):
+    ob.reconcile_obligations(s)
+    check(s.rows[0]['owner'] == 'agent-live', 'Agent-tool owner is not re-owned by the Herdr inventory')
+    with patch.object(ob, 'turn_window', return_value=(T - 1, '')), patch.object(ob, 'refused_config', return_value=[]):
+        check(ob.continuation_gate(s, '#2261 ETA 21:10') == '', 'live Agent-tool worker this turn with ETA allows')
+# A result is a named finding with evidence after the firing, never a progress note.
+r = fixture('readout', pr='', task_id='cron1')
+sched.save(r, [{**task, 'status': 'done', 'last_fired': dt.datetime.fromtimestamp(T - 1).isoformat()}])
+with patch.dict(os.environ, SCHEDULED_TASKS_NOW=dt.datetime.fromtimestamp(T).isoformat()):
+    sched.on_result(r, 'strict', 'Starting the readout; still running', T - 2)
+    check(not sched.load(r)[0].get('result'), 'starting note never closes fired task')
+    for progress in ('tests running', 'in progress', 'queued', 'not complete'):
+        sched.on_result(r, 'strict', 'Task cron1 result: ' + progress + ' | evidence: https://example.test/job', T - 2)
+        check(not sched.load(r)[0].get('result'), 'nonterminal result remains open: ' + progress)
+    sched.on_result(r, 'strict', 'Task cron1 result: still running | evidence: https://example.test/job', T - 2)
+    check(not sched.load(r)[0].get('result'), 'named progress note also never closes fired task')
+    sched.on_result(r, 'strict', 'Task cron1 result: PASS | evidence: https://example.test/result', T - 2)
+    check('PASS' in sched.load(r)[0]['result'], 'firing turn explicit result with evidence is recorded')
+check(wl.inspect_terminal(BUSY, 'Old output: Working (1s • esc to interrupt)\n\n› Ask Codex to do anything')['verdict'] == 'STALLED',
+      'quoted old busy text cannot hide the current idle prompt')
+# Event listeners require exact executable, same native agent ancestry and repo target.
+r = fixture(); s = snap(r)
+origin = 'https://github.com/example/project.git\n'
+processes = f'{os.getpid()} 500 python\n123 500 gh\n500 1 codex\n'
+
+def process_read(command, *args, **kw):
+    if command[:3] == ['ps', '-p', '123']:
+        return '/usr/bin/gh Sat Dec 12 20:00:00 2026 gh event listen --repo example/project'
+    if command[:2] == ['ps', '-A']:
+        return processes
+    return origin
+with patch.object(s, 'read', side_effect=process_read):
+    check(bool(ob._listener_identity(123, s)), 'same session gh event listener for exact repo has proof')
+with patch.object(s, 'read', return_value='python Sat Dec 12 20:00:00 2026 python helper.py gh event listen --repo example/project'):
+    check(ob._listener_identity(123, s) is None, 'argument text in a non-gh process is not a listener')
+with patch.object(s, 'read', side_effect=lambda c, *a, **k: process_read(c, *a, **k).replace('--repo example/project', '--repo unrelated/project')):
+    check(ob._listener_identity(123, s) is None, 'unrelated repository cannot arm this obligation')
+with patch.object(s, 'read', side_effect=lambda c, *a, **k: process_read(c, *a, **k).replace('123 500 gh', '123 600 gh\n600 1 codex')):
+    check(ob._listener_identity(123, s) is None, 'another native session listener cannot arm this obligation')
+with patch.object(s, 'read', side_effect=lambda c, *a, **k: process_read(c, *a, **k).replace('123 500 gh', '123 600 gh\n600 500 codex')):
+    check(ob._listener_identity(123, s) is None, 'nested sibling worker cannot borrow orchestrator listener proof')
+s.rows[0]['wake'] = {'kind': 'gh-event', 'pid': 123, 'identity': 'same', 'expires': T + 5}
+with patch.object(ob, '_listener_identity', return_value='different'):
+    check(not ob.armed_wake(s.rows[0], s), 'reused PID with different birth cannot supply a wake')
+# A slow root lookup uses the same deadline as the snapshot, not another six seconds.
+r = fixture()
+clock = [100.0]
+real_root = ob._root
+
+def slow_root(cwd):
+    clock[0] += 5
+    return real_root(cwd)
+with patch.object(ob.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(ob, '_root', side_effect=slow_root), \
+        patch.object(ob.ObligationSnapshot, 'observe', autospec=True, side_effect=lambda s: s) as obs, \
+        patch.object(ob, 'continuation_gate', return_value='refuse'):
+    ob.hook({'cwd': str(r), 'session_id': 'strict', 'hook_event_name': 'Stop', 'stop_hook_active': True})
+    check(obs.call_args[0][0].deadline == 106.0, 'root lookup time is inside the shared snapshot deadline')
+# Untagged legacy notes remain visible; tagged notes from another session never join this gate.
+text = '## 2026-12-12T12:00:00Z · reconcile\n<!-- session: another -->\n- foreign -> open: preserve | owner: t8\n'
+check(ob.ledger_items(text, T, True, 'strict')[0] == [], 'tagged foreign ledger notes are excluded')
+
+r = fixture(); (r / ob.STORE).unlink()
+(r / '.context' / 'intent-ledger.md').write_text('## ' + utc(1) + ' · reconcile\n- incomplete claim -> done: done | owner: t9\n')
+s = snap(r, [IDLE])
+check(any('evidence' in x['next'] for x in s.rows), 'delegated done without evidence stays open in the new gate')
+print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

@@ -153,7 +153,7 @@ def own_task_live(entries: list) -> bool:
     return started > ended
 
 
-def inspect(path: Path, quiet_min: float, now: dt.datetime) -> dict:
+def inspect(path: Path, quiet_min: float, now: dt.datetime, checkout: bool = True) -> dict:
     agent = path.stem[len("agent-"):] if path.stem.startswith("agent-") else path.stem
     meta = {}
     try:
@@ -181,7 +181,7 @@ def inspect(path: Path, quiet_min: float, now: dt.datetime) -> dict:
     cwd = last_checkout(entries, str(last.get("cwd") or ""))
     return {"agent": agent, "verdict": verdict, "description": str(meta.get("description") or ""),
             "finished": bool(meta.get("finished")), "last_at": last_at.isoformat(), "age_min": round(age_min, 1),
-            "last_said": said[:160], "cwd": cwd, **checkout_state(cwd if verdict == "STALLED" else "")}
+            "last_said": said[:160], "cwd": cwd, **checkout_state(cwd if verdict == "STALLED" and checkout else "")}
 
 
 def subagent_dir(session: str = "", transcript: str = "") -> Path | None:
@@ -194,6 +194,21 @@ def subagent_dir(session: str = "", transcript: str = "") -> Path | None:
         if d.is_dir():
             return d
     return None
+
+
+def inspect_terminal(terminal: dict, screen: str) -> dict:
+    """Fresh Herdr status plus screen evidence; Codex's input stays visible while working."""
+    status = terminal.get("status")
+    status = status.get("state") if isinstance(status, dict) else status
+    # Read the active status area, not a quoted old output line further up the screen.
+    tail = "\n".join((screen or "").splitlines()[-10:])
+    busy = bool(re.search(r"^\s*(?:[•●◦]\s*)?(?:Working|Thinking|Running|Compacting)\s*\([^\n]*interrupt",
+                          tail, re.I | re.M))
+    idle = bool(re.search(r"(?:^|\n)\s*[❯›>]\s*(?:Ask Codex[^\n]*)?\s*(?:\n|$)", screen or ""))
+    alive = terminal.get("state") == "live" and terminal.get("agent") in ("codex", "claude-code")
+    verdict = "RUNNING" if alive and status == "working" and screen and (busy or not idle) else "STALLED"
+    return {"agent": terminal.get("address", ""), "verdict": verdict,
+            "reason": "busy screen and live status" if verdict == "RUNNING" else "idle, ended or busy evidence unavailable"}
 
 
 def line(r: dict) -> str:

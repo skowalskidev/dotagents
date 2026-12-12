@@ -156,7 +156,7 @@ def enqueue(root, reviewed, by=""):
         "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
         "attempts": 0, "not_before": 0})
     data = cb.load(root, branch)
-    cb.save(root, branch, dict(data, session=data.get("session") or by, heartbeat=now, status="queued",
+    cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
                                note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
     pid = start_marshal(root)
     order = [e["branch"] for e in entries(root)]
@@ -189,7 +189,7 @@ def finish_landed(repo, entry, out_log, how="landed"):
     if not on_main(repo, landed):
         return None
     now = time.time()
-    append_history(repo, {"branch": branch, "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
+    append_history(repo, {"branch": branch, "by": entry.get("by", ""), "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
                           "enqueued_at": entry["enqueued_at"], "landed_at": now,
                           "lag_min": round((now - entry["finished_at"]) / 60, 1), "log": str(out_log)})
     removed = subprocess.run(["git", "-C", str(repo), "worktree", "remove", root], capture_output=True).returncode == 0
@@ -200,7 +200,7 @@ def finish_landed(repo, entry, out_log, how="landed"):
 
 
 def block(repo, entry, reason, out_log):
-    append_history(repo, {"branch": entry["branch"], "result": "blocked", "sha": entry["head"],
+    append_history(repo, {"branch": entry["branch"], "by": entry.get("by", ""), "result": "blocked", "sha": entry["head"],
                           "finished_at": entry["finished_at"], "enqueued_at": entry["enqueued_at"],
                           "at": time.time(), "reason": reason, "log": str(out_log)})
     cb.block(repo, entry["branch"], entry.get("by") or "marshal",
