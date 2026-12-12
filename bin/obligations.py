@@ -1404,10 +1404,9 @@ def transcript_asks(path):
             text = ""
             if e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain"):
                 c = (e.get("message") or {}).get("content")
-                text = c if isinstance(c, str) else "\n".join(
-                    x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
+                text = _transcript_index().content_text(c)
             elif e.get("type") == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
-                text = str(e["attachment"].get("prompt") or "")
+                text = _transcript_index().content_text(e["attachment"].get("prompt") or "")
             for a in split_asks(own_words(text)):
                 if a:
                     out.append((_local(e.get("timestamp", "")) or 0, e.get("sessionId", ""), a))

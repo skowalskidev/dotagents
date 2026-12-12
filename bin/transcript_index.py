@@ -208,6 +208,17 @@ def tail_lines(path: str, n: int) -> list:
     return out[::-1]
 
 
+def content_text(content) -> str:
+    """The typed text of a message's content: a string as is, or the text blocks of a block list joined by newlines.
+    Image and other blocks are dropped: a queued message with a screenshot holds base64 data, and str() of the list
+    fed 200 KB of it to every prompt regex (2026-12-12: `kpi.py session` ran past 15 min on such prompts)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+    return ""
+
+
 def last_assistant_text(path: str, joiner: str = "\n") -> str:
     """The newest non-empty main-chain assistant text, found by reading the file from its end."""
     for line in reverse_lines(path):
