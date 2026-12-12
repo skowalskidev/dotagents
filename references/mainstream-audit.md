@@ -26,7 +26,6 @@ DO update a row when its script changes job or a follow-up lands. TEST: every ro
 | `bin/port-slot.sh`, `bin/port-registry.sh` | Gives each worktree a stable lane of dev ports | Bind to port 0; get-port [7]; portfinder | get-port 38M npm downloads/week; portfinder 20M/week | **Keep.** A random free port changes every boot, and the lane must stay stable for a browser tab and Simon's phone. Reconciles against `lsof`, the OS truth. |
 | `bin/kill-orphan-workers.sh`, process-group teardown | Finds and stops orphaned framework workers | Process groups (`setsid`, `kill -- -PGID`); tini / dumb-init in containers [8] | POSIX; tini 11.3k stars, dumb-init 7.3k | **Keep.** Already uses process groups; tini/dumb-init are PID-1 shims for containers, not a fit for a dev Mac. |
 | `bin/state_retention.py` | Compacts closed records of state files into a gzip archive | logrotate [9] (Linux), newsyslog (macOS) | logrotate 1.6k stars, shipped by every major distro | **Keep.** logrotate rotates whole files by size or age; this keeps open records live and moves closed ones, a semantic logrotate lacks. It cites logrotate and Kafka compaction. |
-| `bin/agents-redact.py` | Scrubs secrets and PII from metrics before they leave the machine | gitleaks [10]; detect-secrets | gitleaks 31.7k stars (already in the Brewfile); detect-secrets 4.7k | **Follow-up: wrap.** Feed gitleaks' maintained rule set (`gitleaks stdin`) as a second detector in the nightly path; keep the in-process scrub on the hook path for speed. Needs a parity test on recorded events first. |
 | `bin/session-reaper.py`, `bin/merged_branches.py` | Remove finished worktrees and merged branches | `git worktree prune`, `git fetch --prune`, GitHub "Automatically delete head branches" | git and GitHub official | **Keep**: both already call these and add the gates git lacks (open PR, live session, unique commits, squash merges `git branch --merged` cannot see). |
 | `bin/repo_freshness.py` | Fast-forwards idle main checkouts | `git fetch` + `git merge --ff-only`; `git maintenance` | git official | **Keep**: a thin wrapper over the git commands, with their docs cited. |
 | `bin/transcript_index.py` | Reads a growing transcript from the last byte offset | Filebeat / Fluent Bit tail registry semantics | Elastic and CNCF projects | **Keep**: a 244-line stdlib port of the registry idea; running a log shipper per hook call would cost more than it saves. |
@@ -44,7 +43,6 @@ DO update a row when its script changes job or a follow-up lands. TEST: every ro
 7. get-port (https://github.com/sindresorhus/get-port; https://www.npmjs.com/package/get-port); portfinder (https://github.com/http-party/node-portfinder)
 8. tini (https://github.com/krallin/tini); dumb-init (https://github.com/Yelp/dumb-init)
 9. logrotate (https://github.com/logrotate/logrotate)
-10. gitleaks (https://github.com/gitleaks/gitleaks); detect-secrets (https://github.com/Yelp/detect-secrets)
 
 ## Top findings
 

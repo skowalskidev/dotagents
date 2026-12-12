@@ -9,6 +9,11 @@ The route checked: an edit to Simon's config repo (~/.agents, its worktrees incl
 Skill tool, or a read of its SKILL.md on a host without one, per bin/skill_event.py) is flagged. A question-only turn edits nothing and is
 never flagged. Whether a general change needed the full spine depends on its size, which a transcript cannot
 show, so that route stays a written rule (references/testing-strategy.md § Quick path).
+The plan gate: once /sk:meta-dotagents-copilot-start-here-for-any-task has run and the session then edits any
+file (outside .context, the scratchpad and /tmp), /sk:work-does-this-make-sense-to-build must also run, or a
+`Not using /sk:work-does-this-make-sense-to-build: <reason>` line must say why (a Light quick-path change).
+Four prose fixes (c9a2db19, f9b2fa3b, a17c8285, 1d5a1b9f) put the judgement in skill text and Simon still named
+the skill 114 times; this is the mechanical backstop.
 Every other route comes from bin/skill_match.py: a skill the last request matched and neither ran nor declined
 (`Not using /sk:<name>: <reason>`), and a sign-in ask while a resolved connector route holds no outcome.
 """
@@ -21,6 +26,9 @@ from pathlib import Path
 CONFIG = str(Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")))
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SKILL = "agent-config-update"
+START = "sk:meta-dotagents-copilot-start-here-for-any-task"
+GATE = "sk:work-does-this-make-sense-to-build"
+SCRATCH = ("/.context/", "/.intent-ledger/", "/private/tmp/", "/tmp/", "/scratchpad/")
 
 
 def tool_uses(path):
@@ -58,24 +66,35 @@ def _skill_event():
     return mod
 
 
-ROUTING_V = 2  # bump when _routing_step changes what it records
+ROUTING_V = 3  # bump when _routing_step changes what it records
 
 
 def _routing_init():
-    return {"edited": "", "routed": False}
+    return {"edited": "", "routed": False, "started": False, "gated": False, "plan_edit": ""}
 
 
 def _routing_step(state, entry, _streams):
     """The first config edit outside .context and whether the config-update skill ran, folded per entry."""
     for block in (entry.get("message") or {}).get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text" and "Not using /" + GATE in block.get("text", ""):
+            state["gated"] = True
         if not (isinstance(block, dict) and block.get("type") == "tool_use"):
             continue
         n, i = block.get("name"), block.get("input") or {}
+        invoked = _skill_event().invoked(n, i)
+        if START in invoked:
+            state["started"] = True
+        if GATE in invoked:
+            state["gated"] = True
+        p = str(i.get("file_path", "") or i.get("notebook_path", ""))
+        if (n in EDITS and p and state["started"] and not state["plan_edit"]
+                and not any(s in p for s in SCRATCH)):
+            state["plan_edit"] = p
         path = str(i.get("file_path", ""))
         if (n in EDITS and not state["edited"] and path.startswith(CONFIG + "/") and "/.context/" not in path
                 and "/.intent-ledger/" not in path):
             state["edited"] = path
-        if "sk:" + SKILL in _skill_event().invoked(n, i):
+        if "sk:" + SKILL in invoked:
             state["routed"] = True
     return state
 
@@ -90,9 +109,13 @@ def missed(path):
         return []
     except Exception:
         state, _ = ti.fold_memory(path, _routing_init, _routing_step)
+    rows = []
+    if state.get("plan_edit") and not state.get("gated"):
+        rows.append(f"planned work edited ({state['plan_edit']}) without /{GATE}: run it on the plan's parts "
+                    "(correct, change, drop or greenlight each), or write `Not using /" + GATE + ": <reason>`")
     if not state["edited"] or state["routed"]:
-        return []
-    return [f"config edited ({state['edited']}) without /sk:{SKILL}: route it through the skill "
+        return rows
+    return rows + [f"config edited ({state['edited']}) without /sk:{SKILL}: route it through the skill "
             "(/sk:meta-dotagents-copilot-start-here-for-any-task routes every ask)"]
 
 

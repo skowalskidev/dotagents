@@ -341,7 +341,7 @@ Owned by `rules/process.md` § "Run to completion". Simon, 2026-12-05: "update t
 mistakes like that by seeing if things can be done better ie a planning and reasoning stage with common
 sense to not delay things unneccesairly".
 
-DO run one pass of four questions before marking any step `BLOCKED`, deferred or queued, and before
+DO run one pass of five questions before marking any step `BLOCKED`, deferred or queued, and before
 pausing a worker. Take the first route that works:
 - **(a) now:** a machine or connector already available runs it right away (e.g. the main machine runs a
   read-only prod read or a ticket create for a remote worker through its `connector_registry.py` route,
@@ -352,15 +352,22 @@ pausing a worker. Take the first route that works:
   green check on the same head), and the shortest job goes first on a shared resource (one Simulator,
   one lease).
 - **(d) in parallel:** independent steps start together instead of one after another.
+- **(e) done before:** an earlier session of this project got past the same wall. Search its
+  transcripts and plans before calling a capability missing, e.g.
+  `rg -l -i "<capability words>" ~/.claude/projects/<project dir>/*.jsonl <repo>/.context/*-plan.md`,
+  then reuse the route that worked (a key already on the machine, a script that passed the guard, the
+  upload path that succeeded).
 Every existing gate holds on every route: production writes, paid calls, Simon-only approvals,
 credential boundaries. DEFAULT: defer only when none applies, written as
-`deferred: <reason>; tried: a/b/c/d` with one clause per route saying why it failed.
+`deferred: <reason>; tried: a/b/c/d/e` with one clause per route saying why it failed.
 DON'T defer to the orchestrator's own later resume, "tonight" or "tomorrow" a step a live machine can run
 now.
 TEST: every BLOCKED or deferred line in a hand-back names the routes it tried, and none of them could
 have run at the time (the fix for connector steps deferred to the next day while the main machine was up,
 server workers paused on a Mac restart, a short job queued behind a long one on the one Simulator, and
-videos re-recorded where reuse proof was enough).
+videos re-recorded where reuse proof was enough; and an Android walk "blocked" on a key the machine
+already held, scripted checks skipped at a 403 earlier sessions had run past, a store upload debugged
+without reading how the last one succeeded).
 
 ## Close the session
 
@@ -679,6 +686,13 @@ failed in its next production runs until Simon spotted it).
 - Identify the foundational assumptions the plan rests on (especially third-party platform capabilities) and do detailed research on each before building anything — building around a false assumption is the worst failure mode.
 - Verify what's possible three ways: (1) the codebase itself — read the actual branches, git diffs, and source, never descriptions of them; (2) online — official docs plus how popular production products actually do it; (3) empirically — a small isolated spike (T0) against the real service before anything else.
 - When docs contradict each other or observed behavior, the empirical spike is the tiebreaker.
+- **DO hold every stage that depends on an open research question until its verdict lands:** builders,
+  tests, screenshots and walks on an approach the research could replace wait; the research runs first
+  at top priority, and only work it cannot change runs beside it. Name the held stages and the question
+  in the plan. TEST: no commit, test run or capture on a researched approach predates the verdict that
+  chose it (the fix for builders, tests and screenshots kept running while a package-vs-custom-code
+  check was open: switching cost 59 commits plus redone tests and captures, and Simon asked twice
+  "should you not do the research and decide first?").
 - Plan a concrete fallback for every risky assumption in case the spike disproves it.
 - For empirical verification, tell me which credentials/mode you need (test vs prod key, sandbox vs live) and prefer sandbox/test so verification can't pollute production.
 - If an assumption can't be verified with a simple script (needs a second account/another platform/too complex), don't block: create a prioritized follow-up backlog ticket with an explanation — unless it's mission-critical, in which case flag exactly what you need from me now.

@@ -231,6 +231,9 @@ or ONE-OFF (the fix for "new tasks use Codex", saved from a one-night quota swit
 chain that `references/session-performance.md` § Local evidence for a config change owns. A prior fix
 marked RECURRED was wrong or unenforced: say which, and enforce the new change (hook, land-check refusal,
 contract test) when prose already failed.
+**DO run `/sk:work-does-this-make-sense-to-build` on each surviving learning's proposed change before
+drafting it** (cause chain, data, a patch only with a named reason); a REFUTED or ALREADY-DONE part
+drafts nothing.
 **DO run `/sk:meta-verify-best-most-popular-approaches-online` on the practice each learning adopts,
 every time,** or record `n/a: <why>` for a local preference.
 Both land as the commit body's `Evidence:` block and `Practice:` line; `bin/config-land-check.py`

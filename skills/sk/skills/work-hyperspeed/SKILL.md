@@ -353,13 +353,7 @@ fixed file's cause, analyse every run, heal only what RECURS — is shared and d
 - **Write the round's log to `.context/hyperspeed/<run-id>/reconcile.json`** (durable per
   `rules/process.md`), in that section's schema, plus `parts`, `rounds` and each part's status file (the
   run's `status/` dir sits right beside this log) so the analysis sees the partition, not only the fixes.
-  **Then emit a compact run row to the dotagents store, so the parallel engine stops being invisible to
-  the optimizer** (`bin/superspeed-analyse.py` and `bin/superspeed-dispatch.sh` currently read `uses:0`
-  because they execute in headless slices that never report back): pipe a summary — `run_id`,
-  `kind:"hyperspeed"`, `parts`, `rounds`, the rework count, `optimized:false`, and `boundary` — to the
-  ONE shared writer, `echo '<event-json>' | ~/.agents/bin/agents-log.py runs`. That `runs` collection
-  is exactly what `/sk:agent-config-self-optimize-analysis-after-run`'s backlog query already reads, so
-  this closes the loop (nothing writes `runs` today). Run that analysis `<run-dir>` after each round.
+  Run `/sk:agent-config-self-optimize-analysis-after-run <run-dir>` after each round.
 - **A hand-run round leaves reconcile + partition data, not `claude -p` token/timing telemetry**, so the
   analyser judges partition quality and rework, not idle-capacity. That is the honest limit, and it is
   enough to cut the next partition better.

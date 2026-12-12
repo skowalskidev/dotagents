@@ -43,6 +43,7 @@ which is why benchmarking tools prefer counted work to timers.
 | Ask coverage | Asks open past their SLA (4 h) with no stated blocker; a `blocked` verdict pauses the timer | = 0 | same → `obligations.asksOpenPastSla` |
 | Quality | Rework rate (keyword proxy, read beside the transcript): requests followed by a correction ("no", "you didn't", "still", "fix that") | ≤ 0.05 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Quality | Contract criteria failing on main | = 0 | `bin/config-land-check.py` |
+| Quality | Config parts broken past 24 h with no repair or named blocker: a hook or MCP server that cannot start or crashes without blocking, a failed `com.agents.*` job | = 0 | `bin/config_health.py` (SessionStart line via `hooks/config-status.sh`; a scan starts every nightly run, which repairs `config` parts first) |
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |
 | Speed | Output tokens per request, median | down | `bin/kpi.py` (reported; load-independent effort) |
 | Speed | Stop-hook blocks per request | ≤ 0.3 | `hooks/intent-ledger.sh` skips paused turns |

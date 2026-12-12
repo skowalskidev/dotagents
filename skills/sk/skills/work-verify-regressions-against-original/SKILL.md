@@ -23,7 +23,7 @@ It composes, and does not restate:
 ## Stage 1 · Name the flows and the base
 
 DO list every existing user flow the diff reaches (`git diff --name-status <base>...HEAD`, then the
-routes, screens and pay steps each changed file serves), per platform: web and iPhone, each in the
+routes, screens and pay steps each changed file serves), per platform the repo ships (web, iPhone, and Android when the app has one, on the emulator), each in the
 storefront or region the ask names (US by default). The base is `origin/<default branch>` after
 `git fetch` unless `--base` names another ref.
 DO name the vanilla path of each flow: the variant a new person gets with every new switch of this
