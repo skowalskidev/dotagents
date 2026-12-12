@@ -674,6 +674,13 @@ the hand-back of a move holds the new absolute path and every app that still sto
 fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
 found" after the `~/.claude` to `~/.agents` move).
 
+**DO put every finished file deliverable (a PDF, report, handoff doc, image) in front of Simon in the
+hand-back that delivers it:** send it with the host's file tool where one exists (SendUserFile in the
+desktop app), otherwise open it (`open <file>`, or `open -R <file>` to reveal it in Finder), and name its
+absolute path. DON'T hand over a relative path or a bare filename. TEST: each delivered file has a send
+or open in the same turn (the fix for "where is the pdf i want to open in finder", "open pdf in finder"
+and "open the pdf for me").
+
 ## Status table
 
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
