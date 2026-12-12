@@ -621,6 +621,33 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/worker_liveness.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/machine_status.py": {
+        "mission": "Simon and agents can inspect every machine from one terminal without opening a vendor dashboard or exposing credentials.",
+        "purpose": "One read-only collector for native fleet metrics, sanitized log metadata, sysstat history and private local records.",
+        "criteria": [
+            "Probe the local Mac and every Herdr machine; unknown discovery or reads remain explicit unknowns, never zeros.",
+            "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
+            "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
+            "Read existing sysstat history without installing a service; retain seven days of samples and thirty days of safe event metadata in private state.",
+            "Keep bin/machine_status.test.py passing without reading live services or signalling any process.",
+        ],
+    },
+    "references/machine-monitoring.md": {
+        "mission": "Machine monitoring uses one accurate, safe method on macOS and Linux, with each uncertainty visible.",
+        "purpose": "Shared definitions, history, research and triage for status and periodic health skills.",
+        "criteria": [
+            "Defines CPU sampling, RAM and RSS accounting, units and missing history; requires time-aligned provider comparisons.",
+            "Keeps cleanup at the reaper owner boundary and points recurring config repairs to config-update and config-sync.",
+        ],
+    },
+    "skills/sk/skills/monitor-machine-status/SKILL.md": {
+        "mission": "Simon gets an accurate fleet status table on demand without visiting separate dashboards.",
+        "purpose": "Thin entry for the shared read-only machine status collector and its history.",
+        "criteria": [
+            "Runs bin/machine_status.py for every Herdr machine and the local Mac and composes references/machine-monitoring.md.",
+            "Labels missing data and provider differences and never treats stale counts as permission to kill.",
+        ],
+    },
     "bin/health-pulse.py": {
         "mission": "Simon sees each morning which production signal broke or degraded, with evidence, without opening five dashboards or touching prod data.",
         "purpose": "Runs every read-only probe a project's monitor block enables and prints a digest ranked worst first, plus a dated snapshot.",
