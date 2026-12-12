@@ -563,25 +563,77 @@ def run_suite(root, *extra, timeout):
             record_suite_time(root, time.monotonic() - started)
 
 
+HOST_GAPS = "agent-config-host-gaps.json"
+PASS_LINE = re.compile(r"^PASS  ([a-z0-9-]+)$", re.M)
+
+
+def host_gaps(root):
+    """Criteria the suite host left to this machine last time (it skipped them or failed them for its own
+    environment), so the next run starts them here while the host runs the rest."""
+    try:
+        got = json.loads(open(os.path.join(common_dir(root), HOST_GAPS), encoding="utf-8").read()).get("criteria", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [c for c in got if isinstance(c, str)]
+
+
+def record_host_gaps(root, here, host_passed):
+    """Keep the list current: add this run's hand-backs, drop any the host now passes (an installed tool)."""
+    keep = [c for c in dict.fromkeys(host_gaps(root) + list(here)) if c not in set(host_passed)]
+    path = os.path.join(common_dir(root), HOST_GAPS)
+    with contextlib.suppress(OSError):
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"criteria": keep, "at": dt.datetime.now(dt.timezone.utc).isoformat()}, f)
+        os.replace(tmp, path)
+
+
 def _suite_under_lock(root, extra, timeout):
-    """The suite run itself, with the suite lock held by run_suite."""
+    """The suite run itself, with the suite lock held by run_suite. The criteria the host handed back last time
+    start here at the same moment as the host run, so this machine's share overlaps the host's instead of
+    following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
     host = suite_host()
-    remote = remote_suite(root, host, extra, timeout) if host else None
-    if remote is None:
+    if not host:
         return local_suite(root, *extra, timeout=timeout)
-    skipped = SKIP_LINE.findall(remote.stdout)
-    failed = FAIL_LINE.findall(remote.stdout)
-    if remote.returncode and not failed:
-        return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
-    here = list(dict.fromkeys(skipped + failed))
-    if not here:
-        return remote
-    # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
-    # is decided by its run here (2026-12-03: two criteria failed only on the server and blocked a landing).
-    local = local_suite(root, *[a for c in here for a in ("--only", c)], timeout=timeout)
-    shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
-    return subprocess.CompletedProcess(remote.args, local.returncode,
-                                       shown + "\n[here]\n" + local.stdout, remote.stderr + local.stderr)
+    early = host_gaps(root)
+    pool = early_run = None
+    if early:
+        import concurrent.futures
+        pool = concurrent.futures.ThreadPoolExecutor(1)
+        early_run = pool.submit(local_suite, root, *extra, *[a for c in early for a in ("--only", c)], timeout=timeout)
+    try:
+        remote = remote_suite(root, host, extra, timeout)
+        if remote is None:
+            return local_suite(root, *extra, timeout=timeout)
+        skipped = SKIP_LINE.findall(remote.stdout)
+        failed = FAIL_LINE.findall(remote.stdout)
+        if remote.returncode and not failed:
+            return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
+        here = list(dict.fromkeys(skipped + failed))
+        record_host_gaps(root, here, PASS_LINE.findall(remote.stdout))
+        if not here:
+            return remote
+        # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
+        # is decided by its run here (2026-12-03: two criteria failed only on the server and blocked a landing).
+        runs = []
+        if early_run is not None:
+            try:
+                runs.append(early_run.result())
+            except subprocess.TimeoutExpired:
+                pass
+        decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + FAIL_LINE.findall(r.stdout)}
+        rest = [c for c in here if c not in decided]
+        if rest:
+            runs.append(local_suite(root, *[a for c in rest for a in ("--only", c)], timeout=timeout))
+        passed = {c for r in runs for c in PASS_LINE.findall(r.stdout)}
+        rc = 0 if all(c in passed for c in here) else (
+            EXIT_LOAD_TIMEOUT if any(r.returncode == EXIT_LOAD_TIMEOUT for r in runs) else 1)
+        shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
+        return subprocess.CompletedProcess(remote.args, rc, shown + "\n[here]\n" + "\n".join(r.stdout for r in runs),
+                                           remote.stderr + "".join(r.stderr for r in runs))
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
 
 class Deferred(Exception):
