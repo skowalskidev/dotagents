@@ -74,6 +74,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check(kpi.check_segments("cat a.test.ts && grep vitest x") == [] and
           kpi.check_segments("cd pkg && CI=1 npx vitest run a.test.ts | tail -5") == [("pkg", "npx vitest run a.test.ts")],
           "reads are not checks; a check keeps its cd and drops the pipe")
+    # Reads the cache guard denied as repeated checks on 2026-12-12: a bare assignment naming a test
+    # file, a grep inside $(...), and a test name inside a quoted argument.
+    for read in ("f=hooks/c.test.py; grep -n x $f",
+                 'sed -n "$(grep -n x hooks/c.test.py | cut -d: -f1),+2p" hooks/c.test.py',
+                 'n=$(grep -n "^def run(" hooks/g.test.py | cut -d: -f1); sed -n "$((n+2)),$((n+9))p" hooks/g.test.py',
+                 'bash hooks/intent-ledger.sh gate "vitest and playwright passed"'):
+        check(kpi.check_segments(read) == [], f"a read is not a check: {read} -> {kpi.check_segments(read)}")
+    check(kpi.check_segments("out=$(python3 bin/x.test.py)") == [("", "python3 bin/x.test.py")],
+          "a check inside a command substitution is still a check")
 
 # A multi-day orchestrator transcript is measured, not skipped: the old 64 MB cap left out every orchestrator
 # (11 sessions in the 14-day window on 2026-12-10). Its usual re-ask wording ("I already told you") counts.
@@ -147,9 +156,11 @@ with tempfile.TemporaryDirectory() as d:
 # A sleep loop around a status read is a poll too (2026-12-03: 49 polls, a merge-queue sleep loop, repeated hc read).
 for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; done",
             "while true; do hc read t4; sleep 20; done",
-            "for i in 1 2 3; do gh run view 99; sleep 60; done"):
+            "for i in 1 2 3; do gh run view 99; sleep 60; done",
+            "while true; do python3 ~/.agents/bin/config_land_queue.py status | grep x; sleep 240; done"):
     check(kpi.is_poll(cmd), f"a sleep loop around a status read must count as a poll: {cmd}")
-for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4"):
+for cmd in ("gh pr view 12 --json state", "hc wait --children any", "gh run watch 99", "hc read t4",
+            "python3 ~/.agents/bin/config_land_queue.py wait --branch config-update/x"):
     check(not kpi.is_poll(cmd), f"a single read or an event wait is not a poll: {cmd}")
 
 # A heredoc a program reads is data; one a shell reads runs (2026-12-02: a python - heredoc editing a

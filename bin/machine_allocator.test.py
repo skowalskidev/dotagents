@@ -51,6 +51,19 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
 
 
 class HardFilters(unittest.TestCase):
+    def test_full_fixed_swap_refuses_even_an_idle_dedicated_box(self):
+        load = dict(IDLE_LINUX, swap_total_gib=8.0, swap_free_gib=33 / 1024)
+        self.assertIn('swap full', alloc.thrash_reason(load, dict(LINUX, dedicated=True)))
+        self.assertEqual(alloc.place([LINUX], {'box': load}, task())['placements'], [])
+        for change in ({'swap_free_gib': 1.0}, {'swap_total_gib': 0},
+                       {'swap_total_gib': None}, {'swap_free_gib': None}):
+            self.assertIsNone(alloc.thrash_reason(dict(load, **change), LINUX))
+
+    def test_mac_pressure_pauses_heavy_admission(self):
+        self.assertIn('memory pressure', alloc.thrash_reason({'memory_pressure_level': 2}, MAC))
+        self.assertIn('memory pressure', alloc.thrash_reason({'memory_pressure_level': 4}, MAC))
+        self.assertIsNone(alloc.thrash_reason({'memory_pressure_level': 1}, MAC))
+
     def test_ios_task_on_linux_only_fleet_is_refused_with_a_reason(self):
         result = alloc.place([LINUX], {'box': IDLE_LINUX}, task(kind='ios'))
         self.assertEqual(result['placements'], [])

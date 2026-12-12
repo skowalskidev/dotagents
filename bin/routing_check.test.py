@@ -13,7 +13,7 @@ def transcript(*uses):
     f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
     for name, inp in uses:
         block = {"type": "text", "text": inp} if name == "__text__" else {"type": "tool_use", "name": name, "input": inp}
-        f.write(json.dumps({"message": {"content": [block]}}) + "\n")
+        f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [block]}}) + "\n")
     f.close()
     return f.name
 
@@ -51,5 +51,10 @@ if gated(rc.missed(transcript(start, ("Write", {"file_path": "/Users/x/w/.contex
     FAILS.append("a plan-file write after start-here was flagged")
 if gated(rc.missed(transcript(app))):
     FAILS.append("an edit with no start-here run was flagged by the plan gate")
+if not any('resolve github.' in row for row in rc.skill_misses(transcript(
+        text('Action needed: Sign in to GitHub to play the PR video.')))):
+    FAILS.append('an unmatched browser-first GitHub login ask with no resolve passed the Stop route')
+if rc.skill_misses(transcript(text('No action needed. Authenticated GitHub media fetch succeeded.'))):
+    FAILS.append('an authenticated media success triggered a login gate')
 print("\n".join("FAIL " + f for f in FAILS) or "routing_check: PASS")
 sys.exit(1 if FAILS else 0)

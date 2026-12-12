@@ -4,7 +4,8 @@ This private configuration provides Simon's cross-project skills, rules, hooks a
 `README.md` covers installation and the inventory; `AGENTS.md` covers maintenance instructions.
 
 Worker briefs, relays and known vendor dashboards share a connector-first check. Dashboard fallback
-requires recorded API failures; ordinary browsing and app previews remain available.
+requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
+human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
 
 ## Claude and Codex
 

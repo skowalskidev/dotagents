@@ -304,6 +304,43 @@ DO classify the failure before selecting a remedy:
 TEST: each blocker names its host/profile, exact action, checked paths and evidence; an unverified
 tool listing or blank browser never becomes a service-wide auth diagnosis.
 
+## Connector-first browser and login checks
+
+DO apply this section alongside Capability diagnosis before reporting a route failed.
+
+DO resolve the exact service capability before the first account-service step. Browser tools receive
+connector-first context; UI walks, local previews and ordinary browsing remain available. Known vendor
+dashboards also require recorded API, CLI, MCP and app-route failures before fallback. The shared owner
+is `bin/connector_fallback.py`, called by `hooks/connector-first-guard.py` and the Stop routing check.
+
+DO ask for human login or dashboard access only after this session's completed resolver output and
+recorded outcomes cover every returned route. A command with no result is no receipt; an unrelated
+provider's lookup cannot clear the ask. A successful route serves the read; resolve a different missing
+capability separately. Empty resolution is valid evidence: check exposed tools and authenticated CLIs,
+offer `/sk:setup-connectors`, then use the authorized no-API path (e.g. OS metrics for an unconfigured
+hosting vendor). TEST: `bin/connector_fallback.test.py`, `bin/skill_match.test.py` and
+`bin/routing_check.test.py` replay missing resolve, incomplete outcomes and their valid controls.
+
+### GitHub media and asset reads
+
+DO route GitHub-hosted PR media and asset reads through `connector_registry.py resolve github.read`
+first and try the authenticated `gh` route before asking for a browser login. In the private provider
+record, expose `github.media.read` and `github.assets.read` through the existing read route's
+`alsoServes` list; keep its account and boundary unchanged. This is a route note, not a new credential
+store. If the lookup is empty, discover the host's existing authenticated GitHub CLI and record its
+route through `/sk:setup-connectors` before using it.
+
+DO fetch the exact remote media through the resolved route with credentials consumed inside the
+fetch process, never printed or embedded in an artifact. Verify its SHA-256 and decode the downloaded
+bytes. Keep that result distinct from browser playback proof; when browser playback is required,
+reuse those same remote bytes in the test browser and check playback there. Do not call a successful
+fetch or ffmpeg decode proof of playback on GitHub's page.
+
+Source: [GitHub CLI authenticated API requests](https://cli.github.com/manual/gh_api) and
+[GitHub release asset downloads](https://docs.github.com/en/rest/releases/assets#get-a-release-asset),
+checked 2026-12-12. Release-asset API instructions do not establish support for every PR attachment URL;
+use the exact action's route recipe and record its result.
+
 ## Official account connectors and completion messages
 
 DO start with the official connector offered by the active host. For Slack, use Claude's
