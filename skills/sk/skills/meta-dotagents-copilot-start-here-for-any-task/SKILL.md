@@ -66,6 +66,14 @@ applied through to a verified finish — resuming the main thread after any tang
   confirmation. With no ticket, the prompt defines the authorized scope.
 - Write the plan + progress to a DURABLE tracker — the harness Task list AND `.context/`
   (`rules/process.md`) — so a restart or a hand-off resumes it, not memory.
+- **DO invoke `/sk:work-does-this-make-sense-to-build` on the recorded plan's parts before the first edit,
+  whichever skill the task routed to** (the spine, `/sk:agent-config-update`, a front door), and again when
+  a new part joins the plan mid-run. Apply each verdict to the plan: BUILD goes ahead, BUILD-CHANGED
+  rewrites the part, REFUTED drops it with its evidence, DECIDE goes to Simon in the one end block. A Light
+  quick-path change writes `Not using /sk:work-does-this-make-sense-to-build: <reason>` instead.
+  TEST: `bin/routing_check.py` holds the Stop when this skill ran, a file was then edited, and neither the
+  verdict run nor that line exists (the fix for a health check and a cloud-store removal built before any
+  verdict, and Simon naming the skill 114 times, 2026-08-13 to 2026-12-12).
 
 ## Step 3 — the ALWAYS-ON progress bar
 
