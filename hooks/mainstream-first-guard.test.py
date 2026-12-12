@@ -2,7 +2,7 @@
 """Both directions for hooks/mainstream-first-guard.py, driven the way the harness drives it (JSON on stdin).
 
 Denies: a new config-repo utility with no `mainstream:` line. Notes: a new utility elsewhere, an added
-dependency (manifest edit or install command), the first uncapped heavy run of a session. Silent: the
+or dropped dependency (manifest edit or install/remove command, pubspec.yaml included), the first uncapped heavy run of a session. Silent: the
 marked utility, tests, an edit to an existing script, unchanged manifests, a capped run, the second run,
 `npm ci`, `pip install -r`, and a malformed payload.
 """
@@ -42,6 +42,8 @@ def main() -> int:
         (proj / "scripts").mkdir(parents=True)
         (proj / "package.json").write_text(json.dumps({"dependencies": {"react": "19"}}))
         (proj / "Brewfile").write_text('brew "jq"\n')
+        (proj / "pubspec.yaml").write_text("name: app\ndependencies:\n  flutter:\n    sdk: flutter\n  health: ^13.1.4\n"
+                                           "  json_annotation: ^4.9.0\ndev_dependencies:\n  test: any\n")
         w = lambda path, content: {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": content}}
 
         expect("new config utility, no marker", run(w(cfg / "retry.py", "import time\n")), "deny", "mainstream:")
@@ -64,10 +66,25 @@ def main() -> int:
                 {"old_string": 'brew "jq"', "new_string": 'brew "jq"\nbrew "watchexec"'}]}}), "note", "watchexec")
         expect("requirements Write", run(w(proj / "requirements.txt", "tenacity>=9\n")), "note", "tenacity")
 
+        pub = str(proj / "pubspec.yaml")
+        expect("pubspec dep dropped", run({"tool_name": "Edit", "tool_input": {
+            "file_path": pub, "old_string": "  health: ^13.1.4\n", "new_string": ""}}), "note", "keep-the-package")
+        expect("pubspec dep added", run({"tool_name": "Edit", "tool_input": {
+            "file_path": pub, "old_string": "  test: any\n", "new_string": "  test: any\n  mocktail: ^1.0.0\n"}}),
+            "note", "mocktail")
+        expect("pubspec constraint bump", run({"tool_name": "Edit", "tool_input": {
+            "file_path": pub, "old_string": "^4.9.0", "new_string": "^4.12.0"}}), "silent")
+        expect("package.json dep dropped", run({"tool_name": "Edit", "tool_input": {
+            "file_path": str(proj / "package.json"), "old_string": '"react": "19"', "new_string": ""}}),
+            "silent")  # an emptied manifest is not a swap
+
         b = lambda cmd, sid="s-test": {"tool_name": "Bash", "session_id": sid, "tool_input": {"command": cmd}}
         expect("npm add", run(b("cd x && pnpm add -D get-port")), "note", "get-port")
         expect("brew install", run(b("brew install watchexec")), "note", "watchexec")
         expect("npm ci", run(b("npm ci")), "silent")
+        expect("flutter pub add", run(b("flutter pub add health")), "note", "health")
+        expect("flutter pub remove", run(b("flutter pub remove health")), "note", "keep-the-package")
+        expect("npm uninstall", run(b("npm uninstall date-fns")), "note", "date-fns")
         expect("pip -r", run(b("pip install -r requirements.txt")), "silent")
         sid = f"mf-test-{os.getpid()}"
         expect("first uncapped playwright", run(b("npx playwright test", sid)), "note", "Resource preflight")
