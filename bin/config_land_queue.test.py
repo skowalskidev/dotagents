@@ -12,11 +12,13 @@ of three landings gets one coalesced post-merge after the last, and the pending 
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -123,6 +125,38 @@ def run_case(fn):
             fn(tmp)
         except Exception as error:  # noqa: BLE001 - one failing case must not hide the rest
             FAILS.append(f"{fn.__name__}: {type(error).__name__}: {error}")
+
+
+def test_detached_marshal_uses_the_canonical_node_runtime(tmp):
+    if sys.platform != "darwin":
+        return  # node-runtime.zsh is the Mac's existing shell wiring
+    workspace = Path(tmp) / "workspace with spaces"
+    workspace.mkdir()
+    config = make_repo(workspace)
+    runtime = config / "bin" / "node-runtime.zsh"
+    runtime.parent.mkdir()
+    shutil.copyfile(HERE / "node-runtime.zsh", runtime)
+    current = Path(tmp) / "nvm" / "versions" / "node" / "v24.99.0" / "bin"
+    old = Path(tmp) / "old-bin"
+    for folder in (current, old):
+        folder.mkdir(parents=True)
+        for name in ("node", "npm", "npx"):
+            path = folder / name
+            path.touch()
+            path.chmod(0o700)
+    result = Path(tmp) / "selected-node"
+    probe = Path(tmp) / "probe.py"
+    probe.write_text("from pathlib import Path\nimport shutil\n"
+                     f"Path({str(result)!r}).write_text(shutil.which('node') or '')\n")
+    with patch.dict(os.environ, HOME=tmp, NVM_DIR=str(Path(tmp) / "nvm"),
+                    PATH=str(old) + os.pathsep + os.defpath), \
+         patch.object(q, "marshal_pid", return_value=0), \
+         patch.object(q, "live_script", return_value=probe), \
+         patch.object(q, "live_root", return_value=config):
+        pid = q.start_marshal(config)
+        os.waitpid(pid, 0)
+    check(result.exists() and result.read_text() == str(current / "node"),
+          "detached marshal inherited legacy Node instead of the canonical Node 24 runtime")
 
 
 def test_enqueue_hands_off_and_marshal_lands_oldest_first(tmp):
@@ -403,6 +437,7 @@ if __name__ == "__main__":
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_a_pipeline_fix_jumps_the_queue, test_the_marshal_reloads_when_a_landing_changes_its_script,
+                 test_detached_marshal_uses_the_canonical_node_runtime,
                  test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only):
         run_case(case)
     for f in FAILS:

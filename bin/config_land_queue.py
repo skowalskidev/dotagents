@@ -183,7 +183,12 @@ def start_marshal(root):
         marshal(repo)
         return os.getpid()
     log = open(common(root) / MARSHAL_LOG, "a", encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, str(live_script(repo)), "--root", str(repo), "marshal"],
+    cmd = [sys.executable, str(live_script(repo)), "--root", str(repo), "marshal"]
+    runtime = Path(repo) / "bin" / "node-runtime.zsh"
+    if sys.platform == "darwin" and runtime.is_file():
+        cmd = ["/bin/zsh", "-f", "-c", 'source "$1" && shift && exec "$@"',
+               "config-marshal", str(runtime), *cmd]
+    proc = subprocess.Popen(cmd,
                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=str(repo))
     return proc.pid
 
