@@ -612,7 +612,7 @@ def _suite_under_lock(root, extra, timeout):
         if remote is None:
             return local_suite(root, *extra, timeout=timeout)
         skipped = SKIP_LINE.findall(remote.stdout)
-        failed = FAIL_LINE.findall(remote.stdout)
+        failed = failed_criteria(remote)
         if remote.returncode and not failed:
             return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
         here = list(dict.fromkeys(skipped + failed))
@@ -627,7 +627,7 @@ def _suite_under_lock(root, extra, timeout):
                 runs.append(early_run.result())
             except subprocess.TimeoutExpired:
                 pass
-        decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + FAIL_LINE.findall(r.stdout)}
+        decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + failed_criteria(r)}
         rest = [c for c in here if c not in decided]
         if rest:
             runs.append(local_suite(root, *[a for c in rest for a in ("--only", c)], timeout=timeout))
@@ -635,8 +635,9 @@ def _suite_under_lock(root, extra, timeout):
         rc = 0 if all(c in passed for c in here) else (
             EXIT_LOAD_TIMEOUT if any(r.returncode == EXIT_LOAD_TIMEOUT for r in runs) else 1)
         shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
+        shown_err = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stderr)
         return subprocess.CompletedProcess(remote.args, rc, shown + "\n[here]\n" + "\n".join(r.stdout for r in runs),
-                                           remote.stderr + "".join(r.stderr for r in runs))
+                                           shown_err + "".join(r.stderr for r in runs))
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
@@ -698,7 +699,7 @@ def rerun_failed_once(root, suite, what, budget):
     """Rerun only the criteria a pre-land run named as failed, once, as post-merge does: a load flake passes,
     a real break fails again. Passes only when every one of them reports PASS on the rerun (2026-12-03: three
     landings in a row failed on timing tests in criteria their diffs did not touch, under Mac load)."""
-    failed = list(dict.fromkeys(FAIL_LINE.findall(suite.stdout)))
+    failed = failed_criteria(suite)
     note(f"{what} failed {', '.join(failed)}; rerunning those once")
     try:
         again = run_suite(root, *[a for c in failed for a in ("--only", c)], timeout=budget)
@@ -746,7 +747,7 @@ def contract_suite(root, tree, affected=None):
             suite = run_suite(root, "--last-failed", timeout=budget)
         except subprocess.TimeoutExpired:
             fail(f"the retry of {what}'s timed-out criteria timed out under load")
-    if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and FAIL_LINE.findall(suite.stdout):
+    if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and failed_criteria(suite):
         suite = rerun_failed_once(root, suite, what, budget)
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
@@ -1025,8 +1026,8 @@ def report(root, row, text):
 
 
 def failed_criteria(suite):
-    """The criterion ids a suite run names as FAIL, at most 5."""
-    return [ln.split()[1] for ln in (suite.stdout + suite.stderr).splitlines() if ln.startswith("FAIL ")][:5]
+    """Every exact criterion FAIL from either captured stream, in first-seen order."""
+    return list(dict.fromkeys(FAIL_LINE.findall(suite.stdout + "\n" + suite.stderr)))
 
 
 @contextlib.contextmanager

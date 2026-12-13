@@ -455,8 +455,9 @@ CRITERIA: list[tuple[str, str]] = [
     ("suite-reruns-only-named-or-last-failed-criteria",
      "--only <text> runs just the criteria whose id contains it, and --last-failed runs just the "
      "ones the previous run recorded as failed in the worktree's git dir (every criterion when none "
-     "are recorded), so a fix batch is confirmed without a full run; only a full unfiltered pass "
-     "on a clean checkout records its tree for the land check to reuse."),
+     "are recorded), so a fix batch is confirmed without a full run. A root shared-file change never "
+     "adds an empty match token. A complete exact-tree pass, including --affected selecting every "
+     "criterion, is recorded for reuse; partial and --only runs never record a full pass."),
     ("skill-context-lines-load-in-isolated-worktrees",
      "No sk skill carries a dynamic-context (`!`) line, so every sk skill loads inside a "
      "worktree-isolated agent. Claude Code refused ship-review there with \"names git in a form too "
@@ -4354,6 +4355,19 @@ def check_suite_runs_at_background_priority() -> None:
 
 
 def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
+    from unittest.mock import patch
+    def unrelated():
+        return 'no shared document references'
+    def readme():
+        return read('README.md')
+    fixture = [('unrelated', 'unrelated'), ('readme', 'root readme')]
+    with patch.dict(globals(), CRITERIA=fixture):
+        chosen = affected_criteria(['README.md'], {'unrelated': unrelated, 'readme': readme})
+        check([cid for cid, _ in chosen] == ['readme'],
+              f'a root README change selected unrelated criteria through an empty token: {chosen}')
+        check(is_full_selection(fixture, []), 'all selected criteria must qualify for exact-tree reuse')
+        check(not is_full_selection(fixture[:1], []), 'a partial selection cannot record a full pass')
+        check(not is_full_selection(fixture, ['readme']), 'an explicit --only run remains filtered')
     cheap = "structure-rules-stay-within-budget"
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "lastfailed.json"
@@ -4694,7 +4708,8 @@ def affected_criteria(files: list[str], checks: dict) -> list:
         p = Path(f)
         tokens.add(f)
         if p.name in SHARED_NAMES:  # many files share this name: match the file's own path and owner only
-            tokens.add(p.parent.name)
+            if p.parent.name:
+                tokens.add(p.parent.name)
             if p.name == "SKILL.md":
                 always.add("routing-every-skill")
             continue
@@ -4728,6 +4743,11 @@ def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[li
         chosen = [c for c in chosen if any(o in c[0] for o in only)]
         why = (why + "; " if why else "") + f"--only {' '.join(only)}"
     return chosen, why
+
+
+def is_full_selection(selected, only):
+    """Coverage, not an invocation flag, decides whether the clean-tree pass can be reused."""
+    return len(selected) == len(CRITERIA) and not only
 
 
 def main() -> int:
@@ -4766,7 +4786,7 @@ def main() -> int:
     if not selected:
         print(f"no criterion matches ({why})", file=sys.stderr)
         return 2
-    full = len(selected) == len(CRITERIA) and not args.only and not args.affected
+    full = is_full_selection(selected, args.only)
     tree_before = clean_tree() if full else ""
     if why:
         print(f"{why}: {len(selected)} of {len(CRITERIA)} criteria")
