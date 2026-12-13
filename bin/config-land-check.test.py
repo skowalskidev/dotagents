@@ -6,7 +6,7 @@ a bare origin, a stub contract suite and a stub secret scan, so nothing touches 
 lock or the network. Covers: two landers validate in parallel and both land (merge queue); a waiter names the holder; the
 bounded wait ends non-zero; a killed holder releases the lock; a suite pass recorded for the same tree
 is reused and one for another or a stale tree is not; a suite timeout under load, or a suite exit 75,
-gets one retry and a real failure none.
+gets one retry and a named failure gets one confirming rerun.
 """
 import importlib.util
 import json
@@ -274,11 +274,12 @@ def test_a_criterion_the_host_fails_is_decided_here():
     """The host's FAIL and SKIP criteria re-run here; the run here decides (2026-12-03: another Ruby and no system
     fonts on the server failed two criteria that pass on the Mac)."""
     calls = []
-    host_out = "PASS  a\nFAIL  fonts\n      -> system fonts missing\nSKIP  sim: needs macos\n2 pass / 1 fail\n"
+    host_out = "PASS  a\nSKIP  sim: needs macos\n2 pass / 1 fail\n"
+    host_err = "FAIL  fonts\n      -> system fonts missing\n"
     real_remote, real_local, real_host = mod.remote_suite, mod.local_suite, mod.suite_host
     try:
         mod.suite_host = lambda: "box"
-        mod.remote_suite = lambda root, host, extra, timeout: subprocess.CompletedProcess(["ssh"], 1, host_out, "")
+        mod.remote_suite = lambda root, host, extra, timeout: subprocess.CompletedProcess(["ssh"], 1, host_out, host_err)
         def local(root, *extra, timeout):
             calls.append(extra)
             return subprocess.CompletedProcess(["here"], 0, "PASS  fonts\nPASS  sim\n2 pass / 0 fail\n", "")
@@ -288,11 +289,14 @@ def test_a_criterion_the_host_fails_is_decided_here():
             r = mod.run_suite(str(repo.config), "--affected", "x", timeout=60)
         check(r.returncode == 0, f"host-fail: a criterion passing here still failed the run: {r.stdout}")
         check(calls == [("--only", "sim", "--only", "fonts")], f"host-fail: wrong criteria re-run here: {calls}")
-        check("\nFAIL  fonts" not in r.stdout and "HOST-FAIL fonts" in r.stdout, f"host-fail: output still names a FAIL: {r.stdout}")
-        mod.local_suite = lambda root, *e, timeout: subprocess.CompletedProcess(["here"], 1, "FAIL  fonts\n", "")
+        check(not mod.failed_criteria(r) and "HOST-FAIL fonts" in r.stderr,
+              f"host-fail: stderr still names a FAIL: {r.stderr}")
+        mod.local_suite = lambda root, *e, timeout: subprocess.CompletedProcess(["here"], 1, "", "FAIL  fonts\n")
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(tmp)
-            check(mod.run_suite(str(repo.config), timeout=60).returncode == 1, "host-fail: a failure here must fail")
+            failed = mod.run_suite(str(repo.config), timeout=60)
+            check(failed.returncode == 1 and mod.failed_criteria(failed) == ["fonts"],
+                  "host-fail: a local stderr failure must remain a named failure")
     finally:
         mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
 
@@ -763,7 +767,8 @@ def test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite():
         calls, before = Path(tmp) / "calls", repo.origin_main()
         mod.record_suite_pass(str(wt), "0" * 40, "config-contract.test.py")
         result = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), STUB_SUITE_EXITS="1")
-        check(result.returncode == 1 and "the contract suite failed" in result.stderr and len(calls_of(calls)) == 1,
+        check(result.returncode == 1 and "the contract suite failed" in result.stderr
+              and calls_of(calls) == ["", "--only stub-criterion"],
               f"other tree: a pass on another tree let the suite skip: {result.stderr!r} {calls_of(calls)}")
         tree = git(wt, "rev-parse", "HEAD^{tree}")
         mod.record_suite_pass(str(wt), tree, "config-contract.test.py")
@@ -807,6 +812,10 @@ def test_a_timeout_under_load_retries_once():
 
 def test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not():
     """Pre-land reruns only the failed criteria once; landing proceeds only if each passes (2026-12-03)."""
+    both = subprocess.CompletedProcess([], 1, "FAIL  a\nFAIL  b\nFAIL sub-check text\n",
+                                      "FAIL  b\nFAIL  c\nFAIL  d\nFAIL  e\nFAIL  f\nFAIL  g\n")
+    check(mod.failed_criteria(both) == list("abcdefg"),
+          "failure ids must include both streams, deduplicate, reject nested text and retain more than five")
     calls = []
     real_run, real_note = mod.run_suite, mod.note
     try:
@@ -815,14 +824,14 @@ def test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not():
             calls.append(extra)
             if "--only" in extra:
                 return subprocess.CompletedProcess(["s"], 0, "PASS  cap\n1 pass / 0 fail\n", "")
-            return subprocess.CompletedProcess(["s"], 1, "PASS  a\nFAIL  cap\nFAIL sub-check text\n", "")
+            return subprocess.CompletedProcess(["s"], 1, "PASS  a\n", "FAIL  cap\nFAIL sub-check text\n")
         mod.run_suite = flaky
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(tmp)
             mod.contract_suite(str(repo.config), "t" * 40, affected=["x"])
         check(calls[-1] == ("--only", "cap"), f"preland rerun: wrong rerun call {calls}")
         def broken(root, *extra, timeout):
-            return subprocess.CompletedProcess(["s"], 1, "FAIL  cap\n", "")
+            return subprocess.CompletedProcess(["s"], 1, "", "FAIL  cap\n")
         mod.run_suite = broken
         refused = False
         try:
@@ -865,8 +874,8 @@ def test_load_timeout_criteria_are_retried_alone():
         wt3 = repo.worktree("rho", "r.txt")
         calls3 = Path(tmp) / "calls3"
         real = repo.run(wt3, "--reviewed", repo.digest(wt3), STUB_SUITE_CALLS=str(calls3), STUB_SUITE_EXITS="1")
-        check(real.returncode == 1 and len(calls_of(calls3)) == 1,
-              f"a real failure must not be retried: {calls_of(calls3)}")
+        check(real.returncode == 1 and calls_of(calls3) == ["", "--only stub-criterion"],
+              f"a real failure must block after one named confirming rerun: {calls_of(calls3)}")
 
 
 def test_a_landing_takes_the_suite_lock_before_queued_validations():
