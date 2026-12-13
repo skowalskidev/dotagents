@@ -326,7 +326,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("intake-has-an-off-switch", "AGENT_INTAKE_GATE=off skips duplicate plan initialization for delegated headless work."),
     ("delegated-worker-leaves-supervisor-record-alone",
      "A headless worker marked AGENT_DELEGATED_WORKER=1 gets no plan, dashboard or ledger instruction from "
-     "intake or the intent ledger, creates no record, and is told to return its result instead."),
+     "intake or the intent ledger, creates no record, and is told to return its result instead. Default "
+     "test fixtures isolate caller worker/resume context; explicit worker and resumed cases stay covered."),
 
     # --- Hooks in general -------------------------------------------------------------
     ("hooks-all-wired-and-executable",
@@ -632,14 +633,21 @@ def hook_commands() -> list[str]:
     return out
 
 
+def fixture_env(**overrides) -> dict:
+    """Default fixtures model a direct task; worker/resume cases opt in explicitly."""
+    e = {k: v for k, v in os.environ.items()
+         if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")}
+    e.update(overrides)
+    return e
+
+
 def intake(mode: str, payload: dict, env: dict | None = None) -> str:
-    e = dict(os.environ)
+    e = fixture_env(AGENT_SESSION_ROOT_DIR=str(INTAKE_TEST_DIR / "session-roots"))
     e.pop("AGENT_INTAKE_GATE", None)
     if env:
         e.update(env)
     e["AGENT_INTAKE_STATE_DIR"] = str(INTAKE_TEST_DIR)
     e["AGENT_SESSION_LEARNING_DIR"] = str(INTAKE_TEST_DIR / "session-learning")
-    e.setdefault("AGENT_SESSION_ROOT_DIR", str(INTAKE_TEST_DIR / "session-roots"))
     e["AGENT_HOME"] = str(ROOT)
     payload = dict(payload)
     payload.setdefault("cwd", str(INTAKE_WORK_DIR))
@@ -849,10 +857,9 @@ def check_session_learning_gates_archive_line() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
-               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-               "CLAUDE_CODE_SESSION_ID": "learn-contract"}
-        env.pop("AGENT_DELEGATED_WORKER", None)
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
+                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
+                          CLAUDE_CODE_SESSION_ID="learn-contract")
         hook = ROOT / "hooks" / "intent-ledger.sh"
         transcript = base / "t.jsonl"
         call = json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
@@ -981,9 +988,8 @@ def check_runtime_asks_met_only_in_production() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
-               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo)}
-        env.pop("AGENT_DELEGATED_WORKER", None)
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
+                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo))
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
         def invoke(mode, prompt=None, active=False):
@@ -1040,10 +1046,8 @@ def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
         entry = "\n## 2026-01-01T00:00:00Z · ask · session old\n\n```\nan older ask line\n```\n"
         (repo / ".context" / "intent-ledger.md").write_text("# Intent ledger\n" + entry * 7500)
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
-               "CLAUDE_PROJECT_DIR": str(repo)}
-        env.pop("AGENT_DELEGATED_WORKER", None)
-        env.pop("AGENT_SESSION_RESUMED", None)
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT), AGENT_INTENT_LEDGER="on",
+                          CLAUDE_PROJECT_DIR=str(repo))
 
         def submit(sid, prompt):
             payload = json.dumps({"cwd": str(repo), "session_id": sid, "prompt": prompt})
@@ -1081,8 +1085,8 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
-               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo)}
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
+                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo))
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
         def invoke(mode, prompt=None, active=False, background=()):
@@ -1426,9 +1430,9 @@ def check_session_keeps_one_root_in_nested_worktrees() -> None:
                        check=True, capture_output=True)
         roots = str(base / "roots")
 
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
-               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-               "AGENT_SESSION_ROOT_DIR": roots, "CLAUDE_CODE_SESSION_ID": "root-contract"}
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
+                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
+                          AGENT_SESSION_ROOT_DIR=roots, CLAUDE_CODE_SESSION_ID="root-contract")
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
         def submit(cwd: Path, prompt: str) -> None:
@@ -1544,6 +1548,17 @@ def check_intake_has_an_off_switch() -> None:
 
 
 def check_delegated_worker_leaves_supervisor_record_alone() -> None:
+    from unittest.mock import patch
+    direct = INTAKE_TEST_DIR / "direct-fixture-workspace"
+    direct.mkdir(exist_ok=True)
+    inherited_roots = INTAKE_TEST_DIR / "inherited-roots-must-stay-unused"
+    with patch.dict(os.environ, AGENT_DELEGATED_WORKER="1", AGENT_SESSION_RESUMED="1",
+                    AGENT_SESSION_ROOT_DIR=str(inherited_roots)):
+        out = intake("submit", {"session_id": "contract-direct-fixture", "cwd": str(direct),
+                                "prompt": "refactor the fixture module"})
+    check("TASK ROUTING" in out and len(list((direct / ".context").glob("*-plan.md"))) == 1,
+          "Default intake fixture inherited its caller's worker/resume context.")
+    check(not inherited_roots.exists(), "Intake fixture wrote to inherited session-root state.")
     root = INTAKE_TEST_DIR / "delegated-worker-workspace"
     root.mkdir(exist_ok=True)
     worker = {"AGENT_DELEGATED_WORKER": "1"}
@@ -1557,6 +1572,12 @@ def check_delegated_worker_leaves_supervisor_record_alone() -> None:
     record = INTAKE_TEST_DIR / "session-learning" / "contract-worker.json"
     check(record.is_file() and json.loads(record.read_text()).get("verdict") == "empty",
           "A delegated worker's session was not recorded `empty`, so it waits in the learning queue.")
+    resumed = INTAKE_TEST_DIR / "resumed-fixture-workspace"
+    resumed.mkdir(exist_ok=True)
+    out = intake("submit", {"session_id": "contract-resumed-fixture", "cwd": str(resumed),
+                            "prompt": "continue the existing task"}, env={"AGENT_SESSION_RESUMED": "1"})
+    check("AUTO-RESUMED SESSION" in out and not (resumed / ".context").exists(),
+          "Explicit resumed fixture no longer preserves its no-new-record behavior.")
     living = (ROOT / "rules" / "living-plan.md").read_text()
     check("AGENT_DELEGATED_WORKER=1" in living, "rules/living-plan.md has no delegated-worker exception.")
     with tempfile.TemporaryDirectory(prefix="worker-ledger-test-") as tmp:
@@ -1970,7 +1991,7 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
             check(hook_name in fired, f"{case['tool']}: `decides` names {hook_name}, which does not fire.")
             payload = json.dumps({"hook_event_name": case["event"], "tool_name": case["tool"],
                                   "tool_input": case.get("tool_input", {})})
-            env = {k: v for k, v in os.environ.items()
+            env = {k: v for k, v in fixture_env().items()
                    if k not in ("AGENT_TEST_VIEWPORT_MAX_H", "AGENT_ALLOW_PATTERN_KILL",
                                 "AGENT_ALLOW_DAEMON", "AGENT_ALLOW_MAIN_COMMIT", "AGENT_ROLE")}
             result = subprocess.run([str(ROOT / "hooks" / hook_name)], input=payload, text=True,
@@ -2122,9 +2143,8 @@ def check_handback_closes_merged_session_branch() -> None:
         git(repo, "remote", "set-head", "origin", "main")
         git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
         sid = "merged-branch-contract"
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
-               "CLAUDE_PROJECT_DIR": str(wt), "CLAUDE_CODE_SESSION_ID": sid}
-        env.pop("AGENT_DELEGATED_WORKER", None)
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT), AGENT_INTENT_LEDGER="on",
+                          CLAUDE_PROJECT_DIR=str(wt), CLAUDE_CODE_SESSION_ID=sid)
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
         def run(mode, payload=None, args=()):
@@ -2159,9 +2179,9 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
             subprocess.run(["git", "init", "-q", "-b", "feature/x", str(d)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
         sid = "ship-gate-contract"
-        env = {**os.environ, "HOME": str(home), "AGENT_HOME": str(ROOT),
-               "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-               "CLAUDE_CODE_SESSION_ID": sid}
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
+                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
+                          CLAUDE_CODE_SESSION_ID=sid)
         hook = ROOT / "hooks" / "intent-ledger.sh"
         pushes = home / ".agents" / ".intent-ledger" / (sid + ".pushes")
 
@@ -3727,7 +3747,7 @@ def _check_no_inline_doc(var: str, guard: Path) -> None:
 def check_main_commit_guard_refuses_inline_self_approval() -> None:
     guard = ROOT / "hooks" / "git-commit-guard.py"
     var = "AGENT_ALLOW_MAIN_COMMIT"
-    base = {k: v for k, v in os.environ.items()
+    base = {k: v for k, v in fixture_env().items()
             if k not in (var, "AGENT_ALLOW_COMMIT_M", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
                          "AGENT_DELEGATED_WORKER", "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE")}
     with tempfile.TemporaryDirectory() as tmp:

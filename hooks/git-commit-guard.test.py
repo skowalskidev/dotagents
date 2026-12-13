@@ -16,6 +16,7 @@ import sys
 import time
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 # These cases pin the keyword rules, which are also the fallback when the Haiku step gives no verdict; bin/haiku_judge.test.py
 # covers the judged path with a stub. Off here so no case calls the model.
@@ -1342,6 +1343,7 @@ def standing_order_failures(only: str) -> tuple:
     return failures, ran
 
 
+@patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "0", "AGENT_SESSION_RESUMED": "0"})
 def typed_first_failures(only: str) -> tuple:
     """The user's logged typed order is read before the monitoring, bot and own-repo checks, so their reads
     can never spend its time budget (2026-12-08: a re-queue under a standing typed order was refused twice as
@@ -1374,6 +1376,11 @@ def typed_first_failures(only: str) -> tuple:
     if reason or calls != ["typed"]:
         failures.append(f"typed-first: a standing order did not win first: reason={reason[:200]!r} calls={calls}")
 
+    with patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):
+        reason = mod.merge_denial(payload, margs, str(TMP), scan)
+    if "delegated worker" not in reason:
+        failures.append("typed-first: an explicit worker escaped its merge denial")
+
     calls.clear()
     mod.standing_order = lambda *_a, **_k: (calls.append("typed"), {})[1]
     mod.inherited_order = lambda *_a, **_k: (None, "")
@@ -1386,7 +1393,7 @@ def typed_first_failures(only: str) -> tuple:
     if calls[:2] != ["typed", "monitoring"] or "no message orders it" not in reason:
         failures.append(f"typed-first: with no order the later paths did not decide: reason={reason[:200]!r} "
                         f"calls={calls}")
-    return failures, 2
+    return failures, 3
 
 
 LONG_MB = 150
