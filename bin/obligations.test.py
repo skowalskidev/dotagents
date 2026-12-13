@@ -656,6 +656,25 @@ with patch.dict(os.environ, SCHEDULED_TASKS_NOW=dt.datetime.fromtimestamp(T).iso
     check(not sched.load(r)[0].get('result'), 'named progress note also never closes fired task')
     sched.on_result(r, 'strict', 'Task cron1 result: PASS | evidence: https://example.test/result', T - 2)
     check('PASS' in sched.load(r)[0]['result'], 'firing turn explicit result with evidence is recorded')
+# A result posted in a LATER turn still closes the firing (2026-12-13: a background export finished after the firing
+# turn ended, and CronList had cleared armed_session once the one-shot left the listing; the row stayed open for good).
+r = fixture('readout', pr='', task_id='cron1')
+sched.save(r, [{**task, 'armed_session': None, 'status': 'done', 'last_fired': dt.datetime.fromtimestamp(T - 3600).isoformat()}])
+with patch.dict(os.environ, SCHEDULED_TASKS_NOW=dt.datetime.fromtimestamp(T).isoformat()):
+    sched.on_result(r, 'strict', 'Task cron1 result: FAIL 6 of 8 archived | evidence: export log', T - 2)
+    check('FAIL' in (sched.load(r)[0].get('result') or ''), 'later-turn result from the creating session is recorded')
+    sched.save(r, [{**task, 'session': 'other', 'armed_session': None, 'status': 'done',
+                    'last_fired': dt.datetime.fromtimestamp(T - 3600).isoformat()}])
+    sched.on_result(r, 'strict', 'Task cron1 result: PASS | evidence: log', T - 2)
+    check(not sched.load(r)[0].get('result'), 'another session cannot post the result')
+# A self-owned item whose job this session is running passes Stop with an item ETA and the armed session wake.
+r = fixture(owner='t1', pr='')
+s = snap(r)
+with patch.object(ob, 'refused_config', return_value=[]):
+    check(ob.continuation_gate(s, 'work: export running, ETA 15:25') == '', 'self owner with item ETA and armed wake allows')
+    check('work' in ob.continuation_gate(s, 'work: export running'), 'self owner without an ETA refuses')
+    (r / '.context' / 'scheduled-tasks.json').unlink()
+    check('work' in ob.continuation_gate(s, 'work: export running, ETA 15:25'), 'self owner with ETA but no wake refuses')
 check(wl.inspect_terminal(BUSY, 'Old output: Working (1s • esc to interrupt)\n\n› Ask Codex to do anything')['verdict'] == 'STALLED',
       'quoted old busy text cannot hide the current idle prompt')
 # Event listeners require exact executable, same native agent ancestry and repo target.

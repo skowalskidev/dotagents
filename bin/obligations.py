@@ -640,8 +640,11 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         awaiting_result = t.get("last_fired") and not t.get("result")
         if kind not in ("overdue", "pending") and not awaiting_result:
             continue
+        nxt = (f"post `Task {t.get('id')} result: PASS|FAIL|DONE|OBSERVED <finding> | evidence: <source>` in the final "
+               f"message, or name task-{t.get('id')} with an ETA while its job runs" if awaiting_result else
+               f"run its prompt, then scheduled_tasks.py done {t.get('id')}")
         d = {"id": "task-" + str(t.get("id")), "source": "scheduled", "owner": "t1", "pr": "",
-             "session": t.get("armed_session") or t.get("session", ""), "item": t["prompt"][:120], "next": f"run its prompt, then scheduled_tasks.py done {t.get('id')}",
+             "session": t.get("armed_session") or t.get("session", ""), "item": t["prompt"][:120], "next": nxt,
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
     return out, old
@@ -848,6 +851,15 @@ def action_block(said):
             break
         block.append(line)
     return "\n".join(block)
+
+
+def _wake_armed(snapshot):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import scheduled_tasks
+        return scheduled_tasks.wake_armed(snapshot.root, snapshot.sid)
+    except Exception:
+        return False
 
 
 def armed_wake(row, snapshot):
@@ -1086,6 +1098,10 @@ def continuation_gate(snapshot, said, require_wake=False):
             continue
         eta = any(_named(r, line) and re.search(r"\bETA\s*[:=]?\s*\d", line, re.I) for line in said.splitlines())
         if eta and owner_kind(owner) == "worker" and snapshot.busy(owner):
+            continue
+        # This session owns it (a background job it started, a scheduled run it is mid-way through): the item ETA plus
+        # the armed SESSION WAKE cron guarantee it resumes; the harness also re-invokes it when the job exits.
+        if eta and owner_kind(owner) == "self" and _wake_armed(snapshot):
             continue
         # Agent-tool workers use worker_liveness, and must be linked by id and fresh tool activity this turn.
         sub = next((s for s in _subagents(snapshot.sid, snapshot.transcript, snapshot.now)

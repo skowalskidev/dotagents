@@ -57,6 +57,14 @@ def wake_prompt(sid):
             'Remove this recurring wake with CronDelete only when no agent-owned item remains.')
 
 
+def wake_armed(root, sid, tasks=None):
+    """This session's recurring SESSION WAKE cron is armed by an actual CronCreate receipt and still due."""
+    tasks = load(Path(root)) if tasks is None else tasks
+    return any(t.get('session') == sid and t.get('status') == 'pending' and t.get('prompt') == wake_prompt(sid)
+               and t.get('armed_session') == sid and t.get('job_id') and t.get('cron') == WAKE_CRON
+               and t.get('recurring') and state(t, now())[0] in ('pending', 'overdue') for t in tasks)
+
+
 def session_wake(root, sid, rows):
     """Require an actual same-session CronCreate receipt; never fabricate a job from a saved intention."""
     if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
@@ -67,9 +75,7 @@ def session_wake(root, sid, rows):
               and r.get('status') not in ('simon', 'done', 'closed')
               and not (r.get('source') == 'scheduled' and r.get('item', '').startswith('SESSION WAKE ['))]
     if active:
-        armed = [t for t in tasks if t.get('armed_session') == sid and t.get('job_id')
-                 and t.get('cron') == WAKE_CRON and t.get('recurring') and state(t, now())[0] in ('pending', 'overdue')]
-        if armed:
+        if wake_armed(root, sid, tasks):
             return ''
         return 'SESSION WAKE MISSING: run CronCreate ' + json.dumps(dict(cron=WAKE_CRON, prompt=wake_prompt(sid), recurring=True))
     if tasks:
@@ -275,16 +281,18 @@ def on_list(root: Path, payload: dict) -> None:
     save(root, tasks)
 
 
-def on_result(root: Path, sid: str, said: str, turn_start: float | None) -> None:
-    """A firing is not completion until the firing turn posts its result."""
-    if not said.strip() or not turn_start:
+def on_result(root: Path, sid: str, said: str, turn_start: float | None = None) -> None:
+    """A firing is not completion until a turn of the session that fired it posts its result. The result may land
+    in any later turn (a background job finishing after the firing turn ends); CronList clears armed_session once a
+    one-shot leaves the listing, so the durable fired_session and creator session also count."""
+    if not said.strip():
         return
     tasks, changed = load(root), False
     for t in tasks:
-        if t.get("armed_session") != sid or not t.get("last_fired"):
+        if sid not in (t.get("fired_session"), t.get("armed_session"), t.get("session")) or not t.get("last_fired"):
             continue
         fired = dt.datetime.fromisoformat(t["last_fired"]).timestamp()
-        if fired < turn_start - 5 or fired > now().timestamp() or t.get("result_at"):
+        if fired > now().timestamp() or t.get("result_at"):
             continue
         result = re.search(r"^\s*(?:[-*]\s*)?Task\s+" + re.escape(str(t["id"])) +
                            r"\s+result:\s*((?:PASS|FAIL|DONE|OBSERVED)\b[^\n]*?)\s*\|\s*evidence:\s*(\S.+)$", said, re.I | re.M)
@@ -305,7 +313,7 @@ def on_prompt(root: Path, payload: dict) -> str:
     for t in tasks:
         if t.get('session') == payload.get('session_id') and t.get("status") == "pending" and prompt and norm(t["prompt"]) == prompt:
             t["last_fired"] = stamp(at)
-            t["armed_session"] = payload.get("session_id")
+            t["armed_session"] = t["fired_session"] = payload.get("session_id")
             t.pop("result", None)
             t.pop("result_at", None)
             if not t.get("recurring"):
