@@ -16,6 +16,11 @@
 #     --profile DIR  user-data-dir (default ~/.chrome-for-testing-debug; sign-in persists across runs)
 #     --size WxH     window size, e.g. 390x844 for a phone, 1280x800 for desktop
 #     --pos X,Y      window position, so several viewport windows sit side by side
+#     --front        a visible window, for a preview Simon is about to use himself; replaces a headless one
+#                    on the port. By default it runs headless (Chrome's own new headless mode, the full
+#                    browser with no window): screenshots, snapshots and scripts all work, and nothing ever
+#                    appears over his screen. A visible Chrome brings itself forward on every new window,
+#                    even started with `open -g`.
 #   test-browser.sh stop [--port N] [--profile DIR]
 #                                              stop the Chrome for Testing that owns the port, then wait for it to close
 #
@@ -48,13 +53,14 @@ case "$cmd" in
   path) resolve ;;
   launch)
     shift
-    port=9222; profile="$HOME/.chrome-for-testing-debug"; profile_given=0; size=""; pos=""; url="about:blank"
+    port=9222; profile="$HOME/.chrome-for-testing-debug"; profile_given=""; size=""; pos=""; front=0; url="about:blank"
     while [ $# -gt 0 ]; do
       case "$1" in
         --port) port="$2"; shift 2 ;;
         --profile) profile="$2"; profile_given=1; shift 2 ;;
         --size) size="$2"; shift 2 ;;
         --pos) pos="$2"; shift 2 ;;
+        --front) front=1; shift ;;
         -*) echo "test-browser: unknown option $1" >&2; exit 2 ;;
         *) url="$1"; shift ;;
       esac
@@ -71,14 +77,21 @@ case "$cmd" in
         echo "test-browser: Chrome for Testing on port $port uses another profile; not reusing it. Pick a free --port." >&2
         exit 5
       fi
-      echo "test-browser: reusing Chrome for Testing on port $port"
-      exit 0
+      if [ "$front" = 1 ] && ps -o command= -p "$pid" | grep -q -- '--headless'; then
+        "$0" stop --port "$port" ${profile_given:+--profile "$profile"} >/dev/null   # same profile, now visible
+      else
+        echo "test-browser: reusing Chrome for Testing on port $port"
+        exit 0
+      fi
     fi
     bin="$(resolve)"
     mkdir -p "$profile"
     args=(--remote-debugging-port="$port" --user-data-dir="$profile" --no-first-run --no-default-browser-check)
     [ -n "$size" ] && args+=(--window-size="${size/x/,}")
     [ -n "$pos" ] && args+=(--window-position="$pos")
+    # Headless unless --front (2026-12-14: test windows kept covering what Simon was working on).
+    # https://developer.chrome.com/docs/chromium/headless: new headless is the same browser, no window.
+    [ "$front" = 1 ] || args+=(--headless=new)
     nohup "$bin" "${args[@]}" "$url" >"$profile/launch.log" 2>&1 &
     for _ in $(seq 1 30); do
       if curl -s --max-time 1 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then

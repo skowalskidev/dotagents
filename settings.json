@@ -121,6 +121,16 @@
         ]
       },
       {
+        "matcher": "mcp__chrome-devtools__new_page",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/test-browser-background.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "mcp__chrome-devtools__navigate_page",
         "hooks": [
           {
