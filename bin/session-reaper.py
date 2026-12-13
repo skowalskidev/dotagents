@@ -86,6 +86,9 @@ CONDUCTOR_ROOTS = [Path(p) for p in os.environ.get("CONDUCTOR_WORKSPACE_ROOTS", 
 IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "24"))
 DEBOUNCE_S = 3600
 DONE_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_DONE_IDLE_HOURS", "2"))
+# A finished worker with no PR (research, review, diagnosis) has no merge to prove it done: idle this long with
+# no open obligation, live task, lease or unmerged worktree is its proof (11 such workers sat 2+ days, 2026-12-13).
+NO_PR_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_NO_PR_IDLE_HOURS", "24"))
 PR_CACHE_S = 600
 PR_LIMIT = 2000
 ENDED_WAIT_S = float(os.environ.get("AGENT_SESSION_REAPER_ENDED_WAIT", "15"))
@@ -1111,8 +1114,8 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
         nums.add(int(labels["queue.pr"]))
     if any(n not in prs["state"] for n in nums):
         return "PR state unavailable"
-    if not nums and labels.get("queue.state") != "done":
-        return "no PR of this repo found"
+    if not nums and labels.get("queue.state") != "done" and now - status_ms / 1000 < NO_PR_IDLE_HOURS * 3600:
+        return f"no PR of this repo found; finished less than {NO_PR_IDLE_HOURS:g} h ago"
     still = sorted(n for n in nums if prs["state"][n] == "OPEN")
     if still:
         # Only explicitly completed helpers or a source with a live replacement

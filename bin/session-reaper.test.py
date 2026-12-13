@@ -386,6 +386,8 @@ try:
              worker("t7", "busy-worker", "working", 9007, [repo, squashed], "squashed"),
              worker("t8", "pr-102-ship", "done", 9008, [repo, unmerged], "ship-2"),
              worker("t9", "pr-101-fresh", "done", 9009, [repo, squashed], "squashed", ms=new_ms),
+             worker("t12", "research-helper", "done", 9012, [repo], "HEAD", ms=(time.time() - 30 * 3600) * 1000),
+             worker("t13", "fresh-research", "done", 9013, [repo], "HEAD"),
              worker("t10", "link-only", "done", 9010, [repo], "HEAD",
                     last="done, preserved: https://github.com/acme/proj/pull/102")]
     terms.append({**terms[0], "address": "box/t3"})          # another machine's: its own sweep ends it
@@ -439,6 +441,9 @@ exit 0
     check("a worker whose worktree has unmerged work is kept", "t8" not in killed
           and "unmerged" in wk.get("t8 pr-102-ship", ""), wk)
     check("a worker that finished under 2 h ago is kept", "t9" not in killed, wk)
+    check("a finished no-PR worker idle over 24 h is ended (2026-12-13)", "t12" in killed, wk)
+    check("a finished no-PR worker idle under 24 h is kept", "t13" not in killed
+          and "no PR" in wk.get("t13 fresh-research", ""), wk)
     check("another machine's terminal is left to that machine's sweep", "box/t3" not in killed, calls)
     closed = [l for l in calls.splitlines() if "space.close" in l]
     check("a space whose folder is gone and whose agents are done is closed, on this machine and a remote one",
