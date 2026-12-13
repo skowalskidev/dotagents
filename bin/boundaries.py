@@ -54,7 +54,7 @@ LOGIN_ENV = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME'}
 DEFAULT_HOME = {'claude': '~/.claude', 'codex': '~/.codex'}
 # The Claude config every home shares: a non-default CLAUDE_CONFIG_DIR starts with none of it, so an agent there would
 # run without the rules, hooks and skills (seen 2026-12-13: ~/.claude-personal held only a May settings.json).
-CLAUDE_SHARED = ('CLAUDE.md', 'rules', 'settings.json', 'skills', 'plugins')
+SHARED_CONFIG = ('CLAUDE.md', 'rules', 'settings.json', 'skills', 'plugins')
 
 
 def identity(path=None):
@@ -158,7 +158,7 @@ def unwired(name, ident=None):
     home = login_home(name, 'claude', ident)
     if not home:
         return []
-    return [e for e in CLAUDE_SHARED if os.path.exists(_source(e))
+    return [e for e in SHARED_CONFIG if os.path.exists(_source(e))
             and os.path.realpath(os.path.join(home, e)) != _source(e)]
 
 
