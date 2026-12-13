@@ -246,8 +246,11 @@ AWS CLI and iTerm2 all call a profile (Arc scopes logins and cookies to the Spac
 owns the list, read from `profiles` in the identity overlay.
 
 - **DO give each non-owner profile its own login home per agent** (`logins.claude: ~/.claude-<p>`,
-  `logins.codex: ~/.codex-<p>`) and sign in there once: `eval "$(boundaries.py env <p>)"`, then
-  `claude auth login` and `codex login`. Claude Code moves its settings, history and plugins under
+  `logins.codex: ~/.codex-<p>`), link the shared Claude config into it with `boundaries.py prepare <p>`, and
+  sign in there once: `eval "$(boundaries.py env <p>)"`, then `claude auth login` and `codex login`. A new
+  Claude home starts with no `CLAUDE.md`, rules, settings or skills; `worker_launch.py` refuses one until
+  `prepare` links them (`agent_runtime` prepares a Codex home at launch). A profile with no home of its own
+  shares the default one, and `doctor` checks that home is signed in to one of the profile's accounts. Claude Code moves its settings, history and plugins under
   `CLAUDE_CONFIG_DIR` ([docs](https://code.claude.com/docs/en/claude-directory)) and on macOS keeps a
   separate Keychain item per home (`Claude Code-credentials-<sha256(path)[:8]>`, seen on this Mac
   2026-12-13); Codex keeps `auth.json` under `CODEX_HOME` ([docs](https://developers.openai.com/codex/auth)).

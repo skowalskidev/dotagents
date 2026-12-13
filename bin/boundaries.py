@@ -28,7 +28,11 @@ CLI:
   env <profile> [--agent claude|codex]
                            shell exports that start an agent on that profile's login (empty: default home)
   list                     every profile: label, class, match, login homes
-  doctor <profile>         what the profile still lacks: each agent's login home signed in to the right account
+  doctor <profile>         what the profile still lacks: each agent's login signed in to one of its accounts, and
+                           a declared Claude home linked to the shared config
+  prepare <profile>        link the shared Claude config (CLAUDE.md, rules, settings.json, skills, plugins) from
+                           ~/.claude into the profile's Claude home; a real file there moves to <name>.pre-profile
+                           (Codex homes are prepared by agent_runtime at launch)
 """
 import hashlib
 import json
@@ -40,6 +44,9 @@ from pathlib import Path
 IDENTITY = Path.home() / '.agents' / 'identity.local.json'
 LOGIN_ENV = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME'}
 DEFAULT_HOME = {'claude': '~/.claude', 'codex': '~/.codex'}
+# The Claude config every home shares: a non-default CLAUDE_CONFIG_DIR starts with none of it, so an agent there would
+# run without the rules, hooks and skills (seen 2026-12-13: ~/.claude-personal held only a May settings.json).
+SHARED_CONFIG = ('CLAUDE.md', 'rules', 'settings.json', 'skills', 'plugins')
 
 
 def identity(path=None):
@@ -117,33 +124,72 @@ def keychain_service(home):
     return 'Claude Code-credentials-' + hashlib.sha256(str(Path(home).expanduser()).encode()).hexdigest()[:8]
 
 
+def _source(entry):
+    return os.path.realpath(os.path.join(os.path.expanduser(DEFAULT_HOME['claude']), entry))
+
+
+def unwired(name, ident=None):
+    """The shared Claude config entries the profile's declared Claude home does not link; [] with no declared home."""
+    home = login_home(name, 'claude', ident)
+    if not home:
+        return []
+    return [e for e in SHARED_CONFIG if os.path.exists(_source(e))
+            and os.path.realpath(os.path.join(home, e)) != _source(e)]
+
+
+def prepare(name, ident=None):
+    """Link the shared Claude config into the profile's Claude home; returns one line per change."""
+    home = login_home(name, 'claude', ident)
+    if not home:
+        return []
+    os.makedirs(home, exist_ok=True)
+    done = []
+    for entry in unwired(name, ident):
+        dst = os.path.join(home, entry)
+        if os.path.lexists(dst):
+            aside = dst + '.pre-profile'
+            if os.path.lexists(aside):
+                raise FileExistsError('%s already exists; move it before preparing %s' % (aside, name))
+            os.rename(dst, aside)
+            done.append('moved %s -> %s' % (dst, aside))
+        os.symlink(_source(entry), dst)
+        done.append('linked %s -> %s' % (dst, _source(entry)))
+    return done
+
+
 def doctor(name, ident=None, run=subprocess.run):
-    """[(check, ok, detail)] for one profile; reads only, prints no secret."""
+    """[(check, ok, detail)] for one profile; reads only, prints no secret. A profile with no declared home shares the
+    default one, and its login there must still be one of the profile's accounts."""
     p = profiles(ident).get(name)
     if p is None:
         return [('profile', False, 'no profile %s in identity.local.json' % name)]
     rows = []
     for agent in LOGIN_ENV:
         home = login_home(name, agent, ident)
-        if not home:
-            shared = p['owner'] or not p['match']
-            rows.append(('%s login' % agent, shared, 'default home %s' % DEFAULT_HOME[agent] if shared
-                         else 'no login home: add logins.%s, then sign in there' % agent))
-            continue
+        shown = home or DEFAULT_HOME[agent]
         if agent == 'claude':
+            env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CONFIG_DIR'}
+            if home:
+                env['CLAUDE_CONFIG_DIR'] = home
             try:
-                r = run(['claude', 'auth', 'status'], capture_output=True, text=True, timeout=20,
-                        env=dict(os.environ, CLAUDE_CONFIG_DIR=home))
+                r = run(['claude', 'auth', 'status'], capture_output=True, text=True, timeout=20, env=env)
                 status = json.loads(r.stdout) if r.returncode == 0 else {}
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 status = {}
             email = (status.get('email') or '').lower()
             good = bool(status.get('loggedIn')) and (not p['emails'] or email in p['emails'])
-            rows.append(('claude login', good, ('signed in to a %s account' % name) if good else
-                         'sign in: CLAUDE_CONFIG_DIR=%s claude auth login' % home))
+            fix = ('sign in: CLAUDE_CONFIG_DIR=%s claude auth login' % home if home else
+                   'the default home is signed in to another profile: add logins.claude for %s, then '
+                   '`boundaries.py prepare %s` and sign in there' % (name, name))
+            rows.append(('claude login', good, ('%s signed in to a %s account' % (shown, name)) if good else fix))
+            if home:
+                missing = unwired(name, ident)
+                rows.append(('claude config', not missing, 'linked to ~/.claude' if not missing else
+                             'missing %s: run `boundaries.py prepare %s`' % (', '.join(missing), name)))
         else:
-            good = (Path(home) / 'auth.json').exists()
-            rows.append(('codex login', good, 'signed in' if good else 'sign in: CODEX_HOME=%s codex login' % home))
+            good = (Path(os.path.expanduser(shown)) / 'auth.json').exists()
+            rows.append(('codex login', good, '%s signed in' % shown if good else
+                         'sign in: CODEX_HOME=%s codex login' % shown))
     return rows
 
 
@@ -169,6 +215,10 @@ def main(argv):
             logins = ','.join('%s:%s' % kv for kv in p['logins'].items()) or 'default'
             print('%s\t%s\t%s%s\tmatch=%s\tlogins=%s' % (name, p['label'], p['class'], ' owner' if p['owner'] else '',
                                                         ','.join(p['match']) or '-', logins))
+        return 0
+    if cmd == 'prepare' and rest:
+        for line in prepare(rest[0]) or ['%s: nothing to link' % rest[0]]:
+            print(line)
         return 0
     if cmd == 'doctor' and rest:
         rows = doctor(rest[0])

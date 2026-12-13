@@ -265,6 +265,17 @@ rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
 claude_cmd = state['runs'][-1] if state['runs'] else []
 check(rc == 0 and 'CLAUDE_CONFIG_DIR=/home/w/.claude-client' in claude_cmd,
       f'profile: a remote launch kept this machine\'s home path: {claude_cmd}')
+# A declared Claude home without the shared config is refused until `boundaries.py prepare` links it.
+(Path(home) / '.claude').mkdir(exist_ok=True)
+(Path(home) / '.claude' / 'CLAUDE.md').write_text('rules')
+state, run = fake_hc(codex_starts=False, origin=CLIENT, email='me@client.test')
+rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+check(rc == 1 and 'prepare client' in result['fallback_from'][-1]['reason'],
+      f'profile: an unwired Claude home started a worker: {result}')
+worker_launch.boundaries.prepare('client', worker_launch.identity())
+state, run = fake_hc(codex_starts=False, origin=CLIENT, email='me@client.test')
+rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+check(rc == 0 and result['provider'] == 'anthropic', f'profile: a prepared Claude home was refused: {result}')
 ident.write_text(json.dumps(IDENT))
 
 if FAILS:
