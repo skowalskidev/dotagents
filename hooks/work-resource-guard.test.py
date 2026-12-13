@@ -225,6 +225,76 @@ PAL_SCENARIOS = [
 ]
 
 
+# Profiles: one per company or client plus the owner's (bin/boundaries.py). `client` owns a registry root and a
+# cloud project; `side` is a client with neither, so it keeps today's personal routes; `otherwork` is a work-class
+# profile that workOrgMatch does not name. Each entry: (label, repo, tool, command, expected-to-fire).
+PROFILE_IDENTITY = {**IDENTITY, "profiles": {
+    "personal": {"label": "Personal", "class": "personal", "owner": True, "cloudProjects": ["ownerproj"]},
+    "acme": {"label": "Acme", "class": "work", "match": [WORK_ORG_MATCH]},
+    "client": {"label": "Client", "class": "personal", "match": ["ClientLLC/"], "cloudProjects": ["clientproj"]},
+    "side": {"label": "Side", "class": "personal", "match": ["SideOrg/"]},
+    "otherwork": {"label": "Other", "class": "work", "match": ["OtherWorkOrg/"]},
+}}
+PROFILE_REPOS = {
+    "personal": f"https://github.com/some-user/{PERSONAL_PROJECT}.git",
+    "work": f"https://github.com/{WORK_ORG_MATCH}/some-repo.git",
+    "client": "https://github.com/ClientLLC/client-app.git",
+    "side": "https://github.com/SideOrg/side-app.git",
+    "otherwork": "https://github.com/OtherWorkOrg/app.git",
+    "ambiguous": "https://github.com/ClientLLC/SideOrg/app.git",
+}
+PROFILE_CASES = [
+    ("a client repo uses its own profile root's MCP server", "client", "mcp__client-db__query", "", False),
+    ("a personal repo cannot reach the client's MCP server", "personal", "mcp__client-db__query", "", True),
+    ("a work repo cannot reach the client's MCP server", "work", "mcp__client-db__query", "", True),
+    ("a client with no root of its own cannot reach another client's server", "side", "mcp__client-db__query", "", True),
+    ("a client repo cannot reach the owner's personal MCP server", "client", "mcp__linear-api__create_issue", "", True),
+    ("a profile with no root of its own keeps its class root (today's behaviour)",
+     "side", "mcp__linear-api__create_issue", "", False),
+    ("the owner's personal repo keeps its personal MCP server", "personal", "mcp__linear-api__create_issue", "", False),
+    ("a common route stays usable from a profile root's repo", "client", "mcp__MCP_DOCKER__run", "", False),
+    ("two profiles matching one repo deny a declared server (fail closed)",
+     "ambiguous", "mcp__linear-api__create_issue", "", True),
+    ("the client's cloud project from the owner's repo", "personal", "Bash", "firebase use clientproj", True),
+    ("the owner's cloud project from the client's repo", "client", "Bash", "gcloud config set project ownerproj", True),
+    ("the client's own cloud project in its repo", "client", "Bash", "gcloud config set project clientproj", False),
+    ("another client's cloud project from a client with no list", "side", "Bash",
+     "gcloud config set project clientproj", True),
+    ("a cloud project named in a commit message is prose", "personal", "Bash", "git commit -m 'use clientproj'", False),
+    ("a work-class profile workOrgMatch does not name still blocks the personal project",
+     "otherwork", "Bash", f"gcloud config set project {PERSONAL_PROJECT}", True),
+    ("the work profile still blocks the personal project", "work", "Bash",
+     f"firebase deploy --project {PERSONAL_PROJECT}", True),
+]
+
+
+def profile_failures(root: Path) -> list:
+    """Drive PROFILE_CASES against throwaway repos, registry roots and an overlay with `profiles`."""
+    home = root / "profiles-home"
+    home.mkdir()
+    _write_root(home / "registry-personal", {"boundary": "personal", "match": ["no-repo-matches-this/"]},
+                {"linear": {"provider": "linear", "scope": "shared-account", "routes": [
+                    {"id": "linear-api", "name": "linear-api", "kind": "api"}]}})
+    _write_root(home / "registry-client", {"boundary": "client", "match": ["ClientLLC/"]},
+                {"clientdb": {"provider": "clientdb", "scope": "shared-account", "routes": [
+                    {"id": "client-db", "name": "client-db", "kind": "mcp-http"}]}})
+    _write_root(home / "registry-common", {"boundary": "common", "match": []},
+                {"docker": {"provider": "docker", "routes": [
+                    {"id": "gateway", "name": "MCP_DOCKER", "kind": "mcp-stdio"}]}})
+    identity = home / "identity.local.json"
+    identity.write_text(json.dumps({**PROFILE_IDENTITY, "connectorRoots": {
+        name: str(home / f"registry-{name}") for name in ("personal", "client", "common")}}))
+    repos = {}
+    for name, url in PROFILE_REPOS.items():
+        repos[name] = home / f"repo-{name}"
+        _init_repo(repos[name], url)
+    out = []
+    for label, repo, tool, command, expected in PROFILE_CASES:
+        if fires(repos[repo], identity, command, tool) != expected:
+            out.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + "profiles: " + label)
+    return out
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -376,15 +446,16 @@ def main() -> int:
         if fires(shared_personal, identity_file, "", "mcp__linear-api__create_issue"):
             failures.append(
                 "FALSE POSITIVE: personal-shared linear-api blocked in a PERSONAL repo under dev/vs-code-projects/")
+        failures += profile_failures(root)
 
     quiet_count = len(quiet_cases) + len(shell_cases) + 1
-    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + quiet_count
+    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + quiet_count + len(PROFILE_CASES)
     for f in failures:
         print(f"FAIL  {f}")
     print(f"\n{total - len(failures)} pass / {len(failures)} fail "
           f"(MUST_FIRE {len(MUST_FIRE)}, MUST_NOT_FIRE {len(MUST_NOT_FIRE)}, "
           f"pal scenarios {len(PAL_SCENARIOS)} x 2, jq-missing, read-only route and shared-linear cases 5, "
-          f"quiet-window cases {quiet_count})")
+          f"quiet-window cases {quiet_count}, profile cases {len(PROFILE_CASES)})")
     return 1 if failures else 0
 
 

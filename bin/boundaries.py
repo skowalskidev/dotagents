@@ -16,15 +16,23 @@ DATA: the untracked identity overlay (identity.local.json) holds the real names 
     "acme":     {"label": "Acme", "class": "work", "match": ["Acme-Inc"], "emails": ["you@acme.example"],
                  "logins": {"claude": "~/.claude-acme", "codex": "~/.codex-acme"}},
     "client":   {"label": "Client", "class": "personal", "match": ["Client-LLC"],
-                 "logins": {"claude": "~/.claude-client", "codex": "~/.codex-client"}}
+                 "logins": {"claude": "~/.claude-client", "codex": "~/.codex-client"},
+                 "cloudProjects": ["client-prod"]}
   }
-`class` is the work|personal side the resource guard and connector roots enforce today; `match` lists git-origin
+`class` is the work|personal side the resource guard's account rules enforce; `match` lists git-origin
 substrings (or absolute path prefixes); `logins` names each agent's login home (CLAUDE_CONFIG_DIR, CODEX_HOME), a
 profile with none uses the default home; `owner` marks Simon's own profile, which owns config, machines and Herdr.
+`cloudProjects` lists the profile's own Firebase/GCP project ids: hooks/work-resource-guard.sh denies them in every
+other profile's repos. A profile may also own a connector registry root, `connectorRoots.<profile>` (index.json
+boundary = the profile name): its sessions then resolve that root plus common, never the class root
+(bin/connector_registry.py), and the guard denies its MCP servers everywhere else.
 With no `profiles` key the two legacy profiles are derived from workOrgMatch, so nothing changes until he adds it.
 
 CLI:
   which [--cwd DIR]        the profile of the repo at DIR (default: here), then its label and class
+  foreign-projects [--cwd DIR]
+                           the cloud projects other profiles own, one "<project>\t<profile>" per line: the repo at
+                           DIR must not use them
   env <profile> [--agent claude|codex]
                            shell exports that start an agent on that profile's login (empty: default home)
   list                     every profile: label, class, match, login homes
@@ -74,6 +82,7 @@ def profiles(ident=None):
         p['emails'] = sorted({e.lower() for e in p.get('emails') or [] if e})
         p['logins'] = {a: h for a, h in (p.get('logins') or {}).items() if a in LOGIN_ENV and h}
         p['owner'] = bool(p.get('owner'))
+        p['cloudProjects'] = sorted({c for c in p.get('cloudProjects') or [] if isinstance(c, str) and c})
         out[name] = p
     if not any(p['owner'] for p in out.values()):
         out[next(iter(out))]['owner'] = True
@@ -93,17 +102,33 @@ def origin(cwd):
     return r.stdout.strip() if r.returncode == 0 else ''
 
 
+def matching(remote='', path='', ident=None, fold=False):
+    """Every profile whose `match` hits the git origin (or the path prefix); `fold` compares the origin
+    case-insensitively (the folder-trust test in agent_runtime always has)."""
+    path = str(Path(path).expanduser()) if path else ''
+    remote = (remote or '').lower() if fold else (remote or '')
+    return [n for n, p in profiles(ident).items() if any(
+        (remote and (m.lower() if fold else m) in remote)
+        or (m.startswith(('/', '~')) and path.startswith(str(Path(m).expanduser())))
+        for m in p['match'])]
+
+
 def profile_of(remote='', path='', ident=None):
     """The profile whose `match` hits the git origin (or the path prefix); the owner profile when none does.
     Two profiles matching one repo is a data error: raise, never guess a billing account."""
-    path = str(Path(path).expanduser()) if path else ''
-    hits = [n for n, p in profiles(ident).items() if any(
-        (remote and m in remote) or (m.startswith(('/', '~')) and path.startswith(str(Path(m).expanduser())))
-        for m in p['match'])]
+    hits = matching(remote, path, ident)
     if len(hits) > 1:
         raise ValueError('profiles %s all match %s; give each repo exactly one profile' % (', '.join(hits),
                                                                                          remote or path))
     return hits[0] if hits else owner(ident)
+
+
+def foreign_projects(name, ident=None):
+    """[(cloud project, owning profile)] declared by every profile except `name`. A project two profiles both
+    declare is shared, so it is never foreign to either of them."""
+    ps = profiles(ident)
+    own = set(ps.get(name, {}).get('cloudProjects', []))
+    return sorted((c, n) for n, p in ps.items() if n != name for c in p['cloudProjects'] if c not in own)
 
 
 def login_home(name, agent, ident=None):
@@ -203,6 +228,11 @@ def main(argv):
         name = profile_of(origin(cwd), cwd)
         p = profiles()[name]
         print('%s\t%s\t%s' % (name, p['label'], p['class']))
+        return 0
+    if cmd == 'foreign-projects':
+        cwd = rest[rest.index('--cwd') + 1] if '--cwd' in rest else os.getcwd()
+        for project, holder in foreign_projects(profile_of(origin(cwd), cwd)):
+            print('%s\t%s' % (project, holder))
         return 0
     if cmd == 'env' and rest:
         agents = [rest[rest.index('--agent') + 1]] if '--agent' in rest else list(LOGIN_ENV)

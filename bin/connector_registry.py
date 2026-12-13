@@ -5,7 +5,11 @@ The registry is local data, never in ~/.agents. One root per boundary, declared 
 overlay (`connectorRoots` in identity.local.json), e.g. a work root under the work-projects folder
 and a personal root under the personal-projects folder, plus an optional `common` root for
 boundary-neutral, account-free tooling (a local container runtime's MCP gateway) that every session
-of either boundary layers in. A common route holds no key, account or project list. Each root holds:
+of either boundary layers in. A common route holds no key, account or project list.
+A profile (bin/boundaries.py: one per company or client, plus the owner's) may own a root of its own,
+`connectorRoots.<profile>` with index.json boundary = the profile name. A session in that profile then
+resolves that root plus common and never its class root, and no other session reaches it; a profile
+without one keeps its class (work|personal) root. Each root holds:
 
   index.json         {"boundary", "match": [...]}: the root itself and the repos its shared routes reach
   projects/<p>.json  {"match": [...], "ignoreProjectInstructions"?, "monitor"?, "monitoringOnly"?, "installedBuilds"?}: one file per project
@@ -76,6 +80,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import boundaries  # noqa: E402  the one owner of which profile a repo belongs to
+
 AGENT_HOME = Path(os.environ.get('AGENT_HOME', str(Path.home() / '.agents')))
 BOUNDARIES = ('work', 'personal')
 COMMON = 'common'  # the boundary-neutral root: account-free routes every session layers in
@@ -117,8 +125,16 @@ def expand(path):
     return Path(os.path.expanduser(str(path)))
 
 
+def root_kinds(identity=None):
+    """work, personal, common and every profile name the overlay declares: the keys a root may have."""
+    identity = read_identity() if identity is None else identity
+    return ROOT_KINDS + tuple(name for name in boundaries.profiles(identity) if name not in ROOT_KINDS)
+
+
 def configured_roots(identity=None):
-    """[(boundary, Path)] from AGENT_CONNECTOR_ROOTS ("work=/a,personal=/b") or the overlay."""
+    """[(boundary, Path)] from AGENT_CONNECTOR_ROOTS ("work=/a,personal=/b") or the overlay. A key may be a
+    profile name (a profile's own root); any other key is ignored."""
+    identity = read_identity() if identity is None else identity
     raw = os.environ.get('AGENT_CONNECTOR_ROOTS')
     pairs = {}
     if raw is not None:
@@ -126,10 +142,11 @@ def configured_roots(identity=None):
             key, _, value = part.partition('=')
             pairs[key.strip()] = value.strip()
     else:
-        pairs = (identity if identity is not None else read_identity()).get('connectorRoots') or {}
+        pairs = identity.get('connectorRoots') or {}
+    kinds = root_kinds(identity)
     roots = []
     for boundary, value in pairs.items():
-        if boundary not in ROOT_KINDS or not value:
+        if boundary not in kinds or not value:
             continue
         roots.append((boundary, expand(value)))
     return roots
@@ -370,8 +387,9 @@ def validate_root(path):
         boundary = json.loads((path / INDEX).read_text()).get('boundary')
     except (OSError, ValueError) as exc:
         return [str(path / INDEX) + ': ' + str(exc)]
-    if boundary not in ROOT_KINDS:
-        return [str(path / INDEX) + ': boundary must be one of ' + ', '.join(ROOT_KINDS)]
+    kinds = root_kinds()
+    if boundary not in kinds:
+        return [str(path / INDEX) + ': boundary must be one of ' + ', '.join(kinds)]
     try:
         root = load_root(boundary, path)
     except RegistryError as exc:
@@ -395,12 +413,12 @@ def load_all(identity=None):
 
 
 def name_clashes(roots, only=None):
-    """[(root, provider, route id, message)] for each common connector name a work or personal
+    """[(root, provider, route id, message)] for each common connector name a work, personal or profile
     root also declares: the guard could not tell which policy applies to that name."""
     common = [root for root in roots if root['boundary'] == COMMON]
     if not common or (only is not None and only['boundary'] != COMMON):
         return []
-    bound = {route['name'] for root in roots if root['boundary'] in BOUNDARIES for route in flat_routes(root)}
+    bound = {route['name'] for root in roots if root['boundary'] != COMMON for route in flat_routes(root)}
     out = []
     for root in common if only is None else [only]:
         for route in flat_routes(root):
@@ -470,9 +488,25 @@ def origin(cwd):
     return result.stdout.strip() if result.returncode == 0 else ''
 
 
-def session_boundary(remote, identity):
-    work_match = identity.get('workOrgMatch', '')
-    return 'work' if remote and work_match and work_match in remote else 'personal'
+def session_profile(remote, identity, cwd='', roots=None):
+    """(profile, boundary) of a session: the profile bin/boundaries.py resolves from the git origin (or the
+    path), and the boundary whose roots it uses. The boundary is the profile's own name when it has a root
+    of its own (in ROOTS, else in the overlay's connectorRoots), otherwise its class, work or personal.
+    Two profiles matching one repo raise: never guess whose routes to hand out."""
+    where = os.path.abspath(os.path.expanduser(str(cwd))) if cwd else ''  # as given, like `boundaries.py which`
+    try:
+        name = boundaries.profile_of(remote or '', where, identity)
+    except ValueError as exc:
+        raise RegistryError(str(exc))
+    own = ({root['boundary'] for root in roots} if roots is not None
+           else {boundary for boundary, _ in configured_roots(identity)})
+    if name in own and name not in ROOT_KINDS:
+        return name, name
+    return name, boundaries.profiles(identity)[name]['class']
+
+
+def session_boundary(remote, identity, cwd='', roots=None):
+    return session_profile(remote, identity, cwd, roots)[1]
 
 
 def select(cwd, remote=None, identity=None, roots=None, strict=True):
@@ -481,7 +515,8 @@ def select(cwd, remote=None, identity=None, roots=None, strict=True):
     Projects match on the git remote first and on the path only when there is no remote; two
     matching projects fail. A root's shared-account routes layer under the project's routes when
     the root's `match` hits the remote or path, or the matched project lives in that root, and only
-    when the root's boundary equals the session's. A project route wins a name clash.
+    when the root's boundary equals the session's (session_profile: a profile's own root, else its
+    class root). A project route wins a name clash.
     """
     identity = read_identity() if identity is None else identity
     roots = load_all(identity) if roots is None else roots
@@ -493,7 +528,7 @@ def select(cwd, remote=None, identity=None, roots=None, strict=True):
     remote = origin(cwd) if remote is None else remote
     where = str(Path(cwd).resolve())
     target = remote or where
-    boundary = session_boundary(remote, identity)
+    boundary = session_boundary(remote, identity, cwd, roots)
     matches = []
     for root in roots:
         if not root['index']:
@@ -556,20 +591,30 @@ def project_manifest(name, roots=None):
 
 
 def name_boundaries(name, roots=None):
-    """Every boundary under which a connector name is declared, across all roots."""
+    """Every boundary under which a connector name is declared, across all roots. A common name counts
+    under every boundary: work, personal and each profile root."""
     roots = load_all() if roots is None else roots
+    every = set(BOUNDARIES) | {root['boundary'] for root in roots if root['boundary'] != COMMON}
     found = set()
     for root in roots:
         if any(route['name'] == name for route in flat_routes(root)):
-            found.update(BOUNDARIES if root['boundary'] == COMMON else (root['boundary'],))
+            found.update(every if root['boundary'] == COMMON else (root['boundary'],))
     return sorted(found)
 
 
 def guard_facts(name, cwd, remote=None, roots=None, identity=None, tool=None, at=None):
     """What the boundary guard needs for one connector name: boundaries + this repo's write policy,
-    plus `quiet`, the deny message while TOOL (mcp__<name>__<tool>) is inside its route's quietWindow."""
-    roots = load_all() if roots is None else roots
-    facts = {'boundaries': name_boundaries(name, roots), 'readOnly': None, 'gated': None, 'quiet': ''}
+    plus `quiet`, the deny message while TOOL (mcp__<name>__<tool>) is inside its route's quietWindow,
+    and `session`/`profile`, the boundary and profile of this repo (both '' when two profiles match it)."""
+    identity = read_identity() if identity is None else identity
+    roots = load_all(identity) if roots is None else roots
+    remote = origin(cwd) if remote is None else remote
+    facts = {'boundaries': name_boundaries(name, roots), 'readOnly': None, 'gated': None, 'quiet': '',
+             'session': '', 'profile': ''}
+    try:
+        facts['profile'], facts['session'] = session_profile(remote, identity, cwd, roots)
+    except RegistryError:
+        pass
     if tool:
         facts['quiet'] = mcp_quiet('mcp__' + name + '__' + tool, cwd, remote=remote, roots=roots,
                                    identity=identity, at=at)
@@ -744,7 +789,7 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
     try:
         _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
     except RegistryError:
-        manifest, boundary = {}, session_boundary(remote, identity)
+        manifest, boundary = {}, session_boundary(remote, identity, cwd, roots)
     project = manifest.get('project')
     layered = {item['name'] for item in manifest.get('connectors', [])}
     account = current_claude_account() if claude_account is None else claude_account
@@ -1240,7 +1285,7 @@ def locate(provider, route_id, cwd, remote=None, identity=None):
         _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
         project = manifest.get('project')
     except RegistryError:
-        boundary = session_boundary(remote, identity)
+        boundary = session_boundary(remote, identity, cwd, roots)
     root = next((item for item in roots if in_session(item, boundary) and provider in item['providers']), None)
     if root is None:
         raise RegistryError('no ' + boundary + ' provider named ' + provider)
@@ -1302,7 +1347,7 @@ def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, iden
     try:
         _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
     except RegistryError:
-        manifest, boundary = {}, session_boundary(remote, identity)
+        manifest, boundary = {}, session_boundary(remote, identity, cwd, roots)
     root = next((item for item in roots if in_session(item, boundary)
                  and provider in item['providers']), None)
     if root is None:
@@ -1636,15 +1681,16 @@ def run(args):
         return 0
     if args.command == 'resolve':
         routes, boundary, project = resolve(args.capability, args.cwd, claude_account=args.claude_account)
+        profile = session_profile(origin(args.cwd), read_identity(), args.cwd)[0]
         if args.json:
-            print_json({'boundary': boundary, 'project': project, 'routes': routes})
+            print_json({'boundary': boundary, 'profile': profile, 'project': project, 'routes': routes})
             return 0 if routes else 1
         if not routes:
-            print('no ' + boundary + ' route declares ' + args.capability +
+            print('no ' + boundary + ' route declares ' + args.capability + ' (profile ' + profile + ')'
                   '; check the host tool list, then add the route (/sk:setup-connectors add)')
             return 1
-        print(boundary + ' routes for ' + args.capability + (' (project ' + project + ')' if project else '') +
-              ', try in this order; record each outcome:')
+        print(boundary + ' routes for ' + args.capability + ' (profile ' + profile +
+              (', project ' + project if project else '') + '), try in this order; record each outcome:')
         print('LADDER: a failure, refusal or denial (permission, auto-mode classifier) of one route is that '
               "route's outcome: record it and run the next route in this turn; ask Simon only after every "
               'route failed (rules/connectors.md)')

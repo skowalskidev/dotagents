@@ -49,6 +49,23 @@ try:
 except ValueError as exc:
     check('acme' in str(exc) and 'client' in str(exc), f'ambiguity names both: {exc}')
 
+# matching(): every profile a repo hits; `fold` is the case-insensitive origin test the folder-trust writer uses.
+check(b.matching('git@github.com:clientllc/app.git', '', ident) == [], 'matching is case-sensitive by default')
+check(b.matching('git@github.com:clientllc/app.git', '', ident, fold=True) == ['client'], 'fold matches any case')
+check(b.matching('git@github.com:AcmeCorp/ClientLLC.git', '', ident) == ['acme', 'client'], 'matching lists every hit')
+check(b.matching('git@github.com:acmecorp/x.git', '', legacy, fold=True) == ['work'], 'legacy: fold hits workOrgMatch')
+
+# cloudProjects: each profile's own projects are foreign to every other profile, never to itself.
+clouds = {'profiles': {'personal': {'owner': True, 'cloudProjects': ['ownerproj', '', 7]},
+                       'client': {'match': ['ClientLLC'], 'cloudProjects': ['clientproj', 'shared']},
+                       'other': {'match': ['OtherLLC'], 'cloudProjects': ['shared']}}}
+check(b.profiles(clouds)['personal']['cloudProjects'] == ['ownerproj'], 'cloudProjects keeps non-empty strings only')
+check(b.foreign_projects('personal', clouds) == [('clientproj', 'client'), ('shared', 'client'), ('shared', 'other')],
+      f'owner sees every client project as foreign: {b.foreign_projects("personal", clouds)}')
+check(b.foreign_projects('client', clouds) == [('ownerproj', 'personal')],
+      f'a project two profiles declare is foreign to neither: {b.foreign_projects("client", clouds)}')
+check(b.foreign_projects('personal', legacy) == [], 'legacy overlay declares no profile cloud projects')
+
 # Keychain isolation: a non-default CLAUDE_CONFIG_DIR gets its own Keychain item (observed on macOS 2026-12-13).
 check(b.keychain_service('/x/.claude-client') ==
       'Claude Code-credentials-' + hashlib.sha256(b'/x/.claude-client').hexdigest()[:8], 'keychain item name')
