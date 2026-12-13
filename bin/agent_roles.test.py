@@ -170,5 +170,25 @@ check((ar.find(roles, "orchestrator", tabbed[1:], "personal", True, IDENT) or {}
 check(ar.find(roles, "orchestrator", tabbed[1:], "acme", False, IDENT) is None,
       "a client never takes the owner's old Orchestrator space")
 
+# Homes: the Orchestrator lives in its profile's space (Simon's own opens at his home folder: this computer drives
+# Herdr and every machine); the Reviewer lives in the space of the repo it reviews.
+import tempfile as _tf
+from pathlib import Path as _P
+with _tf.TemporaryDirectory() as _td:
+    repo = _P(_td) / "shop-app"; repo.mkdir()
+    check(ar.space_for(roles, "reviewer", "acme", IDENT, cwd=str(repo)) == "shop-app",
+          "the Reviewer's tab lives in the space of the repo it reviews")
+    check(ar.space_for(roles, "orchestrator", "acme", IDENT, cwd=str(repo)) == "Acme",
+          "the Orchestrator's tab lives in its profile's space")
+    check(ar.home_folder(roles, "orchestrator", str(repo), "personal", IDENT) == str(_P.home()),
+          "Simon's own Orchestrator space opens at his home folder")
+    check(ar.home_folder(roles, "orchestrator", str(repo), "acme", IDENT) == str(repo.resolve()),
+          "a client's Orchestrator space opens at the repo it was started from")
+    check(ar.home_folder(roles, "reviewer", str(repo), "personal", IDENT) == str(repo.resolve()),
+          "the Reviewer's space opens at the repo")
+    rev = [{"address": "t95", "state": "live", "agent": "claude", "where": "shop-app / Reviewer"}]
+    check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") == "t95",
+          "an unlabelled agent in the repo space's Reviewer tab is found from that repo")
+
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

@@ -1,9 +1,10 @@
 {
-  "_doc": "The one source of agent roles: who owns what, where a message outside a role's scope goes, and the Herdr space name per role. Read by the Orchestrator and Reviewer skills, references/parallelization.md § Agent roles and the Herdr mods (dotfiles/herdr-app). Test: bin/agent_roles.test.py.",
+  "_doc": "The one source of agent roles: who owns what, where a message outside a role's scope goes, the Herdr tab name per role (`space`) and where that tab lives (`home`: 'profile' = the profile's space, opened at Simon's home folder for his own profile; 'repo' = the space of the repo the work is in). Read by the Orchestrator and Reviewer skills, references/parallelization.md § Agent roles and the Herdr mods (dotfiles/herdr-app). Test: bin/agent_roles.test.py.",
   "roles": [
     {
       "role": "orchestrator",
       "space": "Orchestrator",
+      "home": "profile",
       "skill": "meta-orchestrator-all-sessions-and-machines",
       "owns": ["config changes", "load balancing and placement", "machines", "PR work and merges", "Herdr spaces", "every task not owned by another role"],
       "routes_down": {"review belt": "reviewer", "what to test": "reviewer", "what should i test": "reviewer",
@@ -28,6 +29,7 @@
     {
       "role": "reviewer",
       "space": "Reviewer",
+      "home": "repo",
       "skill": "meta-reviewer-conveyor-belt-review-priority-queue",
       "owns": ["the review belt: queue, briefs, human copilot steps, saved criticisms, fix dispatch, re-check rounds"],
       "routes_down": {},
