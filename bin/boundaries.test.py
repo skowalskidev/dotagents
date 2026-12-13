@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """boundaries.py: profiles resolve a repo to exactly one company or client, with its own login homes."""
 import hashlib
+import os
 import sys
+import tempfile
 from pathlib import Path
+
+HOME = tempfile.mkdtemp()
+os.environ['HOME'] = HOME  # login homes and ~/.claude resolve inside the fixture, never the real ones
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boundaries as b  # noqa: E402
@@ -48,14 +53,41 @@ except ValueError as exc:
 check(b.keychain_service('/x/.claude-client') ==
       'Claude Code-credentials-' + hashlib.sha256(b'/x/.claude-client').hexdigest()[:8], 'keychain item name')
 
-# doctor: a client profile with no claude login home is flagged; a signed-in wrong account is flagged.
-rows = dict((c, ok) for c, ok, _ in b.doctor('acme', {'profiles': {'personal': {'owner': True}, 'acme': {'match': ['AcmeCorp']}}}))
-check(rows == {'claude login': False, 'codex login': False}, f'doctor flags missing homes: {rows}')
+# doctor: a profile with no home of its own shares the default one, and its login there must be one of its accounts.
 import json, subprocess  # noqa: E401,E402
-fake = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps({'loggedIn': True, 'email': 'me@home.test'}), '')
+login = lambda email: (lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps({'loggedIn': True, 'email': email}), ''))
+shared = {'profiles': {'personal': {'owner': True, 'emails': ['me@home.test']},
+                       'acme': {'match': ['AcmeCorp'], 'emails': ['me@acme.test']}}}
+rows = {c: (ok, d) for c, ok, d in b.doctor('personal', shared, run=login('me@acme.test'))}
+check(rows['claude login'][0] is False and 'add logins.claude for personal' in rows['claude login'][1],
+      f'doctor flags a default home signed in to another profile: {rows}')
+rows = {c: ok for c, ok, _ in b.doctor('acme', shared, run=login('me@acme.test'))}
+check(rows['claude login'] is True, f'doctor passes the profile that owns the default login: {rows}')
 ident['profiles']['client']['emails'] = ['me@client.test']
-rows = dict((c, ok) for c, ok, _ in b.doctor('client', ident, run=fake))
+rows = dict((c, ok) for c, ok, _ in b.doctor('client', ident, run=login('me@home.test')))
 check(rows['claude login'] is False, f'doctor flags a login on the wrong account: {rows}')
+
+# prepare: a declared Claude home starts with none of the shared config; prepare links it and keeps a real file aside.
+claude = Path(HOME, '.claude')
+(claude / 'rules').mkdir(parents=True)
+(claude / 'skills').mkdir()
+Path(HOME, 'CLAUDE-src.md').write_text('rules')
+(claude / 'CLAUDE.md').symlink_to(Path(HOME, 'CLAUDE-src.md'))
+(claude / 'settings.json').write_text('{}')
+client_home = Path(HOME, '.claude-client')
+client_home.mkdir()
+(client_home / 'settings.json').write_text('{"old": true}')
+check(sorted(b.unwired('client', ident)) == ['CLAUDE.md', 'rules', 'settings.json', 'skills'],
+      f'unwired lists the shared entries present in ~/.claude: {b.unwired("client", ident)}')
+rows = {c: ok for c, ok, _ in b.doctor('client', ident, run=login('me@client.test'))}
+check(rows['claude config'] is False, f'doctor flags an unwired Claude home: {rows}')
+b.prepare('client', ident)
+check(b.unwired('client', ident) == [] and (client_home / 'CLAUDE.md').read_text() == 'rules',
+      'prepare links every shared entry, through to the real file')
+check((client_home / 'settings.json.pre-profile').read_text() == '{"old": true}', 'prepare keeps the real file aside')
+check(b.prepare('client', ident) == [], 'prepare is idempotent')
+rows = {c: ok for c, ok, _ in b.doctor('client', ident, run=login('me@client.test'))}
+check(rows['claude login'] and rows['claude config'], f'doctor passes a signed-in, linked home: {rows}')
 
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))
