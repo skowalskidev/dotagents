@@ -75,6 +75,21 @@ class Status(unittest.TestCase):
         self.assertTrue(rows[1]['zombie'])
         self.assertNotIn('argv', json.dumps(rows))
 
+    def test_review_identities_are_stable_and_never_include_process_arguments(self):
+        procs = m.process_rows('42 1 9000 2048 S codex\n51 42 8000 0 Z codex')
+        with patch.object(m, 'process_birth', side_effect=lambda pid: 'boot:' + str(pid)):
+            rows = m.zombie_identities(procs)
+        self.assertEqual(rows, [{'pid': 51, 'ppid': 42, 'name': 'codex',
+                                 'birth': 'boot:51', 'parent_birth': 'boot:42', 'parent_live': True}])
+        with patch.object(m, 'process_birth', return_value='boot:42'):
+            terms = m.terminal_rows([{'address': 't2', 'agent': 'codex', 'status': 'done'}],
+                                   {'t2': {'status_ms': 1000, 'foreground': {'pid': 42, 'args': 'SECRET'}}}, procs, 10000)
+        self.assertEqual(terms[0]['status_ms'], 1000)
+        self.assertNotIn('SECRET', json.dumps(terms))
+        with patch.object(m.sys, 'platform', 'linux'), patch.object(m.Path, 'read_text',
+                side_effect=['51 (safe name) Z ' + ' '.join(['1'] * 18 + ['1234']), 'boot-id']):
+            self.assertEqual(m.process_birth(51), 'boot-id:1234')
+
     def test_agent_memory_includes_owned_mcp_children_without_double_counting_builds(self):
         rows = m.process_rows('12 1 90000 2048 S claude\n13 12 80000 1024 S docker-mcp\n14 12 100 4096 S deno')
         for p in rows:

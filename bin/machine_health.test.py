@@ -29,6 +29,79 @@ class Health(unittest.TestCase):
         self.assertTrue({'swap-headroom', 'memory-pressure', 'oom', 'unknown-logs', 'failed-units', 'idle-candidates'} <= kinds)
         self.assertEqual(h.findings({'box': {'unknown': 'offline'}})[0]['kind'], 'unknown')
 
+    def review_row(self):
+        return {'at': 100000, 'herdr_available': True, 'processes_available': True,
+                'stale_candidates': 1, 'zombies': 1,
+                'terminals': [{'address': 't2', 'pid': 42, 'agent': 'codex', 'status': 'done',
+                               'status_ms': 1000, 'birth': 'boot:2', 'stale_candidate': True, 'idle_s': 9000}],
+                'zombie_processes': [{'pid': 51, 'ppid': 42, 'name': 'codex',
+                                      'birth': 'boot:1', 'parent_birth': 'boot:2', 'parent_live': True}]}
+
+    def test_reviewed_repeat_does_not_reopen_but_raw_finding_stays(self):
+        row = self.review_row()
+        proof = Path(self.tmp.name) / 'report.md'
+        proof.write_text('live parent retained; no cleanup authorized')
+        h.status.atomic_json(Path(self.tmp.name) / 'latest.json', {'box': row})
+        with patch.object(h.time, 'time', return_value=100001):
+            record = h.acknowledge('box', 'idle-candidates', str(proof), 'reviewed retention', 'retained')
+        issues = h.findings({'box': row})
+        records = {'box/idle-candidates': record}
+        pending, muted = h.reviewed_findings({'box': row}, issues, records, 100002)
+        self.assertEqual([x['kind'] for x in pending], ['zombies'])
+        self.assertEqual(muted[0]['review']['verdict'], 'retained')
+        # Increasing idle age alone does not create a new owner.
+        row['terminals'][0]['idle_s'] += 8000
+        self.assertEqual(len(h.reviewed_findings({'box': row}, issues, records, 100003)[1]), 1)
+        row['zombies'] = 0
+        with patch.object(h.status, 'fleet', return_value={'box': row}), patch.object(h.status, 'save'), \
+                patch.object(h.time, 'time', return_value=100004), patch.object(h, 'obligation', return_value=None) as obligation:
+            report = h.run_check(self.tmp.name)
+        self.assertEqual(report['findings'], [])
+        self.assertEqual(len(report['observed_findings']), 1)
+        self.assertEqual(len(report['suppressed_findings']), 1)
+        self.assertEqual(obligation.call_args.args[-1], [])
+
+    def test_expired_changed_and_unmeasured_identities_alert_again(self):
+        row = self.review_row()
+        for kind in h.REVIEW_KINDS:
+            issues = [{'machine': 'box', 'kind': kind}]
+            record = dict(key=h.evidence_key(row, kind), at=100, expires_at=200,
+                          evidence='private/report.md', reason='reviewed', verdict='benign')
+            records = {'box/' + kind: record}
+            self.assertEqual(len(h.reviewed_findings({'box': row}, issues, records, 150)[1]), 1)
+            self.assertEqual(h.reviewed_findings({'box': row}, issues, records, 200)[0], issues)
+            altered = json.loads(json.dumps(row))
+            if kind == 'idle-candidates':
+                altered['terminals'][0]['pid'] += 1
+            else:
+                altered['zombie_processes'][0]['birth'] = 'boot:3'
+            self.assertEqual(h.reviewed_findings({'box': altered}, issues, records, 150)[0], issues)
+            altered = dict(row, unknown='denied')
+            self.assertEqual(h.reviewed_findings({'box': altered}, issues, records, 150)[0], issues)
+        row['zombie_processes'][0]['parent_live'] = False
+        self.assertIsNone(h.evidence_key(row, 'zombies'))
+        row['terminals'][0].pop('status_ms')
+        self.assertIsNone(h.evidence_key(row, 'idle-candidates'))
+
+    def test_review_never_silences_incidents_and_requires_fresh_evidence(self):
+        row = self.review_row()
+        proof = Path(self.tmp.name) / 'report.md'
+        proof.write_text('reviewed')
+        h.status.atomic_json(Path(self.tmp.name) / 'latest.json', {'box': row})
+        with patch.object(h.time, 'time', return_value=100001):
+            for kind in ('oom', 'journal-errors', 'unknown', 'failed-units'):
+                with self.assertRaises(ValueError):
+                    h.acknowledge('box', kind, str(proof), 'reviewed')
+                issue = {'machine': 'box', 'kind': kind}
+                self.assertEqual(h.reviewed_findings({'box': row}, [issue], {'box/' + kind: {}}, 150)[0], [issue])
+            for hours in (0, 25, float('nan')):
+                with self.assertRaises(ValueError):
+                    h.acknowledge('box', 'idle-candidates', str(proof), 'reviewed', hours=hours)
+            with self.assertRaises(ValueError):
+                h.acknowledge('box', 'idle-candidates', str(proof) + '.missing', 'reviewed')
+        with patch.object(h.time, 'time', return_value=101000), self.assertRaises(ValueError):
+            h.acknowledge('box', 'idle-candidates', str(proof), 'reviewed')
+
     def test_due_is_global_and_nonblocking_and_retries_after_cadence(self):
         class Child:
             pid = 987654

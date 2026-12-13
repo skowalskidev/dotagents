@@ -98,6 +98,8 @@ def terminal_rows(terms, details, procs, now):
         rows.append({"address": t["address"], "agent": t.get("agent"), "status": state,
                      "idle_s": int(age), "pid": fg.get("pid"),
                      "stale_candidate": state in ("done", "idle") and age >= 7200,
+                     "status_ms": info.get("status_ms"),
+                     "birth": process_birth(fg["pid"]) if fg.get("pid") and state in ("done", "idle") and age >= 7200 else None,
                      "metadata_available": bool(info)})
     for p in procs:
         cur, seen = p["pid"], set()
@@ -109,6 +111,32 @@ def terminal_rows(terms, details, procs, now):
             cur = bypid[cur]["ppid"]
         else:
             p["terminal"] = None
+    return rows
+
+
+def process_birth(pid):
+    """Stable process identity only; argv/environment never leave the native probe."""
+    if sys.platform.startswith('linux'):
+        try:
+            fields = Path('/proc/%d/stat' % pid).read_text().rpartition(')')[2].split()
+            boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            return boot + ':' + fields[19]
+        except (OSError, IndexError):
+            return None
+    rc, text = run(['ps', '-p', str(pid), '-o', 'lstart='])
+    return text.strip() if rc == 0 and text.strip() else None
+
+
+def zombie_identities(procs):
+    bypid = {p['pid']: p for p in procs}
+    rows = []
+    for p in procs:
+        if not p['zombie']:
+            continue
+        parent = bypid.get(p['ppid'], {})
+        rows.append({k: p[k] for k in ('pid', 'ppid', 'name')})
+        rows[-1].update(birth=process_birth(p['pid']), parent_birth=process_birth(p['ppid']),
+                        parent_live=bool(parent and not parent['zombie']))
     return rows
 
 
@@ -448,7 +476,7 @@ def snapshot(since):
                uptime_s=uptime, memory=memory, load_probe=load, process_rss_mib=totals,
                agent_processes=sum(p["kind"] == "agents" for p in procs) if processes_available else None,
                zombies=sum(p["zombie"] for p in procs) if processes_available else None,
-               processes_available=processes_available,
+               processes_available=processes_available, zombie_processes=zombie_identities(procs),
                stale_candidates=sum(t["stale_candidate"] for t in terminals), terminals=terminals,
                top_processes=sorted(procs, key=lambda p: -p["rss_mib"])[:20],
                logs=linux_logs(since) if linux else mac_logs(since), auth=auth_status(),

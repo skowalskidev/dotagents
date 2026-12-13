@@ -49,6 +49,17 @@ candidates. CPU utilization alone is not an error on a dedicated box. Admission 
 machine_allocator.py/local-capacity.py, separate from these diagnostic thresholds.
 `AGENT_MACHINE_HEALTH=off` disables triggers for offline tests and explicit holds.
 
+DO acknowledge a reviewed idle/zombie finding with `machine_health.py acknowledge --machine <name>
+--kind idle-candidates|zombies --evidence <private-report.md> --reason "<retention reason>"
+--verdict benign|retained --hours 6`. Expect `reviews.json` with an exact identity key and expiry.
+Use `retained` for unresolved lifecycle gaps, never a healthy verdict. The snapshot must be at most
+15 minutes old; expiry is at most 24 hours. Changed owners, process births, candidate sets, unknown
+reads and expiry restore the finding. Raw snapshots and `observed_findings` remain visible;
+`suppressed_findings` carries the review evidence. Reviews grant no cleanup authority.
+TEST: unchanged reviewed identities do not reopen the obligation before expiry; changed identities,
+missing metadata, unknowns, OOM, errors and failed services still alert. This follows time-bounded
+matcher [silences](https://prometheus.io/docs/alerting/latest/alertmanager/#silences), without installing Alertmanager.
+
 ## Periodic triage and cleanup
 
 DO compose the collector with the existing reaper's owner rules. A done label or age alone never grants

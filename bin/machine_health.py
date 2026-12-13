@@ -3,6 +3,8 @@
 from __future__ import annotations
 import argparse
 import fcntl
+import hashlib
+import math
 import json
 import os
 from pathlib import Path
@@ -66,6 +68,81 @@ def findings(rows):
     return out
 
 
+# Only reviewed owner-retention diagnostics can be silenced. Incidents and unknown
+# probes always reach the obligation, even if a hand-edited state file names them.
+REVIEW_KINDS = ('idle-candidates', 'zombies')
+MAX_REVIEW_S = 24 * 3600
+
+
+def evidence_key(row, kind):
+    if row.get('unknown') or kind not in REVIEW_KINDS:
+        return None
+    if kind == 'idle-candidates':
+        if not row.get('herdr_available'):
+            return None
+        items = [{k: t.get(k) for k in ('address', 'agent', 'status', 'pid', 'status_ms', 'birth')}
+                 for t in row.get('terminals', []) if t.get('stale_candidate')]
+        if len(items) != row.get('stale_candidates') or not items or any(
+                not t['address'] or not t['pid'] or not t['status_ms'] or not t['birth'] for t in items):
+            return None
+    else:
+        if not row.get('processes_available'):
+            return None
+        items = row.get('zombie_processes') or []
+        if len(items) != row.get('zombies') or not items or any(
+                not all(t.get(k) for k in ('pid', 'ppid', 'birth', 'parent_birth', 'parent_live')) for t in items):
+            return None
+    data = sorted(items, key=lambda t: json.dumps(t, sort_keys=True))
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def reviewed_findings(rows, issues, records, now=None):
+    now = time.time() if now is None else now
+    pending, suppressed = [], []
+    for issue in issues:
+        key = evidence_key(rows.get(issue['machine'], {}), issue['kind'])
+        record = records.get(issue['machine'] + '/' + issue['kind'], {}) if isinstance(records, dict) else {}
+        if not isinstance(record, dict):
+            record = {}
+        try:
+            at, expiry = float(record['at']), float(record['expires_at'])
+            valid = (key and key == record.get('key') and at <= now < expiry and
+                     0 < expiry - at <= MAX_REVIEW_S and record.get('evidence') and
+                     record.get('reason') and record.get('verdict') in ('benign', 'retained'))
+        except (KeyError, TypeError, ValueError):
+            valid = False
+        if valid:
+            suppressed.append(dict(issue, review=record))
+        else:
+            pending.append(issue)
+    return pending, suppressed
+
+
+def acknowledge(machine, kind, evidence, reason, verdict='benign', hours=6):
+    if kind not in REVIEW_KINDS or not math.isfinite(hours) or not 0 < hours <= 24:
+        raise ValueError('review requires an owner-retention kind and expiry within 24 hours')
+    proof = Path(evidence).expanduser().resolve()
+    if not proof.is_file() or not proof.stat().st_size or not reason.strip() or verdict not in ('benign', 'retained'):
+        raise ValueError('review requires a nonempty evidence file, reason and benign/retained verdict')
+    store = status.state_dir()
+    row = read_json(store / 'latest.json', {}).get(machine, {})
+    key = evidence_key(row, kind)
+    if not key:
+        raise ValueError('complete current process/owner identities required; collect a fresh snapshot')
+    # A stale cached identity cannot grant a fresh silence.
+    now = time.time()
+    if not 0 <= now - row.get('at', 0) <= 15 * 60:
+        raise ValueError('snapshot must be at most 15 minutes old')
+    record = dict(key=key, at=now, expires_at=now + hours * 3600,
+                  evidence=str(proof), reason=reason.strip(), verdict=verdict)
+    with (store / 'reviews.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = read_json(store / 'reviews.json', {})
+        records[machine + '/' + kind] = record
+        status.atomic_json(store / 'reviews.json', records)
+    return record
+
+
 def owner_terminal():
     try:
         import agent_roles
@@ -123,7 +200,8 @@ def run_check(root, owner='', cleanup=False):
         previous = read_json(store / 'latest.json', {})
         rows = status.fleet(previous)
         status.save(rows)
-        issues = findings(rows)
+        observed = findings(rows)
+        issues, suppressed = reviewed_findings(rows, observed, read_json(store / 'reviews.json', {}))
         cleanup_result = cleanup_machines(rows) if cleanup else 'not requested'
         deltas = {}
         if cleanup:
@@ -141,6 +219,7 @@ def run_check(root, owner='', cleanup=False):
                                 'agent_count_change': delta('agent_processes'),
                                 'note': 'observed before/after delta, not isolated causal attribution'}
         report = {'at': time.time(), 'root': root, 'findings': issues,
+                  'observed_findings': observed, 'suppressed_findings': suppressed,
                   'cleanup': cleanup_result, 'memory_change': deltas,
                   'obligation': obligation(root, owner, issues)}
         status.atomic_json(store / 'health.json', report)
@@ -176,12 +255,25 @@ def start_due(root, owner='', force=False, cleanup=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('command', choices=('run', 'due', 'status'))
+    ap.add_argument('command', choices=('run', 'due', 'status', 'acknowledge'))
     ap.add_argument('--root', default=str(Path.home() / '.agents'))
     ap.add_argument('--owner', default='')
     ap.add_argument('--cleanup', action='store_true')
+    ap.add_argument('--machine')
+    ap.add_argument('--kind', choices=REVIEW_KINDS)
+    ap.add_argument('--evidence')
+    ap.add_argument('--reason')
+    ap.add_argument('--verdict', choices=('benign', 'retained'), default='benign')
+    ap.add_argument('--hours', type=float, default=6)
     a = ap.parse_args(argv)
-    if a.command == 'status':
+    if a.command == 'acknowledge':
+        if not all((a.machine, a.kind, a.evidence, a.reason)):
+            ap.error('acknowledge requires --machine, --kind, --evidence and --reason')
+        try:
+            result = acknowledge(a.machine, a.kind, a.evidence, a.reason, a.verdict, a.hours)
+        except ValueError as exc:
+            ap.error(str(exc))
+    elif a.command == 'status':
         result = read_json(status.state_dir() / 'health.json', {'unknown': 'no completed health pass'})
     elif a.command == 'due':
         result = start_due(a.root, a.owner, cleanup=a.cleanup)

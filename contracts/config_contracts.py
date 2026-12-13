@@ -663,6 +663,7 @@ CONTRACTS: dict[str, dict] = {
             "A pass keeps memory, OOM, logs, stale workers and subscription gaps visible; unknown probes never imply healthy.",
             "Cleanup is explicit and only invokes the existing reaper; no name-based kills or new deletion policy.",
             "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
+            "Reviewed idle/zombie identities can silence repeats for at most 24 hours with evidence; changed identities, expired reviews, unknowns and other incidents remain visible. Reviews never authorize cleanup.",
             "AGENT_MACHINE_HEALTH=off disables triggers in offline fixtures; keep bin/machine_health.test.py passing without contacting machines.",
         ],
     },
