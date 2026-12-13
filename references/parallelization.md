@@ -830,12 +830,12 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   live one, except `start --handover` while the role moves (a Claude quota ending, say), until `repoint` runs.
   The owner's old `Orchestrator` and `Reviewer` spaces still count until their agents end (Herdr cannot move a
   tab between spaces). TEST: `bin/agent_roles.test.py` profile and tab cases.
-- **DO give a project its own Orchestrator only when it runs as a stream of its own** (several open PRs,
-  its own deploys or reviewers): `agent_roles.py start orchestrator --project <name> --cwd <repo>` opens an
-  `Orchestrator` tab in the project's space, labelled `project=<name>` as well, one per project. Everything
-  else in the profile goes to the profile-wide Orchestrator. The pattern is GitHub's and Linear's: one account
-  or workspace, many repos or projects inside it, each project with its own lead
-  ([Linear](https://linear.app/docs/conceptual-model)). TEST: `bin/agent_roles.test.py` project cases.
+- **DO run exactly one Orchestrator per profile, whatever repo the work is in; a second appears only during a
+  handover and replaces the first:** when the Claude quota ends, `start orchestrator --handover` launches the
+  Codex successor and `repoint` moves the role and profile labels to it, so Team shows one Orchestrator again
+  while the old one finishes as an ordinary agent. Repos inside a profile get workers, never Orchestrators of
+  their own. (the fix for a per-project Orchestrator option that showed two top-level Orchestrators in one
+  profile, 2026-12-14) TEST: `bin/agent_roles.test.py` one-per-profile and handover cases.
 - **DO put a long-idle tab away with Herdr's own `tab.settle`, never close it:** the tab leaves the lists and
   its agent keeps running; Herdr brings it back the moment an agent in it needs Simon, or when he shows it
   (command palette, `space.select`, or `herdr-app do tab.unsettle --id <tab>`). After a Herdr restart Herdr
