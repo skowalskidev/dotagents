@@ -9,16 +9,23 @@ walks, eyeball passes, screenshots, login flows, and any state Simon is to look 
 it with `~/.agents/bin/test-browser.sh launch` (resolves the newest Playwright build at run time) and
 attach the chrome-devtools MCP to it. Playwright's bundled Chromium is the same browser, so a
 Playwright run also qualifies.
+**DO run every check only an agent reads (screenshots, snapshots, scripted walks, verification runs)
+headless, the launcher's default; open a visible window with `--front` only for a state Simon is about to
+look at or click.** A visible Chrome brings itself in front of his work on every new window, even started
+with `open -g`; Chrome's new headless mode is the same browser with no window
+(https://developer.chrome.com/docs/chromium/headless). `hooks/test-browser-background.py` opens each
+new tab in the background when a visible window is up. Never test this on his screen.
+(the fix for test windows covering what he was working on, 2026-12-14)
 **DON'T open, attach to, or drive Simon's everyday Chrome, with any profile or isolated context.** He
 cannot tell which window is his, and he clicks in the wrong one. (the fix for a co-pilot walk opened in
 his own Chrome window)
 **DO open any preview Simon asks to try ("put it up", "click around", "let me test it") in the test
-browser yourself, with a fresh `--profile` directory, the device viewport he named, at the journey's
+browser yourself, with `--front` and a fresh `--profile` directory, the device viewport he named, at the journey's
 first screen, hydration checked (below); a URL for his own device is a second line, never the hand-over.**
 A reused host keeps localStorage from earlier walks on other stacks. (the fix for a phone-preview URL he
 opened in his own Chrome, where stale storage for that host showed two screens the build never draws)
 **DO seed a state he is to see or click inside the test browser and hold it open: 1 window per viewport
-he needs**, sized with `--size` (e.g. 390x844 phone, 1280x800 desktop) and placed with `--pos`. For a
+he needs**, opened with `--front`, sized with `--size` (e.g. 390x844 phone, 1280x800 desktop) and placed with `--pos`. For a
 scripted scenario, a headed Playwright run with `headless: false` and no `channel` that walks to the
 state and calls `page.pause()` does the same.
 **DON'T set Playwright `channel: 'chrome'` or `executablePath` to Google Chrome**, and don't run a state
@@ -114,7 +121,7 @@ and a screenshot taken that turn; a repeat claim with none broke the rule (the f
 preview whose browser window and local stack had stopped after a session restart).
 
 **Setup:** launch the test browser as a SEPARATE instance with its OWN `--user-data-dir`, never your everyday profile:
-`~/.agents/bin/test-browser.sh launch [--port 9222] [--profile "$HOME/.chrome-<project>-debug"] [--size WxH] <url>`. It exits 0 when the port is open (reusing a Chrome for Testing already there), 5 when the port belongs to another browser (pick another `--port`), 4 when no build is cached (`npx playwright install chromium`). The dedicated profile is what makes the port open reliably: passing `--remote-debugging-port` while a Chrome is ALREADY running on that profile just hands the flag to the running instance (it owns the profile's singleton lock), which never opens the port — `DevToolsActivePort` is never written, nothing binds 9222, and the MCP fails with "Could not connect". So poll until `curl -s http://127.0.0.1:9222/json/version` succeeds before attaching. A dedicated profile starts logged OUT, so sign in ONCE in that window; it persists the session across runs. The MCP attaches to that instance. DO stop it at task end with `~/.agents/bin/test-browser.sh stop [--port N] [--profile DIR]`: it signals only the Chrome for Testing listening on that port (on that profile when given), waits for the port to close and exits 7 if it stays open; exit 0 means the port is free. DON'T hand-roll a `pkill`/`kill` on Chrome helpers: the listener is the main process and its exit takes every helper with it (the fix for a teardown that signalled a helper PID and left 24 processes and the port open).
+`~/.agents/bin/test-browser.sh launch [--port 9222] [--profile "$HOME/.chrome-<project>-debug"] [--size WxH] [--front] <url>`. Headless unless `--front`; `--front` replaces a headless instance on the port with a visible one on the same profile. It exits 0 when the port is open (reusing a Chrome for Testing already there), 5 when the port belongs to another browser (pick another `--port`), 4 when no build is cached (`npx playwright install chromium`). The dedicated profile is what makes the port open reliably: passing `--remote-debugging-port` while a Chrome is ALREADY running on that profile just hands the flag to the running instance (it owns the profile's singleton lock), which never opens the port — `DevToolsActivePort` is never written, nothing binds 9222, and the MCP fails with "Could not connect". So poll until `curl -s http://127.0.0.1:9222/json/version` succeeds before attaching. A dedicated profile starts logged OUT, so sign in ONCE in a `--front` window; it persists the session across runs. The MCP attaches to that instance. DO stop it at task end with `~/.agents/bin/test-browser.sh stop [--port N] [--profile DIR]`: it signals only the Chrome for Testing listening on that port (on that profile when given), waits for the port to close and exits 7 if it stays open; exit 0 means the port is free. DON'T hand-roll a `pkill`/`kill` on Chrome helpers: the listener is the main process and its exit takes every helper with it (the fix for a teardown that signalled a helper PID and left 24 processes and the port open).
 
 **Core loop:** `navigate_page` → `wait_for({text:[…]})` → `take_snapshot` (accessibility tree with `uid`s) → act via `click({uid})` / `fill` / `evaluate_script` → `take_screenshot`. `take_screenshot` accepts `{filePath}` (save straight to disk, e.g. for PR screenshots) and `{fullPage}`. Inspect the backend with `list_network_requests` + `get_network_request({reqid})` (status, request/response headers incl. bearer token, body).
 
