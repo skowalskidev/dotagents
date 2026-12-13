@@ -486,6 +486,13 @@ def _scheduled(root):
 AGENT_APPS = ("claude-code", "codex")
 
 
+class TerminalInventory(list):
+    """A cached positive can locate an owner; only a fresh inventory can prove its absence."""
+    def __init__(self, rows, fresh=True):
+        super().__init__(rows)
+        self.fresh = fresh
+
+
 def live_terminals():
     """[{address, agent, state, where}] from one `hc ls --json` (cached 60 s), or None when hc cannot answer (then no
     owner is judged dead). OBLIGATIONS_LIVE stubs it in tests."""
@@ -496,7 +503,7 @@ def live_terminals():
     try:
         got = json.loads(cache.read_text())
         if time.time() - got["t"] < 60:
-            return got["terminals"]
+            return TerminalInventory(got["terminals"], fresh=False)
     except (OSError, ValueError, KeyError):
         pass
     import subprocess
@@ -511,7 +518,7 @@ def live_terminals():
             cache.write_text(json.dumps({"t": time.time(), "terminals": rows}))
         except OSError:
             pass
-    return rows
+    return TerminalInventory(rows) if isinstance(rows, list) else None
 
 
 def owner_alive(owner, terminals):
@@ -524,8 +531,9 @@ def owner_alive(owner, terminals):
     if matches is None or len(matches) > 1:
         return None  # ambiguous short names never prove an owner ended
     t = matches[0] if matches else None
-    return bool(t and t.get("state") not in ("finished", "exited", "ended", "dead")
-                and t.get("agent") in AGENT_APPS)
+    alive = bool(t and t.get("state") not in ("finished", "exited", "ended", "dead")
+                 and t.get("agent") in AGENT_APPS)
+    return None if not alive and not getattr(terminals, 'fresh', True) else alive
 
 
 def collect(root, ledger_text="", session="", now=None, include_old=False, complete=False, facts=None):
@@ -556,6 +564,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             if o["t"] == "update":
                 d.update(o.get("changes", {}))
                 d["since"] = o["ts"]
+                if owner_kind(d.get('owner')) == 'simon':
+                    status = 'simon'
             else:
                 d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
                 status = "simon" if owner_kind(d["owner"]) == "simon" else (

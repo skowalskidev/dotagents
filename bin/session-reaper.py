@@ -1155,7 +1155,9 @@ def orphan_worker_verdict(root, pid, receipt, procs, inventory):
         if not isinstance(terminal, dict):
             return 'native terminal ownership unavailable'
         addr = str(terminal.get('address') or '')
-        if not addr or '/' in addr or terminal.get('state') in ('finished', 'exited', 'ended', 'dead'):
+        if not addr:
+            return 'live terminal ownership unavailable'
+        if '/' in addr or terminal.get('state') in ('finished', 'exited', 'ended', 'dead'):
             continue
         rc, owner = hc('get', addr, '--json')
         if rc or not isinstance(owner, dict):
@@ -1262,6 +1264,8 @@ def orphan_workers(root: str, dry: bool) -> dict:
                                 machine_status.process_birth(child) == births[child]):
                             os.kill(child, signal.SIGTERM)
                             out['signalled'].append(child)
+                        else:
+                            out['kept'][str(child)] = 'process identity changed or ended before signal; no signal sent'
         except PermissionError as exc:
             why = f'PermissionError errno={exc.errno}; request authorization for this exact cleanup; no retry'
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:

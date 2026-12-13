@@ -76,6 +76,7 @@ class Progress(unittest.TestCase):
         with patch.object(launch.machine_allocator, 'read_registry', return_value={
                 'machines': [{'name': 'allocator', 'herdr': 'box'}]}):
             self.assertTrue(ob.owner_alive('walk@allocator', [self.term]))
+
             self.assertIsNone(ob.owner_alive('walk@other', [self.term]))
             self.assertFalse(ob.owner_alive('box/t99', [self.term]))
         with patch.object(launch.machine_allocator, 'read_registry', side_effect=OSError):
@@ -93,6 +94,18 @@ class Progress(unittest.TestCase):
             self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
             (receipts / 'launch.json').write_text(json.dumps(dict(name='walk', on='allocator', address='box/t7')))
             self.assertTrue(ob.owner_alive('walk@allocator', [self.term]))
+
+    def test_cached_absence_never_proves_a_new_worker_dead(self):
+        cache = self.root / 'obligation-hc-ls.json'
+        cache.write_text(json.dumps({'t': ob.time.time(), 'terminals': []}))
+        with patch.object(ob, 'LOG', self.root / 'events.jsonl'), patch.dict(os.environ):
+            os.environ.pop('OBLIGATIONS_LIVE', None)
+            with patch.object(ob.subprocess, 'run', side_effect=AssertionError('cached read must not probe')):
+                self.assertIsNone(ob.owner_alive('box/t7', ob.live_terminals()))
+            cache.unlink()
+            with patch.object(ob.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                    ['hc', 'ls'], 0, json.dumps({'terminals': []}), '')):
+                self.assertFalse(ob.owner_alive('box/t7', ob.live_terminals()))
 
     def test_human_ack_survives_next_reply_but_changed_steps_reblock(self):
         row = dict(t='open', id='human', owner='simon', session='s', source='promise',
@@ -131,6 +144,16 @@ class Progress(unittest.TestCase):
                                         session='s', evidence='wake verified'))
             self.assertEqual(ob.collect(self.root, text, 's', facts={})[0], [])
             self.assertEqual(ob.ObligationSnapshot(self.root, 's').rows, [])
+
+    def test_unreconciled_ask_updated_to_human_is_grouped_as_human(self):
+        text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'
+                'approve the extension store submission\n```\n')
+        with patch.object(ob, '_scheduled', return_value=[]):
+            rows, _ = ob.collect(self.root, text, 's', facts={})
+            ob.store_add(self.root, dict(t='update', id=rows[0]['id'], changes={'owner':'simon'}, session='s'))
+            rows, _ = ob.collect(self.root, text, 's', facts={})
+            self.assertEqual(rows[0]['status'], 'simon')
+            self.assertTrue(ob.waits_on_simon(rows[0]))
 
     def test_authorized_starts_are_not_human_action_requests(self):
         for text in ('Action needed: say run the follow-up queue.',

@@ -101,6 +101,11 @@ class OrphanWorkers(unittest.TestCase):
         self.assertEqual(self.signal.call_count, 1)
         self.assertEqual(out['signalled'], [])
 
+    def test_unknown_native_owner_address_retains_orphan(self):
+        self.terms[:] = [{'state': 'live', 'agent': 'codex'}]
+        self.assertIn('ownership unavailable', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
     def test_dry_run_and_changed_birth_before_signal_do_not_signal(self):
         self.assertEqual(self.run_cleanup(True)['eligible'], [99001])
         self.signal.assert_not_called()
