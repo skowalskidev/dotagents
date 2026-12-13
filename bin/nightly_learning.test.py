@@ -261,6 +261,19 @@ check(nl._deadline("launchd", noon) == noon, "a day-time start runs one batch")
 check(nl._deadline("manual", noon) == noon and nl._deadline("manual", night) == night + 3.5 * 3600,
       "a manual run follows the same window")
 
+# A quota soft stop crossed between batches ends the drain; under quota the loop keeps batching.
+real_q, real_now = nl.quota_soft_stop, nl.now
+nl.now = lambda: 0.0
+nl.quota_soft_stop = lambda: ""
+check(not nl.stop_batches(True, 3, 5, 100.0), "a healthy run under quota keeps batching")
+nl.quota_soft_stop = lambda: "quota soft stop: claude at 96%"
+check(nl.stop_batches(True, 3, 5, 100.0), "a quota soft stop mid-run ends the batches")
+nl.quota_soft_stop = lambda: ""
+check(nl.stop_batches(False, 3, 5, 100.0) and nl.stop_batches(True, 0, 5, 100.0)
+      and nl.stop_batches(True, 3, 0, 100.0) and nl.stop_batches(True, 3, 5, -1.0),
+      "failure, no agent items, a drained backlog or the deadline still stop")
+nl.quota_soft_stop, nl.now = real_q, real_now
+
 # Parking: an item passed over MAX_ATTEMPTS times goes to parked.jsonl and stops blocking its mark.
 mm = {"items": [dict(skip, chunk="chunk-001.md"), {"id": "x", "source": "claude-local", "path": "/x", "mtime": skip["mtime"] + 1,
                                                     "status": "agent", "chunk": "chunk-002.md"}], "heldFrom": {}}

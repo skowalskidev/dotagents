@@ -104,7 +104,7 @@ sh("git", "init", "-q", "--bare", "-b", "main", str(origin), env=ENV)
 repo = tmp / "proj"
 sh("git", "clone", "-q", str(origin), str(repo), env=ENV)
 git(repo, "checkout", "-q", "-b", "main")
-(repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\n")
+(repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\nstate/\n")
 git(repo, "add", ".gitignore")
 git(repo, "commit", "-q", "-m", "init")
 git(repo, "push", "-q", "-u", "origin", "main")
@@ -146,6 +146,19 @@ nested = add("wt-inner", "inner", where=nest_parent / ".context")
 busy = add(".busy", "busy")
 managed = add("lagos", "lagos")  # a Conductor workspace: non-hidden child of a project folder
 tmpwt = add("v-1", "v-1", where=tmp)
+# The config repo's ignored runtime store: disposable in a worktree of the config repo (AGENT_CONFIG_REPO).
+cfgstate = add(".cfg-state", "cfg-state")
+(cfgstate / "state").mkdir()
+(cfgstate / "state" / "run.json").write_text("{}")
+# Content landed without ancestry: the same change reached main as another commit, so merging the tip is a no-op.
+landed = add(".landed", "landed")
+(landed / "g.txt").write_text("same change")
+git(landed, "add", "g.txt")
+git(landed, "commit", "-q", "-m", "change on the branch")
+(repo / "g.txt").write_text("same change")
+git(repo, "add", "g.txt")
+git(repo, "commit", "-q", "-m", "the same change landed on main")
+git(repo, "push", "-q", "origin", "main")
 
 ledger_ask = f"\n## 2026-11-20T10:00:00Z · ask · session {SID}\n\n```\nfix the bug\n```\n"
 ledger_ask_pr = ledger_ask.replace(SID, "99999999-2222-4333-8444-555555555555")
@@ -164,7 +177,8 @@ con.execute("insert into repos values ('proj', ?)", (str(repo),))
 con.commit()
 con.close()
 
-for wt in (merged, unmerged, dirty, detached, data, unlearned, learned, nest_parent, nested, busy, managed, tmpwt):
+for wt in (merged, unmerged, dirty, detached, data, unlearned, learned, nest_parent, nested, busy, managed, tmpwt,
+           cfgstate, landed):
     age(wt)
 
 # ---- PR-proven done work: the repo squash-merges, so a merged branch tip is never an ancestor of main.
@@ -257,7 +271,7 @@ try:
     check("dry run changes nothing", dry.returncode == 0 and merged.exists() and not report.get("state"),
           dry.stderr[-400:])
 
-    run = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=ENV)
+    run = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env={**ENV, "AGENT_CONFIG_REPO": str(repo)})
     check("sweep exits 0", run.returncode == 0, run.stderr[-400:])
     log = (home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1]
     rep = json.loads(log)
@@ -276,6 +290,10 @@ try:
     check("dirty worktree is retained", dirty.exists() and "uncommitted" in kept.get(str(dirty), ""))
     check("worktree active in the last 24 h is retained", recent.exists() and "active" in kept.get(str(recent), ""))
     check("unclassified ignored data is retained", data.exists() and "notes.db" in kept.get(str(data), ""))
+    check("a config-repo worktree's ignored state/ does not hold it (2026-12-13)", gone(cfgstate),
+          kept.get(str(cfgstate)))
+    check("a branch whose change already reached main as another commit is removed", gone(landed),
+          kept.get(str(landed)))
     check("a process cwd inside retains it", busy.exists() and "cwd" in kept.get(str(busy), ""))
     check("Conductor-managed workspace is never touched", managed.exists()
           and kept.get(str(managed)) == "Conductor-managed workspace")

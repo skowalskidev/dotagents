@@ -884,6 +884,12 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
     return code
 
 
+def stop_batches(ok: bool, agent_n: int, backlog_after: int, deadline: float) -> bool:
+    """Stop starting batches on a failed batch, no agent items, a drained backlog, the deadline, or the quota soft
+    stop crossed mid-run (the start-of-run check alone let a long catch-up keep spending past 95%)."""
+    return not ok or not agent_n or not backlog_after or now() >= deadline or bool(quota_soft_stop())
+
+
 def learn(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, max_batches: int = MAX_BATCHES) -> int:
     RUNS.mkdir(parents=True, exist_ok=True)
     lock = (RUNS / "run.lock").open("w")
@@ -931,7 +937,7 @@ def learn(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False
         proposals += int(result.get("proposals") or 0)
         summaries.append(result.get("summary", ""))
         ok = result.get("status") == "ok"
-        if not ok or not agent_n or not manifest["backlogAfter"] or now() >= deadline:
+        if stop_batches(ok, agent_n, manifest["backlogAfter"], deadline):
             break
     wb2 = writeback()
     at = iso(now())

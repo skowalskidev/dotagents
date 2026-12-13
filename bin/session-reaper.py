@@ -31,8 +31,8 @@ A sweep removes ONLY:
          when PR-proven; none for the worktree whose session just ended;
        - no process has its cwd inside (one `lsof -nP -d cwd` snapshot; never `lsof +D`);
        - no other worktree nests inside it;
-       - every ignored path is a generated cache, a byte-identical copy of the main checkout's file, or a
-         `.context` of at most 20 MB;
+       - every ignored path is a generated cache, a byte-identical copy of the main checkout's file, a
+         `.context` of at most 20 MB, or (in a worktree of the config repo) its runtime `state/`;
        - every session that worked in it (its intent-ledger asks and its transcript folder) is covered by
          an end-of-session learning record (bin/session_learning.py); the ledger's coverage is copied out
          before the ledger goes. A PR-proven worktree skips this wait: its ledger is copied to
@@ -108,6 +108,11 @@ GENERATED_DIRS = {"node_modules", ".next", "out", "dist", "build", ".turbo", "co
 GENERATED_FILES = re.compile(r"(^|/)(next-env\.d\.ts|[^/]*\.tsbuildinfo|\.DS_Store|[^/]*\.pyc)$")
 # exact repo-relative paths: a port-slot claim file (bin/port-slot.sh) and the Supabase CLI's temp dir
 GENERATED_PATHS = {".claude-slot.json", "supabase/.temp"}
+# The config repo's runtime store: a worktree's `state/` is what that checkout's scripts and tests wrote; the
+# canonical store is the main checkout's. Every merged config-update worktree held one, so none was ever swept
+# (8 merged worktrees kept 3 days, 2026-12-13).
+CONFIG_REPO = os.path.realpath(os.environ.get("AGENT_CONFIG_REPO") or HOME / ".agents")
+CONFIG_RUNTIME_PATHS = {"state"}
 LOG_KEEP = 1000
 
 
@@ -235,6 +240,8 @@ def ignored_verdict(path: str, main: str) -> str:
         top = rel.split("/")
         if top[-1] in GENERATED_DIRS or GENERATED_FILES.search(rel) or rel in GENERATED_PATHS:
             continue
+        if rel in CONFIG_RUNTIME_PATHS and os.path.realpath(main) == CONFIG_REPO:
+            continue
         if rel == ".context":
             if dir_size_capped(Path(path) / rel, CONTEXT_CAP) > CONTEXT_CAP:
                 return ".context is over 20 MB"
@@ -270,6 +277,12 @@ def unlearned(sids: set, path: str) -> list:
 
 def tip_merged(root: str, tip: str, default: str, detached: bool) -> bool:
     if git(root, "merge-base", "--is-ancestor", tip, default)[0] == 0:
+        return True
+    # Content landed: merging the tip into the default changes nothing (a branch whose only new commits merge
+    # main, or whose change landed as another commit). Its unique work is already on the default.
+    rc, out = git(root, "merge-tree", "--write-tree", default, tip)
+    rc2, base_tree = git(root, "rev-parse", f"{default}^{{tree}}")
+    if rc == 0 and rc2 == 0 and out.splitlines()[:1] == [base_tree]:
         return True
     if detached:
         rc, out = git(root, "for-each-ref", "--count=1", "--contains", tip, "--format=%(refname)", "refs/remotes")
