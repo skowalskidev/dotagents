@@ -583,7 +583,7 @@ class CommandTests(unittest.TestCase):
         self.home.mkdir()
         self.repo = self.root / 'workspace with spaces'
         self.repo.mkdir()
-        for name in ('agent_setup.py', 'codex_print.py', 'capacity_probes.py', 'codex-launch.py',
+        for name in ('agent_setup.py', 'codex_print.py', 'capacity_probes.py', 'codex-launch.py', 'boundaries.py',
                      'claude-launch.py', 'superspeed-dispatch.sh'):
             shutil.copy2(SOURCE / name, self.bin / name)
         runtime_source = (SOURCE / 'agent_runtime.py').read_text()
@@ -744,6 +744,7 @@ print(json.dumps(sys.argv[1:]))
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=self.env)
@@ -774,6 +775,7 @@ print(json.dumps(sys.argv[1:]))
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         (self.home / '.codex/auth.json').write_text(json.dumps({
@@ -788,6 +790,7 @@ print(json.dumps(sys.argv[1:]))
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         (self.bin / 'codex-native').write_text('''#!/usr/bin/env python3
@@ -920,6 +923,7 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=self.env)
@@ -971,6 +975,7 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         self.env['CLAUDECODE'] = '1'
@@ -988,6 +993,7 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         self.env.update(CLAUDECODE='1', AGENT_ROLE='judge')
@@ -1001,6 +1007,7 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         (self.bin.parent / 'dotfiles/codex').mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE.parent / 'dotfiles/codex/config.toml', self.bin.parent / 'dotfiles/codex/config.toml')
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
+        shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         self.env['CLAUDECODE'] = '1'
