@@ -137,29 +137,20 @@ check(calls == [("t9", ("role=orchestrator", "profile=acme")), ("t1", ("role=", 
 calls.clear()
 ar.move_labels("t5", "t9", label=lambda a, *pairs: calls.append((a, pairs)), labelled={})
 check(calls == [], "a handover from an unlabelled terminal changes no labels")
-# Per-project role agents: a profile may run one Orchestrator per project besides its profile-wide one.
-proj = [
-    {"address": "t80", "state": "live", "agent": "claude", "labels": {"role": "orchestrator", "profile": "personal"},
-     "where": "Orchestrator / main"},
-    {"address": "t81", "state": "live", "agent": "claude",
-     "labels": {"role": "orchestrator", "profile": "personal", "project": "herdr"}, "where": "herdr Orchestrator / main"},
-    {"address": "t82", "state": "live", "agent": "claude", "where": "app / Orchestrator"},
-]
-check(ar.space_for(roles, "orchestrator", "acme", IDENT, project="herdr") == "herdr",
-      "a project's Orchestrator is a tab in the project's space")
-check((ar.find(roles, "orchestrator", proj, "personal", True, IDENT, project="herdr") or {}).get("address") == "t81",
-      "a project lookup finds that project's labelled orchestrator")
-check((ar.find(roles, "orchestrator", proj, "personal", True, IDENT, project="app") or {}).get("address") == "t82",
-      "a project lookup also finds an unlabelled agent in the project's space")
-check((ar.find(roles, "orchestrator", proj, "personal", True, IDENT) or {}).get("address") == "t80",
-      "the profile-wide lookup skips project orchestrators")
-check(ar.find(roles, "orchestrator", proj[1:], "personal", True, IDENT) is None,
-      "with only project orchestrators live, the profile-wide one is absent")
-renamed = [dict(proj[0], where="My main brain / 1")]
+# One Orchestrator per profile, whatever repo it was started from (Simon, 2026-12-14).
+one = [{"address": "t80", "state": "live", "agent": "claude", "labels": {"role": "orchestrator", "profile": "personal"},
+        "where": "Personal / Orchestrator"}]
+renamed = [dict(one[0], where="My main brain / 1")]
 check((ar.find(roles, "orchestrator", renamed, "personal", True, IDENT) or {}).get("address") == "t80",
-      "renaming the profile-wide orchestrator's space never hides it")
-check(ar.find(roles, "orchestrator", proj, "personal", True, IDENT, project="other") is None,
-      "an unknown project has no orchestrator yet")
+      "renaming the orchestrator's space never hides it")
+check(ar.space_for(roles, "orchestrator", "acme", IDENT, cwd="/tmp/star-atlas") == "Acme",
+      "an Orchestrator started from any repo lives in its profile's space, never a repo's")
+try:
+    ar.start(roles, "orchestrator", "/tmp", "brief", ident=IDENT, terminals=one)
+    check(False, "a second Orchestrator in a live profile is refused without --handover")
+except SystemExit as e:
+    check("--handover" in str(e), f"the refusal names the handover: {e}")
+check("--project" not in Path(ar.__file__).read_text(), "no per-project Orchestrator option is left")
 
 tabbed = [{"address": "t90", "state": "live", "agent": "claude", "where": "Acme / Orchestrator"},
           {"address": "t91", "state": "live", "agent": "claude", "where": "Orchestrator / 1"}]
