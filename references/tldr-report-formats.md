@@ -21,6 +21,10 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
+DO start agent-doable work within existing authorization immediately. Keep `Action needed` for steps
+only Simon can perform; never park a follow-up queue, cleanup, verification or authorized learning behind
+"say run X". TEST: `bin/obligations.py closing_asks` flags these start offers and preserves human-only gates.
+
 DO copy this shape for a chat reply, Slack/DM, PR comment or message sent for Simon:
 
 ```

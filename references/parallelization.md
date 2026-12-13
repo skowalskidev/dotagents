@@ -1709,8 +1709,11 @@ background work" notification, a status ask from Simon) and before any message t
 running.** Evidence, read fresh that turn: its transcript's last entry time and words, new commits or
 uncommitted files in its checkout, its lease (`local-capacity.py status`), its stage receipts. One
 command reads it for Agent-tool workers: `python3 ~/.agents/bin/worker_liveness.py check` (this
-session's workers; `--agent <id>` for one). A Herdr or remote worker: `hc read <terminal>` plus its
-checkout and report file.
+session's workers; `--agent <id>` for one, never a positional worker name).
+DO inspect a Herdr worker with `hc get <machine/tN>` and `hc read <machine/tN>`, plus its checkout
+and report file. `hc read` takes the address directly, never `--on`. Use the launch result's `address`
+as the obligation owner; `on` and the placement line name allocator machines, not terminal addresses.
+TEST: a remote launch reports its native address; address and machine-qualified-name liveness agree.
 **DO take a worker over in the same turn when it ended without its hand-back, or wrote nothing for 20
 minutes past its step's expected time** (`STALLED`): read its checkout (`git status`, `git diff`, its last
 command), finish the work, run its checks, commit, then continue the plan. A worker whose own background

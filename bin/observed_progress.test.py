@@ -72,6 +72,77 @@ class Progress(unittest.TestCase):
         self.assertFalse(ob.owner_alive('walk', [self.term]))
         self.assertIsNone(ob.owner_alive('walk', None))
 
+    def test_owner_machine_label_is_not_a_terminal_address(self):
+        with patch.object(launch.machine_allocator, 'read_registry', return_value={
+                'machines': [{'name': 'allocator', 'herdr': 'box'}]}):
+            self.assertTrue(ob.owner_alive('walk@allocator', [self.term]))
+            self.assertIsNone(ob.owner_alive('walk@other', [self.term]))
+            self.assertFalse(ob.owner_alive('box/t99', [self.term]))
+        with patch.object(launch.machine_allocator, 'read_registry', side_effect=OSError):
+            self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
+        with patch.object(launch.machine_allocator, 'read_registry', return_value={
+                'machines': [{'name': 'allocator', 'herdr': 'old-box'}]}):
+            self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
+        self.assertIsNone(ob.owner_alive('walk', [self.term, dict(self.term, address='other/t7')]))
+        receipts = self.root / '.agents/state/worker-launches'
+        receipts.mkdir(parents=True)
+        (receipts / 'restarts.json').write_text('[100, 200]')
+        with patch.object(Path, 'home', return_value=self.root), \
+                patch.object(launch.machine_allocator, 'read_registry', return_value={
+                    'machines': [{'name': 'allocator', 'herdr': 'old-box'}]}):
+            self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
+            (receipts / 'launch.json').write_text(json.dumps(dict(name='walk', on='allocator', address='box/t7')))
+            self.assertTrue(ob.owner_alive('walk@allocator', [self.term]))
+
+    def test_human_ack_survives_next_reply_but_changed_steps_reblock(self):
+        row = dict(t='open', id='human', owner='simon', session='s', source='promise',
+                   item='approve production change', next='approve the write', pr='')
+        ob.store_add(self.root, row)
+        with patch.object(ob, 'refused_config', return_value=[]):
+            snap = ob.ObligationSnapshot(self.root, 's', now=100)
+            self.assertEqual(ob.continuation_gate(snap, 'Action needed: approve human production write.'), '')
+            # A second Stop and the next wake use a shorter final message.
+            for _ in range(4):
+                snap = ob.ObligationSnapshot(self.root, 's', now=101)
+                self.assertEqual(ob.continuation_gate(snap,
+                    'Action needed: review pending decisions.\n- Older asks: `python3 ~/.agents/bin/obligations.py open`'), '')
+            ob.store_add(self.root, dict(t='update', id='human', session='s',
+                         changes={'next': 'approve the changed price'}, ts=102))
+            snap = ob.ObligationSnapshot(self.root, 's', now=103)
+            self.assertIn('human', ob.continuation_gate(snap,
+                'Action needed: review decisions.\n- Older asks: obligations.py open'))
+
+    def test_open_and_stop_share_unreconciled_wake_ask_ids(self):
+        text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'
+                'SESSION WAKE [cron123]: inspect all open owners\n```\n')
+        with patch.object(ob, '_ledger_text', return_value=text), \
+                patch.object(ob, '_scheduled', return_value=[]):
+            rows, _ = ob.collect(self.root, text, 's', facts={})
+            snap = ob.ObligationSnapshot(self.root, 's')
+            self.assertEqual([r['id'] for r in rows], [r['id'] for r in snap.rows])
+            self.assertTrue(any(r['id'].startswith('ask-') for r in rows))
+            ledger = self.root / '.context/intent-ledger.md'
+            ledger.parent.mkdir(exist_ok=True)
+            ledger.write_text(text)
+            with patch.object(ob, 'registered', return_value=[ledger]), \
+                    patch.object(ob, 'live_terminals', return_value=[]):
+                self.assertEqual(len(ob.index()), 1)
+            ob.store_add(self.root, dict(t='close', id=rows[0]['id'], ts=snap.now,
+                                        session='s', evidence='wake verified'))
+            self.assertEqual(ob.collect(self.root, text, 's', facts={})[0], [])
+            self.assertEqual(ob.ObligationSnapshot(self.root, 's').rows, [])
+
+    def test_authorized_starts_are_not_human_action_requests(self):
+        for text in ('Action needed: say run the follow-up queue.',
+                     'Say start cleanup when you want me to begin.',
+                     'Action needed: say run config learning now.'):
+            self.assertTrue(ob.closing_asks(text), text)
+        for text in ('Action needed: approve the production write.',
+                     'Action needed: type merge #42.',
+                     'Action needed: sign in to upload the extension.'):
+            self.assertFalse(ob.closing_asks(text), text)
+
+
     def test_dispatch_needs_turn_advance(self):
         turns = iter([12, 12, 12, 13])
         sends = []

@@ -199,6 +199,51 @@ def subagent_dir(session: str = "", transcript: str = "") -> Path | None:
     return None
 
 
+def matching_terminals(owner, terminals):
+    """Resolve native addresses and machine-qualified names without borrowing a different host's worker."""
+    o = str(owner or '').strip().lower()
+    machine = ''
+    if '@' in o:
+        o, machine = o.rsplit('@', 1)
+        import machine_allocator
+        try:
+            record = next((m for m in machine_allocator.read_registry().get('machines', [])
+                           if machine in (m.get('name'), m.get('herdr'), m.get('ssh'))), {})
+        except (OSError, ValueError):
+            return None
+        # Launch receipts bind allocator names to native addresses even after a Herdr machine rename.
+        for path in (Path.home() / '.agents/state/worker-launches').glob('*.json'):
+            try:
+                receipt = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(receipt, dict):
+                continue  # restart counters share this private directory
+            if str(receipt.get('name') or '').lower() == o and str(receipt.get('on') or '').lower() == machine:
+                matched = [t for t in terminals if t.get('address') == receipt.get('address')
+                           and str(t.get('name') or '').lower() == o]
+                if matched:
+                    return matched
+        machine = str(record.get('herdr') or machine).lower()
+        if not any(str(t.get('address') or '').lower().startswith(machine + '/') for t in terminals):
+            return None  # missing/stale mapping cannot prove a worker ended
+    matches = []
+    for terminal in terminals:
+        address = str(terminal.get('address') or '').lower()
+        if machine and not address.startswith(machine + '/'):
+            continue
+        names = (address, address.rsplit('/', 1)[-1], str(terminal.get('name') or '').lower(),
+                 str(terminal.get('where') or '').lower().split(' / ')[0])
+        if o and o in names:
+            matches.append(terminal)
+    return matches
+
+
+def find_terminal(owner, terminals):
+    matches = matching_terminals(owner, terminals)
+    return matches[0] if matches and len(matches) == 1 else None
+
+
 def inspect_terminal(terminal: dict, screen: str) -> dict:
     """Fresh Herdr status plus screen evidence; Codex's input stays visible while working."""
     status = terminal.get("status")

@@ -519,14 +519,13 @@ def owner_alive(owner, terminals):
     False when the terminal is gone or only a shell is left (the agent exited), None when unknown."""
     if terminals is None:
         return None
-    o = (owner or "").strip().lower()
-    for t in terminals:
-        addr = str(t.get("address", "")).lower()
-        space = str(t.get("where", "")).lower().split(" / ")[0]
-        name = str(t.get("name") or "").lower()
-        if o and o in (addr, addr.rsplit("/", 1)[-1], name, space):
-            return t.get("state") not in ("finished", "exited", "ended", "dead") and t.get("agent") in AGENT_APPS
-    return False
+    import worker_liveness
+    matches = worker_liveness.matching_terminals(owner, terminals)
+    if matches is None or len(matches) > 1:
+        return None  # ambiguous short names never prove an owner ended
+    t = matches[0] if matches else None
+    return bool(t and t.get("state") not in ("finished", "exited", "ended", "dead")
+                and t.get("agent") in AGENT_APPS)
 
 
 def collect(root, ledger_text="", session="", now=None, include_old=False, complete=False, facts=None):
@@ -647,6 +646,17 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
              "session": t.get("armed_session") or t.get("session", ""), "item": t["prompt"][:120], "next": nxt,
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
+    # Keep unreconciled asks in the same view as Stop; their IDs must be closable before a refusal.
+    import hashlib
+    for ask in ask_verdicts(ledger_asks(ledger_text, session), ledger_text, now):
+        if ask["verdict"] != "none":
+            continue
+        ident = "ask-" + hashlib.sha256((str(ask["ts"]) + ask["ask"]).encode()).hexdigest()[:12]
+        pr = PR_RE.search(ask["ask"])
+        push({"id": ident, "source": "ask", "session": ask["session"],
+              "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
+              "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
+              "since": ask["ts"]}, "waiting")
     return out, old
 
 
@@ -675,21 +685,6 @@ class ObligationSnapshot:
             self.rows.append({"id": thread(line), "source": "ledger", "owner": owner[1].strip() if owner else "",
                               "item": line.split("->")[0].strip("- "), "next": why, "since": self.now,
                               "status": "waiting", "pr": ""})
-        import hashlib
-        for ask in ask_verdicts(ledger_asks(text, self.sid), text, self.now):
-            if ask["verdict"] != "none":
-                continue  # reconciled open/blocked clauses already appear in collect
-            ident = "ask-" + hashlib.sha256((str(ask["ts"]) + ask["ask"]).encode()).hexdigest()[:12]
-            override = overrides.get(ident, {})
-            if override.get("t") == "close" and override.get("ts", 0) >= ask["ts"]:
-                continue
-            pr = PR_RE.search(ask["ask"])
-            row = {"id": ident, "source": "ask", "session": self.sid, "owner": ask.get("owner") or self.terminal or "orchestrator",
-                   "item": ask["ask"], "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
-                   "since": ask["ts"], "status": "waiting"}
-            if override.get("t") == "update":
-                row.update(override.get("changes", {}))
-            self.rows.append(row)
 
     def read(self, command, limit=1.0, env=None):
         left = min(limit, self.deadline - time.monotonic())
@@ -762,7 +757,7 @@ class ObligationSnapshot:
     def worker_status(self, owner, eta_seconds=None):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import worker_liveness as wl
-        t = next((t for t in self.terms or [] if owner in (t.get("address"), t.get("name"))), None)
+        t = wl.find_terminal(owner, self.terms or [])
         if not t:
             return {"verdict": "UNKNOWN", "next": "inspect owner inventory"}
         address = t["address"]
@@ -839,7 +834,9 @@ def _named(row, text):
 
 
 def action_block(said):
-    lines = _strip_quoted(said or "").splitlines()
+    # An inline command is the normal clickable/copyable pointer; fenced and quoted drafts still strip out.
+    source = re.sub(r'`[^`\n]*\bobligations\.py\s+open(?:\s[^`\n]*)?`', 'obligations.py open', said or '')
+    lines = _strip_quoted(source).splitlines()
     start = next((i for i, l in enumerate(lines) if ACTION_RE.match(l)), None)
     if start is None:
         return ""
@@ -1069,6 +1066,22 @@ def continuation_gate(snapshot, said, require_wake=False):
         if wake:
             findings.append(wake)
     action = action_block(said)
+    ack_path = _stop_mark(snapshot.sid).with_suffix('.simon.json')
+    try:
+        acknowledged = json.loads(ack_path.read_text())
+    except (OSError, ValueError):
+        acknowledged = {}
+    if not isinstance(acknowledged, dict):
+        acknowledged = {}
+    import hashlib
+    def human_key(row):
+        # Retain only fingerprints. A receipt acknowledges presentation, never grants permission.
+        data = [str(snapshot.root.resolve()), row.get('id'), row.get('item'), row.get('next'),
+                row.get('owner'), row.get('pr'), row.get('head'), row.get('since'), row.get('reason')]
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    human_keys = {str(r['id']): human_key(r) for r in snapshot.rows
+                  if session_item(r, snapshot.sid) and waits_on_simon(r)}
+    acknowledged = {k: v for k, v in acknowledged.items() if human_keys.get(k) == v}
     old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
     own_simon = False
     for r in snapshot.rows:
@@ -1078,14 +1091,18 @@ def continuation_gate(snapshot, said, require_wake=False):
         if waits_on_simon(r):
             own_simon = True
             if _named(r, action) and action_surfaced(action):
+                acknowledged[str(r['id'])] = human_key(r)
+                continue
+            if (acknowledged.get(str(r['id'])) == human_key(r) and action_surfaced(action)
+                    and "obligations.py open" in action):
                 continue
             findings.append(f"{label}: next: name Simon's exact step in the Action needed block")
             continue
         owner = r.get("owner", "")
         # Even an armed wake cannot hide an idle worker that still owns open work. A self owner ("t1", "me")
         # names this session, never the Herdr terminal that happens to be addressed t1.
-        term = next((t for t in snapshot.terms or [] if owner_kind(owner) == "worker"
-                     and owner in (t.get("address"), t.get("name"))), None)
+        import worker_liveness
+        term = worker_liveness.find_terminal(owner, snapshot.terms or []) if owner_kind(owner) == "worker" else None
         if term:
             observation = snapshot.worker_status(owner)
             if observation["verdict"] == "WEDGED":
@@ -1112,6 +1129,9 @@ def continuation_gate(snapshot, said, require_wake=False):
         findings.append(f"{label}: next: {r.get('next') or 'do the step'}; prove a busy owner with ETA or arm its wake")
     if own_simon and old_simon and "obligations.py open" not in action:
         findings.append("Unchanged Simon asks: next: add an obligations.py open pointer in Action needed for the older items")
+    import atomic_file
+    ack_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(ack_path, json.dumps(acknowledged))
     return bounded_stop(snapshot, findings)
 
 
@@ -1372,15 +1392,16 @@ GO_HOLD = re.compile(
     r"|\((?:yes|go)[^/()?]{0,30}/\s*(?:not yet|no|hold|wait)\)"
     r"|\bor\s+(?:would you rather|will you|do you want to)\b[^?]{0,80}\byourself\b"
     r"|\bsay\s+(?:whether|if)\s+I\s+should\b|\bor would you rather wait\b", re.I)
+AUTHORIZED_START = re.compile(r"\b(?:say|type|reply(?:\s+with)?)\s+[\"'“‘]?(?:run|start|do|go|continue|proceed)\b", re.I)
 FORK = re.compile(r"\b(?:should (?:i|we)|do you want|would you rather|can you|will you|which)\b[^?]{0,220}\bor\b[^?]{0,160}\?", re.I)
 RECOMMENDS = re.compile(r"\b(?:i recommend|recommended?|my (?:pick|recommendation|call)|i'?d (?:go with|pick|recommend|choose|keep|do|suggest)"
                         r"|i suggest|i'?m going with)\b|\(recommended\)", re.I)
 # An ask that must stay: production write, paid call, send, destructive step, another owner's PR or hold,
-# a Deploy TLDR write, a shared or TEST deploy, credentials or login, the end-of-session learning go.
+# a Deploy TLDR write, a shared or TEST deploy, credentials or login.
 ASK_KIND = re.compile(
     r"\b(?:prod(?:uction)?|live users?|paid|billable|credits?|spend|uninstall\w*|delet\w+|eras\w+|wip\w+|drop|force[- ]push"
     r"|passwords?|2fa|credentials?|sign[- ]?in|log[- ]?in|send|post|dm|e-?mail|publish|submit for review|teammate'?s?"
-    r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|learning|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
+    r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
 BACKGROUND_PROMPT = ("<hc", "<task-notification")
 
 
@@ -1405,9 +1426,10 @@ def closing_asks(text):
     for line in text.split("\n"):
         for s in re.split(r"(?<=[.!?])\s+", line.strip()):
             action = bool(ACTION_RE.match(s))
-            if not s or not (s.endswith("?") or action) or ASK_KIND.search(s):
+            start_ask = bool(AUTHORIZED_START.search(s))
+            if not s or not (s.endswith("?") or action or start_ask) or ASK_KIND.search(s):
                 continue
-            if GO_HOLD.search(s) or (not recommends and FORK.search(s)):
+            if start_ask or GO_HOLD.search(s) or (not recommends and FORK.search(s)):
                 out.append(s[:200])
     return out
 
@@ -2031,7 +2053,8 @@ def index(remote=(), now=None):
         text = Path(ledger).read_text(encoding="utf-8")
         rows, _ = collect(root, text, now=now)
         out += [{**r, "root": str(root)} for r in rows]
-        out += ask_rows(ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now),
+        out += ask_rows([a for a in ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now)
+                         if a['verdict'] != 'none'],
                         live_terminals(), now, str(root))
     import subprocess
     for machine in remote:
