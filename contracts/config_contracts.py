@@ -3282,6 +3282,15 @@ CONTRACTS: dict[str, dict] = {
             "HOOK_ROUTING cases in contracts/routing_scenarios.py pin deny and allow decisions.",
         ],
     },
+    "hooks/test-browser-background.py": {
+        "mission": "A test-browser tab an agent opens never jumps in front of what Simon is working on.",
+        "purpose": "PreToolUse fixer: mcp__chrome-devtools__new_page with no background field gets background true through updatedInput.",
+        "criteria": [
+            "Adds background: true to a new_page call that has no background field, copies every other field, and returns no permissionDecision, so the normal permission flow still decides.",
+            "Leaves an explicit background true or false unchanged (false is how a tab Simon is about to use comes to the front); passes other tools and a malformed or unparseable payload (fail open).",
+            "hooks/test-browser-background.test.py pins each case.",
+        ],
+    },
     "hooks/test-browser-label-guard.py": {
         "mission": "Every test-browser tab keeps its walk label after every navigation, so Simon can tell which window is the walk's.",
         "purpose": "PreToolUse: denies mcp__chrome-devtools__navigate_page without the bin/test-browser-tabs.py label script as initScript, and records the label owner's heartbeat.",
@@ -4302,6 +4311,7 @@ CONTRACTS: dict[str, dict] = {
             "Never adopts a port held by another browser: exits 5 when the listener is not Chrome for Testing, and exits 4 with the install command when no build is cached.",
             "Reuses a Chrome for Testing already on the port instead of starting a second one, only when no --profile is given or the listener runs that profile; an explicit --profile on a port owned by another profile exits 5 without reusing it.",
             "stop signals only the Chrome for Testing listening on the port (and on --profile when given), exits 5 without signalling anything else, waits for the port to close and exits 7 if it stays open.",
+            "launch runs headless (--headless=new) unless --front, so an agent's checks never put a window over Simon's work; --front starts a visible window and replaces a headless one on the same port and profile.",
         ],
     },
     "bin/test-browser-tabs.py": {
