@@ -35,7 +35,7 @@ CLI:
                            a new company or client profile (lowercase name), matched by a git-origin substring
   edit <name> --label L
                            rename a profile; the new label also renames its Orchestrator and Reviewer
-                           spaces in Herdr ("<Old> Orchestrator" -> "<New> Orchestrator")
+                           profile's space in Herdr, where its Orchestrator and Reviewer tabs live
   foreign-projects [--cwd DIR]
                            the cloud projects other profiles own, one "<project>\t<profile>" per line: the repo at
                            DIR must not use them
@@ -65,7 +65,6 @@ SHARED_CONFIG = ('CLAUDE.md', 'rules', 'settings.json', 'skills', 'plugins')
 
 
 NAME = re.compile(r'^[a-z][a-z0-9-]{0,31}$')
-ROLE_SPACES = ('Orchestrator', 'Reviewer')  # contracts/agent_roles.json spaces; a profile's are "<Label> <space>"
 
 
 def identity(path=None):
@@ -256,8 +255,8 @@ def add(name, label, match, cls='personal', path=None):
 
 
 def edit(name, label=None, path=None, rename_space=None, spaces=None):
-    """Rename a profile. A new label also renames the profile's role spaces in Herdr, so the
-    Orchestrator and Reviewer agent_roles.py finds keep matching. Returns the renamed spaces as (old, new)."""
+    """Rename a profile. A new label also renames the profile's space in Herdr (named by its label), where its
+    Orchestrator and Reviewer tabs live. Returns the renamed spaces as (old, new)."""
     raw = identity(path)
     current = raw.get('profiles')
     if not isinstance(current, dict) or name not in current:
@@ -272,15 +271,13 @@ def edit(name, label=None, path=None, rename_space=None, spaces=None):
         entry['label'] = label
     _write_identity(raw, path)
     renamed = []
-    if label and label != old_label and not owner:  # the owner's role spaces keep their plain names
+    if label and label != old_label:  # the profile's space is named by its label (bin/agent_roles.space_for)
         spaces = _herdr_spaces() if spaces is None else spaces
         rename_space = rename_space or _rename_space
-        for space in ROLE_SPACES:
-            old = '%s %s' % (old_label, space)
-            for s in spaces:
-                if s.get('name') == old and not s.get('machine'):
-                    rename_space(s['id'], '%s %s' % (label, space))
-                    renamed.append((old, '%s %s' % (label, space)))
+        for s in spaces:
+            if s.get('name') == old_label and not s.get('machine'):
+                rename_space(s['id'], label)
+                renamed.append((old_label, label))
     return renamed
 
 

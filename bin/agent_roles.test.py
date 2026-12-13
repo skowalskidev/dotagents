@@ -96,8 +96,9 @@ check((ar.find(roles, "reviewer", [{"address": "t61", "agent": "codex", "state":
 # Profiles: each company or client gets its own role spaces and role agents; the owner keeps the plain names.
 IDENT = {"profiles": {"personal": {"label": "Personal", "owner": True},
                       "acme": {"label": "Acme", "class": "work", "match": ["AcmeOrg/"]}}}
-check(ar.space_for(roles, "orchestrator", "personal", IDENT) == "Orchestrator", "the owner's Orchestrator keeps its plain space")
-check(ar.space_for(roles, "reviewer", "acme", IDENT) == "Acme Reviewer", "a client's Reviewer space carries its label")
+check(ar.space_for(roles, "orchestrator", "personal", IDENT) == "Personal", "the owner's Orchestrator is a tab in his profile's space")
+check(ar.space_for(roles, "reviewer", "acme", IDENT) == "Acme", "a client's Reviewer is a tab in that profile's space")
+check(ar.tab_for(roles, "reviewer") == "Reviewer", "a role agent's tab is named for its role, with no profile prefix")
 check(ar.space_for(roles, "worker", "acme", IDENT) is None, "a worker has no space in any profile")
 pfleet = [
     {"address": "t70", "agent": "claude-code", "state": "live", "where": "Reviewer / 1", "labels": {"role": "reviewer"}},
@@ -114,9 +115,9 @@ check((ar.find(roles, "reviewer", pfleet[:1], "personal", True, IDENT) or {}).ge
       "the owner's find takes a Reviewer labelled before profiles existed")
 check(ar.find(roles, "reviewer", pfleet[:1] + pfleet[2:], "acme", False, IDENT) is None,
       "a client's find never takes the owner's Reviewer, labelled or legacy")
-check((ar.find(roles, "reviewer", [{"address": "t73", "agent": "codex", "state": "live", "where": "Acme Reviewer / 1"}],
+check((ar.find(roles, "reviewer", [{"address": "t73", "agent": "codex", "state": "live", "where": "Acme / Reviewer"}],
                "acme", False, IDENT) or {}).get("address") == "t73",
-      "a parentless agent in the client's Reviewer space is its Reviewer")
+      "a parentless agent in the client space's Reviewer tab is its Reviewer")
 check(ar.find(roles, "orchestrator", [{"address": "t74", "agent": "codex", "state": "live", "name": "orchestrator",
                                         "where": "x / 1"}], "acme", False, IDENT) is None,
       "an agent named orchestrator outside the client's space is not the client's Orchestrator")
@@ -142,10 +143,10 @@ proj = [
      "where": "Orchestrator / main"},
     {"address": "t81", "state": "live", "agent": "claude",
      "labels": {"role": "orchestrator", "profile": "personal", "project": "herdr"}, "where": "herdr Orchestrator / main"},
-    {"address": "t82", "state": "live", "agent": "claude", "where": "app Orchestrator / main"},
+    {"address": "t82", "state": "live", "agent": "claude", "where": "app / Orchestrator"},
 ]
-check(ar.space_for(roles, "orchestrator", "acme", IDENT, project="herdr") == "herdr Orchestrator",
-      "a project's role space is '<project> Orchestrator'")
+check(ar.space_for(roles, "orchestrator", "acme", IDENT, project="herdr") == "herdr",
+      "a project's Orchestrator is a tab in the project's space")
 check((ar.find(roles, "orchestrator", proj, "personal", True, IDENT, project="herdr") or {}).get("address") == "t81",
       "a project lookup finds that project's labelled orchestrator")
 check((ar.find(roles, "orchestrator", proj, "personal", True, IDENT, project="app") or {}).get("address") == "t82",
@@ -159,6 +160,15 @@ check((ar.find(roles, "orchestrator", renamed, "personal", True, IDENT) or {}).g
       "renaming the profile-wide orchestrator's space never hides it")
 check(ar.find(roles, "orchestrator", proj, "personal", True, IDENT, project="other") is None,
       "an unknown project has no orchestrator yet")
+
+tabbed = [{"address": "t90", "state": "live", "agent": "claude", "where": "Acme / Orchestrator"},
+          {"address": "t91", "state": "live", "agent": "claude", "where": "Orchestrator / 1"}]
+check((ar.find(roles, "orchestrator", tabbed, "acme", False, IDENT) or {}).get("address") == "t90",
+      "an unlabelled agent in the profile space's Orchestrator tab is that profile's Orchestrator")
+check((ar.find(roles, "orchestrator", tabbed[1:], "personal", True, IDENT) or {}).get("address") == "t91",
+      "the owner's old Orchestrator space still counts until its agent ends")
+check(ar.find(roles, "orchestrator", tabbed[1:], "acme", False, IDENT) is None,
+      "a client never takes the owner's old Orchestrator space")
 
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

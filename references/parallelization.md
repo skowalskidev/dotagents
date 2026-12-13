@@ -815,21 +815,30 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
-- **DO give each profile its own Orchestrator and Reviewer** (`bin/boundaries.py`, one profile per company
-  or client plus Simon's own): `agent_roles.py start|send|find --cwd <repo>` resolves the repo's profile,
-  uses the space `<Label> Orchestrator` / `<Label> Reviewer` for a company or client and the plain name for
-  Simon's own profile, and labels the agent `role=<role> profile=<name>`. A client's role agent never
-  takes another profile's work, and the sidebar mod groups each profile's spaces under its label.
-  One role agent per profile: `start` refuses while the profile has a live one, except `start --handover`
-  while the role moves (a Claude quota ending, say), when the profile briefly has two until `repoint` runs.
-  TEST: `bin/agent_roles.test.py` profile cases.
+- **DO give each profile its own Orchestrator and Reviewer, as tabs in the profile's space** (`bin/boundaries.py`,
+  one profile per company or client plus Simon's own): `agent_roles.py start|send|find --cwd <repo>` resolves
+  the repo's profile and opens the role as a tab named `Orchestrator` / `Reviewer` in the space named by the
+  profile's label (`Personal`, `Acme`), creating that space at the repo's folder when none is open. In Herdr a
+  space is a place, one project folder on one machine, and agents are tabs in it
+  ([Herdr concepts](https://herdr.dev/tui/docs/0.7.5/concepts/)), so no space is named for a role and no row
+  repeats its profile's name. Each role agent is labelled `role=<role> profile=<name>`; labels, not names,
+  identify it, so Simon can rename any space or tab. One per profile: `start` refuses while the profile has a
+  live one, except `start --handover` while the role moves (a Claude quota ending, say), until `repoint` runs.
+  The owner's old `Orchestrator` and `Reviewer` spaces still count until their agents end (Herdr cannot move a
+  tab between spaces). TEST: `bin/agent_roles.test.py` profile and tab cases.
 - **DO give a project its own Orchestrator only when it runs as a stream of its own** (several open PRs,
-  its own deploys or reviewers): `agent_roles.py start orchestrator --project <name> --cwd <repo>` opens the
-  space `<name> Orchestrator`, labelled `project=<name>` as well, one per project. Everything else in the
-  profile goes to the profile-wide Orchestrator. A project's identity is its label, never its space name,
-  so Simon can rename any space. The pattern is GitHub's and Linear's: one account or workspace, many
-  repos or projects inside it, each project with its own lead
+  its own deploys or reviewers): `agent_roles.py start orchestrator --project <name> --cwd <repo>` opens an
+  `Orchestrator` tab in the project's space, labelled `project=<name>` as well, one per project. Everything
+  else in the profile goes to the profile-wide Orchestrator. The pattern is GitHub's and Linear's: one account
+  or workspace, many repos or projects inside it, each project with its own lead
   ([Linear](https://linear.app/docs/conceptual-model)). TEST: `bin/agent_roles.test.py` project cases.
+- **DO put a long-idle tab away with Herdr's own `tab.settle`, never close it:** the tab leaves the lists and
+  its agent keeps running; Herdr brings it back the moment an agent in it needs Simon, or when he shows it
+  (command palette, `space.select`, or `herdr-app do tab.unsettle --id <tab>`). After a Herdr restart Herdr
+  itself resumes Claude and Codex panes (`resume_agents_on_restore`, on by default,
+  [Herdr session state](https://herdr.dev/docs/session-state/)); an agent that ended resumes with
+  `claude --continue` or `claude --resume` in its folder, after `eval "$(boundaries.py env <profile>)"` for a
+  company's or client's login ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
 - **DO route work by the repo it changes, not by the space it was asked in:** a task typed in a client's
   Orchestrator that changes `~/.agents` or the Herdr theme repo belongs to Simon's own profile (those repos
   resolve to it), so hand it to that profile's Orchestrator with `agent_roles.py send orchestrator --cwd

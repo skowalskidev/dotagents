@@ -15,11 +15,11 @@ message goes).
                                  the live role agent of DIR's profile (bin/boundaries.py), or of one project in
                                  it with --project; exit 1 if none
   agent_roles.py start <role> [--cwd DIR] [--project NAME] [--handover] <brief...>
-                                 one per profile, or per project with --project (space "<NAME> Orchestrator"):
+                                 one per profile, or per project with --project:
                                  refused while that profile or project has a live one, unless --handover
-                                 (moving the role, e.g. to Codex when the Claude quota ends); start it TOP-LEVEL in its own tab of the space named for its role and DIR's
-                                 profile: "<Label> Orchestrator" for a company or client, plain "Orchestrator"
-                                 for the owner's own profile
+                                 (moving the role, e.g. to Codex when the Claude quota ends); start it TOP-LEVEL as a tab named for its
+                                 role in its profile's space (named by the profile's label), or in the
+                                 project's space with --project
   agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
                                  an orchestrator handover: tell every live agent the old terminal launched to
                                  report to the new one (Herdr cannot re-parent a live terminal), and move the
@@ -163,22 +163,28 @@ def profile_here(cwd, ident=None):
 
 
 def space_for(roles, role, profile=None, ident=None, project=""):
-    """The role's space: "<project> <space>" for one project's role agent; for a profile-wide one the plain name
-    for the owner's own profile, "<Label> <space>" otherwise. The sidebar groups spaces by profile, so a project
-    space need not repeat the profile's name."""
-    space = roles[role]["space"]
-    if space and project:
-        return f"{project} {space}"
-    if not space or not profile:
-        return space
-    p = boundaries.profiles(ident).get(profile) or {}
-    return space if p.get("owner", True) else f"{p.get('label') or profile} {space}"
+    """The space a role agent's tab lives in: its project's space, else its profile's, named by the profile's label.
+    In Herdr a space is a place (a project folder on one machine) and agents are tabs in it, so a role agent is a
+    tab named for its role, never a space of its own (herdr.dev concepts; Simon, 2026-12-13). None for a worker."""
+    if not roles[role]["space"]:
+        return None
+    if project:
+        return project
+    p = boundaries.profiles(ident).get(profile) or {} if profile else {}
+    return p.get("label") or (profile.title() if profile else roles[role]["space"])
 
 
-def is_role_agent(t, role, space, profile=None, owner=True, project=""):
-    """A live agent (not a shell) on this machine labelled with the role, named for it, or parentless in its space;
+def tab_for(roles, role):
+    """The role agent's tab name: the role's own name ("Orchestrator", "Reviewer")."""
+    return roles[role]["space"]
+
+
+def is_role_agent(t, role, space, profile=None, owner=True, project="", tab=None):
+    """A live agent (not a shell) on this machine labelled with the role, named for it, or parentless in its tab;
     a labelled one must carry this profile's label (the owner's also takes an unlabelled legacy agent) and this
-    project's label (a profile-wide lookup skips a project's role agent)."""
+    project's label (a profile-wide lookup skips a project's role agent). An unlabelled agent counts when it sits
+    in the role's tab of this space, or (the owner's only) in a space of its own named for the role, the old layout
+    until those agents end."""
     if t.get("state") != "live" or "/" in str(t.get("address", "")):
         return False
     labels = t.get("labels") or {}
@@ -190,9 +196,11 @@ def is_role_agent(t, role, space, profile=None, owner=True, project=""):
         # Labels, not space names, say which project: Simon renames spaces, and a rename must never hide or
         # duplicate a role agent. Only an agent with no project label falls back to its space name.
         return labels.get("project", "") == project if labels.get("project") or not project else where == space
-    if t.get("agent") in SHELLS:
-        return False
-    return (owner and t.get("name") == role) or (not t.get("parent") and str(t.get("where") or "").split(" / ")[0] == space)
+    if t.get("agent") in SHELLS or t.get("parent"):
+        return owner and t.get("name") == role and t.get("agent") not in SHELLS
+    full = str(t.get("where") or "")
+    return ((owner and t.get("name") == role) or (bool(tab) and full == f"{space} / {tab}")
+            or (owner and not project and bool(tab) and where == tab))
 
 
 def find(roles, role, terminals=None, profile=None, owner=True, ident=None, project=""):
@@ -207,7 +215,7 @@ def find(roles, role, terminals=None, profile=None, owner=True, ident=None, proj
                                     **({"project": project} if t["address"] in mine else {})})
                     for t in _terminals(f"role={role}")]
         terminals = labelled + _terminals()
-    found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, project)]
+    found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, project, tab_for(roles, role))]
     return found[0] if found else None
 
 
@@ -266,16 +274,16 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         raise SystemExit(f"agent_roles: the {profile}{' ' + project if project else ''} {role} is live at "
                          f"{live['address']}: use `send`, or "
                          f"`start --handover` to move the role, then `repoint --from {live['address']} --to <new>`")
-    space = space_for(roles, role, profile, ident, project)
+    space, tab = space_for(roles, role, profile, ident, project), tab_for(roles, role)
     argv = argv or [str(ROLES_FILE.parent.parent / "bin" / "claude-launch.py")]
     task = (f"/sk:{row['skill']} " if row.get("skill") else "") + brief
     before = {t["address"] for t in _terminals()}
     home = next((s for s in _spaces() if s.get("name") == space and not s.get("machine")), None)
     common = {"folder": str(Path(cwd).resolve()), "argv": argv, "task": task, "focus": False}
-    if home:  # the role's space exists (an earlier session's shell, say): the agent gets its own tab there
-        _herdr("tab.new", {"name": space, "space": home["id"], **common})
+    if home:  # the profile's or project's space exists: the role agent is a new tab in it
+        _herdr("tab.new", {"name": tab, "space": home["id"], **common})
     else:
-        _herdr("space.new", {"name": space, "tab": space, **common})
+        _herdr("space.new", {"name": space, "tab": tab, **common})
     for _ in range(40):
         new = [t for t in _terminals() if t["address"] not in before and t.get("state") == "live"
                and "/" not in str(t["address"])]

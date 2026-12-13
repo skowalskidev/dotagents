@@ -122,17 +122,16 @@ with _tf.TemporaryDirectory() as td:
         except ValueError:
             pass
     calls = []
-    spaces = [{'id': 's1', 'name': 'Acme Orchestrator'}, {'id': 's2', 'name': 'Acme Reviewer'},
-              {'id': 's3', 'name': 'Acme Orchestrator', 'machine': 'box'}, {'id': 's4', 'name': 'Orchestrator'}]
+    spaces = [{'id': 's1', 'name': 'Acme'}, {'id': 's2', 'name': 'Acme', 'machine': 'box'},
+              {'id': 's3', 'name': 'Personal'}, {'id': 's4', 'name': 'Orchestrator'}]
     renamed = b.edit('acme', label='Acme Corp', path=str(idf),
                      rename_space=lambda i, n: calls.append((i, n)), spaces=spaces)
-    check(calls == [('s1', 'Acme Corp Orchestrator'), ('s2', 'Acme Corp Reviewer')],
-          f"a rename renames that profile's local role spaces only: {calls}")
+    check(calls == [('s1', 'Acme Corp')], f"a rename renames that profile's local space only: {calls}")
     ps = b.profiles(b.identity(str(idf)))
     check(ps['acme']['label'] == 'Acme Corp', f'edit stores the label: {ps["acme"]}')
     calls.clear()
     b.edit('personal', label='Me', path=str(idf), rename_space=lambda i, n: calls.append((i, n)), spaces=spaces)
-    check(calls == [], "the owner's role spaces keep their plain names after a rename")
+    check(calls == [('s3', 'Me')], "the owner's profile space follows his rename too")
     for kw in ({'label': ' '}, {'label': 'a\tb'}):
         try:
             b.edit('acme', path=str(idf), spaces=[], **kw); check(False, f'edit accepted {kw}')

@@ -261,11 +261,11 @@ owns the list, read from `profiles` in the identity overlay.
   remote home with `--on`), labels the terminal `profile=<p>` and refuses a Claude login that is not one of
   the profile's `emails`. `agent_runtime.subscription_home` keeps that `CODEX_HOME` and drops any other.
 - **DO start a profile's Orchestrator and Reviewer with `agent_roles.py send <role> --cwd <repo>`:** each
-  profile gets its own role spaces (`references/parallelization.md` § Agent roles).
+  profile gets its own Orchestrator and Reviewer tabs in its space (`references/parallelization.md` § Agent roles).
 - **DO add a company or client with `boundaries.py add <name> --label <Label> --match <git org>`,** and rename
   one with `boundaries.py edit <name> --label <Label>`. A repo's profile is the one
-  whose `match` its git origin contains, else Simon's own; `edit` also renames that profile's Orchestrator and
-  Reviewer spaces in Herdr, and the sidebar's right-click Rename runs the same command.
+  whose `match` its git origin contains, else Simon's own; `edit` also renames that profile's space in
+  Herdr, and the sidebar's right-click Rename runs the same command.
 - **DO run `boundaries.py doctor <p>`** after adding a profile; it exits 1 naming each login still missing.
 TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.py`.
 
