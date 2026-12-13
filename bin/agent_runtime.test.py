@@ -452,6 +452,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(runtime.trust_own_claude_project(other.resolve(), None, state))
         self.assertNotIn(str(other.resolve()), json.loads(state.read_text())['projects'])
 
+    def test_a_repo_any_profile_matches_is_own_and_trusted(self):
+        repo = (self.base / 'clientrepo')
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        repo = repo.resolve()
+        self.remote = 'https://github.com/ClientLLC/app.git'
+        self.assertIsNone(runtime.own_root(repo, None))
+        self.write('identity.local.json', {'workOrgMatch': 'WorkOrg/', 'profiles': {
+            'personal': {'owner': True}, 'work': {'class': 'work', 'match': ['WorkOrg/']},
+            'client': {'match': ['clientllc/']}}})
+        self.assertEqual(runtime.own_root(repo, None), repo)
+        self.remote = 'https://github.com/workorg/app.git'
+        self.assertEqual(runtime.own_root(repo, None), repo)  # case-insensitive, as the workOrgMatch test was
+
     def test_a_cli_missing_from_the_non_login_path_alerts_on_linux_only(self):
         found = lambda *a, **k: subprocess.CompletedProcess(a, 0, '/usr/local/bin/codex\n', '')
         missing = lambda *a, **k: subprocess.CompletedProcess(a, 1, '', '')

@@ -18,6 +18,7 @@ import tomllib
 
 import atomic_file
 from agent_setup import check_models, require_provider
+import boundaries
 import connector_registry
 import skill_event
 
@@ -208,15 +209,15 @@ def repo_root(cwd):
 
 def own_root(cwd, manifest_path):
     """The repository root when it is Simon's own, else None. Own = this config repo, a repo with a
-    connector-registry project, or one whose origin matches the work org in identity.local.json. The one
-    ownership test both agents' folder-trust writers use."""
+    connector-registry project, or one a profile in identity.local.json matches (bin/boundaries.py; with no
+    `profiles` key, the work org). The one ownership test both agents' folder-trust writers use."""
     root = repo_root(cwd)
     if root is None:
         return None
-    work = read_json(ROOT / 'identity.local.json').get('workOrgMatch', '')
+    ident = boundaries.identity(ROOT / 'identity.local.json')
     config_root = repo_root(ROOT) or ROOT
     own = (root.resolve() == Path(config_root).resolve() or bool(manifest_path)
-           or (work and work.lower() in origin(cwd).lower()))
+           or bool(boundaries.matching(origin(cwd), str(root), ident, fold=True)))
     return root if own else None
 
 

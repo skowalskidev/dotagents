@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # work-resource-guard.sh
-# PreToolUse hook enforcing WORK <-> PERSONAL resource isolation (both directions).
-# Work repo == git origin remote contains your work org (identity.local.json "workOrgMatch").
+# PreToolUse hook enforcing WORK <-> PERSONAL resource isolation (both directions), and isolation between
+# profiles (one per company or client, plus your own; bin/boundaries.py owns which profile a repo is).
+# Work repo == the repo's profile has class work (with no `profiles` key in identity.local.json: the git
+# origin contains "workOrgMatch", exactly as before).
+#   * PROFILES       : an MCP server declared only in another profile's registry root is denied (the
+#                      registry's `session` boundary: a profile's own root, else its class root), and a
+#                      cloud project another profile lists under `cloudProjects` is denied with firebase/gcloud.
+#                      A profile with no root and no cloudProjects declares nothing, so nothing new is denied.
 #   * WORK repos     : block PERSONAL resources (your personal cloud project,
 #                      personal secrets, ~/.config/personal-keys.env, direct personal Gemini API).
 #   * PERSONAL repos : block WORK resources (your work email account; your work cloud projects; and firebase
@@ -42,9 +48,8 @@ cmd="$(printf '%s\n' "$meta" | sed '1d')"
 # --- identity overlay: the work/personal values this guard compares against ---
 # AGENT_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).
 ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
-WORK_ORG_MATCH=""; WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
+WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
 if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
-  WORK_ORG_MATCH="$(jq -r '.workOrgMatch // ""' "$ID_FILE" 2>/dev/null)"
   WORK_EMAIL="$(jq -r '.workEmail // ""' "$ID_FILE" 2>/dev/null)"
   PERSONAL_EMAIL="$(jq -r '.personalEmail // ""' "$ID_FILE" 2>/dev/null)"
   # Every work account: workEmail plus the optional workClaudeLogins list, one per line.
@@ -54,11 +59,14 @@ if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
   PERSONAL_PROJECT="$(jq -r '.personalCloudProject // ""' "$ID_FILE" 2>/dev/null)"
 fi
 
-# Determine work context from the project's git origin.
+# The project whose profile decides the rules. bin/boundaries.py resolves it (git origin, then path).
 dir="${CLAUDE_PROJECT_DIR:-$PWD}"
-remote="$(git -C "$dir" remote get-url origin 2>/dev/null)"
-is_work=0
-[ -n "$WORK_ORG_MATCH" ] && case "$remote" in *"$WORK_ORG_MATCH"*) is_work=1 ;; esac
+BOUNDARIES_PY="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/boundaries.py"
+# profile_class: work|personal for this repo. No answer (unreadable overlay, two profiles matching one repo,
+# a failed lookup) is personal, the same default a missing workOrgMatch or origin always gave.
+profile_class() {
+  AGENT_IDENTITY_FILE="$ID_FILE" "$PY" "$BOUNDARIES_PY" which --cwd "$dir" 2>/dev/null | cut -f3
+}
 
 deny() {
   "$PY" -c 'import sys,json
@@ -117,15 +125,17 @@ MODEL_KEY_SERVERS="pal"
 case "$tool" in
   mcp__*)
     _rest="${tool#mcp__}"; _server="${_rest%%__*}"; _mtool="${_rest#*__}"; FACTS_TOOL="$_mtool"
-    _cur=personal; [ "$is_work" -eq 1 ] && _cur=work
     _bs="$(connector_boundaries "$_server")"
+    # This repo's boundary as the registry sees it: the profile's own root name, else work|personal.
+    # Empty only when two profiles match the repo; then a declared server matches nothing and is denied.
+    _cur="$(command -v jq >/dev/null 2>&1 && guard_facts "$_server" | jq -r '.session // empty' 2>/dev/null)"
     case " $MODEL_KEY_SERVERS " in
       *" $_server "*)
         [ "$(printf '%s\n' "$_bs" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ] || \
           deny "Blocked: MCP server '$_server' spends a model-API key and its boundary is not declared (or is declared twice). Declare ONE '$_server' route in one registry root (references/connectors-setup.md, Model-API keys). Undeclared means denied." ;;
     esac
     if [ -n "$_bs" ] && ! printf '%s\n' "$_bs" | grep -qxF "$_cur"; then
-      deny "Blocked by work/personal isolation: MCP server '$_server' is not a $_cur connector (it belongs to: $(printf '%s' "$_bs" | tr '\n' ' ')). Work and personal resources must not cross."
+      deny "Blocked by work/personal and profile isolation: MCP server '$_server' is not a ${_cur:-<unresolved: two profiles match this repo>} connector (it belongs to: $(printf '%s' "$_bs" | tr '\n' ' ')). Work, personal and each profile's resources must not cross."
     fi
     # A route's quietWindow (minutes of the hour when the project's own monitor shares the provider's
     # rate limit) denies every read and write of its MCP tools; bin/connector_registry.py owns the window.
@@ -189,6 +199,22 @@ if [ "$tool" = "Bash" ]; then
     esac
   fi
 
+  # A cloud project another profile owns (its `cloudProjects` in the identity overlay), driven by firebase or
+  # gcloud. Same match shape as the work-project rule below. No profiles, no list, no lookup (fail open); a repo
+  # two profiles match lists every declared project (fail closed, like the MCP rule).
+  if is_cmd firebase || is_cmd gcloud; then
+    _foreign="$(AGENT_IDENTITY_FILE="$ID_FILE" "$PY" "$BOUNDARIES_PY" foreign-projects --cwd "$dir" 2>/dev/null || true)"
+    while IFS=$'\t' read -r _fp _fprof; do
+      [ -n "$_fp" ] || continue
+      _fre="$(printf '%s' "$_fp" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"
+      if printf '%s' "$cmd" | grep -qiE "(project[[:space:]=]+|use[[:space:]]+)${_fre}([^[:alnum:]-]|$)"; then
+        deny "Blocked by profile isolation: '$_fp' is a cloud project of the '$_fprof' profile, and this repo belongs to another profile. Use this profile's own project."
+      fi
+    done <<< "$_foreign"
+  fi
+
+  is_work=0
+  [ "$(profile_class)" = "work" ] && is_work=1
   if [ "$is_work" -eq 1 ]; then
     # WORK repo: block PERSONAL resources.
     # Personal cloud project id (from the overlay) used anywhere in the command.

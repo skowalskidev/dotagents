@@ -234,7 +234,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
-            "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted; executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
+            "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted (this config repo, a registry project, or a repo any profile matches through bin/boundaries.py); executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",
@@ -296,6 +296,8 @@ CONTRACTS: dict[str, dict] = {
             "agent_runtime.subscription_home keeps a CODEX_HOME only when it is a declared profile home and falls back to ~/.codex for any other (bin/agent_runtime.test.py).",
             "doctor reads each agent's login, declared or default, without printing a secret and flags a login on another profile's account (bin/boundaries.test.py).",
             "prepare links CLAUDE.md, rules, settings.json, skills and plugins from ~/.claude into a declared Claude home, moving a real file to <name>.pre-profile; worker_launch.py refuses a local Claude worker on a home missing any of them (bin/boundaries.test.py, bin/worker_launch.test.py).",
+            "Is the only profile-match test: connector_registry.session_profile, connector_fallback, agent_runtime.own_root (matching, case-folded as before), hooks/session-identity.sh and hooks/work-resource-guard.sh (`which`) all call it; none re-reads workOrgMatch (bin/boundaries.test.py).",
+            "A profile's `cloudProjects` are foreign to every other profile and never to a profile that declares the same id; `foreign-projects --cwd DIR` prints them for the repo's profile, and none with no `profiles` key (bin/boundaries.test.py).",
         ],
     },
     "bin/worker_launch.py": {
@@ -1145,6 +1147,7 @@ CONTRACTS: dict[str, dict] = {
             "A thread delegated to a worker is the worker's alone, and every thread reply first reads the thread and skips it when any reply by the same signed-in human identity is newer than the message answered, never deduping by draft wording.",
             "States three routes for a production schema change, in order: the project's pipeline, Simon by hand, and agent-run only as a gated exception with a restore copy and a rolled-back dry run.",
             "Documents the pal route and its home in the work registry root, matching what hooks/work-resource-guard.sh reads.",
+            "Documents profile roots (connectorRoots.<profile>, index boundary = the profile name) and cloudProjects exactly as bin/connector_registry.py resolves them and hooks/work-resource-guard.sh denies them.",
             "Documents ignoreProjectInstructions as a real boolean on selected registry project files, default false.",
             "Keeps one tested log query per production connector kind, re-tested at first need; after 2 failed log reads a session switches to the provider's own record of the event.",
             "A copied secret is read into a variable, whitespace-stripped, shown only as length and fixed prefix, passes one authenticated call, then is stored; never an interactive paste or untested pipe.",
@@ -3301,7 +3304,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A browser fallback occurs only after registered API routes have failed, without disrupting app previews or ordinary browsing.",
         "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
         "criteria": [
-            "Read same-boundary providers and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
+            "Read same-boundary providers (the session profile's own root, else its class root, plus common) and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
             "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
             "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
             "Human login/dashboard asks require completed session resolver output for that provider and outcomes for every listed route, independently of skill signals; a successful route, an unrelated lookup or a command without a result does not clear the ask; empty lookups and local app sign-in controls pass (bin/connector_fallback.test.py, bin/skill_match.test.py, bin/routing_check.test.py).",
@@ -3612,6 +3615,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Reads the untracked identity.local.json; injects only its values, no logic.",
             "Absent overlay injects nothing and prompts the user to create it.",
+            "Takes a repo's class (the wrong-login warning) and profile from bin/boundaries.py; names the profile only when the overlay declares `profiles` (hooks/session-identity.test.py).",
         ],
     },
     "hooks/intent-ledger.sh": {
@@ -3748,10 +3752,12 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/work-resource-guard.sh": {
-        "mission": "Work and personal service credentials never cross, model-API keys included; inference stays on the shared subscription and the pal MCP is the only API route.",
-        "purpose": "Enforces the work/personal boundary on Bash and MCP tools, and each route's registry policy (write gates, quiet windows on MCP tools and shell routes).",
+        "mission": "Work and personal service credentials never cross, and no company's or client's resources reach another profile's repos, model-API keys included; inference stays on the shared subscription and the pal MCP is the only API route.",
+        "purpose": "Enforces the work/personal boundary and per-profile isolation on Bash and MCP tools, and each route's registry policy (write gates, quiet windows on MCP tools and shell routes).",
         "criteria": [
             "Allow the shared Codex subscription in either project boundary. Allow the pal MCP only when one boundary declares pal and it is the repo's own; deny it when undeclared, in both roots, jq is missing or a record is unreadable. Deny every shell call to a model-API host in every repo.",
+            "Deny an MCP server declared only under boundaries other than the repo's registry `session` (a profile's own root, else its class root), so a profile root's servers are denied in every other repo and its repos cannot reach the class root's; a common server stays usable everywhere; two profiles matching one repo deny every declared server. A profile with no root declares nothing new (hooks/work-resource-guard.test.py).",
+            "Deny a cloud project another profile lists under `cloudProjects` when firebase or gcloud is invoked with it as the project; the work|personal rules use the repo's profile class from bin/boundaries.py, personal when the lookup fails, as a missing workOrgMatch always gave (hooks/work-resource-guard.test.py).",
             "Data-driven from the connector registry through bin/connector_registry.py, not hard-coded; the loader runs only for MCP tools and bare CLI profile checks.",
             "git commands stay unblocked so staging AND inspection always work, including a path "
             "that carries the other boundary's name. A compound that also invokes another CLI is "
@@ -3804,8 +3810,10 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
-            "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS); a route's boundary always equals its root's.",
-            "An optional common root layers account-free routes into sessions of both boundaries: a common route holding secret, requires, serves, cli or a per-project scope, or a project file in the common root, makes the root unreadable; a common name a work or personal root also declares drops only that common route (a roots warning, a validate failure) so the name keeps the boundary policy; guard-facts reports a common name under both boundaries.",
+            "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS), keyed work, personal, common or a profile name the overlay declares; any other key is ignored; a route's boundary always equals its root's.",
+            "A session's boundary is its profile's own root when connectorRoots names one (session_profile through bin/boundaries.py), else the profile's class root; a profile root's routes reach no other session and its sessions never see the class root; two profiles matching one repo raise; with no `profiles` key the boundary is work exactly when the origin contains workOrgMatch (bin/connector_registry.test.py).",
+            "resolve names the session profile in its first line (`<boundary> routes for <capability> (profile <name>, project <p>)`) and in --json; guard-facts adds the session boundary and profile, both empty when two profiles match the repo (bin/connector_registry.test.py).",
+            "An optional common root layers account-free routes into sessions of both boundaries: a common route holding secret, requires, serves, cli or a per-project scope, or a project file in the common root, makes the root unreadable; a common name a work or personal root also declares drops only that common route (a roots warning, a validate failure) so the name keeps the boundary policy; guard-facts reports a common name under every boundary (work, personal and each profile root).",
             "A provider's repoFiles (repo-relative globs that never leave the repo) are reported by resolve as committed, local or main checkout files of the current repo, text and --json.",
             "Resolve returns only the session boundary's routes: unblocked first, open circuits last, routes serving the project before others, proven before untested, then declared order.",
             "Never exclude a same-boundary route for scope; record writes health.json under a lock, mode 600, same boundary only.",
