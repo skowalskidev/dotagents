@@ -815,6 +815,13 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
+- **DO give each profile its own Orchestrator and Reviewer** (`bin/boundaries.py`, one profile per company
+  or client plus Simon's own): `agent_roles.py start|send|find --cwd <repo>` resolves the repo's profile,
+  uses the space `<Label> Orchestrator` / `<Label> Reviewer` for a company or client and the plain name for
+  Simon's own profile, and labels the agent `role=<role> profile=<name>`. A client's role agent never
+  takes another profile's work, and the sidebar mod groups each profile's spaces under its label.
+  TEST: `bin/agent_roles.test.py` profile cases.
+
 - **DO route by topic, both ways, forwarding Simon's words verbatim with `hc send`:** a review-belt
   topic typed in the Orchestrator goes down to the Reviewer, which answers the Orchestrator on it; any
   other topic typed in the Reviewer goes up to the Orchestrator, with one line back to Simon. A worker on

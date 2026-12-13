@@ -239,10 +239,13 @@ Never report a connector authenticated merely because it is declared or register
 
 ## Profiles: one subscription per company or client
 
-A profile is one company or client Simon works for, or his own work: the identity unit Arc, VS Code, the
-AWS CLI and iTerm2 all call a profile (Arc scopes logins and cookies to the Spaces that use one,
-[Arc help](https://resources.arc.net/hc/en-us/articles/19227964556183); [VS Code](https://code.visualstudio.com/docs/configure/profiles);
-[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html)). `bin/boundaries.py`
+A profile is one company or client Simon works for, or his own work: the identity unit Arc, Chrome and the
+AWS CLI call a profile, each separating work and personal logins (Arc scopes logins and cookies to the Spaces
+that use one, [Arc help](https://resources.arc.net/hc/en-us/articles/19227964556183);
+[Chrome](https://support.google.com/chrome/answer/2364824); [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html)).
+iTerm2 and VS Code profiles are settings bundles, not logins. Herdr's own guidance is one window, workspaces
+first ([Herdr docs](https://herdr.dev/llms-full.txt)), so each profile is a labelled sidebar section, not a
+separate window or Herdr session. `bin/boundaries.py`
 owns the list, read from `profiles` in the identity overlay.
 
 - **DO give each non-owner profile its own login home per agent** (`logins.claude: ~/.claude-<p>`,
@@ -257,6 +260,8 @@ owns the list, read from `profiles` in the identity overlay.
 - **DO start workers through `worker_launch.py`:** it exports the repo's profile homes (rewritten to the
   remote home with `--on`), labels the terminal `profile=<p>` and refuses a Claude login that is not one of
   the profile's `emails`. `agent_runtime.subscription_home` keeps that `CODEX_HOME` and drops any other.
+- **DO start a profile's Orchestrator and Reviewer with `agent_roles.py send <role> --cwd <repo>`:** each
+  profile gets its own role spaces (`references/parallelization.md` § Agent roles).
 - **DO run `boundaries.py doctor <p>`** after adding a profile; it exits 1 naming each login still missing.
 TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.py`.
 

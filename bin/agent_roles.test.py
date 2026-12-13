@@ -93,5 +93,48 @@ check((ar.find(roles, "reviewer", fleet) or {}).get("address") == "t60", "find p
 check(ar.find(roles, "reviewer", fleet[:3]) is None, "a shell, a child elsewhere and a remote row are no Reviewer")
 check((ar.find(roles, "reviewer", [{"address": "t61", "agent": "codex", "state": "live", "where": "Reviewer / 1"}])
        or {}).get("address") == "t61", "a parentless agent in the Reviewer space is the Reviewer")
+# Profiles: each company or client gets its own role spaces and role agents; the owner keeps the plain names.
+IDENT = {"profiles": {"personal": {"label": "Personal", "owner": True},
+                      "acme": {"label": "Acme", "class": "work", "match": ["AcmeOrg/"]}}}
+check(ar.space_for(roles, "orchestrator", "personal", IDENT) == "Orchestrator", "the owner's Orchestrator keeps its plain space")
+check(ar.space_for(roles, "reviewer", "acme", IDENT) == "Acme Reviewer", "a client's Reviewer space carries its label")
+check(ar.space_for(roles, "worker", "acme", IDENT) is None, "a worker has no space in any profile")
+pfleet = [
+    {"address": "t70", "agent": "claude-code", "state": "live", "where": "Reviewer / 1", "labels": {"role": "reviewer"}},
+    {"address": "t71", "agent": "claude-code", "state": "live", "where": "Acme Reviewer / 1",
+     "labels": {"role": "reviewer", "profile": "acme"}},
+    {"address": "t72", "agent": "claude-code", "state": "live", "where": "Reviewer / 2",
+     "labels": {"role": "reviewer", "profile": "personal"}},
+]
+check((ar.find(roles, "reviewer", pfleet, "acme", False, IDENT) or {}).get("address") == "t71",
+      "a client's find picks its own labelled Reviewer")
+check((ar.find(roles, "reviewer", pfleet[1:], "personal", True, IDENT) or {}).get("address") == "t72",
+      "the owner's find skips a client's Reviewer")
+check((ar.find(roles, "reviewer", pfleet[:1], "personal", True, IDENT) or {}).get("address") == "t70",
+      "the owner's find takes a Reviewer labelled before profiles existed")
+check(ar.find(roles, "reviewer", pfleet[:1] + pfleet[2:], "acme", False, IDENT) is None,
+      "a client's find never takes the owner's Reviewer, labelled or legacy")
+check((ar.find(roles, "reviewer", [{"address": "t73", "agent": "codex", "state": "live", "where": "Acme Reviewer / 1"}],
+               "acme", False, IDENT) or {}).get("address") == "t73",
+      "a parentless agent in the client's Reviewer space is its Reviewer")
+check(ar.find(roles, "orchestrator", [{"address": "t74", "agent": "codex", "state": "live", "name": "orchestrator",
+                                        "where": "x / 1"}], "acme", False, IDENT) is None,
+      "an agent named orchestrator outside the client's space is not the client's Orchestrator")
+# One role agent per profile: start refuses a second unless the role is moving; a handover moves the labels.
+import tempfile as _tf
+with _tf.TemporaryDirectory() as plain:  # no git origin: the owner's profile
+    try:
+        ar.start(roles, "reviewer", plain, "brief", ident=IDENT, terminals=pfleet)
+        check(False, "start opened a second Reviewer for a profile that has a live one")
+    except SystemExit as e:
+        check("is live at t7" in str(e) and "--handover" in str(e), f"start's refusal names the live Reviewer and --handover: {e}")
+calls = []
+moved = ar.move_labels("t1", "t9", label=lambda a, *pairs: calls.append((a, pairs)),
+                       labelled={"t1": {"role": "orchestrator", "profile": "acme"}})
+check(calls == [("t9", ("role=orchestrator", "profile=acme")), ("t1", ("role=", "profile="))],
+      f"a handover gives the new terminal the old one's labels and clears the old: {calls}")
+calls.clear()
+ar.move_labels("t5", "t9", label=lambda a, *pairs: calls.append((a, pairs)), labelled={})
+check(calls == [], "a handover from an unlabelled terminal changes no labels")
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)
