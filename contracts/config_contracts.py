@@ -286,6 +286,17 @@ CONTRACTS: dict[str, dict] = {
             "Mark every worker AGENT_DELEGATED_WORKER=1 so shared hooks leave the supervisor's plan and ledger alone.",
         ],
     },
+    "bin/boundaries.py": {
+        "mission": "Each company or client Simon works for, and his own work, keeps its own subscriptions and agents, so no account bills or reaches another's work.",
+        "purpose": "The one owner of profiles: which profile a repo belongs to, its work|personal class, its agents' login homes and what it still lacks.",
+        "criteria": [
+            "Resolve a repo to exactly one profile from the overlay's `profiles` match list (git origin substring or path prefix); two matches raise, none gives the owner profile (bin/boundaries.test.py).",
+            "With no `profiles` key, derive personal and work from workOrgMatch so the class every caller saw before is unchanged (bin/boundaries.test.py).",
+            "Return CLAUDE_CONFIG_DIR and CODEX_HOME pairs only for homes a profile declares; worker_launch.py exports them, rewrites the home for a remote machine and labels the terminal profile=<name> (bin/worker_launch.test.py).",
+            "agent_runtime.subscription_home keeps a CODEX_HOME only when it is a declared profile home and falls back to ~/.codex for any other (bin/agent_runtime.test.py).",
+            "doctor reads each declared login home without printing a secret and flags a missing home or a login on another profile's account (bin/boundaries.test.py).",
+        ],
+    },
     "bin/worker_launch.py": {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",

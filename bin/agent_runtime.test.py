@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from unittest import mock
 import unittest
 from unittest.mock import patch
 
@@ -1222,6 +1223,24 @@ class RuntimeTests(unittest.TestCase):
                 effective = launch_directory / arg.split('=', 1)[1]
         self.assertEqual(effective.resolve(), self.cwd.resolve())
 
+
+
+class ProfileCodexHomeTests(unittest.TestCase):
+    """A client worker keeps its profile's CODEX_HOME; any undeclared home (an old API-key home) falls back."""
+
+    def test_declared_profile_home_is_kept_and_others_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ident = Path(tmp) / 'identity.local.json'
+            ident.write_text(json.dumps({'profiles': {
+                'personal': {'owner': True},
+                'client': {'match': ['ClientLLC'], 'logins': {'codex': str(Path(tmp) / '.codex-client')}}}}))
+            with mock.patch.dict(os.environ, AGENT_IDENTITY_FILE=str(ident)):
+                kept = runtime.subscription_home({'CODEX_HOME': str(Path(tmp) / '.codex-client')})
+                old = runtime.subscription_home({'CODEX_HOME': str(Path.home() / '.codex-work')})
+                unset = runtime.subscription_home({})
+        self.assertEqual(kept, Path(tmp) / '.codex-client')
+        self.assertEqual(old, Path.home() / '.codex')
+        self.assertEqual(unset, Path.home() / '.codex')
 
 if __name__ == '__main__':
     unittest.main()

@@ -239,6 +239,34 @@ for absent in ([], [placement_machine('work-only', 'linux', boundary='work')]):
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
     check(rc != 0 and not state['runs'], f'placement refusal launched locally: {result}')
 
+# Profiles: a CLIENT repo starts its agent on the client's own login home and carries a profile label, and the
+# login must be one of that profile's accounts (2026-12-13: a client repo resolved as "personal" and ran on the
+# personal subscription because the boundary was binary).
+ident.write_text(json.dumps(dict(IDENT, profiles={
+    'personal': {'label': 'Personal', 'class': 'personal', 'owner': True},
+    'acme': {'class': 'work', 'match': ['AcmeCorp'], 'emails': ['me@acme.test']},
+    'client': {'class': 'personal', 'match': ['ClientLLC'], 'emails': ['me@client.test'],
+               'logins': {'claude': '~/.claude-client', 'codex': '~/.codex-client'}}})))
+CLIENT = 'git@github.com:ClientLLC/app.git'
+state, run = fake_hc(codex_starts=True, origin=CLIENT)
+rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+cmd = state['runs'][0] if state['runs'] else []
+check(rc == 0 and result.get('profile') == 'client', f'profile: client repo not launched as client: {result}')
+check('CODEX_HOME=%s/.codex-client' % home in cmd and 'profile=client' in cmd,
+      f'profile: client login home or label missing from the launch: {cmd}')
+state, run = fake_hc(codex_starts=False, origin=CLIENT, email='me@home.test')
+rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+check(rc == 1 and 'not client' in result['fallback_from'][-1]['reason'],
+      f'profile: a personal Claude login started client work: {result}')
+check(any('CLAUDE_CONFIG_DIR=%s/.claude-client' % home in c[-1] for c in state['probes'] if 'auth status' in c[-1]),
+      f'profile: the login was not read from the client home: {state["probes"]}')
+state, run = fake_hc(codex_starts=False, origin=CLIENT, email='me@client.test')
+rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
+claude_cmd = state['runs'][-1] if state['runs'] else []
+check(rc == 0 and 'CLAUDE_CONFIG_DIR=/home/w/.claude-client' in claude_cmd,
+      f'profile: a remote launch kept this machine\'s home path: {claude_cmd}')
+ident.write_text(json.dumps(IDENT))
+
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

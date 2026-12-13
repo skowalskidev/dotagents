@@ -237,6 +237,26 @@ Run the launcher with `mcp list` to check native status, then `mcp login <name>`
 Authenticate to the project account in the browser; the route's Claude `/mcp` steps are not Codex UI.
 Never report a connector authenticated merely because it is declared or registered.
 
+## Profiles: one subscription per company or client
+
+A profile is one company or client Simon works for, or his own work: the identity unit Arc, VS Code, the
+AWS CLI and iTerm2 all call a profile (Arc scopes logins and cookies to the Spaces that use one,
+[Arc help](https://resources.arc.net/hc/en-us/articles/19227964556183); [VS Code](https://code.visualstudio.com/docs/configure/profiles);
+[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html)). `bin/boundaries.py`
+owns the list, read from `profiles` in the identity overlay.
+
+- **DO give each non-owner profile its own login home per agent** (`logins.claude: ~/.claude-<p>`,
+  `logins.codex: ~/.codex-<p>`) and sign in there once: `eval "$(boundaries.py env <p>)"`, then
+  `claude auth login` and `codex login`. Claude Code moves its settings, history and plugins under
+  `CLAUDE_CONFIG_DIR` ([docs](https://code.claude.com/docs/en/claude-directory)) and on macOS keeps a
+  separate Keychain item per home (`Claude Code-credentials-<sha256(path)[:8]>`, seen on this Mac
+  2026-12-13); Codex keeps `auth.json` under `CODEX_HOME` ([docs](https://developers.openai.com/codex/auth)).
+- **DO start workers through `worker_launch.py`:** it exports the repo's profile homes (rewritten to the
+  remote home with `--on`), labels the terminal `profile=<p>` and refuses a Claude login that is not one of
+  the profile's `emails`. `agent_runtime.subscription_home` keeps that `CODEX_HOME` and drops any other.
+- **DO run `boundaries.py doctor <p>`** after adding a profile; it exits 1 naming each login still missing.
+TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.py`.
+
 ## Verification
 
 Run `python3 bin/agent_runtime.test.py` and `python3 hooks/config-contract.test.py` from the config root.

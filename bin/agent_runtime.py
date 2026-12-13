@@ -55,8 +55,21 @@ def project(cwd):
     return connector_registry.select(cwd, remote=origin(cwd), identity=identity, roots=roots)
 
 
-def subscription_home():
-    return Path.home() / '.codex'
+def subscription_home(env=None):
+    """~/.codex, or the CODEX_HOME already set when it is a profile's declared Codex login home (bin/boundaries.py),
+    so a client worker runs on the client's subscription. Any other CODEX_HOME (an old API-key home) is ignored."""
+    default = Path.home() / '.codex'
+    active = (env if env is not None else os.environ).get('CODEX_HOME')
+    if not active:
+        return default
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import boundaries
+        homes = {boundaries.login_home(name, 'codex') for name in boundaries.profiles()}
+    except Exception:
+        return default
+    resolved = str(Path(active).expanduser())
+    return Path(resolved) if resolved in homes - {''} else default
 
 
 def subscription_policy(args):

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Profiles: one per company or client Simon works for, plus his own. The one owner of which profile a repo belongs
+to, which subscription logins its agents start with, and what a profile still lacks.
+
+WHY: the boundary was binary (git origin contains workOrgMatch => work, else personal) and re-derived in several
+places, so a CLIENT repo resolved as "personal" and its agents ran on the personal logins and routes. A profile is
+the identity unit the widest-adopted tools use for this (Arc, VS Code, AWS CLI and iTerm2 all call it a profile;
+Arc scopes logins and cookies to the Spaces that use a profile). Herdr shows a profile as a labelled group of spaces.
+
+mainstream: the vendors' own per-account homes CLAUDE_CONFIG_DIR and CODEX_HOME, which this only sets, https://code.claude.com/docs/en/claude-directory
+(direnv, direnv.net, ~13k GitHub stars, sets env per directory but not for agents Herdr starts on other machines.)
+
+DATA: the untracked identity overlay (identity.local.json) holds the real names under `profiles`:
+  "profiles": {
+    "personal": {"label": "Personal", "class": "personal", "owner": true},
+    "acme":     {"label": "Acme", "class": "work", "match": ["Acme-Inc"], "emails": ["you@acme.example"],
+                 "logins": {"claude": "~/.claude-acme", "codex": "~/.codex-acme"}},
+    "client":   {"label": "Client", "class": "personal", "match": ["Client-LLC"],
+                 "logins": {"claude": "~/.claude-client", "codex": "~/.codex-client"}}
+  }
+`class` is the work|personal side the resource guard and connector roots enforce today; `match` lists git-origin
+substrings (or absolute path prefixes); `logins` names each agent's login home (CLAUDE_CONFIG_DIR, CODEX_HOME), a
+profile with none uses the default home; `owner` marks Simon's own profile, which owns config, machines and Herdr.
+With no `profiles` key the two legacy profiles are derived from workOrgMatch, so nothing changes until he adds it.
+
+CLI:
+  which [--cwd DIR]        the profile of the repo at DIR (default: here), then its label and class
+  env <profile> [--agent claude|codex]
+                           shell exports that start an agent on that profile's login (empty: default home)
+  list                     every profile: label, class, match, login homes
+  doctor <profile>         what the profile still lacks: each agent's login home signed in to the right account
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+IDENTITY = Path.home() / '.agents' / 'identity.local.json'
+LOGIN_ENV = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME'}
+DEFAULT_HOME = {'claude': '~/.claude', 'codex': '~/.codex'}
+
+
+def identity(path=None):
+    try:
+        return json.loads(Path(path or os.environ.get('AGENT_IDENTITY_FILE') or IDENTITY).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def profiles(ident=None):
+    """{name: profile} with label, class, match, emails, logins and owner filled in."""
+    ident = identity() if ident is None else ident
+    raw = ident.get('profiles')
+    if not isinstance(raw, dict) or not raw:
+        raw = {'personal': {'label': 'Personal', 'class': 'personal', 'owner': True}}
+        if ident.get('workOrgMatch'):
+            raw['work'] = {'label': 'Work', 'class': 'work', 'match': [ident['workOrgMatch']],
+                           'emails': [ident.get('workEmail')] + list(ident.get('workClaudeLogins') or [])}
+    out = {}
+    for name, p in raw.items():
+        p = dict(p or {})
+        p.setdefault('label', name.title())
+        p['class'] = p.get('class') if p.get('class') in ('work', 'personal') else 'personal'
+        p['match'] = [m for m in p.get('match') or [] if m]
+        p['emails'] = sorted({e.lower() for e in p.get('emails') or [] if e})
+        p['logins'] = {a: h for a, h in (p.get('logins') or {}).items() if a in LOGIN_ENV and h}
+        p['owner'] = bool(p.get('owner'))
+        out[name] = p
+    if not any(p['owner'] for p in out.values()):
+        out[next(iter(out))]['owner'] = True
+    return out
+
+
+def owner(ident=None):
+    return next(n for n, p in profiles(ident).items() if p['owner'])
+
+
+def origin(cwd):
+    try:
+        r = subprocess.run(['git', '-C', str(cwd), 'remote', 'get-url', 'origin'], capture_output=True, text=True,
+                           timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    return r.stdout.strip() if r.returncode == 0 else ''
+
+
+def profile_of(remote='', path='', ident=None):
+    """The profile whose `match` hits the git origin (or the path prefix); the owner profile when none does.
+    Two profiles matching one repo is a data error: raise, never guess a billing account."""
+    path = str(Path(path).expanduser()) if path else ''
+    hits = [n for n, p in profiles(ident).items() if any(
+        (remote and m in remote) or (m.startswith(('/', '~')) and path.startswith(str(Path(m).expanduser())))
+        for m in p['match'])]
+    if len(hits) > 1:
+        raise ValueError('profiles %s all match %s; give each repo exactly one profile' % (', '.join(hits),
+                                                                                         remote or path))
+    return hits[0] if hits else owner(ident)
+
+
+def login_home(name, agent, ident=None):
+    """The expanded login home of `agent` for profile `name`, or '' for the default home."""
+    home = profiles(ident).get(name, {}).get('logins', {}).get(agent, '')
+    return str(Path(home).expanduser()) if home else ''
+
+
+def login_env(name, agent, ident=None):
+    """['VAR=home'] for an `env` prefix, [] when the profile uses the default home."""
+    home = login_home(name, agent, ident)
+    return ['%s=%s' % (LOGIN_ENV[agent], home)] if home else []
+
+
+def keychain_service(home):
+    """Claude Code's macOS Keychain item for a non-default CLAUDE_CONFIG_DIR, observed on this machine 2026-12-13:
+    'Claude Code-credentials-' + the first 8 hex of sha256(absolute path). Separate homes, separate logins."""
+    return 'Claude Code-credentials-' + hashlib.sha256(str(Path(home).expanduser()).encode()).hexdigest()[:8]
+
+
+def doctor(name, ident=None, run=subprocess.run):
+    """[(check, ok, detail)] for one profile; reads only, prints no secret."""
+    p = profiles(ident).get(name)
+    if p is None:
+        return [('profile', False, 'no profile %s in identity.local.json' % name)]
+    rows = []
+    for agent in LOGIN_ENV:
+        home = login_home(name, agent, ident)
+        if not home:
+            shared = p['owner'] or not p['match']
+            rows.append(('%s login' % agent, shared, 'default home %s' % DEFAULT_HOME[agent] if shared
+                         else 'no login home: add logins.%s, then sign in there' % agent))
+            continue
+        if agent == 'claude':
+            try:
+                r = run(['claude', 'auth', 'status'], capture_output=True, text=True, timeout=20,
+                        env=dict(os.environ, CLAUDE_CONFIG_DIR=home))
+                status = json.loads(r.stdout) if r.returncode == 0 else {}
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                status = {}
+            email = (status.get('email') or '').lower()
+            good = bool(status.get('loggedIn')) and (not p['emails'] or email in p['emails'])
+            rows.append(('claude login', good, ('signed in to a %s account' % name) if good else
+                         'sign in: CLAUDE_CONFIG_DIR=%s claude auth login' % home))
+        else:
+            good = (Path(home) / 'auth.json').exists()
+            rows.append(('codex login', good, 'signed in' if good else 'sign in: CODEX_HOME=%s codex login' % home))
+    return rows
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help'):
+        print(__doc__)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == 'which':
+        cwd = rest[rest.index('--cwd') + 1] if '--cwd' in rest else os.getcwd()
+        name = profile_of(origin(cwd), cwd)
+        p = profiles()[name]
+        print('%s\t%s\t%s' % (name, p['label'], p['class']))
+        return 0
+    if cmd == 'env' and rest:
+        agents = [rest[rest.index('--agent') + 1]] if '--agent' in rest else list(LOGIN_ENV)
+        for agent in agents:
+            for pair in login_env(rest[0], agent):
+                print('export %s' % pair)
+        return 0
+    if cmd == 'list':
+        for name, p in profiles().items():
+            logins = ','.join('%s:%s' % kv for kv in p['logins'].items()) or 'default'
+            print('%s\t%s\t%s%s\tmatch=%s\tlogins=%s' % (name, p['label'], p['class'], ' owner' if p['owner'] else '',
+                                                        ','.join(p['match']) or '-', logins))
+        return 0
+    if cmd == 'doctor' and rest:
+        rows = doctor(rest[0])
+        for check, ok, detail in rows:
+            print('%s\t%s\t%s' % ('ok' if ok else 'MISSING', check, detail))
+        return 0 if all(ok for _, ok, _ in rows) else 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

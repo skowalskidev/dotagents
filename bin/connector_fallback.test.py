@@ -172,7 +172,7 @@ class ConnectorFirstTests(unittest.TestCase):
                 worker_launch, 'started', return_value=(True, '')), patch.object(
                 worker_launch, 'login_problem', return_value=''), patch.object(
                 worker_launch, 'remember_launch'), patch.object(
-                worker_launch, 'repo_boundary', return_value='personal'), patch.object(
+                worker_launch, 'repo_profile', return_value='personal'), patch.object(
                 worker_launch, 'place_worker', return_value=(0, {'local': True, 'name': 'here'}, 'fixture')):
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 0)
@@ -291,7 +291,7 @@ class ConnectorFirstTests(unittest.TestCase):
         with patch.object(registry, 'origin', side_effect=lambda cwd: 'git@example.test:WorkOrg/app.git'
                           if str(cwd) == str(source) else 'git@example.test:me/app.git'), patch.object(
                 worker_launch.Path, 'cwd', return_value=self.cwd), patch.object(
-                worker_launch, 'repo_boundary', return_value='personal'), patch.object(
+                worker_launch, 'repo_profile', return_value='personal'), patch.object(
                 worker_launch, 'place_worker', return_value=(0, {'local': False, 'name': 'remote'}, 'fixture')), \
                 patch.object(worker_launch, 'targets', return_value=('remote-ssh', 'remote-herdr')), patch.object(
                 worker_launch, 'remote_home', return_value='/home/worker'), patch.object(
@@ -311,7 +311,7 @@ class ConnectorFirstTests(unittest.TestCase):
         args = type('Args', (), {'brief': 'Review the patch.', 'cwd': str(self.cwd), 'name': 'fixture',
                                'on': None, 'parent': None, 'wait': 0})()
         run = unittest.mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
-        with patch.object(worker_launch, 'repo_boundary', return_value='personal'), patch.object(
+        with patch.object(worker_launch, 'repo_profile', return_value='personal'), patch.object(
                 worker_launch, 'place_worker', return_value=(0, {'local': True, 'name': 'here'}, 'fixture')), patch.object(
                 worker_launch, 'started', return_value=(True, '')), patch.object(
                 worker_launch, 'login_problem', return_value='') as login, patch.object(

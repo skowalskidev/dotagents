@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to identity.local.json (untracked) and fill in YOUR accounts. This is the single source for the work/personal values the guard hooks compare against and the SessionStart hook injects into context. No secrets go here \u2014 just identifiers. Empty/missing values make the rule that needs them no-op (fail open), never match-everything. connectorRoots names the two local connector registry roots (one per boundary, outside every repo); bin/connector_registry.py reads them, plus an optional account-free common root. automatedSessionPaths lists folders whose Claude sessions only a program prompts (a batch runner); bin/session_learning.py records them as holding no typed message. machineRegistry is the local machine registry bin/machine_allocator.py reads (default ~/.config/agents/machines.json). configHomeHost names the one machine (short hostname) that lands config changes and runs the end-of-session learning; with no value the macOS machine is home (bin/config_home.py).",
+  "_comment": "Copy to identity.local.json (untracked) and fill in YOUR accounts. This is the single source for the work/personal values the guard hooks compare against and the SessionStart hook injects into context. No secrets go here \u2014 just identifiers. Empty/missing values make the rule that needs them no-op (fail open), never match-everything. connectorRoots names the two local connector registry roots (one per boundary, outside every repo); bin/connector_registry.py reads them, plus an optional account-free common root. automatedSessionPaths lists folders whose Claude sessions only a program prompts (a batch runner); bin/session_learning.py records them as holding no typed message. machineRegistry is the local machine registry bin/machine_allocator.py reads (default ~/.config/agents/machines.json). configHomeHost names the one machine (short hostname) that lands config changes and runs the end-of-session learning; with no value the macOS machine is home (bin/config_home.py). profiles (optional) splits the work/personal boundary per company or client: each profile names its class (work|personal), the git-origin substrings or path prefixes it matches, its accounts and its agents' login homes; with none, personal and work derive from workOrgMatch (bin/boundaries.py).",
   "workOrgMatch": "YourOrg-Inc",
   "workEmail": "you@work.example",
   "workClaudeLogins": [
@@ -21,5 +21,40 @@
   ],
   "machineRegistry": "~/.config/agents/machines.json",
   "configHomeHost": "your-mac",
-  "selfSlackDm": "U00000000"
+  "selfSlackDm": "U00000000",
+  "profiles": {
+    "personal": {
+      "label": "Personal",
+      "class": "personal",
+      "owner": true
+    },
+    "yourorg": {
+      "label": "YourOrg",
+      "class": "work",
+      "match": [
+        "YourOrg-Inc"
+      ],
+      "emails": [
+        "you@work.example"
+      ],
+      "logins": {
+        "claude": "~/.claude-yourorg",
+        "codex": "~/.codex-yourorg"
+      }
+    },
+    "client": {
+      "label": "Client",
+      "class": "personal",
+      "match": [
+        "Client-LLC"
+      ],
+      "emails": [
+        "you@client.example"
+      ],
+      "logins": {
+        "claude": "~/.claude-client",
+        "codex": "~/.codex-client"
+      }
+    }
+  }
 }

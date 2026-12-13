@@ -37,6 +37,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_setup  # noqa: E402
 import machine_allocator  # noqa: E402
+import boundaries  # noqa: E402
 import connector_fallback  # noqa: E402
 
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
@@ -139,13 +140,28 @@ def on_machine(on, command, run):
     return r if r.returncode == 0 else None
 
 
-def repo_boundary(cwd, on, ident, run, strict=False):
-    """work when the worker's git origin, on its own machine, contains workOrgMatch; else personal."""
+def repo_profile(cwd, on, ident, run, strict=False):
+    """The profile (bin/boundaries.py) of the worker's git origin, read on the worker's own machine."""
     r = on_machine(on, 'git -C %s remote get-url origin' % shlex.quote(cwd), run)
     if strict and (not r or not (r.stdout or '').strip()):
         raise ValueError(f'cannot read git origin at {cwd} on {on or "here"}; prepare that checkout before launch')
-    match = ident.get('workOrgMatch') or ''
-    return 'work' if match and r and match in (r.stdout or '') else 'personal'
+    return boundaries.profile_of((r.stdout or '').strip() if r else '', cwd, ident)
+
+
+def repo_boundary(cwd, on, ident, run, strict=False):
+    """The work|personal class of the worker's repo: its profile's class (work when its origin matches the work
+    profile, which with no `profiles` overlay is workOrgMatch; else personal)."""
+    return boundaries.profiles(ident)[repo_profile(cwd, on, ident, run, strict)]['class']
+
+
+def profile_env(profile, agent, on, ident, run):
+    """The `env` pairs that start `agent` on the profile's own login home; a remote home replaces this machine's."""
+    pairs = boundaries.login_env(profile, agent, ident)
+    if pairs and on:
+        home = remote_home(on, run)
+        local = str(Path.home())
+        pairs = [pair.replace('=' + local, '=' + home, 1) if home else pair for pair in pairs]
+    return pairs
 
 
 def login_boundary(email, ident):
@@ -181,8 +197,8 @@ def targets(on, run):
     return machine.get('ssh') or on, name or on
 
 
-def login_problem(provider, boundary, on, ident, run):
-    """'' when the provider's login on that machine bills the task's boundary, else why not."""
+def login_problem(provider, boundary, on, ident, run, profile=None):
+    """'' when the provider's login on that machine bills the task's boundary (and profile), else why not."""
     where = on or 'this machine'
     agent = AGENT_KIND[provider]
     machine = registry_machine(on)
@@ -192,13 +208,20 @@ def login_problem(provider, boundary, on, ident, run):
             return f'{where} registers no {boundary} {agent} login; {boundary} work never runs on another boundary\'s subscription'
     if provider != 'anthropic':
         return ''
-    r = on_machine(on, 'claude auth status', run)
+    env = ' '.join(shlex.quote(pair) for pair in profile_env(profile, 'claude', on, ident, run)) if profile else ''
+    r = on_machine(on, (f'env {env} ' if env else '') + 'claude auth status', run)
     try:
         status = json.loads(r.stdout) if r else None
     except ValueError:
         status = None
     if not isinstance(status, dict) or not status.get('loggedIn'):
         return f'could not read a signed-in Claude login on {where}'
+    emails = boundaries.profiles(ident).get(profile, {}).get('emails') if profile else []
+    if emails:
+        if (status.get('email') or '').lower() not in emails:
+            return (f'the Claude login on {where} is not {profile}; export `boundaries.py env {profile}` there, '
+                    f'then `claude auth login`')
+        return ''
     found = login_boundary(status.get('email'), ident)
     if found != boundary:
         return (f'the Claude login on {where} is {found or "not in the identity overlay"}, not {boundary}; '
@@ -396,9 +419,10 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ssh_on, herdr_on = targets(args.on, run)
     try:
-        target_boundary = repo_boundary(args.cwd, ssh_on, ident, run, strict=not explicit)
+        profile = repo_profile(args.cwd, ssh_on, ident, run, strict=not explicit)
     except ValueError as exc:
         return 2, {'name': args.name, 'error': str(exc)}
+    target_boundary = boundaries.profiles(ident)[profile]['class']
     if not explicit and target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
     boundary = target_boundary
@@ -406,7 +430,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     tried = []
     for provider in order(args.brief):
-        problem = login_problem(provider, boundary, ssh_on, ident, run)
+        problem = login_problem(provider, boundary, ssh_on, ident, run, profile)
         if problem:
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
@@ -416,7 +440,9 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             cmd += ['--on', herdr_on]
         if args.parent:
             cmd += ['--parent', args.parent]
-        cmd += ['--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1', launcher_path(provider, ssh_on, run), args.brief]
+        cmd += ['--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
+                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher_path(provider, ssh_on, run),
+                args.brief]
         r = run(cmd, capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
@@ -428,6 +454,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             except OSError:
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
+                      'profile': profile,
                       'fallback_from': tried}
             level = record_priority(args, boundary)
             if level:
