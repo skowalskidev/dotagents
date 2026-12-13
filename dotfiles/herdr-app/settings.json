@@ -11,5 +11,7 @@
   "minimum_contrast": 1.0,
   "font": "JetBrains Mono",
   "font_weight": 500,
-  "agent_roles": "~/.agents/contracts/agent_roles.json"
+  "agent_roles": "~/.agents/contracts/agent_roles.json",
+  "profile_command": "python3 ~/.agents/bin/boundaries.py which --cwd {folder}",
+  "profile_edit_command": "python3 ~/.agents/bin/boundaries.py edit \"$1\" --label \"$2\""
 }
