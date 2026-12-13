@@ -88,22 +88,6 @@ def main() -> int:
         if "me@acme.example" not in logins or "me2@acme.example" not in logins or "me@home.example" in logins:
             failures.append(f"boundary line does not list every work login as WORK: {boundary!r}")
 
-        # (f) profiles: a work-class profile workOrgMatch does not name still warns, and the context names the profile;
-        # an overlay without `profiles` gets no profile line (unchanged).
-        if "Profile here" in context(run(str(idf2), str(account), work_repo)):
-            failures.append("an overlay without profiles named a profile")
-        subprocess.run(["git", "init", "-q", "client"], cwd=tmp, check=True)
-        subprocess.run(["git", "remote", "add", "origin", "https://github.com/ClientCo/app.git"],
-                       cwd=Path(tmp) / "client", check=True)
-        idf3 = Path(tmp) / "identity3.json"
-        idf3.write_text(json.dumps({**json.loads(idf2.read_text()), "profiles": {
-            "personal": {"owner": True}, "acme": {"label": "Acme", "class": "work", "match": ["AcmeCorp"]},
-            "client": {"label": "ClientCo", "class": "work", "match": ["ClientCo/"]}}}))
-        account.write_text(json.dumps({"oauthAccount": {"emailAddress": "me@home.example"}}))
-        warn = context(run(str(idf3), str(account), str(Path(tmp) / "client")))
-        if "WRONG CLAUDE LOGIN" not in warn or "Profile here: ClientCo (client, work class)" not in warn:
-            failures.append(f"a work-class profile repo did not warn and name its profile: {warn!r}")
-
     for f in failures:
         print(f"FAIL  {f}")
     print(f"\n{len(failures)} failing assertions" if failures else "\nall checks pass")

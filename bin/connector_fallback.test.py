@@ -120,35 +120,6 @@ class ConnectorFirstTests(unittest.TestCase):
         # A later empty unrelated resolve cannot erase an outstanding route.
         self.assertTrue(self.auth(self.ladder()[:2] + entries + [self.say('Sign in to GitHub.')]))
 
-    def test_profile_resolver_output_counts_as_a_receipt(self):
-        # The resolver names a profile root's boundary, which may hold a hyphen, and the session profile.
-        entries = [self.use('python3 connector_registry.py resolve hostinger.metrics.read'),
-                   self.result('no client-co route declares hostinger.metrics.read (profile client-co); check the '
-                               'host tool list', is_error=True),
-                   self.say('Action needed: Open the Hostinger dashboard.')]
-        self.assertFalse(self.auth(entries))
-        ladder = self.ladder()
-        ladder[1] = self.result('client-co routes for github.media.read (profile client-co, project p), try in this '
-                                'order:\n1. github/cli  [cli gh]  ok')
-        self.assertFalse(self.auth(ladder + [self.say('Please sign in to GitHub.')]))
-
-    def test_a_profile_root_replaces_the_class_root_for_provider_hosts(self):
-        client = self.base / 'client-registry'
-        client.mkdir()
-        (client / 'index.json').write_text(json.dumps({'boundary': 'client', 'match': []}))
-        (client / 'vendor.json').write_text(json.dumps({
-            'provider': 'vendor', 'scope': 'shared-account', 'dashboardHosts': ['console.client.test'],
-            'routes': [{'id': 'api', 'name': 'vendor-api', 'kind': 'api'}]}))
-        self.ident.write_text(json.dumps({'profiles': {'personal': {'owner': True},
-                                                       'client': {'match': [str(self.cwd)]}}}))
-        roots = 'personal=' + str(self.root) + ',client=' + str(client)
-        with patch.dict(os.environ, {'AGENT_CONNECTOR_ROOTS': roots}):
-            hosts = fallback.providers(str(self.cwd))
-            self.assertEqual((hosts.get('vendor'), 'revenuecat' in hosts), (['console.client.test'], False))
-            self.ident.write_text(json.dumps({'profiles': {'personal': {'owner': True}, 'client': {'match': ['x/']}}}))
-            self.assertEqual(('vendor' in fallback.providers(str(self.cwd)),
-                              'revenuecat' in fallback.providers(str(self.cwd))), (False, True))
-
     def test_auth_explanations_app_walks_and_old_requests_do_not_flag(self):
         for text in ('No login required; GitHub fetch worked.', 'GitHub is already signed in.',
                      'Do not sign in to GitHub.', 'The login screen renders correctly.',

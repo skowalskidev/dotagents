@@ -15,7 +15,6 @@ one, or debugging the provisioner/guard.
   folder beside the org key directory, and one in the personal-projects folder).
   `AGENT_CONNECTOR_ROOTS="work=/a,personal=/b"` overrides both for tests. An optional
   `connectorRoots.common` root holds account-free routes both boundaries layer in (§ Lookup layers).
-  A profile may own a root too, `connectorRoots.<profile>` (§ Profile roots).
   `~/.agents/connectors/` holds only the public `*.example` templates.
 - **Secrets never live in the registry.** Records carry only paths and names. Real secrets live in AWS
   Secrets Manager (work runtime), machine-local files outside every repo at each route's `secret.path`
@@ -70,7 +69,7 @@ Keep host-specific authentication separate. A Conductor workspace does not merge
 <root>/health.json            {"<provider>/<route id>": {"lastSuccess": {...}, "lastFailure": {...}}}
 ```
 
-- `index.json` — `boundary` (`work` | `personal` | a profile name, must equal its `connectorRoots` key) and `match`:
+- `index.json` — `boundary` (`work` | `personal`, must equal its `connectorRoots` key) and `match`:
   git-origin or path substrings whose repos receive this root's shared-account routes. A route's
   boundary always equals its root's; a record that says otherwise is unreadable.
 - `projects/<project>.json` — `match` (substrings of the git origin; the path is used only when there is
@@ -608,25 +607,6 @@ and a task. (First live use: a server task finishing a PR that needed production
   shared ones marked `(shared)`.
 - **Still never carries a secret value** — same `secret.path` declaration as any other route.
 
-## Profile roots: one per company or client
-
-A profile (`profiles` in `identity.local.json`, owned by `bin/boundaries.py`) is one company or client,
-or the owner. Its `class` (work | personal) decides the guard's account rules. Its routes stay apart:
-- DO give a client its own root: `connectorRoots.<profile>`, same shape as the work and personal
-  roots, `index.json` `{"boundary": "<profile>", "match": [...]}`. A session whose repo resolves to that
-  profile uses that root plus common and NEVER its class root; no other session sees its routes.
-- A profile without its own root keeps its class root (unchanged): a personal-class client shares the
-  personal routes until it gets one. A root keyed by a name `profiles` does not declare is ignored.
-- `resolve` names the profile: `client routes for aws (profile client, project capp)`; `--json` adds
-  `profile`. `guard-facts` adds `session` (the boundary in use) and `profile`.
-- `hooks/work-resource-guard.sh` denies an MCP server declared only under another boundary, so a
-  profile root's servers are denied in every other repo, and the class root's in the profile's repos.
-  A profile's `cloudProjects` are denied with `firebase`/`gcloud` in every other profile's repos.
-- Two profiles matching one repo is a data error: `resolve` refuses, and the guard denies every
-  declared MCP server there until one `match` is narrowed.
-TEST: in a repo the client profile matches, `resolve <capability>` lists only client-root and common
-routes, and its first line starts `client routes for`.
-
 ## Lookup layers: common, boundary, repo
 
 `resolve <capability>` reads three layers, most general first, and prints all of them:
@@ -636,7 +616,7 @@ routes, and its first line starts `client routes for`.
    has no `projects/`. A common `name` also declared in a work or personal root drops that ONE
    common route (`roots` prints the warning, `validate` fails the staged root), so the name keeps the
    boundary root's policy and every other route stays readable; `guard-facts` reports a common name
-   under every boundary (work, personal and each profile root). Provisioning registers a common MCP route once at Claude USER scope.
+   under both boundaries. Provisioning registers a common MCP route once at Claude USER scope.
 2. **Boundary root + project file** (unchanged): the session's work or personal routes, the
    project's `projects/<project>.json` and per-project routes. Account, key and project-specific
    setup lives here, never in the common root and never committed to a team repo.

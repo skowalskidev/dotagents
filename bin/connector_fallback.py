@@ -112,7 +112,7 @@ def _receipt_step(state, entry, _streams):
                         routes = [r['provider'] + '/' + r['route'] for r in value['routes']]
                     elif re.search(r'\broutes for ' + re.escape(capability) + r'(?:\s|,|$)', body):
                         routes = re.findall(r'^\s*\d+\.\s+([\w.-]+/[\w.-]+)\s+\[', body, re.M)
-                    elif re.search(r'\bno [\w-]+ route declares ' + re.escape(capability) + r'(?:;|\s|$)', body):
+                    elif re.search(r'\bno \w+ route declares ' + re.escape(capability) + r'(?:;|\s|$)', body):
                         routes = []
                     # The resolver deliberately exits 1 for a valid empty lookup.
                     if routes is not None and (not block.get('is_error') or not routes):
@@ -195,11 +195,10 @@ def browser_advice(tool, data, cwd, transcript=None):
 
 
 def providers(cwd):
-    """Same-boundary provider metadata (the session profile's own root, else its class root, plus common).
-    Never open a key, browser or network connection."""
+    """Same-boundary provider metadata. Never open a key, browser or network connection."""
+    roots = registry.load_all()
     identity = registry.read_identity()
-    roots = registry.load_all(identity)
-    boundary = registry.session_boundary(registry.origin(cwd), identity, cwd, roots)
+    boundary = registry.session_boundary(registry.origin(cwd), identity)
     out = {}
     for root in roots:
         if not registry.in_session(root, boundary):

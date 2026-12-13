@@ -31,20 +31,10 @@ accepted_logins="$(jq -r '([.workEmail // empty] + (.workClaudeLogins // [])) | 
 account_warning=""
 account_file="${CLAUDE_ACCOUNT_FILE:-$HOME/.claude.json}"
 claude_email="$(jq -r '.oauthAccount.emailAddress // ""' "$account_file" 2>/dev/null)"
-# The repo's profile and class come from bin/boundaries.py, the one owner of that test (with no `profiles`
-# key a work repo is still the one whose origin contains workOrgMatch). No answer means no warning, as before.
-BOUNDARIES_PY="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/boundaries.py"
-profile_line="$(AGENT_IDENTITY_FILE="$ID_FILE" /usr/bin/python3 "$BOUNDARIES_PY" which --cwd "$PWD" 2>/dev/null || true)"
-profile_class="$(printf '%s' "$profile_line" | cut -f3)"
+origin_url="$(git remote get-url origin 2>/dev/null || true)"
 login_ok="$(jq -r --arg e "$claude_email" '(([.workEmail // empty] + (.workClaudeLogins // [])) | index($e)) != null' "$ID_FILE" 2>/dev/null)"
-if [ -n "$we" ] && [ -n "$claude_email" ] && [ "$login_ok" != "true" ] && [ "$profile_class" = "work" ]; then
+if [ -n "$wo" ] && [ -n "$we" ] && [ -n "$claude_email" ] && [ "$login_ok" != "true" ] && [[ "$origin_url" == *"$wo"* ]]; then
   account_warning=" WRONG CLAUDE LOGIN: this is a work repo and Claude is signed in as ${claude_email}, not one of the accepted work logins (${accepted_logins}). Tell Simon in your first reply and start no workers until he switches. A running chat keeps the login it started with, so switching needs a new chat."
 fi
 
-# With profiles declared, name the one this repo resolves to, so the model knows whose routes and logins apply.
-profile_note=""
-if [ -n "$profile_line" ] && [ "$(jq -r '(.profiles // {}) | length' "$ID_FILE" 2>/dev/null)" != "0" ]; then
-  profile_note=" Profile here: $(printf '%s' "$profile_line" | cut -f2) ($(printf '%s' "$profile_line" | cut -f1), ${profile_class} class); use only its connector routes, cloud projects and logins."
-fi
-
-emit "Work/personal boundary (your identity overlay): WORK = ${we:-?}, work Claude logins [${accepted_logins:-?}] (connectors on any of them serve work tasks), cloud projects [${wp:-?}], git-origin match '${wo:-?}'. PERSONAL = ${pe:-?}, cloud project ${pp:-?}. Never cross work and personal resources; the guard enforces it, but keep them apart proactively.${profile_note}${account_warning}"
+emit "Work/personal boundary (your identity overlay): WORK = ${we:-?}, work Claude logins [${accepted_logins:-?}] (connectors on any of them serve work tasks), cloud projects [${wp:-?}], git-origin match '${wo:-?}'. PERSONAL = ${pe:-?}, cloud project ${pp:-?}. Never cross work and personal resources; the guard enforces it, but keep them apart proactively.${account_warning}"
