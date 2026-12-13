@@ -231,7 +231,13 @@ def main(argv):
         return 0
     if cmd == 'foreign-projects':
         cwd = rest[rest.index('--cwd') + 1] if '--cwd' in rest else os.getcwd()
-        for project, holder in foreign_projects(profile_of(origin(cwd), cwd)):
+        try:
+            pairs = foreign_projects(profile_of(origin(cwd), cwd))
+        except ValueError as exc:
+            # Two profiles match this repo: fail closed, like the MCP rule. Every declared project is foreign until
+            # identity.local.json says which profile the repo is.
+            pairs = sorted({(c, '%s (%s)' % (n, exc)) for n, p in profiles().items() for c in p['cloudProjects']})
+        for project, holder in pairs:
             print('%s\t%s' % (project, holder))
         return 0
     if cmd == 'env' and rest:

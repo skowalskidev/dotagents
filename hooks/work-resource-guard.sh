@@ -200,7 +200,8 @@ if [ "$tool" = "Bash" ]; then
   fi
 
   # A cloud project another profile owns (its `cloudProjects` in the identity overlay), driven by firebase or
-  # gcloud. Same match shape as the work-project rule below. No profiles, no list, no lookup (fail open).
+  # gcloud. Same match shape as the work-project rule below. No profiles, no list, no lookup (fail open); a repo
+  # two profiles match lists every declared project (fail closed, like the MCP rule).
   if is_cmd firebase || is_cmd gcloud; then
     _foreign="$(AGENT_IDENTITY_FILE="$ID_FILE" "$PY" "$BOUNDARIES_PY" foreign-projects --cwd "$dir" 2>/dev/null || true)"
     while IFS=$'\t' read -r _fp _fprof; do

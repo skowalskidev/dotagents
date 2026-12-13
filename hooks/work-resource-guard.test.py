@@ -255,6 +255,8 @@ PROFILE_CASES = [
     ("a common route stays usable from a profile root's repo", "client", "mcp__MCP_DOCKER__run", "", False),
     ("two profiles matching one repo deny a declared server (fail closed)",
      "ambiguous", "mcp__linear-api__create_issue", "", True),
+    ("two profiles matching one repo deny every declared cloud project (fail closed)",
+     "ambiguous", "Bash", "gcloud config set project clientproj", True),
     ("the client's cloud project from the owner's repo", "personal", "Bash", "firebase use clientproj", True),
     ("the owner's cloud project from the client's repo", "client", "Bash", "gcloud config set project ownerproj", True),
     ("the client's own cloud project in its repo", "client", "Bash", "gcloud config set project clientproj", False),
