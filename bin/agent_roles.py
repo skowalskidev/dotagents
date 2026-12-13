@@ -11,10 +11,12 @@ message goes).
   agent_roles.py walk-setup <text...>
                                  the phrase that makes an agent brief set up a walk, preview or copilot test for
                                  Simon (hooks/orchestrator-walk-guard.py denies that spawn in the Orchestrator)
-  agent_roles.py find  <role> [--cwd DIR]
-                                 the live role agent of DIR's profile (bin/boundaries.py); exit 1 if none
-  agent_roles.py start <role> [--cwd DIR] [--handover] <brief...>
-                                 one per profile: refused while DIR's profile has a live one, unless --handover
+  agent_roles.py find  <role> [--cwd DIR] [--project NAME]
+                                 the live role agent of DIR's profile (bin/boundaries.py), or of one project in
+                                 it with --project; exit 1 if none
+  agent_roles.py start <role> [--cwd DIR] [--project NAME] [--handover] <brief...>
+                                 one per profile, or per project with --project (space "<NAME> Orchestrator"):
+                                 refused while that profile or project has a live one, unless --handover
                                  (moving the role, e.g. to Codex when the Claude quota ends); start it TOP-LEVEL in its own tab of the space named for its role and DIR's
                                  profile: "<Label> Orchestrator" for a company or client, plain "Orchestrator"
                                  for the owner's own profile
@@ -160,40 +162,52 @@ def profile_here(cwd, ident=None):
     return name, bool(boundaries.profiles(ident)[name]["owner"])
 
 
-def space_for(roles, role, profile=None, ident=None):
-    """The role's space for a profile: the plain name for the owner's own profile, "<Label> <space>" otherwise."""
+def space_for(roles, role, profile=None, ident=None, project=""):
+    """The role's space: "<project> <space>" for one project's role agent; for a profile-wide one the plain name
+    for the owner's own profile, "<Label> <space>" otherwise. The sidebar groups spaces by profile, so a project
+    space need not repeat the profile's name."""
     space = roles[role]["space"]
+    if space and project:
+        return f"{project} {space}"
     if not space or not profile:
         return space
     p = boundaries.profiles(ident).get(profile) or {}
     return space if p.get("owner", True) else f"{p.get('label') or profile} {space}"
 
 
-def is_role_agent(t, role, space, profile=None, owner=True):
+def is_role_agent(t, role, space, profile=None, owner=True, project=""):
     """A live agent (not a shell) on this machine labelled with the role, named for it, or parentless in its space;
-    a labelled one must carry this profile's label (the owner's also takes an unlabelled legacy agent)."""
+    a labelled one must carry this profile's label (the owner's also takes an unlabelled legacy agent) and this
+    project's label (a profile-wide lookup skips a project's role agent)."""
     if t.get("state") != "live" or "/" in str(t.get("address", "")):
         return False
     labels = t.get("labels") or {}
+    where = str(t.get("where") or "").split(" / ")[0]
     if labels.get("role") == role:  # set by start, before the agent reports what it is
         mine = labels.get("profile")
-        return mine == profile if mine or profile is None else owner
+        if not (mine == profile if mine or profile is None else owner):
+            return False
+        # Labels, not space names, say which project: Simon renames spaces, and a rename must never hide or
+        # duplicate a role agent. Only an agent with no project label falls back to its space name.
+        return labels.get("project", "") == project if labels.get("project") or not project else where == space
     if t.get("agent") in SHELLS:
         return False
     return (owner and t.get("name") == role) or (not t.get("parent") and str(t.get("where") or "").split(" / ")[0] == space)
 
 
-def find(roles, role, terminals=None, profile=None, owner=True, ident=None):
-    space = space_for(roles, role, profile, ident)
+def find(roles, role, terminals=None, profile=None, owner=True, ident=None, project=""):
+    space = space_for(roles, role, profile, ident, project)
     if terminals is None:  # `hc ls --json` omits labels: ask for the labelled ones first, then the rest
         tagged = {}
         for name in boundaries.profiles(ident):
             for t in _terminals(f"profile={name}"):
                 tagged[t["address"]] = name
-        labelled = [dict(t, labels={"role": role, **({"profile": tagged[t["address"]]} if t["address"] in tagged else {})})
+        mine = {t["address"] for t in _terminals(f"project={project}")} if project else set()
+        labelled = [dict(t, labels={"role": role, **({"profile": tagged[t["address"]]} if t["address"] in tagged else {}),
+                                    **({"project": project} if t["address"] in mine else {})})
                     for t in _terminals(f"role={role}")]
         terminals = labelled + _terminals()
-    found = [t for t in terminals if is_role_agent(t, role, space, profile, owner)]
+    found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, project)]
     return found[0] if found else None
 
 
@@ -242,16 +256,17 @@ def _select(space_name):
         _herdr("space.select", {"id": home["id"]})
 
 
-def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, terminals=None):
+def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, terminals=None, project=""):
     row = roles[role]
     if not row["space"]:
         raise SystemExit(f"agent_roles: role {role!r} has no space, so it is a worker: use worker_launch.py")
     profile, owner = profile_here(cwd, ident)
-    live = find(roles, role, terminals, profile, owner, ident)
-    if live and not handover:  # one per profile; a second exists only while the role moves (Simon, 2026-12-13)
-        raise SystemExit(f"agent_roles: the {profile} {role} is live at {live['address']}: use `send`, or "
+    live = find(roles, role, terminals, profile, owner, ident, project)
+    if live and not handover:  # one per profile or project; a second only while the role moves (Simon, 2026-12-13)
+        raise SystemExit(f"agent_roles: the {profile}{' ' + project if project else ''} {role} is live at "
+                         f"{live['address']}: use `send`, or "
                          f"`start --handover` to move the role, then `repoint --from {live['address']} --to <new>`")
-    space = space_for(roles, role, profile, ident)
+    space = space_for(roles, role, profile, ident, project)
     argv = argv or [str(ROLES_FILE.parent.parent / "bin" / "claude-launch.py")]
     task = (f"/sk:{row['skill']} " if row.get("skill") else "") + brief
     before = {t["address"] for t in _terminals()}
@@ -265,7 +280,8 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         new = [t for t in _terminals() if t["address"] not in before and t.get("state") == "live"
                and "/" not in str(t["address"])]
         if new:
-            _run(["hc", "label", new[0]["address"], f"role={role}", f"profile={profile}"])
+            _run(["hc", "label", new[0]["address"], f"role={role}", f"profile={profile}",
+                  *([f"project={project}"] if project else [])])
             return new[0]["address"]
         time.sleep(0.25)
     raise SystemExit(f"agent_roles: started {role} but no new terminal appeared in 10 s; read `herdr-app ls`")
@@ -276,12 +292,12 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
-def send(roles, role, cwd, message, argv=None):
+def send(roles, role, cwd, message, argv=None, project=""):
     """(exit code, line): the address it reached, or the blocked notice."""
     profile, owner = profile_here(cwd)
-    t = find(roles, role, profile=profile, owner=owner)
+    t = find(roles, role, profile=profile, owner=owner, project=project)
     if not t:
-        address = start(roles, role, cwd, message, argv)
+        address = start(roles, role, cwd, message, argv, project=project)
     elif _state(t) == "blocked":
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog. Tell Simon its text (hc read "
                    f"{t['address']}) and `hc attach {t['address']}`; nothing was typed into it.")
@@ -291,7 +307,7 @@ def send(roles, role, cwd, message, argv=None):
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
-    _select(space_for(roles, role, profile))
+    _select(space_for(roles, role, profile, project=project))
     if t and result.get('pending'):
         return 2, f"PENDING {address}: delivery not yet confirmed; {result['next']}"
     return 0, address
@@ -299,17 +315,19 @@ def send(roles, role, cwd, message, argv=None):
 
 def _opts(args):
     cwd, argv, rest = os.getcwd(), None, []
-    handover = "--handover" in args
+    handover, project = "--handover" in args, ""
     args = [a for a in args if a != "--handover"]
     it = iter(args)
     for a in it:
         if a == "--cwd":
             cwd = next(it)
+        elif a == "--project":
+            project = next(it, "").strip()
         elif a == "--argv":
             argv = json.loads(next(it))
         else:
             rest.append(a)
-    return cwd, argv, " ".join(rest), handover
+    return cwd, argv, " ".join(rest), handover, project
 
 
 def main(argv):
@@ -327,19 +345,20 @@ def main(argv):
             print(f"agent_roles: no role {role!r}", file=sys.stderr)
             return 2
         if action == "find":
-            profile, owner = profile_here(_opts(argv[2:])[0])
-            t = find(roles, role, profile=profile, owner=owner)
+            cwd, _a, _t, _h, project = _opts(argv[2:])
+            profile, owner = profile_here(cwd)
+            t = find(roles, role, profile=profile, owner=owner, project=project)
             if t:
                 print(t["address"])
             return 0 if t else 1
-        cwd, agent_argv, text, handover = _opts(argv[2:])
+        cwd, agent_argv, text, handover, project = _opts(argv[2:])
         if not text:
             print(f"agent_roles: {action} needs a brief or message", file=sys.stderr)
             return 2
         if action == "start":
-            print(start(roles, role, cwd, text, agent_argv, handover=handover))
+            print(start(roles, role, cwd, text, agent_argv, handover=handover, project=project))
             return 0
-        code, line = send(roles, role, cwd, text, agent_argv)
+        code, line = send(roles, role, cwd, text, agent_argv, project=project)
         print(line)
         return code
     if argv[:1] == ["repoint"]:

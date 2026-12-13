@@ -823,6 +823,19 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   One role agent per profile: `start` refuses while the profile has a live one, except `start --handover`
   while the role moves (a Claude quota ending, say), when the profile briefly has two until `repoint` runs.
   TEST: `bin/agent_roles.test.py` profile cases.
+- **DO give a project its own Orchestrator only when it runs as a stream of its own** (several open PRs,
+  its own deploys or reviewers): `agent_roles.py start orchestrator --project <name> --cwd <repo>` opens the
+  space `<name> Orchestrator`, labelled `project=<name>` as well, one per project. Everything else in the
+  profile goes to the profile-wide Orchestrator. A project's identity is its label, never its space name,
+  so Simon can rename any space. The pattern is GitHub's and Linear's: one account or workspace, many
+  repos or projects inside it, each project with its own lead
+  ([Linear](https://linear.app/docs/conceptual-model)). TEST: `bin/agent_roles.test.py` project cases.
+- **DO route work by the repo it changes, not by the space it was asked in:** a task typed in a client's
+  Orchestrator that changes `~/.agents` or the Herdr theme repo belongs to Simon's own profile (those repos
+  resolve to it), so hand it to that profile's Orchestrator with `agent_roles.py send orchestrator --cwd
+  <that repo>` instead of a subagent under the client. The client's resources then never touch his config,
+  and his config work shows under his own profile. Machines he owns serve every profile; resources follow
+  the repo's profile (AWS: an account is the isolation unit, [Well-Architected SEC01-BP01](https://docs.aws.amazon.com/wellarchitected/latest/framework/sec_securely_operate_multi_accounts.html)).
 
 - **DO route by topic, both ways, forwarding Simon's words verbatim with `hc send`:** a review-belt
   topic typed in the Orchestrator goes down to the Reviewer, which answers the Orchestrator on it; any
