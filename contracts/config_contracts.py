@@ -294,8 +294,7 @@ CONTRACTS: dict[str, dict] = {
             "With no `profiles` key, derive personal and work from workOrgMatch so the class every caller saw before is unchanged (bin/boundaries.test.py).",
             "Return CLAUDE_CONFIG_DIR and CODEX_HOME pairs only for homes a profile declares; worker_launch.py exports them, rewrites the home for a remote machine and labels the terminal profile=<name> (bin/worker_launch.test.py).",
             "agent_runtime.subscription_home keeps a CODEX_HOME only when it is a declared profile home and falls back to ~/.codex for any other (bin/agent_runtime.test.py).",
-            "doctor reads each agent's login, declared or default, without printing a secret and flags a login on another profile's account (bin/boundaries.test.py).",
-            "prepare links CLAUDE.md, rules, settings.json, skills and plugins from ~/.claude into a declared Claude home, moving a real file to <name>.pre-profile; worker_launch.py refuses a local Claude worker on a home missing any of them (bin/boundaries.test.py, bin/worker_launch.test.py).",
+            "doctor reads each declared login home without printing a secret and flags a missing home or a login on another profile's account (bin/boundaries.test.py).",
         ],
     },
     "bin/worker_launch.py": {

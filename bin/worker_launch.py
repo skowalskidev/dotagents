@@ -208,10 +208,6 @@ def login_problem(provider, boundary, on, ident, run, profile=None):
             return f'{where} registers no {boundary} {agent} login; {boundary} work never runs on another boundary\'s subscription'
     if provider != 'anthropic':
         return ''
-    missing = boundaries.unwired(profile, ident) if profile and not on else []
-    if missing:
-        return (f'the Claude home for profile {profile} lacks the shared config ({", ".join(missing)}); '
-                f'run `boundaries.py prepare {profile}`')
     env = ' '.join(shlex.quote(pair) for pair in profile_env(profile, 'claude', on, ident, run)) if profile else ''
     r = on_machine(on, (f'env {env} ' if env else '') + 'claude auth status', run)
     try:
