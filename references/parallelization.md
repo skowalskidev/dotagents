@@ -815,10 +815,14 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
-- **DO give each profile its own Orchestrator and Reviewer, as tabs in the profile's space** (`bin/boundaries.py`,
-  one profile per company or client plus Simon's own): `agent_roles.py start|send|find --cwd <repo>` resolves
-  the repo's profile and opens the role as a tab named `Orchestrator` / `Reviewer` in the space named by the
-  profile's label (`Personal`, `Acme`), creating that space at the repo's folder when none is open. In Herdr a
+- **DO give each profile its own Orchestrator and Reviewer, each a tab where its context is** (`bin/boundaries.py`,
+  one profile per company or client plus Simon's own; `home` in `contracts/agent_roles.json`):
+  `agent_roles.py start|send|find --cwd <repo>` resolves the repo's profile. The Orchestrator is a tab in the
+  space named by the profile's label (`Personal`, `Acme`): Simon's own opens at his home folder, because that
+  Orchestrator drives Herdr itself and opens spaces on every machine, by agent (he never uses the palette or
+  hunts through the UI); a client's opens at its repo, or at the profile's `home` when set. The Reviewer is a
+  tab in the space of the repo it reviews, so it sits with the work, never in the home space. Remote machines
+  get no role agent: an Orchestrator opens their spaces. In Herdr a
   space is a place, one project folder on one machine, and agents are tabs in it
   ([Herdr concepts](https://herdr.dev/tui/docs/0.7.5/concepts/)), so no space is named for a role and no row
   repeats its profile's name. Each role agent is labelled `role=<role> profile=<name>`; labels, not names,
