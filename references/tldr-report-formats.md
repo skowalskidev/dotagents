@@ -114,6 +114,12 @@ Needs your ok
 - [#812 Back reopens checkout](https://github.com/org/repo/pull/812): returning buyers skip the quiz. Type `merge #812`
 ```
 
+**DO hold every verdict, early read and plan until the research returns when Simon asks to research
+or verify before answering** ("research this, then plan", "verify online first"). Until then, say in
+one line that the research is running and its ETA, and keep its topic out of the end block.
+TEST: zero replies before the research returns carry a verdict, recommendation or plan for that topic
+(the fix for an "early read" and partial plan sent while the research he asked for was still running).
+
 **DO end the final reply to a check ask** ("ensure everything works", "see if X happened", "is it ok")
 **with one bold verdict line, at most 20 words: `**Yay, all good:** <evidence>` or `**Nay: <what is
 broken>.** <next step>`.** Keep the body above it TLDR: at most 3 one-line bullets. Put an unchecked
