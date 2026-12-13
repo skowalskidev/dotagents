@@ -72,6 +72,132 @@ class Progress(unittest.TestCase):
         self.assertFalse(ob.owner_alive('walk', [self.term]))
         self.assertIsNone(ob.owner_alive('walk', None))
 
+    def test_owner_machine_label_is_not_a_terminal_address(self):
+        with patch.object(launch.machine_allocator, 'read_registry', return_value={
+                'machines': [{'name': 'allocator', 'herdr': 'box'}]}):
+            self.assertTrue(ob.owner_alive('walk@allocator', [self.term]))
+
+            self.assertIsNone(ob.owner_alive('walk@other', [self.term]))
+            self.assertFalse(ob.owner_alive('box/t99', [self.term]))
+        with patch.object(launch.machine_allocator, 'read_registry', side_effect=OSError):
+            self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
+        with patch.object(launch.machine_allocator, 'read_registry', return_value={
+                'machines': [{'name': 'allocator', 'herdr': 'old-box'}]}):
+            self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
+        self.assertIsNone(ob.owner_alive('walk', [self.term, dict(self.term, address='other/t7')]))
+        receipts = self.root / '.agents/state/worker-launches'
+        receipts.mkdir(parents=True)
+        (receipts / 'restarts.json').write_text('[100, 200]')
+        with patch.object(Path, 'home', return_value=self.root), \
+                patch.object(launch.machine_allocator, 'read_registry', return_value={
+                    'machines': [{'name': 'allocator', 'herdr': 'old-box'}]}):
+            self.assertIsNone(ob.owner_alive('walk@allocator', [self.term]))
+            (receipts / 'launch.json').write_text(json.dumps(dict(name='walk', on='allocator', address='box/t7')))
+            self.assertTrue(ob.owner_alive('walk@allocator', [self.term]))
+
+    def test_cached_absence_never_proves_a_new_worker_dead(self):
+        cache = self.root / 'obligation-hc-ls.json'
+        cache.write_text(json.dumps({'t': ob.time.time(), 'terminals': []}))
+        with patch.object(ob, 'LOG', self.root / 'events.jsonl'), patch.dict(os.environ):
+            os.environ.pop('OBLIGATIONS_LIVE', None)
+            with patch.object(ob.subprocess, 'run', side_effect=AssertionError('cached read must not probe')):
+                self.assertIsNone(ob.owner_alive('box/t7', ob.live_terminals()))
+            cache.unlink()
+            with patch.object(ob.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                    ['hc', 'ls'], 0, json.dumps({'terminals': []}), '')):
+                self.assertFalse(ob.owner_alive('box/t7', ob.live_terminals()))
+
+    def test_human_ack_survives_next_reply_but_changed_steps_reblock(self):
+        row = dict(t='open', id='human', owner='simon', session='s', source='promise',
+                   item='approve production change', next='approve the write', pr='')
+        ob.store_add(self.root, row)
+        with patch.object(ob, 'refused_config', return_value=[]):
+            snap = ob.ObligationSnapshot(self.root, 's', now=100)
+            self.assertEqual(ob.continuation_gate(snap, 'Action needed: approve human production write.'), '')
+            # A second Stop and the next wake use a shorter final message.
+            for _ in range(4):
+                snap = ob.ObligationSnapshot(self.root, 's', now=101)
+                self.assertEqual(ob.continuation_gate(snap,
+                    'Action needed: review pending decisions.\n- Older asks: `python3 ~/.agents/bin/obligations.py open`'), '')
+            ob.store_add(self.root, dict(t='update', id='human', session='s',
+                         changes={'next': 'approve the changed price'}, ts=102))
+            snap = ob.ObligationSnapshot(self.root, 's', now=103)
+            self.assertIn('human', ob.continuation_gate(snap,
+                'Action needed: review decisions.\n- Older asks: obligations.py open'))
+
+    def test_open_and_stop_share_unreconciled_wake_ask_ids(self):
+        text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'
+                'SESSION WAKE [cron123]: inspect all open owners\n```\n')
+        with patch.object(ob, '_ledger_text', return_value=text), \
+                patch.object(ob, '_scheduled', return_value=[]):
+            rows, _ = ob.collect(self.root, text, 's', facts={})
+            snap = ob.ObligationSnapshot(self.root, 's')
+            self.assertEqual([r['id'] for r in rows], [r['id'] for r in snap.rows])
+            self.assertTrue(any(r['id'].startswith('ask-') for r in rows))
+            ledger = self.root / '.context/intent-ledger.md'
+            ledger.parent.mkdir(exist_ok=True)
+            ledger.write_text(text)
+            with patch.object(ob, 'registered', return_value=[ledger]), \
+                    patch.object(ob, 'live_terminals', return_value=[]):
+                self.assertEqual(len(ob.index()), 1)
+            ob.store_add(self.root, dict(t='close', id=rows[0]['id'], ts=snap.now,
+                                        session='s', evidence='wake verified'))
+            self.assertEqual(ob.collect(self.root, text, 's', facts={})[0], [])
+            self.assertEqual(ob.ObligationSnapshot(self.root, 's').rows, [])
+
+    def test_unreconciled_ask_updated_to_human_is_grouped_as_human(self):
+        text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'
+                'approve the extension store submission\n```\n')
+        with patch.object(ob, '_scheduled', return_value=[]):
+            rows, _ = ob.collect(self.root, text, 's', facts={})
+            ob.store_add(self.root, dict(t='update', id=rows[0]['id'], changes={'owner':'simon'}, session='s'))
+            rows, _ = ob.collect(self.root, text, 's', facts={})
+            self.assertEqual(rows[0]['status'], 'simon')
+            self.assertTrue(ob.waits_on_simon(rows[0]))
+
+    def test_authorized_starts_are_not_human_action_requests(self):
+        for text in ('Action needed: say run the follow-up queue.',
+                     'Say start cleanup when you want me to begin.',
+                     'Action needed: say run config learning now.'):
+            self.assertTrue(ob.closing_asks(text), text)
+        for text in ('Action needed: approve the production write.',
+                     'Action needed: type merge #42.',
+                     'Action needed: sign in to upload the extension.'):
+            self.assertFalse(ob.closing_asks(text), text)
+
+    def test_launch_receipt_binds_native_birth_and_captures_on_target(self):
+        path = self.root / 'receipt.json'
+        native = dict(address='t7', created_ms=42, foreground={'pid': 765432})
+        receipt = dict(address='box/t7', created_ms=42, name='walk')
+        with patch.object(launch, 'receipt_path', return_value=path), \
+                patch.object(wl, 'hc_json', return_value=native), \
+                patch.object(launch, 'local_process_evidence', return_value={
+                    'process_births': {'765432': 'boot:123'}, 'transcripts': ['/task/rollout.jsonl']}) as capture:
+            self.assertTrue(launch.store_local_receipt(receipt))
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved['process_births'], {'765432': 'boot:123'})
+            self.assertEqual(saved['address'], 't7')
+            native['created_ms'] += 1
+            self.assertFalse(launch.store_local_receipt(receipt))
+            self.assertEqual(capture.call_count, 1)
+        native['created_ms'] = 42
+        calls = []
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            return subprocess.CompletedProcess(cmd, 0, '{}', '')
+        args = argparse.Namespace(name='walk', parent='dispatcher/t1', on='allocator', cwd='/task', brief='finish task')
+        with patch.object(launch, 'receipt_path', return_value=path), \
+                patch.object(launch, 'find_terminal', return_value={'address': 'box/t7'}), \
+                patch.object(wl, 'hc_json', return_value=native), \
+                patch.object(launch, 'targets', return_value=('ssh-alias', 'box')), \
+                patch.object(launch, 'remote_home', return_value='/home/worker'), \
+                patch.object(launch, 'store_local_receipt') as local:
+            launch.remember_launch(args, 'openai', run)
+            self.assertFalse(local.called)
+            self.assertEqual(calls[0][0][:6], ['hc', 'exec', '--on', 'box', '-i', 'python3'])
+            self.assertIn('receipt-store', calls[0][0])
+            self.assertEqual(json.loads(calls[0][1]['input'])['created_ms'], 42)
+
     def test_dispatch_needs_turn_advance(self):
         turns = iter([12, 12, 12, 13])
         sends = []

@@ -319,6 +319,61 @@ def remember_launch(args, provider, run):
     path = receipt_path(address)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
+    if '/' in address:
+        # Process IDs belong to the target machine. Never inspect the dispatcher's same-numbered PID.
+        ssh_on, herdr_on = targets(args.on, run)
+        home = remote_home(ssh_on, run)
+        if not home:
+            print('worker_launch: target cleanup receipt unavailable; remote home unknown', file=sys.stderr)
+            return
+        result = run(['hc', 'exec', '--on', herdr_on, '-i', 'python3',
+                      home + '/.agents/bin/worker_launch.py', 'receipt-store'],
+                     input=json.dumps(receipt), capture_output=True, text=True, timeout=15)
+        if result.returncode:
+            print('worker_launch: target cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
+    else:
+        if not store_local_receipt(receipt, run):
+            print('worker_launch: local cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
+
+
+def store_local_receipt(receipt, run=subprocess.run):
+    """Capture only native, process-bound identity metadata on the machine that owns the PIDs."""
+    import worker_liveness as wl
+    import atomic_file
+    if not isinstance(receipt, dict):
+        return False
+    address = str(receipt.get('address') or '').rsplit('/', 1)[-1]
+    native = wl.hc_json(['get', address], run)
+    if not address or not receipt.get('created_ms') or native.get('created_ms') != receipt['created_ms']:
+        return False
+    receipt = dict(receipt, address=address)
+    evidence = local_process_evidence(native)
+    if not evidence:
+        return False
+    receipt.update(evidence)
+    path = receipt_path(address)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
+    return True
+
+
+def local_process_evidence(native):
+    import importlib.util
+    import machine_status
+    import supervisor
+    pid = (native.get('foreground') or {}).get('pid') or native.get('pid')
+    if not isinstance(pid, int) or pid <= 1:
+        return {}
+    processes = supervisor.ps_table()
+    family = [pid, *[p['pid'] for p in supervisor.descendants(processes, pid)]]
+    evidence = {'process_births': {str(p): birth for p in family if (birth := machine_status.process_birth(p))}}
+    spec = importlib.util.spec_from_file_location('_launch_reaper', Path(__file__).with_name('session-reaper.py'))
+    reaper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reaper)
+    status = native.get('status') or {}
+    agent = status.get('app') if isinstance(status, dict) else ''
+    evidence['transcripts'] = [str(p) for p in reaper.worker_transcripts(native, agent)]
+    return evidence
 
 
 def recover_dispatch(address, message, run=subprocess.run):
@@ -455,11 +510,15 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         if ok:
             try:
                 remember_launch(args, provider, run)
-            except OSError:
+            except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
                       'profile': profile,
                       'fallback_from': tried}
+            terminal = find_terminal(args.name, run) or {}
+            result['address'] = terminal.get('address')
+            if result['address']:
+                print('worker address: ' + result['address'], file=sys.stderr)
             level = record_priority(args, boundary)
             if level:
                 result['priority'] = level
@@ -477,6 +536,13 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv == ['receipt-store']:
+        try:
+            saved = store_local_receipt(json.load(sys.stdin))
+        except (OSError, ValueError, TypeError):
+            saved = False
+        print(json.dumps({'saved': saved}))
+        return 0 if saved else 1
     if argv[:1] == ['relaunch']:
         p = argparse.ArgumentParser(description='Recover a worker after unconfirmed delivery; recheck ownership first.')
         p.add_argument('address')

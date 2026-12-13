@@ -59,10 +59,7 @@ concrete instance, and name the class and what you checked:
 `references/planning-and-tracking.md` § Fix the class of failure.
 
 ### Front-load everything you need from me — at the START of a session
-Before substantial work, ask in ONE up-front block for ALL the whole task will need from me: logins for
-any tool or MCP server, credentials, approval for anything touching production (a deploy, a data
-migration, a schema or rules change) and any decision that forks the implementation. Then run to
-completion. Front-load what is PREDICTABLE; ask later for an unforeseen blocker or fork. Detail:
+DO recover recorded answers before asking, then front-load all missing inputs in one block:
 `references/planning-and-tracking.md` § Capture the inputs the code cannot show you.
 
 ### Plan within the authorized scope

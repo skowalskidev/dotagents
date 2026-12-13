@@ -205,7 +205,10 @@ class ConnectorFirstTests(unittest.TestCase):
                 worker_launch, 'place_worker', return_value=(0, {'local': True, 'name': 'here'}, 'fixture')):
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 0)
-        self.assertEqual(run.call_args.args[0][:2], ['hc', 'run'])
+        dispatches = [call.args[0] for call in run.call_args_list
+                      if call.args and call.args[0][:2] == ['hc', 'run']]
+        self.assertEqual(len(dispatches), 1)
+        self.assertEqual(dispatches[0][2:6], ['--bg', '--name', 'fixture', '--cwd'])
 
     def test_brief_requires_resolver_and_actual_failures(self):
         self.assertIsNotNone(fallback.brief_problem(self.brief, str(self.cwd)))

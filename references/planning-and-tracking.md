@@ -134,6 +134,17 @@ TEST: every URL in an ask has a read before the plan, or a named blocker in the 
 
 Why front-load (moved from `rules/process.md`): assume Simon may hand the session over and walk away.
 
+Before substantial work, ask in ONE up-front block for ALL missing inputs the whole task will need from me:
+logins for any tool or MCP server, credentials, approval for anything touching production (a deploy, a data
+migration, a schema or rules change) and any decision that forks the implementation. Then run to
+completion. Front-load what is PREDICTABLE; ask later for an unforeseen blocker or fork.
+
+DO search the task's recorded decisions, reconcile notes and native typed transcript before asking a
+decision, including the worker terminal where Simon answered. Reuse an unsuperseded answer and cite
+its source and timestamp; ask only for the unresolved difference. For a "same as" answer, apply
+§ Port parity rather than reopening the chosen behaviour. TEST: every repeated decision question
+names the prior answer and the new fact that made it insufficient.
+
 A plan built only from the repo misses everything that lives in another system: edge/CDN rules and
 cache/routing/firewall config, design-tool screens (mockups, prototypes) and their export settings, a
 third-party service console (billing, telephony, auth, analytics), an infra or observability dashboard,

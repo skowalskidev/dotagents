@@ -53,6 +53,8 @@ A sweep removes ONLY:
      whose process-bound Claude/Codex transcript is on disk, with no open obligation, background task or lease,
      and clean merged work. Open PR resume points stay; explicitly finished helpers may end: `hc kill`, which keeps it in `hc ls --all`;
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
+  9. a receipt-bound orphan of an ended native terminal, after explicit final task completion and learning,
+     with no live adopter, open task, obligation, lease or unmerged work: one birth-checked SIGTERM attempt.
 Never a remote, never `--force`, never a Conductor workspace (that is the app's archive flow).
 Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
 background tasks, reports orphans and refreshes the stale-items KPI.
@@ -1073,6 +1075,206 @@ def stop_owned_children(receipts: dict) -> dict:
     return out
 
 
+def orphan_receipt_dir() -> Path:
+    return HOME / '.agents' / 'state' / 'worker-launches'
+
+
+def completed_transcript(path: Path) -> tuple:
+    """Explicit task completion and stable file identity, never words such as 'done' in prose."""
+    sid, complete = '', False
+    try:
+        with path.open(encoding='utf-8') as source:
+            for line in source:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    return '', False, None
+                payload = row.get('payload') or {}
+                if not isinstance(payload, dict):
+                    return '', False, None
+                if row.get('type') == 'session_meta':
+                    sid = str(payload.get('id') or '')
+                sid = str(row.get('sessionId') or sid)
+                if row.get('type') == 'event_msg':
+                    if payload.get('type') in ('task_started', 'turn_started', 'user_message',
+                                                'task_failed', 'turn_aborted', 'error'):
+                        complete = False
+                    elif payload.get('type') == 'task_complete':
+                        complete = True
+                if row.get('type') == 'user':
+                    content = (row.get('message') or {}).get('content')
+                    if isinstance(content, str) or any(c.get('type') == 'text' for c in content or [] if isinstance(c, dict)):
+                        complete = False
+                if row.get('type') == 'response_item' and payload.get('role') == 'user':
+                    complete = False
+                if row.get('type') == 'assistant':
+                    content = (row.get('message') or {}).get('content')
+                    tools = [c for c in content if isinstance(c, dict) and c.get('type') == 'tool_use'] \
+                        if isinstance(content, list) else []
+                    if tools:
+                        complete = any(c.get('name') == 'SubagentHandback' for c in tools)
+        stat = path.stat()
+        return sid, complete, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except (OSError, ValueError, TypeError):
+        return '', False, None
+
+
+def transcript_process_holders(paths):
+    """Exact open-file ownership detects a session adopted outside Herdr; failed reads stay unknown."""
+    import supervisor
+    rc, output = supervisor.run(['lsof', '-t', '--', *[str(p) for p in paths]], timeout=10)
+    rows = output.split()
+    if rc not in (0, 1) or any(not row.isdigit() for row in rows):
+        return None
+    return {int(row) for row in rows}
+
+
+def orphan_worker_verdict(root, pid, receipt, procs, inventory):
+    """A launch binding plus an ended task proves ownership; PPID 1 alone never does."""
+    import machine_status
+    import session_park
+    import supervisor
+    process = procs.get(pid) or {}
+    birth = machine_status.process_birth(pid)
+    expected_births = receipt.get('process_births') or {}
+    if not birth or not isinstance(expected_births, dict) or expected_births.get(str(pid)) != birth:
+        return 'missing or changed process birth in launch receipt'
+    if pid <= 1 or pid == os.getpid() or process.get('ppid') != 1:
+        return 'process has a live parent or is this reaper'
+    address = str(receipt.get('address') or '')
+    if not address or '/' in address:
+        return 'no local native owner address in launch receipt'
+    rc, native = hc('get', address, '--json')
+    if rc or not isinstance(native, dict):
+        return 'native owner evidence unavailable'
+    if not receipt.get('created_ms') or native.get('created_ms') != receipt['created_ms']:
+        return 'native owner identity changed'
+    if native.get('state') not in ('finished', 'exited', 'ended', 'dead') or worker_owner_reason(native):
+        return 'native owner is live or protected'
+    family = {pid, *[p['pid'] for p in supervisor.descendants(procs, pid)]}
+    for terminal in inventory:
+        if not isinstance(terminal, dict):
+            return 'native terminal ownership unavailable'
+        addr = str(terminal.get('address') or '')
+        if not addr:
+            return 'live terminal ownership unavailable'
+        if '/' in addr or terminal.get('state') in ('finished', 'exited', 'ended', 'dead'):
+            continue
+        rc, owner = hc('get', addr, '--json')
+        if rc or not isinstance(owner, dict):
+            return 'live terminal ownership unavailable'
+        leader = (owner.get('foreground') or {}).get('pid') or owner.get('pid')
+        if not isinstance(leader, int) or leader <= 1:
+            return 'live terminal process identity unavailable'
+        owned = {leader, *[p['pid'] for p in supervisor.descendants(procs, leader)]}
+        if family & owned:
+            return 'process adopted by a live terminal'
+    paths = [Path(p) for p in receipt.get('transcripts') or []]
+    if not paths:
+        return 'no process-bound transcript in launch receipt'
+    holders = transcript_process_holders(paths)
+    if holders is None:
+        return 'transcript process ownership unavailable'
+    if holders - family:
+        return 'task session adopted by another live process'
+    sessions, cwds = set(), set()
+    for path in paths:
+        sid, complete, _ = completed_transcript(path)
+        if not sid or not complete:
+            return 'explicit final task completion unavailable'
+        if not learning.covered(sid):
+            return 'session learning not recorded'
+        sessions.add(sid)
+        facts = transcript_facts(path)
+        cwds.update(facts.get('cwds') or [])
+    listed = [os.path.realpath(w['worktree']) for w in worktrees(root)]
+    if not cwds or not all(any(inside(cwd, base) for base in [root, *listed]) for cwd in cwds):
+        return 'task workspaces are unknown or outside this repo'
+    leases, held = session_park.capacity_holds()
+    if family & leases or any(inside(cwd, hold) for cwd in cwds for hold in held):
+        return 'holds a heavy lease, simulator or stack'
+    if worker_open_obligations(root, address, sessions):
+        return 'has an open obligation'
+    if any(t.get('sid') in sessions for t in supervisor.task_files(time.time())):
+        return 'has a registered background task'
+    for cwd in cwds:
+        if not os.path.isdir(cwd):
+            continue  # removed worktree; transcript and learning remain durable
+        rc, status = git(cwd, '--no-optional-locks', 'status', '--porcelain')
+        if rc or status:
+            return 'task workspace is unreadable or has uncommitted work'
+        rc, head = git(cwd, 'rev-parse', 'HEAD')
+        if rc or not head or not tip_merged(root, head, 'origin/HEAD', False):
+            return 'task workspace has unmerged or unknown work'
+    return ''
+
+
+def orphan_workers(root: str, dry: bool) -> dict:
+    """Reap only receipt-bound completed agents on this machine. Unknown evidence retains every candidate."""
+    import machine_status
+    import supervisor
+    root = os.path.realpath(root)
+    rc, native = hc('ls', '--json')
+    if rc or not isinstance(native, dict) or not isinstance(native.get('terminals'), list):
+        return {'skipped': 'native terminal inventory unavailable'}
+    procs = supervisor.ps_table()
+    if not procs:
+        return {'skipped': 'process inventory unavailable'}
+    receipts = {}
+    for path in orphan_receipt_dir().glob('*.json'):
+        try:
+            receipt = json.loads(path.read_text())
+            for raw in receipt.get('process_births') or {}:
+                if str(raw).isdigit():
+                    receipts[int(raw)] = receipt
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    candidates = {pid for pid, process in procs.items() if process.get('ppid') == 1 and
+                  (pid in receipts or process.get('name') in ('codex', 'claude'))}
+    out = {'eligible': [], 'signalled': [], 'kept': {}}
+    for pid in sorted(candidates):
+        receipt = receipts.get(pid)
+        if not receipt:
+            out['kept'][str(pid)] = 'no launch receipt binds this orphan to an ended task'
+            continue
+        try:
+            why = orphan_worker_verdict(root, pid, receipt, procs, native['terminals'])
+            if not why:
+                out['eligible'].append(pid)
+            if not why and not dry:
+                # Recheck the native owner, process birth and file identities immediately before signals.
+                identities = {p: completed_transcript(Path(p)) for p in receipt.get('transcripts') or []}
+                fresh_procs = supervisor.ps_table()
+                rc, fresh = hc('ls', '--json')
+                why = ('native terminal inventory unavailable' if rc or not isinstance(fresh, dict)
+                       or not isinstance(fresh.get('terminals'), list) else
+                       orphan_worker_verdict(root, pid, receipt, fresh_procs, fresh['terminals']))
+                if not why and identities != {p: completed_transcript(Path(p)) for p in identities}:
+                    why = 'task transcript changed during cleanup'
+                if not why:
+                    family = [p['pid'] for p in supervisor.descendants(fresh_procs, pid)] + [pid]
+                    births = {child: machine_status.process_birth(child) for child in family}
+                    expected = (receipt.get('process_births') or {}).get(str(pid))
+                    if births[pid] != expected:
+                        why = 'process birth changed before signal'
+                    for child in family if not why else []:
+                        current = supervisor.ps_table()
+                        descendants = {p['pid'] for p in supervisor.descendants(current, pid)}
+                        if (machine_status.process_birth(pid) == expected and
+                                (child == pid or child in descendants) and births[child] and
+                                machine_status.process_birth(child) == births[child]):
+                            os.kill(child, signal.SIGTERM)
+                            out['signalled'].append(child)
+                        else:
+                            out['kept'][str(child)] = 'process identity changed or ended before signal; no signal sent'
+        except PermissionError as exc:
+            why = f'PermissionError errno={exc.errno}; request authorization for this exact cleanup; no retry'
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            why = f'cleanup evidence unavailable: {type(exc).__name__}'
+        if why:
+            out['kept'][str(pid)] = why
+    return out
+
+
 def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, now: float) -> str:
     """'' when the finished worker terminal may be ended, else why it stays. The gates: its agent ended its turn
     over DONE_IDLE_HOURS ago, its transcript is on disk (the evidence the learning reads), it worked in this
@@ -1278,6 +1480,7 @@ def tick(event: str = "Timer") -> list:
         (STATE / f"{key}.stamp").touch()
         report = {"event": event, **sweep(root, [], False)}
         report["workers"] = finished_workers(root, False)
+        report['orphan_workers'] = orphan_workers(root, False)
         fh.close()
         reports.append(report)
     spaces = stale_spaces(False)

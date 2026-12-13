@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
+os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the test runner's role
 
 
 _T = tempfile.mkdtemp()
