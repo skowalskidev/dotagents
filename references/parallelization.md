@@ -820,6 +820,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   uses the space `<Label> Orchestrator` / `<Label> Reviewer` for a company or client and the plain name for
   Simon's own profile, and labels the agent `role=<role> profile=<name>`. A client's role agent never
   takes another profile's work, and the sidebar mod groups each profile's spaces under its label.
+  One role agent per profile: `start` refuses while the profile has a live one, except `start --handover`
+  while the role moves (a Claude quota ending, say), when the profile briefly has two until `repoint` runs.
   TEST: `bin/agent_roles.test.py` profile cases.
 
 - **DO route by topic, both ways, forwarding Simon's words verbatim with `hc send`:** a review-belt
@@ -833,7 +835,8 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc
   send` its reports to the new one, and exits 1 naming a send that failed. Workers report to their
   parent and Herdr cannot re-parent a live terminal, so without it their READY and BLOCKED lines reach
-  only the old terminal. TEST: `--dry-run` after the repoint lists only workers that acked the new
+  only the old terminal. It also moves the `role` and `profile` labels to the new terminal, so `find` and
+  `send` reach only the new one while the old finishes. TEST: `--dry-run` after the repoint lists only workers that acked the new
   address (the fix for remote workers whose reports never reached the Codex orchestrator that took over
   from the Claude one, 2026-12-11).
 - **DO send every walk, preview, test-copilot or first-person test, verify or try ask on an open PR to the

@@ -33,7 +33,7 @@ DO run PICK UP for the fresh agent:
   left off with the full plan context.
 TEST: pick-up resumes the exact recorded engine and progress from any of the three target forms,
 without re-asking the run options.
-DO, when the pick-up takes over an orchestrator, run `python3 ~/.agents/bin/agent_roles.py repoint
+DO, when the pick-up takes over an orchestrator, start yours with `agent_roles.py start <role> --handover` if it is not running yet, then run `python3 ~/.agents/bin/agent_roles.py repoint
 --from <old terminal> --to <your terminal>` before dispatching anything (`references/parallelization.md`
 § Agent roles). TEST: every live worker of the old terminal acked the new address.
 
