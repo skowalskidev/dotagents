@@ -29,12 +29,12 @@ boundary = the profile name): its sessions then resolve that root plus common, n
 With no `profiles` key the two legacy profiles are derived from workOrgMatch, so nothing changes until he adds it.
 
 CLI:
-  which [--cwd DIR]        the profile of the repo at DIR (default: here), then its label, class and colour
-                           (an ansi1-ansi6 theme name, or empty), tab-separated: the Herdr sidebar groups by it
+  which [--cwd DIR]        the profile of the repo at DIR (default: here), then its label and class,
+                           tab-separated: the Herdr sidebar groups by it
   add <name> --label L --match ORG [--class work|personal]
                            a new company or client profile (lowercase name), matched by a git-origin substring
-  edit <name> [--label L] [--color ansiN|""]
-                           rename or recolour a profile; a new label also renames its Orchestrator and Reviewer
+  edit <name> --label L
+                           rename a profile; the new label also renames its Orchestrator and Reviewer
                            spaces in Herdr ("<Old> Orchestrator" -> "<New> Orchestrator")
   foreign-projects [--cwd DIR]
                            the cloud projects other profiles own, one "<project>\t<profile>" per line: the repo at
@@ -64,7 +64,6 @@ DEFAULT_HOME = {'claude': '~/.claude', 'codex': '~/.codex'}
 SHARED_CONFIG = ('CLAUDE.md', 'rules', 'settings.json', 'skills', 'plugins')
 
 
-COLORS = ('ansi1', 'ansi2', 'ansi3', 'ansi4', 'ansi5', 'ansi6')  # the Herdr theme's avatar colours
 NAME = re.compile(r'^[a-z][a-z0-9-]{0,31}$')
 ROLE_SPACES = ('Orchestrator', 'Reviewer')  # contracts/agent_roles.json spaces; a profile's are "<Label> <space>"
 
@@ -94,7 +93,6 @@ def profiles(ident=None):
         p['emails'] = sorted({e.lower() for e in p.get('emails') or [] if e})
         p['logins'] = {a: h for a, h in (p.get('logins') or {}).items() if a in LOGIN_ENV and h}
         p['owner'] = bool(p.get('owner'))
-        p['color'] = p.get('color') if p.get('color') in COLORS else ''
         p['cloudProjects'] = sorted({c for c in p.get('cloudProjects') or [] if isinstance(c, str) and c})
         out[name] = p
     if not any(p['owner'] for p in out.values()):
@@ -257,15 +255,13 @@ def add(name, label, match, cls='personal', path=None):
     return current[name]
 
 
-def edit(name, label=None, color=None, path=None, rename_space=None, spaces=None):
-    """Rename or recolour a profile. A new label also renames the profile's role spaces in Herdr, so the
+def edit(name, label=None, path=None, rename_space=None, spaces=None):
+    """Rename a profile. A new label also renames the profile's role spaces in Herdr, so the
     Orchestrator and Reviewer agent_roles.py finds keep matching. Returns the renamed spaces as (old, new)."""
     raw = identity(path)
     current = raw.get('profiles')
     if not isinstance(current, dict) or name not in current:
         raise ValueError('no profile %r in identity.local.json' % name)
-    if color is not None and color not in COLORS + ('',):
-        raise ValueError('colour must be one of %s, or empty' % ', '.join(COLORS))
     entry = current[name]
     old_label = profiles(raw)[name]['label']
     owner = profiles(raw)[name]['owner']
@@ -274,8 +270,6 @@ def edit(name, label=None, color=None, path=None, rename_space=None, spaces=None
         if not label or '\t' in label or '\n' in label:
             raise ValueError('label must be one line of text')
         entry['label'] = label
-    if color is not None:
-        entry['color'] = color
     _write_identity(raw, path)
     renamed = []
     if label and label != old_label and not owner:  # the owner's role spaces keep their plain names
@@ -316,7 +310,7 @@ def main(argv):
         cwd = rest[rest.index('--cwd') + 1] if '--cwd' in rest else os.getcwd()
         name = profile_of(origin(cwd), cwd)
         p = profiles()[name]
-        print('%s\t%s\t%s\t%s' % (name, p['label'], p['class'], p['color']))
+        print('%s\t%s\t%s' % (name, p['label'], p['class']))
         return 0
     if cmd == 'add' and rest:
         try:
@@ -328,7 +322,7 @@ def main(argv):
         return 0
     if cmd == 'edit' and rest:
         try:
-            for old, new in edit(rest[0], _flag(rest, '--label'), _flag(rest, '--color')):
+            for old, new in edit(rest[0], _flag(rest, '--label')):
                 print('renamed space %s -> %s' % (old, new))
         except (ValueError, subprocess.CalledProcessError) as exc:
             print('boundaries: %s' % exc, file=sys.stderr)

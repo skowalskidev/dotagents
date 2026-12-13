@@ -106,7 +106,7 @@ check(b.prepare('client', ident) == [], 'prepare is idempotent')
 rows = {c: ok for c, ok, _ in b.doctor('client', ident, run=login('me@client.test'))}
 check(rows['claude login'] and rows['claude config'], f'doctor passes a signed-in, linked home: {rows}')
 
-# add and edit: one owner of profile names, labels and colours; a rename carries to the role spaces in Herdr.
+# add and edit: one owner of profile names and labels; a rename carries to the role spaces in Herdr.
 import json as _json, tempfile as _tf
 with _tf.TemporaryDirectory() as td:
     idf = Path(td) / 'identity.local.json'
@@ -124,21 +124,20 @@ with _tf.TemporaryDirectory() as td:
     calls = []
     spaces = [{'id': 's1', 'name': 'Acme Orchestrator'}, {'id': 's2', 'name': 'Acme Reviewer'},
               {'id': 's3', 'name': 'Acme Orchestrator', 'machine': 'box'}, {'id': 's4', 'name': 'Orchestrator'}]
-    renamed = b.edit('acme', label='Acme Corp', color='ansi4', path=str(idf),
+    renamed = b.edit('acme', label='Acme Corp', path=str(idf),
                      rename_space=lambda i, n: calls.append((i, n)), spaces=spaces)
     check(calls == [('s1', 'Acme Corp Orchestrator'), ('s2', 'Acme Corp Reviewer')],
           f"a rename renames that profile's local role spaces only: {calls}")
     ps = b.profiles(b.identity(str(idf)))
-    check(ps['acme']['label'] == 'Acme Corp' and ps['acme']['color'] == 'ansi4', f'edit stores label and colour: {ps["acme"]}')
+    check(ps['acme']['label'] == 'Acme Corp', f'edit stores the label: {ps["acme"]}')
     calls.clear()
     b.edit('personal', label='Me', path=str(idf), rename_space=lambda i, n: calls.append((i, n)), spaces=spaces)
     check(calls == [], "the owner's role spaces keep their plain names after a rename")
-    for kw in ({'color': 'pink'}, {'label': ' '}, {'label': 'a\tb'}):
+    for kw in ({'label': ' '}, {'label': 'a\tb'}):
         try:
             b.edit('acme', path=str(idf), spaces=[], **kw); check(False, f'edit accepted {kw}')
         except ValueError:
             pass
-    check(b.profiles({'profiles': {'x': {'color': 'ansi9'}}})['x']['color'] == '', 'an unknown colour reads as none')
 
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))

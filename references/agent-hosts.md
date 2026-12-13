@@ -263,9 +263,9 @@ owns the list, read from `profiles` in the identity overlay.
 - **DO start a profile's Orchestrator and Reviewer with `agent_roles.py send <role> --cwd <repo>`:** each
   profile gets its own role spaces (`references/parallelization.md` § Agent roles).
 - **DO add a company or client with `boundaries.py add <name> --label <Label> --match <git org>`,** and rename
-  or recolour one with `boundaries.py edit <name> --label <Label> --color ansiN`. A repo's profile is the one
+  one with `boundaries.py edit <name> --label <Label>`. A repo's profile is the one
   whose `match` its git origin contains, else Simon's own; `edit` also renames that profile's Orchestrator and
-  Reviewer spaces in Herdr, and the sidebar's right-click Rename and Colour run the same command.
+  Reviewer spaces in Herdr, and the sidebar's right-click Rename runs the same command.
 - **DO run `boundaries.py doctor <p>`** after adding a profile; it exits 1 naming each login still missing.
 TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.py`.
 
