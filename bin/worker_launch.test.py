@@ -43,7 +43,7 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
             state['agent'] = 'codex' if 'codex-launch' in launcher else 'claude-code'
             return subprocess.CompletedProcess(cmd, 0, '{}', '')
         if cmd[:2] == ['hc', 'ls']:
-            terms = [{'name': 'w1', 'agent': state['agent'], 'state': 'live'}] if state['agent'] else []
+            terms = [{'name': 'w1', 'address': 'box-vps/t7', 'agent': state['agent'], 'state': 'live'}] if state['agent'] else []
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': terms}), '')
         if cmd[0] == 'ssh':
             return subprocess.CompletedProcess(cmd, 0, '/home/w', '')
@@ -144,6 +144,7 @@ rc, result = worker_launch.launch(args('box'), run=with_herdr, sleep=lambda s: N
 launched = state['runs'][0] if state['runs'] else []
 check(rc == 0 and launched[launched.index('--on') + 1] == 'box-vps',
       f'herdr name: hc run --on must use Herdr\'s name: {launched} {result}')
+check(result.get('address') == 'box-vps/t7', 'launch output includes the native Herdr address, not allocator name')
 check(any(c[0] == 'ssh' and 'box-ssh' in c for c in state['probes']), f'herdr name: ssh must use the alias: {state["probes"]}')
 registry.unlink()
 

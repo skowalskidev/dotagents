@@ -1049,9 +1049,23 @@ when their task ownership is unresolved. `bin/kill-orphan-workers.sh` reports th
 but never admits those roots to its signal or rescan sets. A handed-off worker can still produce
 results for a successor after its launcher exits; parent death, CPU use and log age prove no end state.
 Use the owning task's launch identity and lifecycle records before its owner stops a proven ended run.
-The generic sweep has no authoritative ended-task receipt, so uncertainty remains report-only.
+DO let `bin/session-reaper.py`'s existing `tick` handle a proven ended agent through `orphan_workers`:
+the launch receipt binds its process birth and transcript to the same native terminal birth, the
+terminal ended, the transcript records explicit task completion, and its learning is covered.
+Retain live or adopted owners, open obligations, registered background tasks, capacity holds and
+dirty or unmerged work. The reaper rechecks native ownership, transcript identity and process births
+before SIGTERM; it never infers task completion from age, PPID 1 or a prose "done".
+DO retain an unreceipted agent and name the missing lifecycle proof. The generic shell sweep stays
+report-only for agents; the guarded reaper is the one cleanup owner.
+DO handle authorized cleanup yourself. If native permission review or the OS denies the action,
+report the exact denied action and rule or errno, and request only the missing authorization.
+DON'T hand Simon a cleanup script to paste or retry a denied action through a differently named route.
+NUMBER: one SIGTERM attempt per eligible process in a pass; no SIGKILL or permission-denial retry.
 TEST: an adopted old PPID-1 headless worker stays alive; framework CPU/age/git-cwd gates still apply,
 and reports distinguish retained agents from eligible framework families without exposing arguments.
+`bin/session-reaper-workers.test.py` admits a completed receipt-bound orphan and retains a live owner,
+reused PID, missing learning, unknown reads and denied signal. Signals report attempts; the existing
+health pass's after-snapshot or next tick verifies process and zombie counts before claiming removal.
 
 - **Capture the whole family BEFORE signalling anything.** A child's ppid changes the instant its
   parent dies, so a tree collected afterwards is already wrong.

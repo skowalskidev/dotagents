@@ -142,6 +142,38 @@ class Progress(unittest.TestCase):
                      'Action needed: sign in to upload the extension.'):
             self.assertFalse(ob.closing_asks(text), text)
 
+    def test_launch_receipt_binds_native_birth_and_captures_on_target(self):
+        path = self.root / 'receipt.json'
+        native = dict(address='t7', created_ms=42, foreground={'pid': 765432})
+        receipt = dict(address='box/t7', created_ms=42, name='walk')
+        with patch.object(launch, 'receipt_path', return_value=path), \
+                patch.object(wl, 'hc_json', return_value=native), \
+                patch.object(launch, 'local_process_evidence', return_value={
+                    'process_births': {'765432': 'boot:123'}, 'transcripts': ['/task/rollout.jsonl']}) as capture:
+            self.assertTrue(launch.store_local_receipt(receipt))
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved['process_births'], {'765432': 'boot:123'})
+            self.assertEqual(saved['address'], 't7')
+            native['created_ms'] += 1
+            self.assertFalse(launch.store_local_receipt(receipt))
+            self.assertEqual(capture.call_count, 1)
+        native['created_ms'] = 42
+        calls = []
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            return subprocess.CompletedProcess(cmd, 0, '{}', '')
+        args = argparse.Namespace(name='walk', parent='dispatcher/t1', on='allocator', cwd='/task', brief='finish task')
+        with patch.object(launch, 'receipt_path', return_value=path), \
+                patch.object(launch, 'find_terminal', return_value={'address': 'box/t7'}), \
+                patch.object(wl, 'hc_json', return_value=native), \
+                patch.object(launch, 'targets', return_value=('ssh-alias', 'box')), \
+                patch.object(launch, 'remote_home', return_value='/home/worker'), \
+                patch.object(launch, 'store_local_receipt') as local:
+            launch.remember_launch(args, 'openai', run)
+            self.assertFalse(local.called)
+            self.assertEqual(calls[0][0][:6], ['hc', 'exec', '--on', 'box', '-i', 'python3'])
+            self.assertIn('receipt-store', calls[0][0])
+            self.assertEqual(json.loads(calls[0][1]['input'])['created_ms'], 42)
 
     def test_dispatch_needs_turn_advance(self):
         turns = iter([12, 12, 12, 13])

@@ -16,6 +16,134 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 import session_park
 import supervisor
+import machine_status
+
+
+class OrphanWorkers(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.receipts = self.root / 'receipts'
+        self.receipts.mkdir()
+        self.sid = '11111111-2222-4333-8444-555555555555'
+        self.transcript = self.root / ('rollout-' + self.sid + '.jsonl')
+        self.transcript.write_text('\n'.join(json.dumps(x) for x in [
+            {'type': 'session_meta', 'payload': {'id': self.sid, 'cwd': str(self.root)}},
+            {'type': 'event_msg', 'payload': {'type': 'task_complete'}}]) + '\n')
+        self.receipt = {'address': 't9', 'created_ms': 1000, 'name': 'finished-task',
+                        'process_births': {'99001': 'boot:100'}, 'transcripts': [str(self.transcript)]}
+        self.receipt_path = self.receipts / 'receipt.json'
+        self.receipt_path.write_text(json.dumps(self.receipt))
+        self.procs = {99001: {'pid': 99001, 'ppid': 1, 'pgid': 99001, 'tpgid': -1, 'name': 'codex'}}
+        self.native = {'address': 't9', 'created_ms': 1000, 'name': 'finished-task', 'state': 'finished'}
+        self.terms = []
+        def native(*args, **kw):
+            return (0, {'terminals': self.terms}) if args[0] == 'ls' else (0, self.native)
+        for obj, name, value in [(r, 'orphan_receipt_dir', self.receipts),
+                                 (supervisor, 'ps_table', self.procs), (r.learning, 'covered', True),
+                                 (r, 'transcript_process_holders', {99001}),
+                                 (r, 'worker_open_obligations', False), (supervisor, 'task_files', []),
+                                 (session_park, 'capacity_holds', (set(), set())),
+                                 (r, 'git', (0, '')), (r, 'tip_merged', True), (r, 'worktrees', [])]:
+            p = patch.object(obj, name, return_value=value)
+            self.addCleanup(p.stop); p.start()
+        for obj, name, fn in [(r, 'hc', native), (machine_status, 'process_birth', lambda pid: 'boot:100')]:
+            p = patch.object(obj, name, side_effect=fn)
+            self.addCleanup(p.stop); p.start()
+        r.git.side_effect = lambda path, *a, **kw: (0, 'abc' if 'rev-parse' in a else '')
+        self.kill = patch.object(r.os, 'kill')
+        self.signal = self.kill.start()
+        self.addCleanup(self.kill.stop)
+
+    def run_cleanup(self, dry=False):
+        return r.orphan_workers(str(self.root), dry)
+
+    def test_complete_bound_orphan_is_cleaned_without_a_human_paste(self):
+        out = self.run_cleanup()
+        self.assertEqual(out['signalled'], [99001])
+        self.signal.assert_called_once_with(99001, r.signal.SIGTERM)
+
+    def test_live_or_adopted_native_owner_is_retained(self):
+        self.native['state'] = 'live'
+        self.assertIn('native owner', self.run_cleanup()['kept']['99001'])
+        self.native['state'] = 'finished'
+        self.terms[:] = [{'address': 't10', 'state': 'live', 'agent': 'codex'}]
+        with patch.object(r, 'hc', side_effect=lambda *a, **k: (0, {'terminals': self.terms}) if a[0] == 'ls'
+                          else (0, {'state': 'live', 'pid': 99001}) if a[1] == 't10' else (0, self.native)):
+            self.assertIn('live terminal', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
+    def test_reused_pid_missing_learning_and_resumed_task_are_retained(self):
+        with patch.object(machine_status, 'process_birth', return_value='new-boot:100'):
+            self.assertIn('birth', self.run_cleanup()['kept']['99001'])
+        with patch.object(r.learning, 'covered', return_value=False):
+            self.assertIn('learning', self.run_cleanup()['kept']['99001'])
+        with self.transcript.open('a') as fh:
+            fh.write(json.dumps({'type': 'event_msg', 'payload': {'type': 'task_started'}}) + '\n')
+        self.assertIn('completion', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
+    def test_unknown_receipt_native_reads_and_obligations_are_retained(self):
+        self.receipt_path.unlink()
+        self.assertIn('receipt', self.run_cleanup()['kept']['99001'])
+        self.receipt_path.write_text(json.dumps(self.receipt))
+        with patch.object(r, 'hc', return_value=(-1, None)):
+            self.assertIn('unavailable', self.run_cleanup()['skipped'])
+        with patch.object(r, 'worker_open_obligations', return_value=True):
+            self.assertIn('obligation', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
+    def test_permission_denial_is_reported_and_never_retried(self):
+        self.signal.side_effect = PermissionError(1, 'Operation not permitted')
+        out = self.run_cleanup()
+        self.assertIn('PermissionError', out['kept']['99001'])
+        self.assertEqual(self.signal.call_count, 1)
+        self.assertEqual(out['signalled'], [])
+
+    def test_dry_run_and_changed_birth_before_signal_do_not_signal(self):
+        self.assertEqual(self.run_cleanup(True)['eligible'], [99001])
+        self.signal.assert_not_called()
+        calls = iter(['boot:100', 'boot:100', 'new-boot:100'])
+        with patch.object(machine_status, 'process_birth', side_effect=lambda pid: next(calls, 'new-boot:100')):
+            self.assertIn('birth', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+        calls = iter(['boot:100', 'new-boot:100'])
+        with patch.object(machine_status, 'process_birth', side_effect=lambda pid: next(calls, 'new-boot:100')):
+            self.assertIn('birth', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
+    def test_standalone_adoption_and_failed_holder_reads_are_retained(self):
+        with patch.object(r, 'transcript_process_holders', return_value={99001, 99002}):
+            self.assertIn('adopted', self.run_cleanup()['kept']['99001'])
+        with patch.object(r, 'transcript_process_holders', return_value=None):
+            self.assertIn('unavailable', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
+    def test_holds_tasks_dirty_work_and_failed_owner_get_are_retained(self):
+        with patch.object(session_park, 'capacity_holds', return_value=({99001}, set())):
+            self.assertIn('lease', self.run_cleanup()['kept']['99001'])
+        with patch.object(supervisor, 'task_files', return_value=[{'sid': self.sid}]):
+            self.assertIn('background task', self.run_cleanup()['kept']['99001'])
+        with patch.object(r, 'git', return_value=(0, ' M important')):
+            self.assertIn('uncommitted', self.run_cleanup()['kept']['99001'])
+        with patch.object(r, 'hc', side_effect=lambda *a, **k: (0, {'terminals': []}) if a[0] == 'ls' else (-1, None)):
+            self.assertIn('unavailable', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
+
+    def test_holder_probe_treats_errors_as_unknown(self):
+        # Exercise the real probe while the cleanup fixture normally mocks it.
+        other = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(other)
+        with patch.object(supervisor, 'run', return_value=(-1, '')):
+            self.assertIsNone(other.transcript_process_holders([self.transcript]))
+        with patch.object(supervisor, 'run', return_value=(1, '')):
+            self.assertEqual(other.transcript_process_holders([self.transcript]), set())
+
+    def test_malformed_completion_evidence_is_retained(self):
+        self.transcript.write_text('[]\n')
+        self.assertIn('completion', self.run_cleanup()['kept']['99001'])
+        self.signal.assert_not_called()
 
 
 class Workers(unittest.TestCase):
