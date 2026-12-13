@@ -757,7 +757,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   minutes and a wait with no named step are findings too.
 - **DO treat a queue that runs empty as a refill, never the end.** With nothing queued or running,
   `work_queue.py check --apply` (and the Stop hook) rebuilds the queue from open work: this account's open
-  PRs that are DIRTY, behind main, failing a check or still draft, and open obligations whose owner is not
+  PRs that are DIRTY (ready PRs only; a BEHIND state or a draft conflict waits for merge prep, `references/git-pr-deploy.md` § CI runs once, at merge prep), failing a check or still draft, and open obligations whose owner is not
   Simon. "Every worker done" beside that work is a finding (`QUEUE EMPTY WITH OPEN WORK`), like OVERDUE;
   `--apply` queues it and hands it to idle workers whose machine's load is under its core count. TEST
   (`EmptyQueueIsNotTheEnd`): an empty queue, every server worker done and open DIRTY draft PRs fails the

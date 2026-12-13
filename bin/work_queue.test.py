@@ -135,14 +135,14 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
         self.assertTrue(all(r['state'] == 'running' for r in rows2))
 
     def test_a_done_worker_whose_pr_still_has_work_is_stalled_and_nudged_once(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False},
+        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False},
                {'number': 2200, 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': [], 'isDraft': False}]
         terms = [{'address': 'vps/t6n', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'},
                  {'address': 'vps/t6p', 'name': 'codex-2200', 'status': 'done', 'agent': 'codex'},
                  {'address': 'vps/t6q', 'name': 'codex-2116-b', 'status': 'working', 'agent': 'codex'}]
         found = wq.stalled(terms, prs, ts=0)
         self.assertEqual(len(found), 1, found)
-        self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: behind main', found[0])
+        self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: merge conflicts', found[0])
         self.assertEqual(wq.stalled(terms, prs, ts=0, hold=True), [], 'the quota rules may hold a worker')
         with patch('worker_liveness.dispatch', return_value={'delivered': True}) as send:
             first = wq.stalled(terms, prs, ts=100, apply=True)
@@ -207,7 +207,7 @@ class PromptHookBudget(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
 
     def test_a_cached_pr_list_keeps_the_stalled_verdict_and_nudge(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False}]
+        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False}]
         os.environ['AGENT_MACHINE_REGISTRY'] = self.env['AGENT_MACHINE_REGISTRY']
         try:
             wq._pr_cache(self.tmp).write_text(json.dumps({'at': __import__('time').time(), 'ok': True, 'prs': prs}))
@@ -218,7 +218,7 @@ class PromptHookBudget(unittest.TestCase):
         self.assertIn('send vps/t6n', (self.tmp / 'hc-calls').read_text(), out.stdout + out.stderr)
 
     def test_an_exhausted_budget_defers_the_nudge_without_marking_it_sent(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'BEHIND', 'statusCheckRollup': [], 'isDraft': False}]
+        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False}]
         terms = [{'address': 'vps/t9z', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'}]
         import time
         found = wq.stalled(terms, prs, ts=10 ** 9, apply=True, deadline=time.monotonic())
@@ -229,10 +229,25 @@ class PromptHookBudget(unittest.TestCase):
         self.assertTrue(later and later[0].endswith('nudged'), 'a deferred nudge was marked sent: %r' % later)
 
 
+class BaseMergesOnceAtMergePrep(unittest.TestCase):
+    """2026-12-13: one PR branch carried 22 'Merge main' commits (12 in two days) because BEHIND and DIRTY drafts
+    were queued as 'merge origin/main' work. The base merges in once, at merge prep."""
+
+    def test_behind_is_never_work(self):
+        self.assertIsNone(wq.pr_work({'mergeStateStatus': 'BEHIND', 'isDraft': False, 'statusCheckRollup': []}))
+
+    def test_a_draft_conflict_waits_for_merge_prep(self):
+        why = wq.pr_work({'mergeStateStatus': 'DIRTY', 'isDraft': True})
+        self.assertNotIn('merge origin/main', why)
+
+    def test_a_ready_pr_conflict_is_merged(self):
+        self.assertIn('merge origin/main', wq.pr_work({'mergeStateStatus': 'DIRTY', 'isDraft': False}))
+
+
 class StalledOwnership(unittest.TestCase):
     """A capture helper waits on the source head; it does not own the failing source check."""
     PRS = [{'number': 2128, 'statusCheckRollup': [{'name': 'audit', 'conclusion': 'FAILURE'}]},
-           {'number': 2400, 'mergeStateStatus': 'BEHIND'}]
+           {'number': 2400, 'mergeStateStatus': 'DIRTY', 'isDraft': False}]
 
     def term(self, address='mac/t7', role='capture', state='waiting', pr='2128', wait='final source head'):
         return {'address': address, 'name': 'worker-2128', 'status': 'done',

@@ -24,7 +24,7 @@ the states the allocator's `fill` leaves alone:
         it (IDLE MACHINE; held only by the quota rules, quota_hold), a worker at done or idle whose PR still has
         open work (STALLED; --apply nudges it once per 30 min), a running row with no worker after IDLE_MIN, a
         waiting row with no named step. A queue that ran empty is not the end: with nothing queued or running,
-        open work is rebuilt (open_work: this account's open PRs that are DIRTY, behind, failing a check or still
+        open work is rebuilt (open_work: this account's open PRs that are DIRTY (ready only), failing a check or still
         draft, and open obligations not owned by Simon) and "every worker done" beside it is a finding
         (QUEUE EMPTY WITH OPEN WORK); --apply queues it and hands it to idle workers whose machine is under its
         core count. Exit 1 on any finding.
@@ -226,16 +226,17 @@ def open_prs(root, timeout=20):
 
 
 def pr_work(pr):
-    """What an agent still has to do on an open PR, or None: conflicts, behind main, a failing check, still draft."""
+    """What an agent still has to do on an open PR, or None: conflicts at merge prep, a failing check, still draft.
+    The base merges in once, at merge prep (references/git-pr-deploy.md § CI runs once, at merge prep): BEHIND is
+    never work (the merge queue tests the combination), and a draft's conflict waits for its merge prep. Queuing
+    both put 22 'Merge main' commits on one PR branch, 12 in two days (2026-12-13)."""
     state = (pr.get('mergeStateStatus') or '').upper()
-    if state == 'DIRTY':
+    if state == 'DIRTY' and not pr.get('isDraft'):
         return 'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates'
     failing = [c.get('name') or c.get('context') or '?' for c in pr.get('statusCheckRollup') or []
                if (c.get('conclusion') or c.get('state') or '').upper() in ('FAILURE', 'ERROR', 'TIMED_OUT')]
     if failing:
         return 'failing check %s: fix it and push' % ', '.join(failing[:3])
-    if state == 'BEHIND':
-        return 'behind main: merge origin/main and rerun its gates'
     if pr.get('isDraft'):
         return 'still draft: finish its unfinished gates and evidence'
     return None
