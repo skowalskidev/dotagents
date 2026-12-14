@@ -4287,7 +4287,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon can leave every session on every machine spending the plan to its limit and find all of it resumed after the reset, with no lost work and nothing billed.",
         "purpose": "Event-driven quota soft stop (status-line reading, Codex session log, hooks) plus a one-shot self-removing resume timer per machine (launchd on macOS, systemd-run on Linux) and a Herdr fan-out.",
         "criteria": [
-            "Past the threshold (default 95) the first PostToolUse per session and window says to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes.",
+            "Past the threshold (default 95) PostToolUse schedules a coalesced per-session notice for the next tool result or prompt to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes.",
             "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
             "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",
             "resume resumes each due checkpoint exactly once under a lock, skips one Claude Code already continued, defers one whose window is still full to that reset, strips API-key variables from every child and removes the timer after the last.",

@@ -44,6 +44,7 @@ class Env:
     def run(self, *args, stdin=None, now=T0, extra=None):
         env = {k: v for k, v in os.environ.items() if k not in ('AGENT_CODEX_BOUNDARY', 'HC_TERMINAL_ID')}
         env.update(AGENT_HOME=str(self.home), QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1',
+                   AGENT_PROMPT_STATE=str(self.tmp / 'prompt-state'),
                    QUOTA_CODEX_SESSIONS=str(self.tmp / 'codex'), QUOTA_CLAUDE_PROJECTS=str(self.tmp / 'projects'),
                    CLAUDE_CODE_SESSION_ID='sess-orchestrator',
                    AGENT_SUBSCRIPTIONS_FILE=str(self.tmp / 'subscriptions.local.json'), **(extra or {}))
@@ -82,10 +83,19 @@ def test_soft_stop_then_resume_once():
 
     r = e.statusline(96.0)
     check('soft stop' in r.stdout, 'status line names the soft stop at 96%')
-    note = e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'})
+    post = {'hook_event_name': 'PostToolUse', 'tool_name': 'Bash',
+            'tool_response': {'stdout': 'private-fixture-response'}}
+    from time import monotonic, sleep
+    note = e.hook(post)
+    deadline = monotonic()+5
+    while not note and monotonic()<deadline:
+        sleep(.05)
+        note = e.hook(post)
+    check(not any('private-fixture-response' in p.read_text() for p in (e.tmp/'prompt-state').rglob('*') if p.is_file()),
+          'raw tool response stays out of deferred state')
     text = (note.get('hookSpecificOutput') or {}).get('additionalContext', '')
     check('QUOTA SOFT STOP' in text and 'checkpoint' in text and 'commit and push' in text,
-          'first tool result past the threshold carries the soft-stop instruction')
+          'a later tool result carries the deferred soft-stop instruction')
     check(e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Read'}) == {}, 'the notice comes once per window')
     for tool, command, want in (('Agent', None, 'deny'), ('Task', None, 'deny'),
                                 ('Bash', 'python3 ~/.agents/bin/worker_launch.py --name x --cwd . brief', 'deny'),
@@ -205,9 +215,54 @@ def test_reset_message_codex_and_no_paid_env():
     check(got == 'allow', 'the credit guard leaves other commands alone')
 
 
+def test_pretool_meter_eligibility():
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+    import quota_resume as qr
+
+    def pre(command):
+        payload = dict(hook_event_name='PreToolUse',tool_name='Bash',tool_input={'command': command})
+        output = io.StringIO()
+        with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))), redirect_stdout(output):
+            qr.cmd_hook(None)
+        return json.loads(output.getvalue()) if output.getvalue() else {}
+
+    with patch.object(qr,'codex_windows',side_effect=AssertionError('unnecessary credit meter')), \
+            patch.object(qr,'soft_stop',side_effect=AssertionError('unnecessary soft-stop meter')):
+        check(pre('git status --short') == {}, 'ordinary metadata does not touch a meter')
+    with patch.object(qr,'runtime_of',return_value='codex'), patch.object(qr,'threshold',return_value=95), \
+            patch.object(qr,'codex_windows',return_value={'primary': {'pct': 96,'resets_at': qr.now()+300}}) as meter:
+        check(decision(pre('codex exec example'))=='deny' and meter.call_count==1,
+              'shared Codex credit and soft-stop eligibility reads the meter once')
+
+
+def test_post_only_submits_identity():
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+    import quota_resume as qr
+    import prompt_hook
+
+    payload = dict(hook_event_name='PostToolUse',session_id='only-id',cwd='/tmp',
+                   tool_input={'command':'private command'},tool_response={'text':'private result'})
+    ready = prompt_hook.context_only(f'{qr.now()+300}\nfixture notice')
+    with patch.object(qr,'now',return_value=qr.now()+600):
+        check(qr.current_notice(ready)=='','expired deferred instructions do not appear after reset')
+    with patch.object(prompt_hook,'deferred_context',return_value=ready) as worker, \
+            patch.object(qr,'soft_stop',side_effect=AssertionError('slow meter on foreground')), \
+            patch.object(qr,'refresh_meters_in_background',side_effect=AssertionError('foreground refresh')), \
+            patch.object(sys,'stdin',io.StringIO(json.dumps(payload))), redirect_stdout(io.StringIO()) as output:
+        qr.cmd_hook(None)
+    check(worker.call_args.args[1] == {k:payload[k] for k in ('cwd','session_id','hook_event_name')},
+          'post worker receives only routing identity')
+    check(json.loads(output.getvalue())['hookSpecificOutput'] ==
+          {'hookEventName':'PostToolUse','additionalContext':'fixture notice'}, 'post consumes only its own producer')
+
+
 if __name__ == '__main__':
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
-               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env):
+               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility, test_post_only_submits_identity):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

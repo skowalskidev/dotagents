@@ -935,6 +935,8 @@ def hook(event, payload):
                         else handler.get('timeout', 30))
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     if event != 'Stop':
+                        if isinstance(exc, subprocess.TimeoutExpired):
+                            raise ValueError(f'{event}: {exc}') from exc
                         raise
                     stop_diagnostic(payload, 'Stop hook deferred: ' + type(exc).__name__)
                     continue
