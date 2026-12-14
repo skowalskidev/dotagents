@@ -991,6 +991,20 @@ class RuntimeTests(unittest.TestCase):
         self.configure_hook('Stop', self.stub_hook({'decision':'block','reason':'Answer Simon’s current message.'}))
         self.assertEqual(runtime.hook('Stop', {'cwd':str(self.cwd)})[0]['decision'], 'block')
 
+    def test_intake_failures_are_quiet_and_do_not_reject_the_prompt(self):
+        self.configure_hook('UserPromptSubmit', self.stub_hook(exit_code=2))
+        self.assertEqual(runtime.hook('UserPromptSubmit', {'cwd':str(self.cwd)}), ({}, 0))
+        with patch.object(runtime.subprocess, 'run', side_effect=subprocess.TimeoutExpired('fixture', 1.8)):
+            self.assertEqual(runtime.hook('UserPromptSubmit', {'cwd':str(self.cwd)}), ({}, 0))
+
+    def test_intake_keeps_context_but_cannot_replay_a_blocking_decision(self):
+        self.configure_hook('UserPromptSubmit', self.stub_hook({'decision':'block', 'reason':'old reminder',
+            'hookSpecificOutput': {'additionalContext':'changed advisory'}}))
+        output, code = runtime.hook('UserPromptSubmit', {'cwd':str(self.cwd)})
+        self.assertEqual(code, 0)
+        self.assertEqual(output, {'hookSpecificOutput': {'hookEventName':'UserPromptSubmit',
+                                                      'additionalContext':'changed advisory'}})
+
     def test_profile_mismatch_denies_before_running_hook(self):
         marker = self.base / 'must-not-exist'
         self.configure_hook('PreToolUse', self.stub_hook(marker=marker))
