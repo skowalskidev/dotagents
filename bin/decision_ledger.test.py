@@ -538,6 +538,11 @@ def standing_cases(dl):
     root = TMP/'standing'
     root.mkdir()
     (root/'evidence').touch()
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    subprocess.run(['git','-C',str(root),'-c','user.name=Fixture','-c','user.email=test@example.invalid',
+                    'commit','-q','--allow-empty','-m','fixture'],check=True)
+    sibling=TMP/'standing-sibling'
+    subprocess.run(['git','-C',str(root),'worktree','add','-q','--detach',str(sibling)],check=True)
     quote = 'remember that all sre bot fixes are automerge'
     check(not dl.policy_rows({'message':'For example:\nAlways merge all SRE fixes.'}), 'example became a standing order')
     checks = {
@@ -566,6 +571,15 @@ def standing_cases(dl):
     for verb in ('build','fix','check','finish'):
         case = f'remember to {verb} the export'
         check(not dl.standing_clause(case),'finite reminder captured as a standing policy: '+case)
+    for statement in ('Always merge SRE bot fixes. Only for this incident.', 'Always merge this PR after CI.'):
+        check(not dl.policy_rows({'message':statement}) and not dl.standing_clause(statement),
+              'finite restriction became permanent: '+statement)
+    restricted = dl.policy_rows({'message':'Always merge SRE bot fixes. Ask me before merging them.'})
+    check(not any(r.get('action')=='merge' for r in restricted),'approval qualifier was lost')
+    scoped = dl.policy_rows({'message':'Always merge SRE bot fixes.\nExcept ops/tool/private/**.'})
+    check(scoped[0]['scope'].get('exclude')==['ops/tool/private/**'],'multiline exclusion was lost')
+    upper,lower=(dl.policy_rows({'message':f'Never merge changes in ops/{path}/**'})[0] for path in ('Private','private'))
+    check(upper['id']!=lower['id'],'case-sensitive path policies collided')
     docs = dl.standing_policy('Always merge only SRE bot fixes in ops/tool/docs/**.')
     check(docs['scope'].get('paths')==['ops/tool/docs/**'], 'explicit path restriction widened')
     exclusions = dl.standing_policy('Always merge changes in ops/tool/** except ops/tool/private/**.')
@@ -599,11 +613,42 @@ def standing_cases(dl):
         calls.clear()
         dl.capture_standing(root,payload)
         check(calls[0]==(12,False),'forward cursor skipped history after scanning the tail')
+    # Rotating class discovery never changes the ordinary finite candidate limit.
+    result=subprocess.CompletedProcess([],0,'[]','')
+    with patch.object(dl,'_policy_pr_page',side_effect=AssertionError('class page used for finite work')), \
+         patch.object(dl.subprocess,'run',return_value=result) as fetch:
+        dl.open_prs(root)
+        check('100' in fetch.call_args.args[0], 'finite discovery lost its normal candidate set')
+    result=subprocess.CompletedProcess([],0,json.dumps({'data':{'repository':{
+        'p501':{'state':'OPEN'},'p502':{'state':'MERGED'},'p503':{'state':'CLOSED'}}}}),'')
+    with patch.object(dl,'_HOOK_DEADLINE',time.monotonic()+1), \
+         patch.object(monitoring_only,'origin_slug',return_value='o/r'), \
+         patch.object(dl.subprocess,'run',return_value=result) as fetch:
+        states=dl._retirement_states(root,['501','502','503'])
+        check(states.get('502')=='MERGED' and fetch.call_count==1 and fetch.call_args.kwargs['timeout']<=1,
+              'missing finite PRs spent individual remote timeouts')
+    proof_path = root/'evidence'
+    proof_path.write_bytes(b'fixture\n')
+    stat=proof_path.stat()
+    receipt={'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
+    entry=dict(session='s1',transcript=str(proof_path),source_offset=0,source_length=4)
+    def checkpoint():
+        receipt['sig']=dl._sig(receipt)
+        dl.source_cursor(root,'s1').write_text(json.dumps(receipt))
+    checkpoint()
+    check(not dl.source_complete(root,entry),'incomplete cursor supplied complete source proof')
+    receipt['offset']=8
+    checkpoint()
+    check(dl.source_complete(root,entry),'completed forward scan was discarded')
+    with proof_path.open('ab') as h:
+        h.write(b'{"promptSource":"typed"}\n')
+    check(not dl.source_complete(root,entry),'later native frame silently bypassed reconciliation')
     events=[source(quote,1),source('Always show shell commands first. Never ask me to run shell commands.',2)]
     spec={'paths':['ops/tool/**']}
     with patch.object(human_record,'standing_page',side_effect=lambda *a,**kw:(events,{})), \
-         patch.object(human_record,'verify_standing_event',side_effect=lambda e,r: any(
+         patch.object(human_record,'verify_standing_event',side_effect=lambda e,r,**k: any(
              e['event_id']==v['event_id'] and e['message']==v['message'] for v in events)), \
+         patch.object(dl,'source_complete',return_value=True), \
          patch.object(monitoring_only,'origin_slug',return_value='o/r'), \
          patch.object(monitoring_only,'spec_for',return_value=(spec,'')):
         dl.capture_standing(root,payload)
@@ -625,6 +670,14 @@ def standing_cases(dl):
             found = dl.ready(root, prs=[pr('ops/tool/a.py',number=n) for n in range(200,230)])
             check(len(found)==30 and replays.call_count==1 and specs.call_count==1,
                   'discovery repeated replay or project validation per PR')
+        with patch.object(dl,'class_page',return_value=([],{'cursor':'next'},{})), \
+             patch.object(dl,'ready',return_value=found), \
+             patch.object(dl._guard(),'class_owner_problems',return_value=({'200':'foreign'},'')) as ownership:
+            actionable,checkpoint=dl.pickup_orders(root,{'session_id':'s1'})
+            check(len(actionable)==29 and all(x['pr']!='200' for x in actionable)
+                  and ownership.call_count==1 and checkpoint,'foreign owner was instructed or inventory repeated')
+            ownership.return_value=({},'unavailable')
+            check(dl.pickup_orders(root,{})==([],None),'unknown ownership announced work or consumed the page')
         for d in found:
             dl.append(root,dict(t='standing-surfaced',id=d['id'],pr=d['pr'],head=d['head']))
         check(not dl.ready(root,prs=[pr('ops/tool/a.py',number=200)]),'unchanged matching head appeared twice')
@@ -637,7 +690,10 @@ def standing_cases(dl):
             data = {'repository':{'pullRequests':{'pageInfo':info,'nodes':[row]}}}
             return subprocess.CompletedProcess(cmd,0,json.dumps({'data':data}),'')
         with patch.object(dl.subprocess,'run',side_effect=graphql):
-            first,second = dl._policy_pr_page(root,'o/r'),dl._policy_pr_page(root,'o/r')
+            first,cursor = dl._policy_pr_page(root,'o/r')
+            check(not (root/'.context/standing-discovery.json').exists(),'cursor advanced before processing')
+            dl.finish_class_page(root,cursor)
+            second,_ = dl._policy_pr_page(root,'o/r')
             check(pages==[None,'cursor=next-page'] and first[0]['number']!=second[0]['number'],
                   'PR discovery failed to advance one bounded page per hook')
         with patch.object(human_record,'verify_standing_event',return_value=False):
@@ -650,6 +706,36 @@ def standing_cases(dl):
         check((match(current) or {}).get('action')=='merge','narrow hold covered unrelated bot change')
         with patch.object(human_record,'verify_standing_event',return_value=False):
             check((match(pr('ops/tool/private/secret.py')) or {}).get('action')=='hold','proof loss erased hold')
+        check(not match(pr('app/customer.py')),'complete unrelated app inventory inherited a narrow hold')
+        with patch.object(dl,'source_complete',return_value=False):
+            check((match(current) or {}).get('action')!='merge','partial native scan granted authority')
+        events.append(source('Always merge only SRE bot fixes in ops/tool/docs/**.',6))
+        dl.capture_standing(root,payload)
+        check((match(current) or {}).get('action')=='hold','typed narrowing left independent fallback open')
+        check((match(pr('ops/tool/docs/readme.md')) or {}).get('action')=='merge','typed narrowed scope lost')
+        bounded = {'t':'decision','id':'legacy-class','session':'s1','target':'101','target_text':'',
+                   'action':'merge','quote':quote,'condition':'now'}
+        dl.append(root,bounded)
+        check(not dl.decision_for(root,'101',[quote],bind_ok=False) and not dl.order_quote(root,'legacy-class')
+              and not any(r['id']=='legacy-class' for r in dl.ready(root,'s1')),
+              'already-bound class quote became a finite order')
+        sibling_event=source('Hold #101',8)
+        events.append(sibling_event)
+        for veto in dl.numbered_vetoes(sibling_event,sibling):
+            dl.append(sibling,{**sibling_event,**veto})
+        check((match(current) or {}).get('kind')=='native-veto','numbered veto in sibling was invisible')
+        cancellation=source('cancel all standing orders',7)
+        for directive in dl.policy_rows(cancellation):
+            dl.append(sibling,{**cancellation,**directive})
+        events.append(cancellation)
+        check((match(pr('ops/tool/docs/readme.md',number=103)) or {}).get('action')=='hold',
+              'cancel-all in sibling failed to veto scoped grant from original checkout')
+        check(not dl.active_standing(root),'dashboard missed a sibling cancellation')
+        batch_event=source('Hold #201 and #202',10)
+        events.append(batch_event)
+        dl.capture_standing(root,payload)
+        vetoes=[d['pr'] for d in dl.replay(root).values() if d.get('kind')=='native-veto']
+        check({'201','202'}<=set(vetoes),'numbered holds depended on model extraction')
         events.append(source('cancel all standing orders',7))
         dl.capture_standing(root,payload)
         events.append(source('Always put tests first.',4))

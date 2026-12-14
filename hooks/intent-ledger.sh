@@ -727,6 +727,18 @@ tier_waivers() {
   printf '%s' "$out"
 }
 
+gate_reason() { # reason, tier, waived stages; preserve the final monitoring-bar attestation
+  local text="$1" tier="$2" waived="$3"
+  if [ -n "$waived" ]; then
+    case "$text" in
+      *"monitoring-only bar:"*) text="stood in for by the open PR: $waived; $text" ;;
+      *) text="$text; stood in for by the open PR: $waived" ;;
+    esac
+  fi
+  [ -n "$tier" ] && text="$tier${text:+ $text}"
+  printf '%s' "$text"
+}
+
 stage_name() { # stage_name NAME — print the canonical stage skill for a Skill name or typed command, or fail
   n="$(printf '%s' "$1" | tr -d '[:space:]')"; n="${n#/}"
   case "$n" in *:*) ;; *) n="sk:$n" ;; esac
@@ -1595,8 +1607,7 @@ Use \"Not run: $miss\"." >&2; exit 2
       fi
     fi
   fi
-  [ -n "$tier" ] && reason="$tier${reason:+ $reason}"
-  [ -n "$LIGHT_WAIVED" ] && reason="$reason; stood in for by the open PR: $LIGHT_WAIVED"
+  reason="$(gate_reason "$reason" "$tier" "$LIGHT_WAIVED")"
   if [ "$status" = PASS ]; then design_check || exit 1; landing_check "$branch" "$sha" || exit 1; fi
   [ -n "$NO_CI_REASON" ] && reason="$reason; $NO_CI_REASON"
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }

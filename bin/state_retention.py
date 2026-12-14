@@ -301,7 +301,7 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
         age = t - _stamp(str(d.get("ts", "")))
         if (d["status"] in ("pending", "queued") or age < DAY
                 or d.get("kind") in ("finish-line","standing")  # Policies and their cancellation history never expire.
-                or (has_policy and d["action"] in ("hold", "cancel"))
+                or ((has_policy or d.get("pr")) and d["action"] in ("hold", "cancel"))
                 or (d["action"] in ("hold", "cancel") and age < 30 * DAY)):
             keep_ids.add(d["id"])
     kept_prs = {state[i]["pr"] for i in keep_ids if state[i].get("pr")}

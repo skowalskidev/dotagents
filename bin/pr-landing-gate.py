@@ -1410,6 +1410,12 @@ def class_evidence_order(repo, pr, head, root=None):
         root = decision_ledger.root_of(root or os.getcwd())
         facts = gh("pr", "view", str(pr), "--repo", repo, "--json", "number,url,headRefOid,files,changedFiles")
         order = decision_ledger.class_order_for(root, str(pr), facts, repo=repo, head=head)
+        if order and order.get('action') == 'merge':
+            guard = decision_ledger._guard()
+            state = decision_ledger.policy_states(root, repo)
+            control = guard.policy_native_control({}, root, repo, str(pr), state, pr=facts)
+            if control and not control[1] and control[0] >= guard._aware(order.get('ts')):
+                return None
         return order if order and order.get("action") == "merge" and order.get("verified") else None
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         return None

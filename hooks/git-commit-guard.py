@@ -3317,21 +3317,156 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     return f"{m.group(0)}{lead}; {why[m.end():]}"
 
 
+def policy_checkout(where, slug):
+    """Find the target's local journal without borrowing a same-number PR from cwd."""
+    import decision_ledger
+    mo = _monitoring_module()
+    root = decision_ledger.root_of(where or os.getcwd())
+    if mo.origin_slug(root).lower() == slug.lower():
+        return root
+    spec, error = mo.spec_for(slug)
+    if not spec and not error:
+        return None
+    import obligations
+    for ledger in obligations.registered():
+        candidate = Path(ledger).parent.parent
+        if mo.origin_slug(candidate).lower() == slug.lower():
+            return candidate
+    raise ValueError("target policy journal unavailable; run this merge from its repository checkout")
+
+
+def policy_native_control(payload, root, slug, number, state, pr=None, cache=None):
+    """Newest exact native finite instruction, independently of extractor success."""
+    import human_record
+    import decision_ledger
+    import monitoring_only
+    cache = {} if cache is None else cache
+    sources = {(str(d.get('transcript') or ''), str(d.get('session') or '')) for d in state.values()}
+    sources.add((str(payload.get('transcript_path') or ''), str(payload.get('session_id') or '')))
+    controls = []
+    for path, sid in sources:
+        if not path or not sid:
+            continue
+        if (path,sid) not in cache:
+            terminal = (os.environ.get('HC_TERMINAL_ID','') if path == str(payload.get('transcript_path') or '')
+                        and sid == str(payload.get('session_id') or '') else '')
+            cache[path,sid] = human_record.standing_events(path, sid, root, terminal)
+        for event in cache[path,sid]:
+            text = event['message']
+            refs = re.findall(r'github\.com/([\w.-]+/[\w.-]+)/pull/\d+|([\w.-]+/[\w.-]+)#\d+|(?:--repo|-R|\brepository|\brepo|\bin)\s+([\w.-]+/[\w.-]+)', text)
+            named = [part.lower().removesuffix('.git') for row in refs for part in row if part]
+            if named and any(repo != slug.lower() for repo in named):
+                continue
+            stamp = _aware(event.get('ts'))
+            if not stamp:
+                continue
+            # Cursors and signed journal rows cannot hide a later native class veto.
+            for row in decision_ledger.policy_rows(event):
+                if row.get('action') != 'hold' and row.get('t') != 'standing-end':
+                    continue
+                if not human_record.verify_standing_event(event, root, allow_first=True):
+                    continue
+                if pr is None:
+                    controls.append((stamp, False, event))
+                    continue
+                spec, error = monitoring_only.spec_for(slug)
+                if error or not spec:
+                    continue
+                files, count = pr.get('files'), pr.get('changedFiles')
+                if (not isinstance(files,list) or type(count) is not int or len(files)!=count or
+                        not all(isinstance(f,dict) and isinstance(f.get('path'),str) for f in files)):
+                    controls.append((stamp, False, event))
+                    continue
+                scope = row.get('scope') or {}
+                if row.get('t') == 'standing-end':
+                    if row['id'] != 'all standing orders':
+                        scope = (state.get(row['id']) or {}).get('scope') or {}
+                        if not scope:
+                            continue
+                    applies = not monitoring_only.classify(files, count, spec)
+                else:
+                    applies = any((scope.get('class') != 'sre-bot-fixes' or monitoring_only.matches_any(f['path'],spec['paths']))
+                                  and (not scope.get('paths') or monitoring_only.matches_any(f['path'],scope['paths']))
+                                  and not monitoring_only.matches_any(f['path'],scope.get('exclude',[])) for f in files)
+                if applies:
+                    controls.append((stamp, False, event))
+            finite = ' '.join(c for c in decision_ledger.clauses(text) if not decision_ledger.standing_clause(c))
+            if holds(finite, number) and _hold_scope_covers(finite, set(), number):
+                if human_record.verify_standing_event(event, root, allow_first=True):
+                    controls.append((stamp, False, event))
+            elif event.get('eligible_for_grant') and explicit_order(finite, number):
+                if human_record.verify_standing_event(event, root):
+                    controls.append((stamp, True, event))
+    return max(controls, key=lambda row: (row[0], not row[1], str(row[2].get('event_id') or ''))) if controls else None
+
+
+def class_owner_problems(payload, slug):
+    """Respect another live source session; this session's own children may hand it a gated PR."""
+    import worker_liveness
+    import obligations
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    result = worker_liveness.hc_json(['ls','--label','queue.role=source'], timeout=1)
+    if not isinstance(result, dict) or not isinstance(result.get('terminals'), list):
+        return {}, 'live source ownership could not be checked'
+    terms = result['terminals']
+    me = os.environ.get('HC_TERMINAL_ID', '')
+    deadline = time.monotonic() + 2
+    candidates = []
+    terms = [t for t in terms if t.get('agent') in ('codex','claude-code')
+             and t.get('state') not in ('finished','ended','dead','exited')]
+    def metadata(term):
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            return None
+        return worker_liveness.hc_json(['get', term['address']], timeout=remaining)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        details = list(pool.map(metadata, terms))
+    for term, meta in zip(terms, details):
+        if not isinstance(meta, dict):
+            return {}, 'live source ownership metadata could not be read'
+        term.update({k:meta[k] for k in ('parent','labels','name') if k in meta})
+        origin = _monitoring_module().origin_slug(term.get('cwd') or '')
+        if origin and origin.lower() != slug.lower():
+            continue
+        labels = term.get('labels') or {}
+        number = str(labels.get('queue.pr') or '')
+        if number.isdigit() and labels.get('queue.role') == 'source' and labels.get('queue.state') != 'superseded':
+            target = str(labels.get('queue.repo') or origin).lower()
+            if not target or target == slug.lower():
+                candidates.append(term)
+    mine = {me, *[t.get('address') for t in obligations._descendants(terms, me)]} if me else set()
+    foreign = {}
+    for term in candidates:
+        if term['address'] not in mine:
+            number = str(term['labels']['queue.pr'])
+            foreign[number] = 'another live source session owns this PR: ' + term['address']
+    return foreign, ''
+
+
+def class_owner_problem(payload, number, slug):
+    owners, error = class_owner_problems(payload, slug)
+    return error or owners.get(number, '')
+
+
 def class_merge_decision(payload, command, words, where, slug, number):
     """A class policy never enters the ordinary per-PR approval path.
 
     It can select only the registered monitoring-only class, whose complete existing
     bar still decides. Holds run before every alternate allowance.
     """
-    if not where or not slug:
+    if not slug:
         return None
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
     import decision_ledger
-    root = decision_ledger.root_of(where)
-    if _monitoring_module().origin_slug(root).lower() != slug.lower():
+    root = policy_checkout(where, slug)
+    if root is None:
         return None
-    state = decision_ledger.replay(root)
-    if not any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold") for d in state.values()):
+    state = decision_ledger.policy_states(root, slug)
+    native_cache = {}
+    control = policy_native_control(payload, root, slug, number, state, cache=native_cache)
+    if not control and not any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold")
+                               or d.get('action') in ('hold','cancel') for d in state.values()):
         return None
     pr = monitoring_pr(number, slug)
     head = pinned_head(words)
@@ -3340,22 +3475,31 @@ def class_merge_decision(payload, command, words, where, slug, number):
             str(pr.get("url", "")).lower() != f"https://github.com/{slug}/pull/{number}".lower()):
         return False, "the class policy needs a complete current PR read and its exact --match-head-commit"
     order = decision_ledger.class_order_for(root, number, pr, repo=slug, head=head, state=state)
+    control = policy_native_control(payload, root, slug, number, state, pr=pr, cache=native_cache)
+    if order and order.get('reason') == 'source backfill incomplete':
+        return False, 'native policy backfill is incomplete; finish capture before merging'
+    policy_time = _aware((order or {}).get('ts'))
+    if control and (not policy_time or control[0] >= policy_time):
+        _, positive, event = control
+        if not positive:
+            return False, 'a later native instruction holds this PR'
+        if _delegated(payload):
+            return False, 'a delegated worker cannot merge'
+        quote = explicit_order(event['message'], number)
+        override = dict(at=-1, quote=quote, head='', when=event['ts'],
+                        conditional=bool(CONDITIONAL_RE.search(quote) or order_conditions(quote)))
+        allowed, cause = order_at_head(number, override, payload, words, slug, root)
+        # A condition which is unmet/unreadable is final; no monitoring fallback.
+        return allowed is True, cause or 'the later explicit instruction has not met its conditions'
     if not order:
         return None
-    # A genuinely later typed per-PR instruction can supersede a policy. An agent's
-    # journal marker, copied quote or relay cannot take this route.
-    window, _ = typed_messages(str(payload.get("transcript_path") or ""))
-    policy_time = _instant(order.get("ts"))
-    for at in range(len(window) - 1, -1, -1):
-        text, _, _ = window[at]
-        times = getattr(window, "times", [])
-        when = _instant(times[at] if at < len(times) else "")
-        if policy_time and when and when > policy_time and explicit_order(text, number) and not _held_after(number, window, at):
-            return None
     if order.get("action") == "hold":
         return False, f"standing policy {order['id']} holds this PR"
     if _delegated(payload):
         return False, "a delegated worker cannot merge; the parent carries this standing policy"
+    owner = class_owner_problem(payload, number, slug)
+    if owner:
+        return False, owner
     ok, cause, _ = monitoring_merge(payload, command, words)
     return ok, cause or "the registered monitoring-only bar has not passed"
 

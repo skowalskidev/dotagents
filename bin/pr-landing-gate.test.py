@@ -1510,6 +1510,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.dict(os.environ, DECISION_LEDGER_HOME=str(root / "keys")), \
             patch.object(human_record, "verify_standing_event", return_value=True), \
             patch.object(dl, "root_of", return_value=root), \
+            patch.object(dl, "policy_roots", return_value=[root]), \
+            patch.object(dl, "source_complete", return_value=True), \
             patch.object(mo, "origin_slug", return_value="acme/bot"), \
             patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"]}, "")), \
             patch.object(gate, "gh", side_effect=lambda *_: facts):
@@ -1540,6 +1542,11 @@ for proof, expected in (("CLASS_EVIDENCE_WAIVER:acme/bot#7@"+"a"*40, "tests revi
                          text=True, capture_output=True)
     check(got.returncode == 0 and got.stdout.strip() == expected,
           f"class stage waiver accepted wrong proof or waived safety stages: {got.stdout!r} {got.stderr}")
+bar = 'monitoring-only bar: OpenAI SHIP, Claude SHIP, offline suites pass, replay matches main'
+reason = subprocess.run(['bash','-c',selector+'\ngate_reason "$BAR" standard sk:ship-screenshot-changes'],
+                        env={**os.environ,'BAR':bar},text=True,capture_output=True)
+check(reason.returncode==0 and reason.stdout.startswith('standard ') and reason.stdout.endswith(bar),
+      'evidence-stage metadata invalidated the actual monitoring PASS or its tier')
 
 # Deploy safety check 5 (references/git-pr-deploy.md): the #2043 backfill route hit Supabase's 150 s request
 # idle timeout on its first production run (10 Dec 2026); a long-running route states how it fits the limit.

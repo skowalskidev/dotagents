@@ -129,9 +129,9 @@ def decisions_case():
     before = dl.replay(root)
     r = sr.compact_decisions(root)
     after = dl.replay(root)
-    check(set(after) == {"d1", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
+    check(set(after) == {"d1", "d2", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
     check(all(after[i]["status"] == before[i]["status"] for i in after), "kept orders replay to the same status")
-    check('"d0"' in archived(root, "decisions") and '"d2"' in archived(root, "decisions"), "closed orders are archived")
+    check('"d0"' in archived(root, "decisions") and '"d2"' not in archived(root, "decisions"), "closed orders are archived")
     # Class policies and later finite holds outlive the ordinary 30-day archive window.
     import human_record
     policies = project("persistent-controls")

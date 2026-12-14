@@ -196,6 +196,10 @@ def repo(name: str, branch: str, origin: str = "") -> Path:
 FEATURE = repo("feature", "feat-b", "git@github.com:acme/web.git")
 MAIN = repo("main", "main", "git@github.com:acme/web.git")
 BOTREPO = repo("bot", "bot-fix", "git@github.com:acme/bot.git")
+POLICY_LEDGER = BOTREPO / '.context' / 'policy-source.md'
+POLICY_LEDGER.parent.mkdir(exist_ok=True)
+POLICY_LEDGER.touch()
+(TMP / 'obligation-ledgers.txt').write_text(str(POLICY_LEDGER)+'\n')
 # The config repo is ~/.agents, so the fake home's .claude is a repo on main; its landing record lists the
 # heads bin/config-land-check.py verified.
 CONFIG = HOME / ".agents"
@@ -288,6 +292,7 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
     e.update({"HOME": str(HOME), "PATH": f"{BIN}:{e.get('PATH', '')}", "AGENT_HOME": str(CFG),
               "AGENT_SESSION_ROOT_DIR": str(TMP / "roots"), "AGENT_IDENTITY_FILE": str(IDENTITY),
               "AGENT_CONNECTOR_ROOTS": f"personal={REGISTRY},work={WORK_REGISTRY}", "FAKE_HC_ROOT": str(REMOTE)})
+    e['AGENT_OBLIGATION_EVENTS'] = str(TMP / 'obligation-events.jsonl')
     e.update(env or {})
     p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True, capture_output=True,
                        cwd=cwd, env=e, timeout=60)
@@ -1353,6 +1358,7 @@ def typed_first_failures(only: str) -> tuple:
         return [], 0
     failures = []
     mod = _guard_module()
+    mod.class_merge_decision = lambda *_: None  # This criterion covers the existing finite-order path.
     calls = []
 
     def spent(*_a, **_k):  # a check that used the whole budget
@@ -1416,8 +1422,11 @@ def class_policy_failures(only):
     g._monitoring_module = lambda: type("Mo", (), {"origin_slug": staticmethod(lambda _: "acme/bot")})
     g.monitoring_pr = lambda *_: facts
     g.typed_messages = lambda *_: (g.Typed(), 0)
+    control = [None]
+    g.policy_native_control = lambda *_a, **_k: control[0]
+    g.class_owner_problem = lambda *_: ''
     g.monitoring_merge = lambda *_: (calls.append("full-bar") or False, "required CI is missing", True)
-    with patch.object(dl, "root_of", return_value=TMP), patch.object(dl, "replay", return_value={"s": order}), \
+    with patch.object(dl, "root_of", return_value=TMP), patch.object(dl, "policy_states", return_value={"s": order}), \
             patch.object(dl, "class_order_for", return_value=order) as lookup:
         def decide():
             return g.class_merge_decision(payload, command, words, TMP, "acme/bot", "401")
@@ -1435,19 +1444,79 @@ def class_policy_failures(only):
         if decide()[0] is not False:
             errors.append("class-policy: a new head inherited the previous head's policy classification")
         facts["headRefOid"] = head
-        window = g.Typed(); window.append(("merge #401", [], 0)); window.times.append("2026-03-01T10:01:00Z")
-        g.typed_messages = lambda *_: (window, 0)
-        if decide() is not None:
+        event = dict(message='merge #401 once Dana approves', ts='2026-03-01T10:01:00Z')
+        control[0] = (g._aware(event['ts']), True, event)
+        g.order_at_head = lambda *_: (False, 'Dana approval is absent')
+        if decide() != (False, 'Dana approval is absent'):
+            errors.append('class-policy: an unmet native override fell through to monitoring approval')
+        g.order_at_head = lambda *_: (True, '')
+        if decide()[0] is not True:
             errors.append("class-policy: a later native explicit per-PR instruction could not supersede a policy")
-        window.times[0] = "2026-03-01T09:59:00Z"
+        control[0] = (g._aware('2026-03-01T09:59:00+00:00'), True, event)
         if decide()[0] is not False:
             errors.append("class-policy: an older per-PR instruction overrode a later hold")
+        control[0] = (g._aware('2026-03-01T10:02:00+00:00'), False, dict(message='hold #401'))
+        lookup.return_value = order
+        if decide()[0] is not False:
+            errors.append('class-policy: an unextracted native hold was ignored')
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
     g.standing_order = lambda *_: (_ for _ in ()).throw(AssertionError("ordinary approval path reached"))
     reason = g._merge_denial(payload, [g.Word(t) for t in words[3:]], TMP, g.Scan(command, str(TMP)))
     if "standing policy holds" not in reason:
         errors.append("class-policy: an ordinary/monitoring/bot/own-repo fallback bypassed the policy veto")
-    return errors, 7
+    # Test the original source/repository predicate independently of its caller.
+    import human_record
+    import monitoring_only
+    reader = _guard_module()
+    native = dict(message='merge https://github.com/other/repo/pull/401', ts='2026-03-01T10:01:00Z', eligible_for_grant=True)
+    with patch.object(human_record, 'standing_events', side_effect=lambda *a: [native]), \
+            patch.object(human_record, 'verify_standing_event', return_value=True):
+        p = dict(transcript_path='native', session_id='fixture')
+        if reader.policy_native_control(p, TMP, 'acme/bot', '401', {}):
+            errors.append('class-policy: another repository supplied an override')
+        native['message'] = 'merge #401'; native['eligible_for_grant'] = False
+        if reader.policy_native_control(p, TMP, 'acme/bot', '401', {}):
+            errors.append('class-policy: an ambiguous launch frame supplied an override')
+        native['message'] = 'hold #401'
+        got = reader.policy_native_control(p, TMP, 'acme/bot', '401', {})
+        if not got or got[1] is not False:
+            errors.append('class-policy: a verified first-frame restriction was discarded')
+        native['message'] = 'Never merge changes in ops/bot/private/**'
+        app = dict(files=[dict(path='app/customer.py',changeType='MODIFIED')],changedFiles=1)
+        with patch.object(monitoring_only,'spec_for',return_value=({'paths':['ops/bot/**']},'')):
+            if reader.policy_native_control(p,TMP,'acme/bot','401',{},pr=app):
+                errors.append('class-policy: a native narrow hold became an unrelated global veto')
+            native['message'] = 'cancel all standing orders'
+            bot = dict(files=[dict(path='ops/bot/fix.py',changeType='MODIFIED')],changedFiles=1)
+            if not reader.policy_native_control(p,TMP,'acme/bot','401',{},pr=bot):
+                errors.append('class-policy: a native cancellation hidden from the journal did not veto')
+    import worker_liveness
+    import obligations
+    ownership = _guard_module()
+    ownership._monitoring_module = lambda: type('Mo',(),{'origin_slug':staticmethod(lambda _: 'acme/bot')})
+    terms = [dict(address='t9',agent='codex',state='live',cwd=str(TMP)),
+             dict(address='t8',agent='claude-code',state='live',cwd=str(TMP))]
+    meta = {'t9':dict(parent='t1',labels={'queue.pr':'401','queue.role':'source'}),
+            't8':dict(parent=None,labels={'queue.pr':'401','queue.role':'source'})}
+    with patch.dict(os.environ,HC_TERMINAL_ID='t1'), patch.object(worker_liveness,'hc_json',
+            side_effect=lambda args,**_: {'terminals':terms} if args[0]=='ls' else meta[args[1]]):
+        owners, error = ownership.class_owner_problems({},'acme/bot')
+        if error or 't8' not in owners.get('401','') or 't9' in owners.get('401',''):
+            errors.append('class-policy: ownership lost a foreign source or refused its own child')
+        meta['t8']['labels']['queue.repo']='other/repo'
+        if ownership.class_owner_problem({},'401','acme/bot'):
+            errors.append('class-policy: same-number source in another repository blocked pickup')
+    with patch.object(worker_liveness,'hc_json',return_value=None):
+        if not ownership.class_owner_problem({},'401','acme/bot'):
+            errors.append('class-policy: unavailable ownership evidence granted pickup')
+    resolver = _guard_module()
+    resolver._monitoring_module = lambda: type('Mo',(),{
+        'origin_slug':staticmethod(lambda path: 'acme/bot' if Path(path)==BOTREPO else 'acme/web'),
+        'spec_for':staticmethod(lambda _: ({'paths':['ops/bot/**']},''))})
+    with patch.object(dl,'root_of',return_value=FEATURE), patch.object(obligations,'registered',return_value=[str(POLICY_LEDGER)]):
+        if resolver.policy_checkout(FEATURE,'acme/bot') != BOTREPO:
+            errors.append('class-policy: an explicitly targeted repository skipped its registered veto journal')
+    return errors, 18
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:
