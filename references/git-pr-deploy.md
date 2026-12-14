@@ -716,6 +716,19 @@ declares for its monitoring bot merges without his merge word once it meets the 
   bot's PR at a PASS merges with no word; no gate, a BLOCKED gate, a moved head, a delegated worker, a
   person's PR and a fork are held; (REMOTE) the gate owner's PASS merges, and its older-head PASS, later
   BLOCKED, lower tier, pre-commit stamp, unreadable or unlisted ledger and a typed record are held.
+- **DO include session/worker-authored bot fixes under the verified standing SRE order only when**
+  the project's overlay explicitly declares `monitoringOnly.workerPaths`. Every changed file must
+  match both that narrower list and `monitoringOnly.paths`; keep application, database and function
+  paths outside the worker list. List bot-owned synthetic test directories and workflow files
+  explicitly. Match the PR's GitHub author to the current authenticated session account, with a
+  same-repository branch; a PR title, body, label or branch name never proves worker provenance.
+  Require not draft, CLEAN, all CI green with the named required checks successful, a real tiered
+  landing-gate PASS on the exact pinned head (local or read from a declared gate owner), no hold label
+  and no later native hold. Another author's PR stays excluded, even when its body claims to be a
+  worker. The class exclusion is final before the ordinary monitoring merge fallback. Run the merge
+  in the parent session. Preserve the App bot's existing path separately.
+  TEST: a worker's bot-only PR at its exact-head PASS qualifies; a teammate's PR, a mixed app/database
+  change, a fork, draft, hold, missing/older gate or whole-gate N/A does not.
 - **A delegated subagent never merges on this path; it hands the merge back to the parent session.**
   Its transcript holds the task brief, not Simon's messages and answers, so the guard declines a
   monitoring-only merge from it (`hooks/git-commit-guard.py` `_delegated`); report "#N passed the bar"

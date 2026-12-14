@@ -1553,6 +1553,33 @@ def class_policy_failures(only):
         with patch.object(bar, "monitoring_pr", return_value=good), patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
             if bar.monitoring_merge(payload, command, words, standing_sre=verified["scope"])[0]:
                 errors.append("class-policy: delegated caller passed fresh SRE validation")
+    # Session-worker authored SRE #2347 uses GitHub's author, never a body claim, and needs a real gate.
+    spec = {**spec, "workerPaths": ["ops/sre-agent/**"]}
+    worker_payload = {**payload, "session_id": "worker-gate-fixture"}
+    worker = {**good, "author": {"__typename": "User", "login": "session-owner"},
+              "headRefName": "sre/checkpoint", "labels": []}
+    gate = [(worker["headRefName"], head, "PASS", "standard", "All stages ran", "2026-03-01T10:10:00Z")]
+    worker_cases = [({}, gate, True), ({"author": {"login": "teammate"}, "body": "session-worker authored"}, gate, False),
+                    ({"files": worker["files"] + [{"path": "site/web/app/page.tsx", "changeType": "MODIFIED"}],
+                      "changedFiles": 2}, gate, False), ({"isDraft": True}, gate, False),
+                    ({"isCrossRepository": True}, gate, False), ({"headRefOid": "b"*40}, gate, False),
+                    ({"labels": [{"name": "hold"}]}, gate, False), ({"labels": None}, gate, False),
+                    ({}, [], False),
+                    ({}, [(gate[0][0], head, "N/A", "standard", "waived by Simon: fixture", gate[0][5])], False),
+                    ({}, [gate[0], (gate[0][0], head, "BLOCKED", "standard", "needs repair", gate[0][5])], False)]
+    with patch.object(bar, "_monitoring_module", return_value=monitoring_only), \
+            patch.object(monitoring_only, "spec_for", return_value=(spec, "")), \
+            patch.object(bar, "monitoring_default_branch", return_value="main"), \
+            patch.object(bar, "monitoring_merge_method", return_value=""), \
+            patch.object(bar, "monitoring_base_moves", return_value=""), \
+            patch.object(bar, "_own_login", return_value="session-owner"):
+        for change, records, expect in worker_cases:
+            with patch.object(bar, "monitoring_pr", return_value={**worker, **change}), \
+                    patch.object(bar, "_session_gates", return_value=(True, records)):
+                passed = bar.monitoring_merge(worker_payload, command, words, standing_sre=verified["scope"])[0]
+                if passed != expect:
+                    errors.append("class-policy: worker SRE authority failed "+str(change)+" gate="+str(records))
+
     if bar_calls != list(numbers):
         errors.append("class-policy: identical SRE PRs did not each reach the monitoring bar once")
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
