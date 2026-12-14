@@ -334,7 +334,7 @@ A grant requires verification against the complete native typed event in the sam
 For each present or future PR, apply the typed scope and exclusions within the project's registered
 `monitoringOnly` class. Verify repository identity, the pinned current head, complete changed-file
 facts, base-side moves, required checks, CI, merge method, owner and applicable deployment permissions.
-Require an actual gate PASS on that head. The class can waive the screenshot and comparison-video
+For a verified standing SRE bot order, require the registered App author, bot branch prefix, same-repository head, CLEAN status and successful named checks. These live checks authorize that bot-only change. Other monitoring classes require an actual gate PASS on that head. The class can waive the screenshot and comparison-video
 evidence rows only. A whole-gate N/A supplies no PASS. Once those checks pass, carry out the merge
 without asking again. Each new head gets a fresh classification.
 
