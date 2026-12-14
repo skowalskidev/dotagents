@@ -1814,7 +1814,7 @@ def _delegated(payload: dict) -> bool:
             or "/subagents/" in str(payload.get("transcript_path") or "").replace(os.sep, "/"))
 
 
-def monitoring_merge(payload: dict, command: str, words: list, collect: list = None, facts: dict = None) -> tuple:
+def monitoring_merge(payload: dict, command: str, words: list, collect: list = None, facts: dict = None, *, standing_sre=None) -> tuple:
     """(allowed, cause, declared): the monitoring-only merge path. `declared` is True when the
     command's repository declares monitoring-only paths (or its overlay could not be read), so the
     deny message adds this path's own Cause line only where it applies. The hook stops at the first
@@ -1897,6 +1897,18 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
                                   {f.get("path") for f in pr.get("files") or [] if isinstance(f, dict)},
                                   str(payload.get("cwd") or "") or None)
     if moved and fail(moved):
+        return result()
+    if standing_sre is not None:
+        if (not mo.registered_bot_pr(pr, spec) or pr.get("mergeStateStatus") != "CLEAN"
+                or not spec.get("requiredChecks")):
+            return False, "the standing SRE order requires the registered bot, a CLEAN head and named required checks", True
+        if _delegated(payload):
+            return False, "a delegated worker cannot merge under the standing SRE order", True
+        for change in pr["files"]:
+            path = change["path"]
+            if ((standing_sre.get("paths") and not mo.matches_any(path, standing_sre["paths"]))
+                    or mo.matches_any(path, standing_sre.get("exclude", []))):
+                return False, "a changed path falls outside the native standing order", True
         return result()
     if session_id(payload) == "unknown":
         fail("the session id is missing, so its gate records cannot be read")
@@ -1997,9 +2009,8 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
     read_back = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)$", str(pr.get("url", "")))
     if not read_back or read_back.group(1).lower() != slug.lower() or read_back.group(2) != number:
         return False, f"the PR read back is not {slug}#{number}", True
-    author = str((pr.get("author") or {}).get("login", ""))
     branch, head = str(pr.get("headRefName") or ""), str(pr.get("headRefOid") or "").lower()
-    if author != bot["author"] or not branch.startswith(bot["branchPrefix"]) or pr.get("isCrossRepository") is not False:
+    if not mo.registered_bot_pr(pr, spec):
         return False, "", False  # not the bot's own PR: the other paths decide, with no bot cause line
     not_ready = monitoring_not_ready(pr, [], monitoring_default_branch(slug))
     if not_ready:
@@ -3544,7 +3555,16 @@ def class_merge_decision(payload, command, words, where, slug, number):
     owner = class_owner_problem(payload, number, slug)
     if owner:
         return False, owner
-    ok, cause, _ = monitoring_merge(payload, command, words)
+    if not merge_target(words)[2]:
+        _, _, _, why = monitoring_shape(command.strip())
+        return False, why or "the monitoring-only merge needs an explicit --repo"
+    scope = order.get("scope") or {}
+    if scope.get("class") == "sre-bot-fixes":
+        ok, cause, declared = monitoring_merge(payload, command, words, standing_sre=scope)
+    else:
+        ok, cause, declared = monitoring_merge(payload, command, words)
+    if not declared and not ok:
+        return False, "the target repository has no applicable monitoring-only declaration"
     return ok, cause or "the registered monitoring-only bar has not passed"
 
 
