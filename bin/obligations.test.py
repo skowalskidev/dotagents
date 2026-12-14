@@ -592,7 +592,7 @@ with tempfile.TemporaryDirectory() as case:
                                'content':[{'type':'text','text':reply}]}))
         trace.write_text(''.join(json.dumps(dict(row, sessionId=sid,timestamp=stamp))+'\n' for row in native))
         payload = json.dumps(dict(cwd=str(repo), session_id=sid, hook_event_name='Stop', stop_hook_active=False,
-                                  transcript_path=str(trace),last_assistant_message=reply))
+                                  transcript_path=str(trace),last_assistant_message=reply if complete else ""))
         cmds = (['bash',str(conf/'hooks/intent-ledger.sh'),'stop'],[sys.executable,str(conf/'bin/obligations.py'),'hook'])
         def native_stops():
             return [subprocess.run(cmd,input=payload,cwd=repo,env=env,text=True,capture_output=True,
@@ -812,6 +812,9 @@ with tempfile.TemporaryDirectory() as case:
     check(verdict([codex,commentary])==codex["timestamp"] and not verdict([codex,commentary,codex_final]),
           "Codex commentary leaves human input open until its completed final")
     verdict([user])
+    with patch.object(ob, "unanswered_input", side_effect=AssertionError("read delayed transcript")):
+        check(ob.hook(dict(payload, last_assistant_message="Checked.")) == "",
+              "the host final allows Stop before the native transcript flushes")
     initial = ob.hook(payload)
     moved = ob.hook(dict(payload, cwd=str(root/"another-worktree")))
     check(initial and not moved, "the same native input cannot block twice after a cwd change")

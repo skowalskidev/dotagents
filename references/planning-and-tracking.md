@@ -398,6 +398,9 @@ wait, cancelled task or unarmed timer supplies no proof.
 ### Stop and the next input
 
 Stop checks one thing. If the current turn contains human input, it must have a nonempty final reply.
+Use the host’s nonempty `last_assistant_message` immediately. When the field is absent or empty,
+consult the bounded transcript tail. The native final field is authoritative and requires no file read.
+[Claude Code Stop input](https://code.claude.com/docs/en/hooks#stop-input).
 Tool activity and interim progress do not answer a human message. Completed turns, worker reports and
 infrastructure wakes finish quietly. This check applies to both native hosts.
 
