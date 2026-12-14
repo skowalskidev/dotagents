@@ -186,6 +186,8 @@ app defers its installer. No terminal is killed or explicitly restarted.
 DO coordinate managed launches through `worker_launch.py`: its bounded shared admission lease lasts
 through native liveness; the updater takes the exclusive lease and rechecks liveness after download.
 An unavailable lease returns 75 without starting a worker. Verify installed and running core versions.
+An older config with no updater explicitly reports `legacy` and admits launches; SSH failures or
+a present broken helper fail closed. Deploy the current config and timer on each machine after landing.
 
 DO verify `python3 ~/.agents/bin/herdr_update.py run --force` after setup. `--force` only bypasses the
 24-hour cadence. Expect `ok` with installed/latest versions equal, or `deferred` naming busy terminals.

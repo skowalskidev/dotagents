@@ -315,7 +315,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
-            "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission, and unavailable admission returns 75 without starting a worker.",
+            "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
             "With no --on, reserve machine_allocator.place's platform-, boundary- and load-aware choice; infer macOS from native/home-config briefs or accept --needs macos|linux|any. Print one placement reason; --on here stays local (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",

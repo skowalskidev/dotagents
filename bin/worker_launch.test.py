@@ -85,6 +85,12 @@ for on in ('here', 'server'):
         check(state['runs'][0][-2] == '/home/w/.agents/bin/codex-launch.py', f'remote: launcher path not absolute: {state["runs"][0][-2]}')
 check(not log.exists(), 'a clean codex start must not log a fallback')
 
+worker_launch.update_admission = lambda *a: contextlib.nullcontext(False)
+state, run = fake_hc(codex_starts=True)
+rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+check(rc == 75 and not state['runs'], f'maintenance admission started a worker: {result}')
+worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
+
 state, run = fake_hc(codex_starts=False)
 rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
 check(rc == 0 and result['provider'] == 'anthropic', f'fallback: claude did not take over: {result}')

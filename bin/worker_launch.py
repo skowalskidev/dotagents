@@ -440,7 +440,12 @@ def connector_problem(args):
 def update_admission(ssh_on, launcher):
     """Hold a bounded shared lease on the target until native worker liveness is established."""
     helper = str(Path(launcher).with_name('herdr_update.py'))
-    argv = ['python3', helper, 'admission-lease']
+    # An older target has no updater and therefore no maintenance mutation to exclude.
+    # Accept only that explicit absence; transport errors and broken helpers remain closed.
+    bootstrap = ('import os,sys\np=os.path.expanduser(sys.argv[1])\n'
+                 'if not os.path.isfile(p):\n print("legacy", flush=True)\n sys.exit(0)\n'
+                 'os.execvp("python3", ["python3", p, "admission-lease"])')
+    argv = ['python3', '-c', bootstrap, helper]
     if ssh_on:
         argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ssh_on, shlex.join(argv)]
     proc = None
@@ -448,7 +453,7 @@ def update_admission(ssh_on, launcher):
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True)
-        ready = bool(select.select([proc.stdout], [], [], 15)[0]) and proc.stdout.readline().strip() == 'ready'
+        ready = bool(select.select([proc.stdout], [], [], 15)[0]) and proc.stdout.readline().strip() in ('ready', 'legacy')
     except (OSError, subprocess.TimeoutExpired):
         pass
     try:

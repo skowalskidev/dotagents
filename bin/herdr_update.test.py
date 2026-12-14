@@ -158,6 +158,17 @@ class Update(unittest.TestCase):
             with worker_launch.update_admission(None, launcher) as admitted:
                 self.assertFalse(admitted)
 
+    def test_pre_update_machine_without_helper_keeps_launching(self):
+        launcher = str(Path(self.tmp.name) / "old-config/codex-launch.py")
+        with worker_launch.update_admission(None, launcher) as admitted:
+            self.assertTrue(admitted)
+
+    def test_present_broken_helper_fails_closed(self):
+        helper = Path(self.tmp.name) / "herdr_update.py"
+        helper.write_text("raise SystemExit(2)\n")
+        with worker_launch.update_admission(None, str(helper.with_name("codex-launch.py"))) as admitted:
+            self.assertFalse(admitted)
+
     def test_startup_idle_and_done_agent_processes_hold_updates(self):
         for state in ("idle", "done", "working", None):
             with patch.object(u, "command", return_value=json.dumps({"terminals": [
