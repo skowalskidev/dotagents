@@ -294,6 +294,39 @@ skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to c
 UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
 closed only by a verdict, a blocker pausing its SLA.
 
+### Standing orders
+
+DO classify a finite instruction naming one PR or thing with an end state as a task. Close it when
+merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
+standing order; it ends only on Simon's later hold or cancel, never when one task completes.
+
+`bin/decision_ledger.py` captures native typed policies, their quote, date, scope and enforcement in
+`.context/decisions.jsonl`. Backfill reads the native typed index; worker reports, pasted content,
+launch briefs and agent markers grant nothing. Keep the journal and cancellation history through
+compaction, plan archival and retention. Recompute current PR membership from complete file facts;
+an incomplete or mixed change never inherits a class order. Missing native proof grants nothing.
+
+DO regenerate `## Standing orders` near the plan's top with the dashboard. This is a generated view,
+never a second store or a hand-edited to-do list. Its **Standard changes** group holds scoped merge
+policies; **Working policies** holds communication, placement, setup and secret-hand-off policies.
+One-shot PR instructions remain under Tasks. The prompt hook and merge guard read the same journal.
+
+For a standard change, run its full validation bar. Once gate PASS and CI are green on its current
+head, mark it ready and merge without another ask. The class order waives evidence-only screenshot
+and comparison-video rows; tests, CI, review, safety and deployment permissions remain required.
+This applies to every current and future matching PR; finishing one never spends the class order.
+
+Practice: [Atlassian change types](https://www.atlassian.com/itsm/change-management/types) separates
+pre-authorized standard changes from normal changes. [GitHub auto-merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request)
+is per PR; [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+enforce repository requirements. Our standing policy selects the authorized change class; it changes
+neither GitHub settings nor those requirements.
+
+TEST: native policy capture survives restarts and transcript-cache retention; two successive bot-only
+PRs inherit one order, a mixed PR does not, a completed PR leaves the policy active, and a typed hold
+ends it. Dashboard regeneration replaces a hand edit and leaves finite tasks separate. KPI: zero
+repeated orders (ask coverage).
+
 ### Heartbeat
 
 DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an

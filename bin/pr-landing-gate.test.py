@@ -1530,6 +1530,9 @@ check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING
       "merge-order waiver: a PR with no logged order waived evidence")
 check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING, []),
       "merge-order waiver: a visible PR Simon did not walk waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING,PASSING,{'standard_change':True})==
+      (EVIDENCE_MISSING[3:],EVIDENCE_MISSING[:3]),
+      'A verified standard-change order did not waive only evidence rows; test/CI/review rows must stay.')
 check(gate.evidence_waiver(EVIDENCE_MISSING, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
       == (EVIDENCE_MISSING, []), "merge-order waiver: a walk line inside a code fence counted")
 NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "

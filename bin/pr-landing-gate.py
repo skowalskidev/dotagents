@@ -1408,8 +1408,11 @@ def merge_ordered(repo, pr, root=None):
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
+        root=decision_ledger.root_of(root or os.getcwd())
+        standard=decision_ledger.class_order_for(root,str(pr))
+        if standard:return standard
         bare = getattr(decision_ledger, "binds_nothing", lambda quote: False)
-        state = decision_ledger.replay(decision_ledger.root_of(root or os.getcwd()))
+        state = decision_ledger.replay(root)
         if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
                and not bare(d.get("quote", "")) for d in state.values()):
             return True
@@ -1436,7 +1439,8 @@ def evidence_waiver(missing, body, ordered):
     shots = sections(body)[0].get("Screenshots") or ""
     no_surface = bool(shots) and (NO_SURFACE.search(shots) or reasoned_na(shots)) and not re.search(
         r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I)
-    if not (SIMON_WALK.search(prose_mask(body)) or no_surface):
+    standard=isinstance(ordered,dict) and ordered.get('standard_change') is True
+    if not (standard or SIMON_WALK.search(prose_mask(body)) or no_surface):
         return list(missing), []
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS]
     return [m for m in missing if m not in waived], waived

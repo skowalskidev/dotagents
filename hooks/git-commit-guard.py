@@ -2579,7 +2579,7 @@ def standing_order(number: str, window: list, pr: dict, where, session: str = ""
         quote = " ".join(str(logged.get("quote") or "").lower().split())
         hits = [i for i, (t, _, _) in enumerate(window) if quote and quote in " ".join(t.lower().replace("\u2019", "'").split())]
         # An order typed in another session has no message here: every message here may still hold it (at -1).
-        hits = hits or ([-1] if session and logged.get("session") and logged.get("session") != session else [])
+        hits = hits or ([-1] if logged.get('standard_change') or session and logged.get("session") and logged.get("session") != session else [])
         if hits and (not found or hits[-1] >= found["at"]):
             found = {"at": hits[-1], "quote": logged.get("quote", ""), "head": str(logged.get("head") or ""),
                      "logged_at": str(logged.get("carried_at") or logged.get("ts") or ""),

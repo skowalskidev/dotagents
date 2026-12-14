@@ -299,7 +299,7 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
     for d in state.values():
         age = t - _stamp(str(d.get("ts", "")))
         if (d["status"] in ("pending", "queued") or age < DAY
-                or d.get("kind") == "finish-line"  # followup_for reads it for as long as follow-ups can open
+                or d.get("kind") in ("finish-line","standing")  # Policies and their cancellation history never expire.
                 or (d["action"] in ("hold", "cancel") and age < 30 * DAY)):
             keep_ids.add(d["id"])
     kept_prs = {state[i]["pr"] for i in keep_ids if state[i].get("pr")}
@@ -321,7 +321,7 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
     probe = Path(tempfile.mkdtemp(prefix=".decisions-probe.", dir=str(path.parent)))  # own name: never shared
     (probe / ".context").mkdir()
     (probe / ".context" / "decisions.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
-    after = dl.replay(probe)
+    after = dl.replay(probe,source_root=root)
     same = all(after.get(i, {}).get("status") == state[i]["status"] and after.get(i, {}).get("pr") == state[i]["pr"]
                for i in keep_ids)
     if not same or dry:

@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="state-retention-"))
@@ -131,6 +132,19 @@ def decisions_case():
     check(set(after) == {"d1", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
     check(all(after[i]["status"] == before[i]["status"] for i in after), "kept orders replay to the same status")
     check('"d0"' in archived(root, "decisions") and '"d2"' in archived(root, "decisions"), "closed orders are archived")
+    quote='always use remotes first';cancel='cancel all standing orders'
+    native=TMP/'standing-native.jsonl'
+    native.write_text(''.join(json.dumps(dict(type='user',origin={'kind':'human'},
+        message={'role':'user','content':text},timestamp=old))+'\n' for text in (quote,cancel)))
+    with patch.object(dl,'standing_native',return_value=True),patch.object(dl,'standing_scope',return_value=True), \
+            patch.object(sr,'_load',return_value=dl):
+        dl.append(root,dict(t='standing',id='s-durable',kind='standing',session='fixture',quote=quote,
+                           transcript=str(native),ts=old,**dl.standing_policy(quote)))
+        sr.compact_decisions(root)
+        check(dl.replay(root)['s-durable']['status']=='active','retention pruned an old active policy')
+        dl.append(root,dict(t='standing-end',id='s-durable',quote=cancel,transcript=str(native),ts=old))
+        sr.compact_decisions(root)
+        check(dl.replay(root)['s-durable']['status']=='superseded','retention pruned policy cancellation history')
     return root
 
 

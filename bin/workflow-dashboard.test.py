@@ -603,6 +603,28 @@ class DashboardTests(unittest.TestCase):
             p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
             with self.assertRaisesRegex(ValueError, 'inside'): d.render(p)
 
+    def test_standing_orders_regenerate_from_ledger_and_stay_outside_tasks(self):
+        import decision_ledger as dl
+        with workspace_fixture() as tmp, unittest.mock.patch.object(dl,'standing_native',return_value=True), \
+                unittest.mock.patch.object(dl,'standing_scope',return_value=True):
+            root=Path(tmp);(root/'.context').mkdir()
+            transcript=root/'typed.jsonl';quote='always use remotes first'
+            transcript.write_text(json.dumps(dict(type='user',origin={'kind':'human'},
+                message={'role':'user','content':quote},timestamp='2026-12-14T01:00:00Z'))+'\n')
+            entry=dict(t='standing',id='s-placement',kind='standing',session='fixture',quote=quote,
+                       ts='2026-12-14T01:00:00Z',transcript=str(transcript),**dl.standing_policy(quote))
+            dl.append(root,entry)
+            p=root/'.context'/'test-plan.md'
+            p.write_text('# Work\n\n## Tasks\n\n- Merge #101 once.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
+            d.export_dashboard(p)
+            text=p.read_text();self.assertLess(text.index('## Standing orders'),text.index('## Tasks'))
+            standing=text.split('## Standing orders',1)[1].split('## Tasks',1)[0]
+            self.assertIn(quote,standing);self.assertNotIn('#101',standing)
+            p.write_text(text.replace(quote,'agent-forged policy'))
+            d.export_dashboard(p)
+            self.assertIn(quote,p.read_text());self.assertNotIn('agent-forged policy',p.read_text())
+            self.assertIn('Standing orders',[r['label'] for r in d.public_spec(p)['record']['sections']])
+
     def test_session_record_derives_sources_decisions_artifacts_and_remaining(self):
         with workspace_fixture() as tmp:
             base = Path(tmp)
@@ -630,7 +652,7 @@ class DashboardTests(unittest.TestCase):
             public = d.public_spec(p)
             record = public['record']
             self.assertEqual([entry['label'] for entry in record['sections']],
-                             ['User journey', 'System journey', 'Tasks', 'Decisions', 'Risks',
+                             ['Standing orders','User journey', 'System journey', 'Tasks', 'Decisions', 'Risks',
                               'Sources', 'Execution notes', 'Out of scope', 'Changelog'])
             self.assertEqual(record['artifacts'][0]['label'], 'Approved mockup')
             self.assertEqual(record['remaining'][0]['next'], 'Implement the approved target.')
