@@ -374,6 +374,17 @@ class Progress(unittest.TestCase):
         reason=ob.continuation_gate(snap,'Action needed: run this for #101\n```bash\ngh pr merge 101\n```')
         self.assertIn('yourself',reason)
 
+    def test_fenced_action_draft_cannot_deliver_human_step(self):
+        snap=self.human_snapshot()
+        self.assertIn('h1',ob.continuation_gate(snap,'```text\nAction needed: reply merge 101\n```\nDraft only.'))
+        _,delivered=ob.human_delivery(snap)
+        self.assertEqual(delivered,{})
+
+    def test_conditional_shell_status_preserves_trailing_prerequisite(self):
+        step=ob.human_status_step(dict(pr='101',simon=True,state='Run gh pr merge 101 only after QA passes'))
+        self.assertIn('only after QA passes',step)
+        self.assertNotIn('gh pr merge',step)
+
     def test_changed_human_title_with_same_next_step_is_new_guidance(self):
         snap=self.human_snapshot();snap.turn_id='one'
         self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))

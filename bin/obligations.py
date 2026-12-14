@@ -887,7 +887,13 @@ def _named(row, text):
 
 def action_region(said):
     lines=(said or '').splitlines()
-    start=next((i for i,line in enumerate(lines) if ACTION_RE.match(line)),None)
+    start=None;fence=None
+    for i,line in enumerate(lines):
+        marker=re.match(r'^\s*(`{3,}|~{3,})',line)
+        if marker:
+            fence=None if fence==marker[1][0] else marker[1][0]
+        elif not fence and ACTION_RE.match(line):
+            start=i;break
     if start is None:
         return ''
     block=[lines[start]];fence=None
@@ -2090,7 +2096,11 @@ def human_status_step(row):
     if row.get('simon') and row.get('pr') and (direct or shell and not conditional):
         return f"Reply merge {row['pr']}."
     if shell:
-        return step[:shell.start()]+"agent handles the merge command."
+        end=shell.end()
+        argument=re.match(r'\s+#?\d+\b',step[end:])
+        if argument:
+            end+=argument.end()
+        return step[:shell.start()]+"agent handles the merge command"+step[end:]
     return step
 
 
