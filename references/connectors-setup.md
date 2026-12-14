@@ -82,7 +82,11 @@ Keep host-specific authentication separate. A Conductor workspace does not merge
   `botPrs: {"author": "app/<slug>", "branchPrefix": "<prefix>/"}` naming the bot's own PRs (plus optional
   `gateOwners: [{"machine": "<hc machine>", "ledgerPath": "/abs/.context/intent-ledger.md"}]`, the remote
   workers whose ledger may hold their ship gate), read only by
-  `bin/monitoring_only.py`; `references/git-pr-deploy.md` § Monitoring-only changes), optional
+  `bin/monitoring_only.py`; `references/git-pr-deploy.md` § Monitoring-only changes). Its optional
+  `workerPaths` is a narrower opt-in list for session/worker-authored SRE fixes: the complete file list
+  must match both `paths` and `workerPaths`, with literal workflow names. It never grants another
+  author's PR authority or permits app/database/function changes; the exact-head gate and holds still
+  apply. Absent means App-bot provenance only under the standing SRE order. Optional
   `installedBuilds.pathsIgnore` (globs, same rules as `monitoringOnly.paths`, of files no installed
   native build calls or loads, e.g. a separate marketing-site Worker; read by `bin/pr-landing-gate.py`
   through `bin/monitoring_only.py`; `references/git-pr-deploy.md` § Deploy safety check 4; an unreadable

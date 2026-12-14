@@ -23,6 +23,10 @@ that also touches product paths merges with no merge word only on the full ship 
 whose ledger may hold that gate when a remote worker runs the stages; the guard reads them itself. The same list
 may sit at `monitoringOnly.gateOwners`; either place serves both the bot fix path and the monitoring-only path
 (spec["gateOwners"]), so a PR inside the paths merges on the gate owner's PASS whoever wrote it.
+The optional `workerPaths` opts authenticated session/worker authors into a narrower subset of the
+monitoring-only paths. Every file must pass both lists. The standing SRE order still requires green
+checks, the exact-head ship gate and no hold; another author or fork cannot inherit it. Author
+provenance comes from GitHub and the authenticated account, never PR text.
 The project values live in the local overlay, never in this repo.
 
 It also owns the strict per-repository project-entry read (project_manifest) and the path globs
@@ -157,6 +161,11 @@ def validate(raw):
             isinstance(c, str) and re.fullmatch(r"[^/]+ / [^/]+", c) for c in checks):
         return None, ("monitoringOnly.requiredChecks must list the bot's own CI checks as "
                       "\"<workflow> / <job>\", each of which must pass")
+    worker_paths = raw.get("workerPaths")
+    if worker_paths is not None:
+        _, error = validate(dict(raw, paths=worker_paths, workerPaths=None))
+        if error:
+            return None, error.replace("monitoringOnly.paths", "monitoringOnly.workerPaths")
     bot = raw.get("botPrs")
     if bot is not None and not (isinstance(bot, dict) and set(bot) <= {"author", "branchPrefix", "gateOwners", "_comment"}
                                 and isinstance(bot.get("author"), str)
@@ -173,6 +182,8 @@ def validate(raw):
         return None, error.replace("monitoringOnly.botPrs.gateOwners", "monitoringOnly.gateOwners")
     spec = {"paths": list(paths), "offlineTests": list(tests), "requiredChecks": list(checks),
             "gateOwners": top or owners}
+    if worker_paths is not None:
+        spec["workerPaths"] = list(worker_paths)
     if bot is not None:
         spec["botPrs"] = {"author": bot["author"], "branchPrefix": bot["branchPrefix"], "gateOwners": owners or top}
     return spec, ""
@@ -228,6 +239,23 @@ def registered_bot_pr(pr, spec):
     prefix = bot.get("branchPrefix")
     return bool(login and login == bot.get("author") and prefix and isinstance(branch, str)
                 and branch.startswith(prefix) and pr.get("isCrossRepository") is False)
+
+
+def session_worker_pr(pr, login, spec):
+    """The authenticated session/worker account, from GitHub metadata, on a same-repository head.
+
+    A title, body, label or branch prefix never proves who authored a PR. The caller supplies the
+    current authenticated login read on the target repository's credential profile.
+    """
+    author = pr.get("author") or {}
+    own = str(login or "").lower()
+    paths = (spec or {}).get("workerPaths") or []
+    return bool(paths and not classify(pr.get("files"), pr.get("changedFiles"), spec)
+                and all(matches_any(f["path"], paths) for f in pr["files"])
+                and own and isinstance(author, dict) and author.get("__typename") in (None, "User")
+                and str(author.get("login") or "").lower() == own
+                and pr.get("isCrossRepository") is False
+                and isinstance(pr.get("headRefName"), str) and pr["headRefName"])
 
 
 def classify(files, changed, spec):

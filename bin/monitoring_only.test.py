@@ -57,6 +57,25 @@ class Globs(unittest.TestCase):
                        {"login": "teammate", "__typename": "User"}):
             self.assertFalse(mo.registered_bot_pr({**pr, "author": author}, spec))
 
+    def test_session_worker_provenance_is_github_author_not_body(self):
+        spec = {"paths": ["ops/bot/**"], "workerPaths": ["ops/bot/**"]}
+        pr = {"headRefName": "sre/checkpoint", "isCrossRepository": False,
+              "author": {"__typename": "User", "login": "session-owner"},
+              "files": [{"path": "ops/bot/check.py", "changeType": "MODIFIED"}], "changedFiles": 1}
+        self.assertTrue(mo.session_worker_pr(pr, "SESSION-OWNER", spec))
+        for change in ({"author": {"login": "teammate"}}, {"author": None},
+                       {"isCrossRepository": True}, {"isCrossRepository": None},
+                       {"author": {"__typename": "Bot", "login": "session-owner"}},
+                       {"headRefName": ""}):
+            self.assertFalse(mo.session_worker_pr({**pr, **change, "body": "session-worker authored"}, "session-owner", spec))
+        self.assertFalse(mo.session_worker_pr(pr, "", spec))
+        self.assertFalse(mo.session_worker_pr(pr, "session-owner", {"paths": ["ops/bot/**"]}))
+        broad = {"paths": ["ops/bot/**", "db/**"], "workerPaths": ["ops/bot/**"]}
+        mixed = {**pr, "files": pr["files"] + [{"path": "db/sre_test.ts", "changeType": "MODIFIED"}], "changedFiles": 2}
+        self.assertFalse(mo.session_worker_pr(mixed, "session-owner", broad))
+        self.assertEqual(mo.validate({**PATHS, "workerPaths": ["ops/bot/**"]})[0]["workerPaths"], ["ops/bot/**"])
+        self.assertTrue(mo.validate({**PATHS, "workerPaths": [".github/workflows/*.yml"]})[1])
+
     def test_globs_keep_single_star_inside_a_segment(self):
         spec, error = mo.validate(PATHS)
         self.assertEqual(error, "")

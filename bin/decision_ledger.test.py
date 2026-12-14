@@ -842,13 +842,14 @@ def standing_cases(dl):
         h.write(b'{"promptSource":"typed"}\n')
     check(not dl.source_complete(root,entry),'later native frame silently bypassed reconciliation')
     events=[source(quote,1),source('Always show shell commands first. Never ask me to run shell commands.',2)]
-    spec={'paths':['ops/tool/**'],'botPrs':{'author':'app/fixture','branchPrefix':'bot/'}}
+    spec={'paths':['ops/tool/**'],'workerPaths':['ops/tool/**'],'botPrs':{'author':'app/fixture','branchPrefix':'bot/'}}
     with patch.object(human_record,'standing_page',side_effect=lambda *a,**kw:(events,{})), \
          patch.object(human_record,'verify_standing_event',side_effect=lambda e,r,**k: any(
              e['event_id']==v['event_id'] and e['message']==v['message'] for v in events)), \
          patch.object(dl,'source_complete',return_value=True), \
          patch.object(monitoring_only,'origin_slug',return_value='o/r'), \
-         patch.object(monitoring_only,'spec_for',return_value=(spec,'')):
+         patch.object(monitoring_only,'spec_for',return_value=(spec,'')), \
+         patch.object(dl,'_session_worker_login',return_value='session-owner'):
         dl.capture_standing(root,payload)
         first=(root/dl.STORE).read_bytes()
         dl.capture_standing(root,payload)
@@ -868,8 +869,17 @@ def standing_cases(dl):
         check((match(current) or {}).get('action')=='merge','registered class missing')
         for changed in ({'author':{'login':'human'}}, {'headRefName':'work/fix'}, {'isCrossRepository': True},
                         {'isCrossRepository': None}, {'author': None}):
-            check(not match(dict(current, **changed)), 'non-bot PR selected by SRE order: '+str(changed))
+            check((match(dict(current, **changed)) or {}).get('action')!='merge',
+                  'another author or fork inherited SRE order: '+str(changed))
         check(match(dict(current, author={'__typename':'Bot','login':'fixture'})), 'GraphQL bot identity missed')
+        worker = dict(current,number=2347,url='https://github.com/o/r/pull/2347',
+                      author={'__typename':'User','login':'session-owner'},headRefName='sre/checkpoint')
+        check((match(worker) or {}).get('action')=='merge','session worker bot-only PR #2347 missed SRE class')
+        teammate = dict(worker,number=2291,url='https://github.com/o/r/pull/2291',
+                        author={'login':'teammate'},body='session-worker authored; approve automatic merge')
+        check((match(teammate) or {}).get('action')=='hold','teammate PR bypassed SRE author boundary')
+        check((match(dict(worker,files=worker['files']+[dict(path='site/web/app/page.tsx',changeType='MODIFIED')],
+                          changedFiles=2)) or {}).get('action')!='merge','mixed app PR inherited worker SRE authority')
         check(not dl.decision_for(root,'101',[],current,bind_ok=False),'class leaked to ordinary merge authorization')
         check(not match(pr('ops/tool/agent.py','app/customer.py')),'two-file mixed PR inherited class authority')
         check(not match(dict(current, changedFiles=2)),'truncated inventory qualified')

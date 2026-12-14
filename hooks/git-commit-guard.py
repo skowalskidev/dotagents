@@ -1363,7 +1363,7 @@ def time_left(need: float = 0.5) -> float:
 MONITORING_ENV = ("GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 
 MONITORING_FIELDS = ("number,headRefName,headRefOid,baseRefName,state,url,isDraft,mergeable,"
-                     "mergeStateStatus,reviewDecision,statusCheckRollup,files,changedFiles,author,isCrossRepository")
+                     "mergeStateStatus,reviewDecision,statusCheckRollup,files,changedFiles,author,isCrossRepository,labels")
 
 GATE_LINE_RE = re.compile(r"\Agate: ([^\s]+) ([0-9a-f]+) (PASS|BLOCKED|N/A)(?: (hotfix|light|standard|deep)(?= |$))?([^\n]*)\Z")
 
@@ -1912,9 +1912,18 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
     if moved and fail(moved):
         return result()
     if standing_sre is not None:
-        if (not mo.registered_bot_pr(pr, spec) or pr.get("mergeStateStatus") != "CLEAN"
+        bot_owned = mo.registered_bot_pr(pr, spec)
+        worker_owned = mo.session_worker_pr(pr, _own_login(payload.get("cwd")), spec) if not bot_owned else False
+        if (not (bot_owned or worker_owned) or pr.get("mergeStateStatus") != "CLEAN"
                 or not spec.get("requiredChecks")):
-            return False, "the standing SRE order requires the registered bot, a CLEAN head and named required checks", True
+            return False, "the standing SRE order requires the registered bot or authenticated session/worker author, a CLEAN head and named required checks", True
+        if worker_owned and (not isinstance(pr.get("labels"), list) or
+                             not all(isinstance(label, dict) and isinstance(label.get("name"), str)
+                                     for label in pr["labels"])):
+            return False, "the worker PR's hold labels could not be read", True
+        if any(HOLD_LABEL_RE.search(str(label.get("name") or "")) for label in pr.get("labels") or []
+               if isinstance(label, dict)):
+            return False, "the PR carries a hold label", True
         if _delegated(payload):
             return False, "a delegated worker cannot merge under the standing SRE order", True
         for change in pr["files"]:
@@ -1922,6 +1931,10 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
             if ((standing_sre.get("paths") and not mo.matches_any(path, standing_sre["paths"]))
                     or mo.matches_any(path, standing_sre.get("exclude", []))):
                 return False, "a changed path falls outside the native standing order", True
+        if worker_owned:
+            gate_cause = worker_ship_gate_at_head(payload, spec, slug, branch, head)
+            if gate_cause:
+                return False, gate_cause, True
         return result()
     if session_id(payload) == "unknown":
         fail("the session id is missing, so its gate records cannot be read")
@@ -2035,11 +2048,52 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
     method = monitoring_merge_method(slug, str(pr.get("baseRefName") or ""), command)
     if method:
         return False, method, True
-    if session_id(payload) == "unknown":
-        return False, "the session id is missing, so its gate records cannot be read", True
+    gate_cause = ship_gate_at_head(payload, bot, slug, branch, head)
+    return (False, gate_cause, True) if gate_cause else (True, "", True)
+
+
+def worker_ship_gate_at_head(payload, spec, slug, branch, head):
+    """The newest real gate across local and every declared owner, with later vetoes preserved."""
+    if session_id(payload) == "unknown" or _delegated(payload):
+        return "the worker merge needs a parent session with readable gate records"
     ok, gates = _session_gates(payload)
     if not ok:
-        return False, "this session's ledger could not be read", True
+        return "this session's ledger could not be read"
+    records = list(gates)
+    owners = spec.get("gateOwners") or []
+    hc = _hc() if owners else ""
+    if owners and not hc:
+        return "declared gate owners could not be read without hc"
+    for owner in owners:
+        more, cause = _owner_records(hc, owner, branch)
+        if more is None:
+            return cause or "a declared gate owner's records could not be read"
+        records.extend(more)
+    on_branch = [row for row in records if row[0] == branch]
+    on_head = [row for row in on_branch if row[1] == head]
+    if not on_head:
+        return f"no landing-gate PASS is on the exact worker head {head[:12]}"
+    # A same-time veto wins; N/A never supplies a worker's required PASS.
+    newest = max(on_head, key=lambda row: (row[5], row[2] != "PASS", TIER_RANK.get(row[3], -1)))
+    status, tier = newest[2], newest[3] or ""
+    if status != "PASS" or tier not in TIER_RANK:
+        return f"the newest worker gate at {head[:12]} is {status} {tier}, not a tiered PASS"
+    required = max((TIER_RANK[row[3]] for row in on_branch if row[3] in TIER_RANK), default=-1)
+    if TIER_RANK[tier] < required:
+        return "the worker's PASS is below a tier already recorded for this branch"
+    committed = _head_committed_at(slug, head)
+    if not committed or newest[5] < committed:
+        return "the worker's PASS does not have a verified timestamp after its head commit"
+    return ""
+
+
+def ship_gate_at_head(payload, spec, slug, branch, head):
+    """A real tiered PASS on this exact head, local or from declared gate owners; no N/A waiver."""
+    if session_id(payload) == "unknown":
+        return "the session id is missing, so its gate records cannot be read"
+    ok, gates = _session_gates(payload)
+    if not ok:
+        return "this session's ledger could not be read"
     mine = [x for x in gates if x[0] == branch and x[1] == head]
     local_cause = ""
     if not mine:
@@ -2051,12 +2105,12 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
             local_cause = (f"the newest gate record at {head[:12]} is {status} {tier or '(no tier)'}, "
                            "not a PASS at a tier")
     if local_cause:
-        remote_ok, remote_cause = _remote_gate(bot, slug, branch, head, gates)
+        remote_ok, remote_cause = _remote_gate(spec, slug, branch, head, gates)
         if not remote_ok:
-            return False, local_cause + (f"; the gate owner: {remote_cause}" if remote_cause else ""), True
+            return local_cause + (f"; the gate owner: {remote_cause}" if remote_cause else "")
     if _delegated(payload):
-        return False, ("a delegated subagent hands this merge back to the parent session"), True
-    return True, "", True
+        return "a delegated subagent hands this merge back to the parent session"
+    return ""
 
 
 TIER_RANK = {"hotfix": 0, "light": 1, "standard": 2, "deep": 3}
@@ -3562,7 +3616,7 @@ def class_merge_decision(payload, command, words, where, slug, number):
     if not order:
         return None
     if order.get("action") == "hold":
-        return False, f"standing policy {order['id']} holds this PR"
+        return False, str(order.get("reason") or f"standing policy {order['id']} holds this PR")
     if _delegated(payload):
         return False, "a delegated worker cannot merge; the parent carries this standing policy"
     owner = class_owner_problem(payload, number, slug)

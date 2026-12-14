@@ -102,6 +102,7 @@ def place_worker_once(args, boundary, remote_wait=False):
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
                 'setup': bool(getattr(args, 'setup', False))}
+        unavailable = []
         for provider in order(args.brief):
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
@@ -122,11 +123,8 @@ def place_worker_once(args, boundary, remote_wait=False):
                                 'omit --on or give a platform --needs / boundary --reason')
                         forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts))
                         if not forced['placements']:
-                            if target['name'] in forced['refused']:
-                                result = forced
-                                continue  # another allowed provider may run on this legitimate target
-                            why = forced['busy'].get(target['name']) or forced['refused'].get(target['name'])
-                            return machine_allocator.BUSY, None, f'explicit target refused: {why}'
+                            unavailable.append((provider, forced))
+                            continue  # another allowed provider may run on this legitimate target
                         chosen = forced['placements'][0]
                         saved = record({'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
                                         'kind': 'placement-override', 'name': args.name, 'from': pick['name'],
@@ -140,9 +138,13 @@ def place_worker_once(args, boundary, remote_wait=False):
                 if exception:
                     why += '; override=' + exception
                 return 0, pick, why
-        why = '; '.join(f'{name}: {reason}' for name, reason in
-                        {**result['refused'], **result['busy']}.items()) or f'no registered {needs} machine'
-        return machine_allocator.BUSY if result['busy'] else machine_allocator.REFUSED, None, why
+            unavailable.append((provider, result))
+        why = '; '.join(f'{provider}/{name}: {reason}'
+                        for provider, result in unavailable
+                        for name, reason in {**result['refused'], **result['busy']}.items())
+        busy = any(result['busy'] for _, result in unavailable)
+        return (machine_allocator.BUSY if busy else machine_allocator.REFUSED), None, (
+            why or f'no registered {needs} machine')
 
 
 # A brief that names one provider ("Codex only", "Claude only", "Provider: openai") is that provider, with no
