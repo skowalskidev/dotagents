@@ -1283,6 +1283,21 @@ class PriorityHeavyHolds(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_ready_transition_wakes_queue_once_after_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = Path(tmp) / 'verify.md'
+            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | check |\n')
+            data = {'machines': [dict(LINUX, state='setup')]}
+            args = type('Args', (), dict(name='box', state='ready', pass_table=str(table)))()
+            with mock.patch.object(alloc, 'read_registry', return_value=data), \
+                    mock.patch.object(alloc, 'write_registry'), \
+                    mock.patch('work_queue.ready_machine', return_value='QUEUE NEXT: portable') as wake, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                alloc.cmd_set_state(args)
+                alloc.cmd_set_state(args)
+            wake.assert_called_once_with('box')
+            self.assertIn('QUEUE NEXT: portable', out.getvalue())
+
     def test_setup_machine_refuses_regular_place_and_set_state_needs_a_green_table(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp) / 'machines.json'

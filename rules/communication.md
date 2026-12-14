@@ -25,8 +25,8 @@ NUMBER: at most 5 bullets and 5 steps, each ≤20 words; pending-item lists use 
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
-**DO answer a status check with `obligations.py status` (tldr § Status table); scope it, a follow-up, TLDR or close-session answer to THIS session's work;** name
-another session's PR, branch or task only when Simon asks about it.
+**DO answer PR status asks across ALL his repo PRs:** tldr § PR inventory.
+**DO use `obligations.py status` (tldr § Status table) for non-PR status; scope non-PR status, follow-up, TLDR and close-session answers to THIS session's work.**
 TEST: `references/tldr-report-formats.md` § Answer-first TEST.
 
 ## Close the session: finish it, learn from it, say it can be archived

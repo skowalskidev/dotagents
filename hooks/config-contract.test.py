@@ -92,7 +92,9 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
+    ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
     ("scenario-preconditions-before-every-walk",
@@ -1372,10 +1374,28 @@ def check_refresh_merges_replay_stack_churn() -> None:
         check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
 
 
+def check_pr_status_covers_all_authored_open_prs() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
+    check(result.returncode == 0, "bin/pr_status.test.py failed:\n" + result.stdout + result.stderr)
+    rule = read("rules/communication.md")
+    check("PR status asks across ALL" in rule and "for non-PR status" in rule,
+          "communication.md again narrows PR status to session scope.")
+    ref = read("references/tldr-report-formats.md")
+    for phrase in ("## PR inventory", "every open PR authored", "--verify-answer", "no `+N more`",
+                   "a non-PR status or progress check", "--session-pr"):
+        check(phrase in ref, "PR status instructions lack " + phrase)
+
+
 def check_asks_resurface_and_roles_route() -> None:
     for test in ("obligations.test.py", "agent_roles.test.py", "observed_progress.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
+
+
+def check_ready_machine_hands_queued_work_out() -> None:
+    for test, case in (("work_queue.test.py", "ReadyMachine"), ("machine_allocator.test.py", "Cli")):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
+        check(result.returncode == 0, f"{test} {case} failed:\n" + result.stdout + result.stderr)
 
 
 def check_machine_health_native_and_owner_safe() -> None:

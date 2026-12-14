@@ -1227,6 +1227,8 @@ WHERE = ('any', 'mac')  # mac: iOS/Xcode, phone walks, the Mac's prod or Stripe-
 def queue_fits(row, machine):
     """None when this machine may take the queue row, else why not: a pin to another machine, a Mac-only row on a
     machine whose audit is not macOS, or a boundary the machine does not run. fill and work_queue.py both use it."""
+    if machine.get('state') != 'ready':
+        return 'machine in setup; task stays queued until ready'
     if row.get('machine') not in (None, machine.get('name')):
         return 'pinned to %s' % row['machine']
     if row.get('where') == 'mac' and (machine.get('audit') or {}).get('os') != 'macos':
@@ -1944,9 +1946,13 @@ def cmd_set_state(args):
         if not machine.get('audit'):
             raise SystemExit('%s stays in setup: no capability audit; run machine_allocator.py audit --name %s'
                              % (args.name, args.name))
+    was_ready = machine.get('state') == 'ready'
     machine['state'] = args.state
     write_registry(data)
     print('%s is now %s' % (args.name, args.state))
+    if args.state == 'ready' and not was_ready:
+        import work_queue
+        print(work_queue.ready_machine(args.name))
     return 0
 
 

@@ -48,6 +48,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `CLAUDE.md` | Thin **index** for all projects — points at `rules/` + `references/` and the project-boundary rule; the actual rules live in `rules/` |
 | `KPIS.md` | What the config optimizes: ask coverage, quality of results, speed of delivery, each as SLI/SLO rows with the mechanism enforcing it; every landing states its `KPI:` effect and the end-of-session learning repairs the SLO furthest from target |
 | `bin/scenario_preconditions.py` + `bin/scenario_preconditions.test.py` | Check each walk or capture step against one local scenario table. Require fresh entitlement, test subscription and running switch observations; stop on wrong tiers, stale reads or a failed switch mirror. Python standard library |
+| `bin/pr_status.py` (+ `bin/pr_status.test.py`) | Repository PR status: all authored open PRs, requested reviews, session pushes and today's merges. Paginated GitHub CLI reads, one row per PR, exact-once final-answer check. Python standard library |
 | `hooks/scenario-handoff-guard.py` + `hooks/scenario-handoff-guard.test.py` | Next-input context reports active-walk Do/Expect replies missing fresh proof for the exact draft and native session. Rechecks backend/onboarding state, client sign-in and step route through the shared checker; ordinary manual setup stays outside its scope |
 | `rules/` | **Always-on** behavioral rules (auto-loaded every session, one concern per file): `security`, `communication`, `copy-quality`, `process`, `engineering-standards`, `ui-conventions` (always-on; `paths:` scoping is ignored at user level), `skills-workflow`, `config-repo`, `connectors`, `self-healing-config`, `living-plan` |
 | `references/` | **On-demand** deep how-to catalogs (zero context cost until read; shared by `CLAUDE.md` + the `sk` skills): `research` (read at the start of every workflow run, not on demand), `contracts-and-outcomes`, `planning-and-tracking`, `parallelization`, `testing-strategy`, `dev-server-hygiene`, `ios-simulator`, `code-best-practices`, `git-pr-deploy`, `api-empirical-iteration`, `browser-debugging`, `connectors-setup`, `production-monitoring`, `project-instructions`, `skill-stack`, `user-journey-review`, `tldr-report-formats`, `mainstream-audit` (our scripts against the mainstream package or OS facility for the same job, with verdicts) |
@@ -103,7 +104,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/connector_registry.py` (+ `bin/connector_registry.test.py`) | The ONE connector loader and route resolver: reads the local registry roots named by `connectorRoots` (index, `projects/`, one file per provider, `health.json`), selects a repo's effective connector set, `resolve <capability>` orders routes by availability, circuit health, scope and key store (local key files before Supabase Vault pointers), `record` writes outcomes, `run <provider> <route> -- <cmd>` hands a local or Vault key to one command's environment without printing it (exit 75 inside the route's `quietWindow`, `--wait` sleeps it out; `quiet-check` dry-checks an MCP tool), `migrate`/`check-migration` convert legacy manifests. Python standard library |
 | `bin/connectors-provision.sh` | Generic connector engine — reads the repo's effective connector set from the loader, registers local-scope MCP servers, reports missing key files. Fetches no secrets |
 | `bin/boundaries.py` (+ `bin/boundaries.test.py`) | Profiles, one per company or client plus your own: which profile a repo belongs to, its agents' login homes (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) and `doctor` for what a profile lacks (`references/agent-hosts.md` § Profiles) |
-| `bin/worker_launch.py` | Starts a worker as a Herdr terminal on the first provider in `workerProviderOrder` (identity overlay), falling back and recording why (`references/agent-hosts.md` § Standing worker-provider order). Returns the native terminal address; saves target-side terminal/process births and transcript paths for guarded orphan cleanup. |
+| `bin/worker_launch.py` | Places every worker from live capacity, including explicit `--on` requests; logs valid platform or boundary exceptions and keeps setup verification available through `--setup`. Starts a worker as a Herdr terminal on the first provider in `workerProviderOrder` (identity overlay), falling back and recording why (`references/agent-hosts.md` § Standing worker-provider order). Returns the native terminal address; saves target-side terminal/process births and transcript paths for guarded orphan cleanup. |
 | `bin/agent_runtime.py` + `bin/codex-launch.py` + `bin/claude-launch.py` | Native host launchers; resolve per-project instruction policy before Claude or Codex starts, while Codex enforces subscription-only inference and separate service boundaries |
 | `bin/agent_runtime.test.py` + `bin/claude-launch.test.py` | Offline native host policy and launcher regression tests |
 | `bin/agent_setup.py` + `bin/codex_print.py` + `bin/capacity_probes.py` | Current-chat provider dispatch validation and the headless `codex -p` adapter; offline coverage in `bin/agent_setup.test.py` |
@@ -346,6 +347,7 @@ history build from periodic snapshots. The existing nightly job and orchestrator
 health passes. Commands and definitions: `references/machine-monitoring.md`.
 
 ### Preconditions — check first, install what's missing
+- PR inventory reuses Python and the GitHub CLI from the resolved connector route. Run `python3 bin/pr_status.test.py` offline; no new service or package is needed.
 - **Scenario setup checker:** `python3 bin/scenario_preconditions.test.py` runs offline with the existing Python runtime. Walk collectors and tables stay local to the project.
   `python3 hooks/scenario-handoff-guard.test.py` checks the next-input adapter. Existing native hook setup activates it; it adds no runtime dependency.
 - **macOS** with Xcode Command Line Tools (`xcode-select -p`), so `/usr/bin/python3`, `git` exist.
@@ -462,6 +464,8 @@ The production-data preview skill uses the existing `sk` link and project connec
 no dependency or credential. Start a new session if its name is absent from the skill catalog.
 
 ### Secrets to recreate (ask the user — never fabricate)
+
+PR inventory uses the existing repo-scoped GitHub CLI login; it adds no credential or secret store.
 These live **outside** this repo and are **not** committed. Prompt the user for each; never invent one.
 - Scenario setup checks reuse existing project connector routes. They add no credentials; keep fixture collectors and observations outside tracked config.
   Exact-draft handoff packets also stay project-local under `.context/scenario-handoffs/` and contain file references and hashes, never credential values.

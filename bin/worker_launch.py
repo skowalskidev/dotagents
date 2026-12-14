@@ -3,8 +3,9 @@
 
     worker_launch.py --name SLUG --cwd DIR [--on MACHINE|here] [--needs macos|linux|any] BRIEF
 
-Without --on, machine_allocator.place chooses and reserves a machine from live load, platform and boundary.
-Native tools and home-machine config infer macOS; --needs overrides inference. --on here is explicitly local.
+Every launch uses machine_allocator.place to choose and reserve from live load, platform and boundary.
+Native tools and home-machine config infer macOS; --needs overrides inference. Explicit --on is checked
+against placement too; a different pick needs a platform or boundary reason and still passes every hard filter.
 
 The order is agent_setup.worker_provider_order() (identity overlay `workerProviderOrder`, e.g. ["openai",
 "anthropic"]); with none, the chat's own provider. Each provider starts through its launcher (codex-launch.py,
@@ -55,6 +56,21 @@ def platform_need(args):
     return getattr(args, 'needs', None) or ('macos' if MACOS_JOB.search(args.brief) else 'any')
 
 
+def override_reason(args, target):
+    """Only a platform requirement or named credential boundary justifies a different machine."""
+    needs = getattr(args, 'needs', None)
+    os_name = (target.get('audit') or {}).get('os')
+    if needs in ('macos', 'linux') and needs == os_name:
+        return '--needs ' + needs
+    reason = (getattr(args, 'reason', None) or '').strip()
+    if re.search(r'\b(?:boundary|credentials?|login|keychain)\b', reason, re.I):
+        return reason
+    if (os_name == 'macos' and re.search(r'\b(?:macos|xcode|simulator)\b', reason, re.I)
+            or os_name == 'linux' and re.search(r'\blinux\b', reason, re.I)):
+        return reason
+    return None
+
+
 def place_worker(args, boundary):
     """Give remotes a bounded placement wait before a cool-orchestrator spill, outside the reservation lock."""
     deadline = time.monotonic() + max(0, getattr(args, 'wait_min', 0.5)) * 60
@@ -84,15 +100,45 @@ def place_worker_once(args, boundary, remote_wait=False):
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
-                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait}
+                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
+                'setup': bool(getattr(args, 'setup', False))}
         for provider in order(args.brief):
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
             if result['placements']:
                 pick = result['placements'][0]
-                machine_allocator.reserve(result['placements'], now_ts, task, getattr(args, 'label', None))
+                requested = getattr(args, 'placement_on', getattr(args, 'on', None))
+                exception = None
+                if requested is not None:
+                    target = next((m for m in machines if (m.get('local') if requested == 'here'
+                                  else requested in (m.get('name'), m.get('ssh'), m.get('herdr')))), None)
+                    if target is None:
+                        return machine_allocator.REFUSED, None, 'explicit --on is not a registered eligible machine'
+                    if target['name'] != pick['name']:
+                        exception = override_reason(args, target)
+                        if not exception:
+                            return machine_allocator.REFUSED, None, (
+                                f'explicit --on {requested} differs from allocator pick {pick["name"]}; '
+                                'omit --on or give a platform --needs / boundary --reason')
+                        forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts))
+                        if not forced['placements']:
+                            if target['name'] in forced['refused']:
+                                result = forced
+                                continue  # another allowed provider may run on this legitimate target
+                            why = forced['busy'].get(target['name']) or forced['refused'].get(target['name'])
+                            return machine_allocator.BUSY, None, f'explicit target refused: {why}'
+                        chosen = forced['placements'][0]
+                        saved = record({'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+                                        'kind': 'placement-override', 'name': args.name, 'from': pick['name'],
+                                        'to': chosen['name'], 'reason': exception, 'boundary': boundary})
+                        if not saved:
+                            return machine_allocator.REFUSED, None, 'could not record placement override; omit --on'
+                        pick = chosen
+                machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
                 why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
                 why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
+                if exception:
+                    why += '; override=' + exception
                 return 0, pick, why
         why = '; '.join(f'{name}: {reason}' for name, reason in
                         {**result['refused'], **result['busy']}.items()) or f'no registered {needs} machine'
@@ -291,8 +337,9 @@ def record(entry):
     try:
         with open(path, 'a') as f:
             f.write(json.dumps(entry) + '\n')
+        return True
     except OSError:
-        pass
+        return False
 
 
 def record_priority(args, boundary, now_ts=None):
@@ -487,6 +534,7 @@ def update_admission(ssh_on, launcher):
 def launch(args, run=subprocess.run, sleep=time.sleep):
     args = copy.copy(args)
     explicit = args.on is not None
+    args.placement_on = args.on
     if args.on == 'here':
         args.on = None
     # Reject an unsupported brief before placement makes any machine probes.
@@ -494,33 +542,30 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
-    if not explicit:
+    try:
+        boundary = repo_boundary(args.cwd, args.on if explicit else None, ident, run, strict=True)
+    except ValueError as exc:
+        return 2, {'name': args.name, 'error': str(exc)}
+    if getattr(args, 'boundary', None) and args.boundary != boundary:
+        return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
+    rc, pick, reason = place_worker(args, boundary)
+    if rc:
+        print(f'placement: none reason={reason}', file=sys.stderr)
+        return rc, {'name': args.name, 'error': reason}
+    args.on = None if pick['local'] else pick['name']
+    print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
+    if args.on and not explicit:
+        # Home-relative worktree layout is shared across machines; absolute homes differ.
+        ssh_on, _ = targets(args.on, run)
+        home = remote_home(ssh_on, run)
+        if not home:
+            return 2, {'name': args.name, 'error': f'cannot resolve home on {args.on}'}
         try:
-            boundary = repo_boundary(args.cwd, None, ident, run, strict=True)
-        except ValueError as exc:
-            return 2, {'name': args.name, 'error': str(exc)}
-        if getattr(args, 'boundary', None) and args.boundary != boundary:
-            return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
-        rc, pick, reason = place_worker(args, boundary)
-        if rc:
-            print(f'placement: none reason={reason}', file=sys.stderr)
-            return rc, {'name': args.name, 'error': reason}
-        args.on = None if pick['local'] else pick['name']
-        print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
-        if args.on:
-            # Home-relative worktree layout is shared across machines; absolute homes differ.
-            ssh_on, _ = targets(args.on, run)
-            home = remote_home(ssh_on, run)
-            if not home:
-                return 2, {'name': args.name, 'error': f'cannot resolve home on {args.on}'}
-            try:
-                relative = Path(args.cwd).relative_to(Path.home())
-            except ValueError:
-                pass  # A machine-independent absolute path is already the caller's target path.
-            else:
-                args.cwd = str(Path(home) / relative)
-    else:
-        print(f'placement: {args.on or "here"} reason=explicit --on', file=sys.stderr)
+            relative = Path(args.cwd).relative_to(Path.home())
+        except ValueError:
+            pass  # A machine-independent absolute path is already the caller's target path.
+        else:
+            args.cwd = str(Path(home) / relative)
     if not explicit:
         # Placement can change both --on and cwd; validate that context before provider auth.
         problem = connector_problem(args)
@@ -608,7 +653,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--name', required=True)
     p.add_argument('--cwd', required=True)
-    p.add_argument('--on', help='explicit machine override; here runs locally; omitted uses machine_allocator.place')
+    p.add_argument('--on', help='requested machine, checked against allocator placement; default: omit')
+    p.add_argument('--reason', help='platform or credential-boundary reason for a different --on target; logged')
+    p.add_argument('--setup', action='store_true', help='setup/verification work may run before a machine is ready')
     p.add_argument('--needs', choices=('macos', 'linux', 'any'),
                    help='platform requirement; default inferred from the brief (native tools/home config need macOS)')
     p.add_argument('--parent')
