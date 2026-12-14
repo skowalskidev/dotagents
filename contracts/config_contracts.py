@@ -1920,6 +1920,7 @@ CONTRACTS: dict[str, dict] = {
             "count prints 'used the home machine for N data requests' with what each read answered, for the hand-back.",
             "No daemon: start/serve subscribe to hc events for one task, capped at 10 hours and 100 reads, ending on worker exit, task-done marker or explicit timeout.",
             "Fixed home-owned mode-600 templates bind task, terminal birth, session, origin, project and boundary; writes, untemplated reads and metered calls never reach the executor.",
+            "Checkpoint bindings generate typed UTC windows and pinned merge SHA parameters on home; SQL and Logs reads share the monitor one-statement validator and remain inside task expiry.",
             "Quiet-window reads defer then execute automatically; result projection drops PII columns, signed home-only receipts bind actual data, and direct worker replies require no orchestrator chat turn.",
             "Python 3.9+, standard library only; keep bin/data_broker.test.py passing under /usr/bin/python3.",
         ],

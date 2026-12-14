@@ -37,6 +37,11 @@ import hashlib
 import fcntl
 import hmac
 import selectors
+import stat
+import math
+import copy
+import importlib.util
+import urllib.parse
 import time
 from pathlib import Path
 import urllib.request
@@ -102,6 +107,9 @@ def parse(text: str) -> list:
             key, _, value = part.partition(":")
             fields[key.strip().lower()] = value.strip()
         row = {k: fields.get(k, "") for k in ("capability", "query", "answers", "why")}
+        for name in ("checkpoint-minutes", "day-offset"):
+            if fields.get(name):
+                row[name] = fields[name]
         if fields.get("request-id"):
             row["request_id"] = fields["request-id"]
         reqs.append(row)
@@ -189,7 +197,12 @@ def redact(text: str) -> str:
 
 def _log(rows: list, path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        os.close(fd)
+        raise ValueError("broker log is not a regular owner-held file")
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         for r in rows:
@@ -230,9 +243,9 @@ def gate(text: str, task: str, terminal: str, path: str = LOG, known=registry_kn
     return out
 
 
-def reply(task: str, terminal: str, body: str, path: str = LOG, send=None) -> str:
-    text = "DATA RESULT (from the home machine; secrets and personal data redacted):\n" + redact(body)
-    (send or (lambda t, m: subprocess.run(["hc", "send", t, m], check=True)))(terminal, text)
+def reply(task: str, terminal: str, body: str, path: str = LOG, send=None, projected=False, timeout=20) -> str:
+    text = "DATA RESULT (from the home machine; secrets and personal data redacted):\n" + (body if projected else redact(body))
+    (send or (lambda t, m: subprocess.run(["hc", "send", t, m], check=True, timeout=timeout)))(terminal, text)
     _log([{"t": "reply", "at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"), "task": task, "terminal": terminal}], path)
     return text
 
@@ -253,7 +266,7 @@ def count(task: str, path: str = LOG) -> str:
 
 
 # Automatic execution accepts immutable home-owned templates, never worker-supplied code or SQL.
-PII_COLUMN = re.compile(r"(?:email|phone|password|passwd|secret|token|credential|address|full_?name|first_?name|last_?name|user_?id|customer_?id)", re.I)
+PII_COLUMN = re.compile(r"(?:email|phone|password|passwd|secret|token|credential|address|full_?name|first_?name|last_?name|user_?id|customer_?id|api_?key|ssn|social_?security|tax_?id|date_?of_?birth)", re.I)
 MAX_BODY = 1024 * 1024
 
 
@@ -261,8 +274,58 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def project_rows(value, columns):
-    """A positive column allowlist plus sensitive-column removal; no nested/free-form objects."""
+def project_value(value, schema=None):
+    """Project a small JSON Schema subset, never pass unknown nested fields through."""
+    schema = schema or {}
+    if "enum" in schema:
+        if value not in schema["enum"]:
+            raise ValueError("aggregate enum outside approved schema")
+        return redact(value) if isinstance(value, str) else value
+    kind = schema.get("type")
+    if value is None:
+        if kind in (None, "null") or isinstance(kind, list) and "null" in kind:
+            return None
+        raise ValueError("unexpected null aggregate")
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), None)
+    if isinstance(value, dict):
+        if kind != "object":
+            raise ValueError("nested aggregate needs an explicit object schema")
+        properties = schema.get("properties", {})
+        return {k: project_value(v, properties[k]) for k, v in value.items()
+                if k in properties and not PII_COLUMN.search(k)}
+    if isinstance(value, list):
+        if kind != "array" or not isinstance(schema.get("items"), dict) or len(value) > 10000:
+            raise ValueError("nested aggregate needs a bounded array schema")
+        return [project_value(v, schema["items"]) for v in value]
+    if isinstance(value, bool):
+        if kind not in (None, "boolean"):
+            raise ValueError("aggregate type mismatch")
+        return value
+    if isinstance(value, (int, float)):
+        if kind not in (None, "integer", "number") or not math.isfinite(value) or kind == "integer" and not isinstance(value, int):
+            raise ValueError("aggregate numeric type mismatch")
+        return value
+    if not isinstance(value, str) or kind not in (None, "string"):
+        raise ValueError("aggregate scalar type mismatch")
+    if schema.get("format") == "date-time":
+        return utc_time(value).isoformat()
+    if len(value) > schema.get("maxLength", 500):
+        raise ValueError("aggregate string exceeds approved length")
+    if "pattern" in schema and not re.fullmatch(schema["pattern"], value):
+        raise ValueError("aggregate code outside approved pattern")
+    return redact(value)
+
+
+def utc_time(value):
+    at = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if at.tzinfo is None or at.utcoffset() != dt.timedelta(0):
+        raise ValueError("checkpoint timestamps must be explicit UTC")
+    return at
+
+
+def project_rows(value, columns, schema=None):
+    """Positive field projection, sensitive names removed even from an explicit allowlist."""
     if not isinstance(value, list) or len(value) > 10000:
         raise ValueError("read result must be a bounded list of aggregate rows")
     allowed = {c for c in columns if isinstance(c, str) and not PII_COLUMN.search(c)}
@@ -272,20 +335,68 @@ def project_rows(value, columns):
             raise ValueError("read result rows must be objects")
         clean = {}
         for key, item in row.items():
-            if key not in allowed or isinstance(item, (list, dict)):
+            if key not in allowed:
                 continue
-            if item is None or isinstance(item, (bool, int, float)):
-                clean[key] = item
-            elif isinstance(item, str):
-                clean[key] = redact(item[:500])
+            if isinstance(item, (list, dict)) and key not in (schema or {}):
+                continue
+            clean[key] = project_value(item, (schema or {}).get(key))
         out.append(clean)
     return out
+
+
+_MONITOR = None
+
+
+def read_sql(query):
+    """Reuse the monitor's one-statement SQL rule and the existing secret-probe gate."""
+    global _MONITOR
+    if SECRET_VALUE.search(query):
+        raise ValueError("secret-value probes are not read templates")
+    if _MONITOR is None:
+        spec = importlib.util.spec_from_file_location("broker_monitor", str(Path(__file__).with_name("health-pulse.py")))
+        _MONITOR = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_MONITOR)
+    return _MONITOR.render_sql(query, _now(), _now())
+
+
+def bind_template(template, config, request, now):
+    """Generate typed checkpoint parameters on home; worker chooses only an approved checkpoint/offset."""
+    bound = copy.deepcopy(template)
+    if not template.get("bindings"):
+        return bound
+    if template["bindings"] != "rollout-checkpoint":
+        raise ValueError("unknown checkpoint binding")
+    scope = config.get("rollout_scope") or {}
+    start = utc_time(scope["exposed_at"])
+    minutes = int(request.get("checkpoint-minutes", ""))
+    offset = int(request.get("day-offset", "0"))
+    if minutes not in (15, 60, 120, 240, 480) or offset not in range(8):
+        raise ValueError("checkpoint/offset outside approved set")
+    end = start + dt.timedelta(minutes=minutes)
+    if end > now:
+        raise ValueError("checkpoint end has not elapsed")
+    sha = scope.get("original_merge_sha", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("checkpoint needs its verified merge SHA")
+    if template["adapter"] == "supabase-sql":
+        if offset:
+            raise ValueError("SQL checkpoint does not accept a log day offset")
+        bound["parameters"] = [start.isoformat(), end.isoformat(), sha]
+    bound["window"] = [(start - dt.timedelta(days=offset)).isoformat(), (end - dt.timedelta(days=offset)).isoformat()]
+    bound["day_offset"] = offset
+    return bound
+
+
+def task_finished(screen, task):
+    """A standalone marker at the end of the completed response, never an instruction in its history."""
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    return bool(lines and lines[-1] == "BROKER DONE: " + task)
 
 
 def result_receipt(config, template, rows, route, now=None, key=None):
     """Measurement provenance only: this receipt never grants human authorization."""
     import decision_ledger
-    rows = project_rows(rows, template["columns"])
+    rows = project_rows(rows, template["columns"], template.get("schema"))
     scope = config.get("rollout_scope") or {}
     entry = dict(t="data-broker-result", at=(now or _now()).isoformat(), task=config["task"],
                  terminal=config["terminal"], terminal_birth=config["terminal_birth"],
@@ -305,6 +416,52 @@ def verify_result_receipt(entry, key=None):
             and entry.get("result_sha256") == digest(entry["result"])
             and entry.get("template_sha256") == digest(entry.get("template"))
             and hmac.compare_digest(str(entry.get("sig", "")), decision_ledger._sig(entry, key)))
+
+
+def validate_templates(templates):
+    """The shared admission check for registration and dispatched task configs."""
+    ids = set()
+    for template in templates:
+        if not isinstance(template, dict) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,127}", template.get("id", "")):
+            raise ValueError("invalid read template id")
+        if template["id"] in ids:
+            raise ValueError("duplicate read template id")
+        ids.add(template["id"])
+        if template.get("adapter") not in ("supabase-sql", "supabase-logs") or template.get("capability") != "supabase.read":
+            raise ValueError("automatic templates support the Supabase read-only adapter; other kinds stay gated")
+        if template.get("cost") != "unmetered":
+            raise ValueError("metered/free-trial calls require per-call spend approval outside the runner")
+        if not isinstance(template.get("columns"), list) or not template["columns"]:
+            raise ValueError("read template needs explicit output columns")
+        req = dict(capability=template["capability"], query=template.get("query", ""), answers="template validation")
+        v, _ = verdict(dict(req, query="SELECT 1"), lambda cap: True, _now().replace(minute=0))
+        if v != "run":
+            raise ValueError("read template capability is not read-only")
+        read_sql(req["query"])
+        if any(not isinstance(c, str) or PII_COLUMN.search(c) for c in template["columns"]):
+            raise ValueError("read template includes a sensitive output column")
+    if not ids:
+        raise ValueError("broker config needs at least one fixed read template")
+    return templates
+
+
+def register_templates(path, log=LOG):
+    """Record validated inactive definitions; no merge SHA, exposure or read is invented."""
+    import config_home
+    import decision_ledger
+    if not config_home.is_home()[0]:
+        raise ValueError("templates register only on the home machine")
+    source = Path(path)
+    info = source.stat()
+    if source.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("template set must be a mode-600 home-owned regular file")
+    bundle = json.loads(source.read_text())
+    templates = validate_templates(bundle["templates"])
+    entry = dict(t="data-broker-templates", at=_now().isoformat(), source=str(source),
+                 templates=templates, template_set_sha256=digest(templates), active=False)
+    entry["sig"] = decision_ledger._sig(entry)
+    _log([entry], log)
+    return {"registered": [t["id"] for t in templates], "template_set": entry["template_set_sha256"][:24], "active": False}
 
 
 def load_service_config(path, now=None, registry=None):
@@ -334,34 +491,23 @@ def load_service_config(path, now=None, registry=None):
     config["token_env"] = conf.get("tokenEnv", "SUPABASE_ACCESS_TOKEN")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", config["task"]):
         raise ValueError("invalid task identifier")
-    ids = set()
-    for template in config["templates"]:
-        if not isinstance(template, dict) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", template.get("id", "")):
-            raise ValueError("invalid read template id")
-        if template["id"] in ids:
-            raise ValueError("duplicate read template id")
-        ids.add(template["id"])
-        if template.get("adapter") != "supabase-sql" or template.get("capability") != "supabase.read":
-            raise ValueError("automatic templates support the Supabase read-only adapter; other kinds stay gated")
-        if template.get("cost") != "unmetered":
-            raise ValueError("metered/free-trial calls require per-call spend approval outside the runner")
-        if not config["supabase_ref"] or not isinstance(template.get("columns"), list) or not template["columns"]:
-            raise ValueError("read template needs the registry project ref and explicit output columns")
-        req = dict(capability=template["capability"], query=template.get("query", ""), answers="template validation")
-        v, _ = verdict(req, lambda cap: True, at.replace(minute=0))
-        if v != "run" or not re.match(r"^\s*(select|with)\b", req["query"], re.I):
-            raise ValueError("read template is not a read-only SELECT/WITH")
-    if not ids:
-        raise ValueError("broker config needs at least one fixed read template")
+    if not config["supabase_ref"]:
+        raise ValueError("registry project ref missing")
+    validate_templates(config["templates"])
     return config
 
 
-def execute_template(config, template, registry=None, opener=None, now=None):
+def execute_template(config, template, registry=None, opener=None, now=None, clock=None):
     """Resolve and try routes in order, rechecking quiet gates before loading any credential."""
     import connector_registry
     registry = registry or connector_registry
     opener = opener or urllib.request.urlopen
-    at = now or _now()
+    at_time = clock or (lambda: now or _now())
+    at = at_time()
+    if QUIET[0] <= at.minute <= QUIET[1]:
+        return {"verdict": "deferred", "reason": "production quiet window"}
+    if registry.origin(config["cwd"]) != config["origin"]:
+        raise ValueError("broker project origin changed")
     routes, boundary, project = registry.resolve(template["capability"], config["cwd"], at=at)
     if boundary != config["boundary"] or project != config["project"]:
         raise ValueError("read route identity differs from dispatch")
@@ -369,32 +515,59 @@ def execute_template(config, template, registry=None, opener=None, now=None):
         if route.get("blocker") or route.get("related"):
             continue
         provider, route_id = route["provider"], route["route"]
+        at = at_time()
         located = registry.locate(provider, route_id, config["cwd"])
-        root, raw, _ = located
+        root, raw, located_project = located
+        if located_project != config["project"]:
+            raise ValueError("route project changed")
         hit = registry.quiet_block(registry.route_windows(root, raw), at, project)
         if hit:
             return {"verdict": "deferred", "reason": "connector quiet window"}
         # An MCP-only path cannot run in a stdlib process; record it and take the next route.
         secret = registry.secret_location(raw) or {}
-        if provider != "supabase" or route.get("kind") != "api" or config["token_env"] not in secret.get("var", []):
+        if provider != "supabase" or route.get("kind") != "api" or config["token_env"] not in (secret.get("var") or [secret.get("env")]):
             registry.record(provider, route_id, "fail", config["cwd"], reason="automatic read-only SQL adapter unavailable on this route")
             continue
         try:
-            env = registry.route_env(provider, route_id, config["cwd"], located=located)
+            def bounded_open(request, timeout=15):
+                left = (utc_time(config["expires"]) - at_time()).total_seconds()
+                if left <= 0:
+                    raise ValueError("task expired before credential read")
+                return opener(request, timeout=min(timeout, left))
+            env = registry.route_env(provider, route_id, config["cwd"], located=located, opener=bounded_open)
             token = env.get(config["token_env"])
             if not token:
                 raise ValueError("configured read token variable missing")
-            query = template["query"]
-            url = "https://api.supabase.com/v1/projects/" + config["supabase_ref"] + "/database/query/read-only"
-            request = urllib.request.Request(url, method="POST", headers={"Authorization": "Bearer " + token,
-                      "Content-Type": "application/json"}, data=json.dumps({"query": "set local statement_timeout = '15s'; " + query}).encode())
-            with opener(request, timeout=30) as response:
+            query = read_sql(template["query"])
+            base = "https://api.supabase.com/v1/projects/" + config["supabase_ref"]
+            if template["adapter"] == "supabase-logs":
+                window = template.get("window")
+                if not window or len(window) != 2:
+                    raise ValueError("logs template needs a bound elapsed window")
+                params = {"sql": query, "iso_timestamp_start": window[0], "iso_timestamp_end": window[1]}
+                request = urllib.request.Request(base + "/analytics/endpoints/logs?" + urllib.parse.urlencode(params),
+                                                headers={"Authorization": "Bearer " + token})
+            else:
+                body = {"query": "set local statement_timeout = '15s'; " + query}
+                if "parameters" in template:
+                    body["parameters"] = template["parameters"]
+                request = urllib.request.Request(base + "/database/query/read-only", method="POST", headers={
+                    "Authorization": "Bearer " + token, "Content-Type": "application/json"}, data=json.dumps(body).encode())
+            at = at_time()
+            remaining = (utc_time(config["expires"]) - at).total_seconds()
+            if remaining <= 0:
+                return {"verdict": "expired", "reason": "task expired before provider call"}
+            if QUIET[0] <= at.minute <= QUIET[1] or registry.quiet_block(registry.route_windows(root, raw), at, project):
+                return {"verdict": "deferred", "reason": "connector quiet window"}
+            with opener(request, timeout=min(30, remaining)) as response:
                 raw_body = response.read(MAX_BODY + 1)
             if len(raw_body) > MAX_BODY:
                 raise ValueError("result exceeds aggregate response budget")
             result = json.loads(raw_body)
             if isinstance(result, dict) and "result" in result:
                 result = result["result"]
+            if not isinstance(result, list):
+                raise ValueError("provider did not return an aggregate result list")
             rows = result
             # Mask the actual key too, not only familiar credential shapes.
             rows = json.loads(json.dumps(rows).replace(token, "[secret]"))
@@ -430,26 +603,47 @@ class TaskBroker:
 
     def step(self):
         for rid, req in list(self.pending.items()):
-            v, why = verdict(req, lambda cap: True, self.now())
+            remaining = (utc_time(self.config["expires"]) - self.now()).total_seconds()
+            if remaining <= 0:
+                self.done.add(rid)
+                del self.pending[rid]
+                self.audit_line("expired")
+                continue
             template = next((t for t in self.config["templates"] if req["capability"] == t["capability"]
                              and req["query"] in (t["query"], "template:" + t["id"])), None)
+            checked = dict(req, query="SELECT 1") if template else req
+            v, why = verdict(checked, lambda cap: True, self.now())
             if v == "run" and template is None:
                 v, why = "refused", "request does not match a home-approved read template"
             if v == "run" and self.reads >= 100:
                 v, why = "refused", "task read budget exhausted"
             if v == "deferred":
-                continue  # stays pending; event loop wakes at the first permitted minute
+                continue
             receipt = None
             if v == "run":
-                result = self.execute(self.config, template, now=self.now())
+                try:
+                    bound = bind_template(template, self.config, req, self.now())
+                    self.reads += 1  # failed attempts consume the same bounded request budget
+                    result = self.execute(self.config, bound, now=self.now(), clock=self.now)
+                except (ValueError, KeyError):
+                    result = {"verdict": "refused", "reason": "invalid checkpoint/template binding"}
                 v, why = result["verdict"], result.get("reason", "")
                 if v == "deferred":
+                    self.reads -= 1
+                    continue
+                if self.now() >= utc_time(self.config["expires"]):
+                    self.done.add(rid)
+                    del self.pending[rid]
+                    self.audit_line("expired")
                     continue
                 if v == "ran":
-                    self.reads += 1
-                    receipt = result_receipt(self.config, template, result["rows"], result["route"], self.now(), self.key)
-                    _log([receipt], self.log)
-                    body = json.dumps({"receipt": digest(receipt)[:24], "result": receipt["result"]}, ensure_ascii=False)
+                    try:
+                        receipt = result_receipt(self.config, bound, result["rows"], result["route"], self.now(), self.key)
+                        _log([receipt], self.log)
+                        body = json.dumps({"receipt": digest(receipt)[:24], "result": receipt["result"]}, ensure_ascii=False)
+                    except ValueError:
+                        receipt = None
+                        v, body = "refused", "read result does not match the approved aggregate schema"
                 else:
                     body = v + ": " + why
             else:
@@ -458,14 +652,22 @@ class TaskBroker:
                        terminal=self.config["terminal"], capability=req["capability"],
                        answers=redact(req["answers"]), verdict="run" if v == "ran" else v,
                        request_id=rid)], self.log)
-            # Direct reply, never via the orchestrator's chat turn.
-            reply(self.config["task"], self.config["terminal"], body, self.log, self.send)
+            remaining = (utc_time(self.config["expires"]) - self.now()).total_seconds()
+            if remaining <= 0:
+                self.audit_line("expired")
+                return
+            reply(self.config["task"], self.config["terminal"], body, self.log, self.send,
+                  projected=bool(receipt), timeout=min(20, remaining))
             self.done.add(rid)
             del self.pending[rid]
             self.audit_line(v)
             if receipt and receipt.get("scope"):
-                import guarded_rollback
-                guarded_rollback.dispatch_result(receipt, self.config["cwd"])
+                try:
+                    import guarded_rollback
+                    guarded_rollback.dispatch_result(receipt, self.config["cwd"])
+                except ImportError:
+                    # Observation succeeds; mitigation remains visibly unverified until its runtime lands.
+                    self.audit_line("mitigation-blocked: guarded rollback runtime unavailable")
 
 
 def start_service(path, parent=None, run=subprocess.run):
@@ -475,8 +677,8 @@ def start_service(path, parent=None, run=subprocess.run):
     terminal = json.loads(meta.stdout)
     if terminal.get("state") != "live" or terminal.get("created_ms") != config["terminal_birth"]:
         raise ValueError("worker is not the live terminal bound to the task")
-    cmd = ["hc", "run", "--bg", "--name", "broker-" + re.sub(r"[^a-zA-Z0-9_-]", "-", config["task"])[:60],
-           "--cwd", config["cwd"], "--outlive-parent"]
+    cmd = ["hc", "run", "--bg", "--name", "broker-" + re.sub(r"[^a-z0-9_-]", "-", config["task"].lower())[:16] + "-" + digest(config["task"])[:8],
+           "--cwd", config["cwd"], "--outlive-parent", "--no-notify"]
     if parent:
         cmd += ["--parent", parent]
     cmd += [sys.executable, str(Path(__file__).resolve()), "serve", "--config", str(Path(path).resolve())]
@@ -507,17 +709,21 @@ def serve(path, max_seconds=36000):
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     selector = selectors.DefaultSelector()
     selector.register(events.stdout, selectors.EVENT_READ)
+    initial_turn, saw_working = None, False
     try:
         while time.monotonic() < deadline:
             state = hc_json("get")
+            if initial_turn is None:
+                initial_turn = state.get("turn", 0)
             if state.get("created_ms") != config["terminal_birth"]:
                 raise ValueError("worker terminal identity changed")
             if state.get("state") != "live":
                 return 0
             status = state.get("status") or {}
+            saw_working = saw_working or status.get("state") == "working"
             if status.get("state") in ("done", "blocked", "idle"):
                 screen = hc_json("read").get("text", "")
-                if "BROKER DONE: " + config["task"] in screen:
+                if (saw_working or broker.reads or state.get("turn", 0) > initial_turn) and task_finished(screen, config["task"]):
                     return 0
                 broker.collect(screen, state.get("turn", 0))
             broker.step()
@@ -558,6 +764,8 @@ def main(argv: list) -> int:
     r.add_argument("--task", required=True)
     r.add_argument("--terminal", required=True)
     r.add_argument("--file", required=True)
+    register = sub.add_parser("register")
+    register.add_argument("--file", required=True)
     start = sub.add_parser("start")
     start.add_argument("--config", required=True)
     start.add_argument("--parent")
@@ -573,6 +781,8 @@ def main(argv: list) -> int:
     elif a.cmd == "reply":
         reply(a.task, a.terminal, open(a.file).read())
         print("sent to %s" % a.terminal)
+    elif a.cmd == "register":
+        print(json.dumps(register_templates(a.file)))
     elif a.cmd == "start":
         print(start_service(a.config, a.parent))
     elif a.cmd == "serve":

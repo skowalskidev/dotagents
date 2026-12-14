@@ -587,17 +587,25 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   It runs at most 10 hours or 100 reads, ends on worker exit or `BROKER DONE: <task>`, and reports an
   explicit timeout. Close its owned Herdr terminal with the task. No daemon, LaunchAgent or cron.
 - **DO pre-approve fixed read templates once per task**, including every guarded-rollout checkpoint.
+  Run `data_broker.py register --file <private-template-set>` to validate and record inactive definitions;
+  bind the task only after the original PR is actually merged/deployed and exposure is confirmed.
   The config binds `version: 1`, `task`, `terminal`, its `terminal_birth` (`hc get` created_ms), the
   original `session_id`, home `cwd`, exact `origin`, registry `boundary` and `project`, and UTC `expires`.
   Its `templates` list holds `id`, `capability`, `adapter`, `cost`, fixed `query` and allowed `columns`.
-  Automatic execution currently supports `supabase.read` with `adapter: supabase-sql` and
+  Automatic execution supports `supabase.read` with `adapter: supabase-sql` or `supabase-logs` and
   `cost: unmetered`; other adapters remain gated, never executed as worker-supplied shell commands.
   Obtain project refs and token variable names only from the selected registry manifest.
   Keep task configs and actual SQL in private task state, never the public config repository.
 - **DO have workers request `query: template:<id>`** (or the exact approved SQL), with a unique
-  `request-id` per checkpoint. Templates accept no worker substitutions. A changed query is refused.
+  `request-id` per checkpoint. Templates accept no worker SQL substitutions. A changed query is refused.
+  A `bindings: rollout-checkpoint` template accepts only `checkpoint-minutes` 15/60/120/240/480
+  and log `day-offset` 0–7. Home binds the recorded UTC exposure time, elapsed checkpoint end and
+  verified merge SHA as API parameters, never interpolated SQL. Unmerged/unexposed registrations
+  remain unbound and execute nothing. Nested aggregates use an explicit `schema` per output column
+  with JSON Schema type/properties/items/enum/format fields; unknown object properties are dropped.
   `serve` applies the existing read-only/credential gates, resolves and records registry routes in
-  order, and uses the provider's read-only SQL endpoint with a 15-second statement timeout.
+  order, and uses the provider's read-only SQL endpoint with a 15-second statement timeout, or its Logs
+  API with generated UTC window parameters. Both reads are bounded by the remaining task lifetime.
   It defers :20-:35 UTC until :36 automatically, rechecks connector quiet windows before loading a
   credential, and refuses metered or free-trial reads without consuming them. Per-call spend approval
   remains outside this runner. A pending read survives a worker turn while the task runner is alive.

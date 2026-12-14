@@ -129,7 +129,7 @@ from unittest import mock
 
 TEMPLATE = {"id": "arm-counts", "capability": "supabase.read", "adapter": "supabase-sql",
             "cost": "unmetered", "query": "select arm, count(*) as n from public.events group by arm",
-            "columns": ["arm", "n", "email", "user_id"]}
+            "columns": ["arm", "n"]}
 CONFIG = {"version": 1, "task": "watch-12", "terminal": "box/t4", "terminal_birth": 42,
           "session_id": "original-session", "cwd": "/fixture/repo", "origin": "https://example.invalid/o/r",
           "boundary": "work", "project": "fixture", "expires": "2026-12-01T15:00:00+00:00",
@@ -265,6 +265,89 @@ with mock.patch.object(db, "load_service_config", return_value=CONFIG), \
      mock.patch.object(db.subprocess, "run", return_value=Completed({"state": "finished", "created_ms": 42})):
     check(db.serve("/fixture/task.json") == 0, "stopped worker did not end task reader")
 check(events.stopped and selector.closed and events.stdout.closed, "task reader leaked its event subscription")
+
+
+# Safety-review regressions: marker text, expiry inside a batch, SQL admission, Vault, PII and typed JSON.
+check(not db.task_finished("When finished emit BROKER DONE: watch-12\n" + BLOCK, "watch-12"),
+      "completion instruction in a launch brief ended the broker")
+check(db.task_finished("completed response\nBROKER DONE: watch-12", "watch-12"), "standalone final completion marker missed")
+with tempfile.TemporaryDirectory() as d:
+    clock = [AT]
+    expiring = copy.deepcopy(CONFIG); expiring["expires"] = (AT + dt.timedelta(seconds=5)).isoformat()
+    calls, sent = [], []
+    def slow(config, template, **kw):
+        calls.append(template["id"]); clock[0] += dt.timedelta(seconds=8)
+        return {"verdict": "ran", "rows": [{"arm": "new", "n": 1}], "route": {"provider": "supabase", "route": "supabase-mgmt"}}
+    broker = db.TaskBroker(expiring, execute=slow, send=lambda *args: sent.append(args), now=lambda: clock[0],
+                           log=str(Path(d)/"r.jsonl"), key=b"fixture-key")
+    broker.collect(BLOCK + "- capability: supabase.read | query: template:arm-counts | answers: second | why: x | request-id: second\n", 1)
+    broker.step()
+    check(len(calls) == 1 and not sent, "read or delivery started after the task expired")
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d)/"config.json"; path.touch(mode=0o600)
+    for sql in ("select 1; select 2", "select digest(value, 'sha256') from public.settings", "select 1; reset role"):
+        bad = copy.deepcopy(CONFIG); bad["templates"][0]["query"] = sql; path.write_text(json.dumps(bad))
+        try:
+            db.load_service_config(path, now=AT, registry=Registry)
+            check(False, "unsafe SQL template admitted: " + sql)
+        except (ValueError, db._MONITOR.ProbeError):
+            pass
+    bad = copy.deepcopy(CONFIG); bad["templates"][0]["columns"] += ["api_key", "ssn"]; path.write_text(json.dumps(bad))
+    try:
+        db.load_service_config(path, now=AT, registry=Registry)
+        check(False, "sensitive columns admitted")
+    except ValueError:
+        pass
+    log = Path(d)/"existing.jsonl"; log.touch(mode=0o644); log.chmod(0o644)
+    db._log([{"t":"fixture"}], str(log))
+    check(log.stat().st_mode & 0o777 == 0o600, "existing broadly-readable log was not tightened")
+with mock.patch.object(Registry, "secret_location", return_value={"store":"vault", "env":"FIXTURE_TOKEN"}):
+    result = db.execute_template(CONFIG, TEMPLATE, registry=Registry, opener=opener, now=AT)
+check(result["verdict"] == "ran", "valid Vault-backed read route refused before credential loader")
+with tempfile.TemporaryDirectory() as d:
+    sent = []
+    def huge(config, template, **kw):
+        return {"verdict":"ran", "rows":[{"arm":"new", "n":1234567890, "api_key":"fixture-sensitive", "ssn":"fixture-sensitive"}],
+                "route":{"provider":"supabase", "route":"supabase-mgmt"}}
+    broker = db.TaskBroker(CONFIG, execute=huge, send=lambda t,m: sent.append(m), now=lambda: AT,
+                           log=str(Path(d)/"r.jsonl"), key=b"fixture-key")
+    broker.collect(BLOCK, 1); broker.step()
+    delivered = json.loads(sent[0].split("\n",1)[1])["result"]
+    receipt = next(json.loads(line) for line in Path(broker.log).read_text().splitlines() if '"t": "data-broker-result"' in line)
+    check(delivered == receipt["result"] == [{"arm":"new", "n":1234567890}], "typed delivery changed signed numeric aggregates")
+    check(db.project_rows([{"api_key":"x", "ssn":"y"}], ["api_key","ssn"]) == [{}], "explicit PII allowlist bypassed projection")
+
+# Checkpoint arguments are typed home bindings, not SQL interpolation. Nested schemas keep only approved data.
+rollout = copy.deepcopy(CONFIG); rollout["rollout_scope"] = {"exposed_at":"2026-12-01T09:00:00Z", "original_merge_sha":"a"*40}
+checkpoint = dict(TEMPLATE, bindings="rollout-checkpoint", query="select $1::timestamptz,$2::timestamptz,$3::text")
+bound = db.bind_template(checkpoint, rollout, {"checkpoint-minutes":"15"}, AT)
+check(bound["parameters"] == ["2026-12-01T09:00:00+00:00","2026-12-01T09:15:00+00:00","a"*40], "checkpoint parameters were not generated on home")
+for request in ({"checkpoint-minutes":"15; drop table x"}, {"checkpoint-minutes":"16"}, {"checkpoint-minutes":"15","day-offset":"8"}):
+    try:
+        db.bind_template(checkpoint, rollout, request, AT)
+        check(False,"invalid checkpoint input accepted")
+    except ValueError:
+        pass
+schema = {"checkpoint":{"type":"object","properties":{"window":{"type":"object","properties":{"t0":{"type":"string","format":"date-time"}}},
+          "arms":{"type":"array","items":{"type":"object","properties":{"arm":{"enum":["new","control"]},"n":{"type":"integer"}}}}}}}
+rows = db.project_rows([{"checkpoint":{"window":{"t0":"2026-12-01T09:00:00Z","email":"private@example.com"},
+                       "arms":[{"arm":"new","n":200,"api_key":"x"}],"ssn":"x"}}], ["checkpoint"], schema)
+check(rows == [{"checkpoint":{"window":{"t0":"2026-12-01T09:00:00+00:00"},"arms":[{"arm":"new","n":200}]}}], "nested projection lost safe data or exposed extra fields")
+logs_template = db.bind_template(dict(TEMPLATE, adapter="supabase-logs", bindings="rollout-checkpoint"), rollout,
+                                 {"checkpoint-minutes":"15","day-offset":"2"}, AT)
+result = db.execute_template(CONFIG, logs_template, registry=Registry, opener=opener, now=AT)
+check(result["verdict"] == "ran" and requests[-1].get_method() == "GET" and "/analytics/endpoints/logs?" in requests[-1].full_url
+      and "2026-11-29" in db.urllib.parse.unquote(requests[-1].full_url), "logs adapter did not use fixed SQL with a validated shifted window")
+
+
+with tempfile.TemporaryDirectory() as d:
+    bundle = Path(d)/"bundle.json"; bundle.touch(mode=0o600)
+    bundle.write_text(json.dumps({"version":1,"templates":[TEMPLATE]}))
+    with mock.patch("config_home.is_home", return_value=(True,"fixture")), \
+         mock.patch.dict(os.environ, {"DECISION_LEDGER_HOME":str(Path(d)/"key-home")}):
+        registration = db.register_templates(bundle, str(Path(d)/"registration.jsonl"))
+    check(registration["active"] is False and registration["registered"] == ["arm-counts"],
+          "template registration activated a pending rollout")
 
 for f in failures:
     print("FAIL", f)
