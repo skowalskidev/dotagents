@@ -576,6 +576,11 @@ def standing_cases(dl):
     quote = 'remember that all sre bot fixes are automerge'
     check(not dl.policy_rows({'message':'For example:\nAlways merge all SRE fixes.'}), 'example became a standing order')
     checks = {
+        "i dont want to be asked to paste scripts in": "policy",
+        "I don’t want to be asked to merge all SRE fixes": "policy",
+        "I don't want to be asked to paste scripts this time": None,
+        "I don't want to be asked to paste scripts in?": None,
+        'The worker said "I do not want to be asked to paste scripts in"': None,
         quote:'merge', 'Never let any SRE bot fixes be merged automatically':'hold',
         'Do not automatically approve or merge all SRE bot fixes':'hold',
         'Always ask me before you merge all SRE fixes':'hold',

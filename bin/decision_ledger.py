@@ -171,6 +171,10 @@ def standing_policy(text):
 
     # Generic standing instructions are display-only. A finite instruction with a
     # universal condition ("when every check passes") must still reach extraction.
+    if re.fullmatch(r"i (?:do not|don'?t) want to be asked to .+", flat):
+        if re.search(r"\b(?:this|that|these|those|today|tonight|tomorrow|now|once|until|unless|when|while|if|before|after)\b", flat):
+            return None
+        return dict(action='policy', scope={'class': 'human hand-back'}, enforcement='shared rule + prompt hook')
     directive, remembered = re.subn(r'^remember\s+(?:that\s+)?', '', flat, count=1)
     recurring = bool(re.search(r'\b(?:always|never|every|whenever|from now on|as a rule)\b', directive))
     if remembered:
