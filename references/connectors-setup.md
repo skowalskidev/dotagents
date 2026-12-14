@@ -516,9 +516,15 @@ a tool, never `cat`/`echo` it into the transcript, a message, or a commit.
 mode, move it to the file its connector's `secret.path` names, and mint a fresh one from
 `auth.steps` because the old one was exposed. Do not propose importing it into a vault.
 
-**Use one hidden-input command for a local secret.** DO give Simon the helper with both absolute
-paths filled from the verified install and the route's actual `secret.path`, its key name and public prefix:
-`python3 /absolute/config/bin/set_secret.py /absolute/secret-home.env KEY prefix`.
+**Open the hidden prompt for Simon.** In a terminal Simon can see, run the following command yourself.
+Fill in the absolute helper path from the verified install and the absolute target from the connector
+route's `secret.path`. Use the route's key name and public prefix.
+
+`python3 /absolute/config/bin/set_secret.py /absolute/secret-home.env KEY prefix`
+
+Once the hidden prompt appears, ask Simon only to paste the value there and press Enter.
+Never ask him to run the command or send the value through chat.
+
 It works from any current directory, uses Python's standard hidden terminal prompt, validates a
 single-line prefixed token, replaces/appends its key, removes duplicate key lines, and writes atomically
 at mode 600. Its only success output is `saved (N chars)`. No clipboard read, value argument, exported
