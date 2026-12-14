@@ -3865,9 +3865,14 @@ def check_monitoring_only_class_holds() -> None:
 def check_config_branch_ownership() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_branches.test.py")])
     check(result.returncode == 0, "Config branch ownership regression: " + result.stdout + result.stderr)
-    settings = (ROOT / "settings.json").read_text()
-    check(settings.count("hooks/config-branch-gate.py") >= 2,
-          "settings.json must wire hooks/config-branch-gate.py on Stop and on PostToolUse Bash.")
+    wired = effective_hooks()
+    for event in ('UserPromptSubmit', 'PostToolUse'):
+        check(any('hooks/config-branch-gate.py' in handler.get('command', '')
+                  for group in wired.get(event, []) for handler in group.get('hooks', [])),
+              'Config branch tracking must run through prompt intake and PostToolUse.')
+    check(not any('hooks/config-branch-gate.py' in handler.get('command', '')
+                  for group in wired.get('Stop', []) for handler in group.get('hooks', [])),
+          'Config branch bookkeeping must stay outside Stop.')
     check("config_branches.py" in (ROOT / "hooks/config-status.sh").read_text(),
           "hooks/config-status.sh no longer names adoptable branches via bin/config_branches.py.")
     check("config_branches.py\" --root \"$REPO\" landable" in (ROOT / "hooks/config-status.sh").read_text(),
