@@ -4539,7 +4539,13 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         check(is_full_selection(fixture, []), 'all selected criteria must qualify for exact-tree reuse')
         check(not is_full_selection(fixture[:1], []), 'a partial selection cannot record a full pass')
         check(not is_full_selection(fixture, ['readme']), 'an explicit --only run remains filtered')
-    cheap = "structure-rules-stay-within-budget"
+    def runs_setup_test():
+        return 'run(["python3", str(ROOT / "bin" / "agent_setup.test.py")])'
+    with patch.dict(globals(), CRITERIA=[('runs-setup', 'setup regression'), ('naming-no-pre-dotagents-names', 'naming')]):
+        chosen = [cid for cid, _ in affected_criteria(['bin/boundaries.py'], {'runs_setup': runs_setup_test})]
+        check(chosen == ['runs-setup', 'naming-no-pre-dotagents-names'],
+              f'a module a run test copies into its fixture, and the repo-wide naming scan, must be selected: {chosen}')
+    cheap ="structure-rules-stay-within-budget"
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "lastfailed.json"
         env = {**os.environ, "AGENT_CONTRACT_CACHE": str(cache), "AGENT_HOME": str(ROOT)}
@@ -5096,7 +5102,9 @@ def check_host_platform_gates_native_only_work() -> None:
           "The SessionStart capacity note must read bin/host_platform.py and send iOS work to a Mac host")
 
 
-AFFECTED_ALWAYS = ("structure", "skills-frontmatter", "repro-readme")  # read many files at once
+AFFECTED_ALWAYS = ("structure", "skills-frontmatter", "repro-readme",  # read many files at once
+                   "naming-no-pre-dotagents-names")  # scans every tracked file (the fix for 68975b1f, reverted 7329bdc1)
+TEST_FILE_RE = re.compile(r"[\w./-]+\.test\.(?:py|sh)")
 SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
 
@@ -5129,7 +5137,22 @@ def affected_criteria(files: list[str], checks: dict) -> list:
             src = ""
         if any(a in cid for a in always) or any(t in src or t in statement for t in tokens):
             chosen.append((cid, statement))
+        elif any(t in _run_test_text(src) for t in tokens):  # a module a run test copies into its fixture
+            chosen.append((cid, statement))
     return chosen
+
+
+def _run_test_text(src: str) -> str:
+    """The text of each *.test.py/.test.sh a criterion's check names, so a module those tests copy into a temp
+    fixture (shutil.copy2(SOURCE / '<module>')) selects the criterion (the fix for f8664eff, reverted 68be623c)."""
+    out = []
+    for name in set(TEST_FILE_RE.findall(src)):
+        for base in (ROOT / "bin", ROOT / "hooks", ROOT):
+            f = base / Path(name).name
+            if f.is_file():
+                out.append(f.read_text(errors="replace"))
+                break
+    return "\n".join(out)
 
 
 def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[list, str]:
