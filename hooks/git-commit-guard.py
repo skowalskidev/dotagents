@@ -1430,6 +1430,19 @@ def merge_target(words: list) -> tuple:
 
 NON_LITERAL_RE = re.compile(r"[$`]|^(?:''|\"\")$")
 
+def finite_merge_messages(path):
+    """Project only merge permissions; preserve transcript positions, timestamps and independent holds."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+    import decision_ledger
+    messages, _ = typed_messages(path)
+    window = Typed()
+    window.times = getattr(messages, "times", [])
+    for text, asked, handbacks in messages:
+        finite = decision_ledger.finite_merge_text(text)
+        window.append((finite, asked if finite else set(), handbacks))
+    return window
+
+
 def monitoring_shape(command: str) -> tuple:
     """(number, slug, pinned sha, why_not) for the one command shape the path accepts."""
     if not re.fullmatch(r"[ -~]+", command) or any(ch in command for ch in ";&|<>()$`\\'\"") \
@@ -3603,7 +3616,7 @@ def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     msgs, order, order_said = [], {}, None
     if not _delegated(payload) and (where is not None or slug):
         try:
-            msgs, _ = typed_messages(str(payload.get("transcript_path") or ""))
+            msgs = finite_merge_messages(str(payload.get("transcript_path") or ""))
             slug = slug or _monitoring_module().origin_slug(where)
             order = standing_order(number, msgs, {}, where, "" if session_id(payload) == "unknown" else session_id(payload))
             if order.get("hold"):
@@ -3657,7 +3670,7 @@ def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
         mline += f"\nCause (bot fix merge at its gate): {bot_cause}."
     try:
         own_ok, own_cause = own_repo_merge(str((payload.get("tool_input") or {}).get("command", "")).strip(),
-                                           typed_messages(str(payload.get("transcript_path") or ""))[0], where)
+                                           finite_merge_messages(str(payload.get("transcript_path") or "")), where)
     except OutOfTime:
         own_ok, own_cause = False, "the own-repo merge check ran out of time"
     except Exception as exc:
@@ -3929,7 +3942,7 @@ def explain(argv: list) -> int:
         print(f"bot fix at its gate: {'MERGES AT THE GATE' if bot_ok else 'DECLINES: ' + (bot_cause or 'not the bot PR')}")
     standing = False
     if a.transcript:
-        msgs = typed_messages(a.transcript)[0]
+        msgs = finite_merge_messages(a.transcript)
         order = standing_order(number, msgs, {}, a.cwd)
         if order.get("hold"):
             print(f"standing order: HELD: {order['hold']}")
@@ -3941,7 +3954,7 @@ def explain(argv: list) -> int:
                   f"{'MERGES' if standing else 'DECLINES: ' + (why or 'unreadable, older chain decides')}")
         else:
             print("standing order: none")
-    words, why = judged_merge(number, typed_messages(a.transcript)[0]) if a.transcript else (False, "")
+    words, why = judged_merge(number, finite_merge_messages(a.transcript)) if a.transcript else (False, "")
     if a.transcript:
         print(f"user's words: {'ALLOW' if words else 'DECLINE: ' + why}")
     return 0 if ok or bot_ok or words or standing else 1

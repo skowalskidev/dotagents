@@ -194,13 +194,28 @@ def standing_policy(text):
 
 def standing_clause(text):
     """Keep scoped open-ended wording off the finite-order path even if its limits are unsupported."""
+    if (SRE_CLASS.search(text) and re.search(r'\bauto[- ]?merg\w*\b',text,re.I)
+            and re.search(r'\bmerge (?:those|them)\b',text,re.I)
+            and not re.search(r'#\d+|/pull/\d+|\bpr\s*\d+',text,re.I)):
+        return True
     if FINITE.search(text):
         return False
     return (standing_policy(text) is not None or CONTROL.fullmatch(text) is not None
+            or bool(SRE_CLASS.search(text) and re.search(r'\b(?:auto[- ]?merg\w*|merge (?:those|them|these))\b',text,re.I))
             or bool(re.search(r'\b(?:cancel|hold)\b.*(?:all standing orders|s-[0-9a-f]{12})', text, re.I))
             or bool((SRE_CLASS.search(text) or PATH_GLOB.search(text))
                     and re.search(r'\b(?:all|every|always|never|from now on)\b', text,re.I)
                     and re.search(r'\b(?:auto[- ]?)?merg\w*\b', text,re.I)))
+
+
+def finite_merge_text(text):
+    """Keep independent finite clauses and vetoes; scoped merge prose cannot authorize an ordinary PR."""
+    if not (SRE_CLASS.search(text) or PATH_GLOB.search(text)):
+        return text
+    parts = clauses(text)
+    keep = [c for c in parts if not standing_clause(c) or not re.search(r'\b(?:auto[- ]?)?merg\w*\b',c,re.I)
+            or re.match(r"^(?:please\s+)?(?:hold|cancel|stop merging|never merge|do not merge|don't merge)\b",c,re.I)]
+    return text if len(parts)==len(keep) else ' '.join(keep)
 
 
 def policy_rows(event):

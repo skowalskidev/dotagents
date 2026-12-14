@@ -1639,7 +1639,30 @@ def class_policy_failures(only):
     with patch.object(dl,'root_of',return_value=FEATURE), patch.object(obligations,'registered',return_value=[str(POLICY_LEDGER)]):
         if resolver.policy_checkout(FEATURE,'acme/bot') != BOTREPO:
             errors.append('class-policy: an explicitly targeted repository skipped its registered veto journal')
-    return errors, 53
+    # Exercise the full ordinary permission entry with a model that would approve any input.
+    from unittest.mock import Mock
+    plain = _guard_module()
+    text = ["the SRE bot fixes are automerge of course so merge those"]
+    plain.typed_messages = lambda *_: ([(text[0],set(),1)],1)
+    plain._haiku = Mock(return_value={"ok":True})
+    for fn, value in {"policy_checkout":None, "standing_order":{}, "inherited_order":(None,""),
+                      "monitoring_merge":(False,"CI unavailable",True),"bot_fix_merge":(False,"",False),
+                      "own_repo_merge":(False,""),"_pin_problem":"","pr_view":{"title":"human change","headRefName":"feature/human"},
+                      "logged_merge":(False,""),"followup_merge":(False,""),"stated_merge":(False,"")}.items():
+        setattr(plain,fn,Mock(return_value=value))
+    for number, message, allow in [
+            ("2257",text[0],False),("2291","always merge all SRE bot fixes",False),
+            ("2257","always merge all SRE bot fixes. Merge #2257",True),
+            ("2257","always merge all SRE bot fixes. Hold #2257",False)]:
+        text[0]=message
+        cmd=command.replace("401",number)
+        plain._haiku.reset_mock()
+        reason=plain._merge_denial({**payload,"tool_input":{"command":cmd}},[plain.Word(t) for t in cmd.split()[3:]],
+                                   TMP,plain.Scan(cmd,str(TMP)))
+        if (not reason)!=allow or not allow and plain._haiku.called:
+            errors.append(f"class-policy: #{number} {message!r} allowed={not reason} judge={plain._haiku.called}")
+
+    return errors, 57
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:
