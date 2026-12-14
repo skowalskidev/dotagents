@@ -409,15 +409,16 @@ def pr_delivery_report(row):
 
 def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
-    items, overrides = {}, {}
+    items, overrides, report_threads = {}, {}, {}
     for r in store_rows(root):
         t = r.get("t")
         if t == "open":
-            for o in items.values():
-                if (o["state"] in ("open", "blocked") and pr_delivery_report(o) and pr_delivery_report(r)
-                        and o.get("pr") and o.get("pr") == r.get("pr")
-                        and o.get("session", "") == r.get("session", "")):
-                    o["state"] = "superseded"
+            if pr_delivery_report(r):
+                key = (r.get("session", ""), r["pr"])
+                previous = items.get(report_threads.get(key))
+                if previous and previous["state"] in ("open", "blocked") and pr_delivery_report(previous):
+                    previous["state"] = "superseded"
+                report_threads[key] = r["id"]
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
@@ -425,7 +426,8 @@ def store_state(root):
             if t=='block' and old and old['t']=='block' and all(
                     (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session')):
                 continue  # Repeating the same waiting note is no progress or state transition.
-            hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
+            hits = ([o for o in items.values() if target == "#" + str(o.get("pr", ""))]
+                    if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
                 if t == 'block' and o['state'] == 'superseded':
                     continue  # A waiting-state note cannot revive an older delivery report.
@@ -740,7 +742,6 @@ class ObligationSnapshot:
         text = _ledger_text(self.root)
         with store_lock(self.root, blocking=False):
             self.rows, _ = collect(self.root, text, self.sid, self.now, include_old=True, complete=True, facts={})
-            _, overrides = store_state(self.root)
         for line, why in due(session_ledger(text, self.sid), events(), self.now):
             if not DONE.search(line):
                 continue
@@ -852,7 +853,8 @@ def reconcile_obligations(snapshot, prompt=""):
         fact = snapshot.prs.get(str(r.get("pr")), {})
         if fact.get("state") in ("MERGED", "CLOSED"):
             # A merge completes a PR task; it only triggers a post-deploy check, never proves its result.
-            if not LONG_RUNNING.search(r["item"] + r.get("next", "")):
+            if ("DATA REQUEST" not in (r["item"] + r.get("next", "")).upper()
+                    and not LONG_RUNNING.search(r["item"] + r.get("next", ""))):
                 evidence = f"PR #{r['pr']} {fact['state']} {fact.get('url', '')} {fact.get('headRefOid', '')}".strip()
                 changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now,
                                                 "session": sid, "evidence": evidence}, blocking=False))
@@ -862,8 +864,9 @@ def reconcile_obligations(snapshot, prompt=""):
             changes["head"] = head
             changes["next"] = SHA_RE.sub(head, r.get("next", ""))
             evidence = f"PR #{r['pr']} head {head}"
-        task = next((t for t, _, _ in snapshot.tasks if r["id"] == "task-" + str(t.get("id"))
-                     or r.get("task_id") in (t.get("id"), t.get("job_id")) and r.get("task_id")), None)
+        import scheduled_tasks
+        task = next((t for t, _, _ in snapshot.tasks if t.get("session") == sid
+                     and scheduled_tasks.linked_task(r, t)), None)
         if task and task.get("last_fired") and task.get("result") and (
                 (_local(task.get("result_at", "")) or 0) >= (_local(task["last_fired"]) or now)):
             changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now, "session": sid,
@@ -949,10 +952,9 @@ def _wake_armed(snapshot):
 
 
 def armed_wake(row, snapshot):
-    for t, kind, _ in snapshot.tasks:
-        linked = row["id"] == "task-" + str(t.get("id")) or row.get("task_id") in (t.get("id"), t.get("job_id")) and row.get("task_id")
-        import scheduled_tasks
-        if linked and scheduled_tasks.task_covers(row, snapshot.sid, t):
+    import scheduled_tasks
+    for t, _, _ in snapshot.tasks:
+        if scheduled_tasks.task_covers(row, snapshot.sid, t):
             return True
     wake = row.get("wake") or {}
     if wake.get("kind") == "gh-event" and wake.get("expires", 0) > snapshot.now:
@@ -1114,6 +1116,7 @@ def stop_turn(snapshot):
 
 def stop_item_states(snapshot):
     import hashlib
+    import scheduled_tasks
     states = {}
     for row in snapshot.rows:
         if session_item(row, snapshot.sid):
@@ -1122,8 +1125,7 @@ def stop_item_states(snapshot):
             if owner_kind(row.get('owner')) in ('worker','self'):
                 data.append(['eta-current',worker_eta(snapshot,row)])
             linked=[[kind]+[t.get(k) for k in ('id','status','armed_session','listed_session','last_fired','result')]
-                    for t,kind,_ in getattr(snapshot,'tasks',[]) if row.get('id')=='task-'+str(t.get('id'))
-                    or row.get('task_id') and row['task_id'] in (t.get('id'),t.get('job_id'))]
+                    for t,kind,_ in getattr(snapshot,'tasks',[]) if scheduled_tasks.linked_task(row,t)]
             data.append(linked)
             if owner_kind(row.get('owner')) == 'self' and not waits_on_simon(row):
                 data.append(['session-wake',_wake_armed(snapshot)])
@@ -1395,8 +1397,30 @@ def worker_waiting(snapshot,row,term,eta=None):
     return '/' in address or child or term.get('status')=='working' or snapshot.busy(row.get('owner',''))
 
 
-def continuation_gate(snapshot, said, require_wake=False):
+def settle_report_deliveries(snapshot, said):
+    """A final delivery of a report leaves its underlying work and explicit asks open."""
+    plain = _strip_quoted(said)
+    closed = set()
+    for row in snapshot.rows:
+        if (not session_item(row, snapshot.sid) or row.get("source") != "handoff" or row.get("pr")
+                or not row.get("next", "").startswith("act on ")):
+            continue
+        if REPORT_ACTION.search(row.get("report") or row.get("item", "")):
+            continue
+        sender = row.get("from") or ""
+        names = {sender, sender.rsplit("/", 1)[-1]} if sender else set()
+        named = any(re.search(r"(?<![\w/-])" + re.escape(name) + r"(?![\w/-])", plain, re.I) for name in names)
+        if named or _named(row, plain) or row.get("url") and row["url"] in plain:
+            store_add(snapshot.root, {"t": "close", "id": row["id"], "session": snapshot.sid,
+                                     "evidence": "worker report delivered in the final reply"}, blocking=False)
+            closed.add(row["id"])
+    if closed:
+        snapshot.rows = [row for row in snapshot.rows if row["id"] not in closed]
+
+
+def continuation_gate(snapshot, said, require_wake=False, final=None):
     """Session-owned items need their own next actor or wake, with bounded intervention."""
+    settle_report_deliveries(snapshot, said if final is None else final)
     begin_stop(snapshot)
     findings = list(refused_config(snapshot))
     if require_wake:
@@ -1659,8 +1683,15 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
                                + (f" (owner {r['owner']})" if r["owner"] else " and no owner: name one"))
     kids = [t for t in _descendants(terms, terminal) if t.get("agent") in AGENT_APPS] if terminal else []
     observations = [(t, snapshot.worker_status(t['address'])) for t in kids]
+    import worker_liveness
+    covered=set()
+    for t in kids:
+        assigned=[r for r in rows if session_item(r,sid) and worker_liveness.find_terminal(r.get('owner'),terms or [])==t]
+        if assigned and all(worker_waiting(snapshot,r,t) for r in assigned):
+            covered.add(t['address'])
     out["moving"] += [f"worker {t['address']} ({t.get('name') or '?'}) working" for t, status in observations
                       if status['verdict'] == 'RUNNING']
+    out['moving'] += ['worker '+address+' waiting with a recorded ETA' for address in covered]
     subs = _subagents(sid, transcript, now)
     out["moving"] += [f"subagent {s['agent'][:8]} running" for s in subs if s.get("verdict") == "RUNNING"]
     tasks = _fresh_tasks(sid, now)
@@ -1673,9 +1704,9 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     if wake:
         f.append(wake)
     for t, status in observations:
-        if status['verdict'] == 'WEDGED':
+        if status['verdict'] == 'WEDGED' and t['address'] not in covered:
             f.append(f"WEDGED WORKER {t['address']}: {status['reason']}; next: {status['next']}")
-    idle = [t for t in kids if t.get("status") in ("done", "idle")]
+    idle = [t for t in kids if t.get("status") in ("done", "idle") and t['address'] not in covered]
     if idle and out["open"]:
         f.append("IDLE WORKER: " + ", ".join(f"{t['address']} ({t.get('name') or '?'})" for t in idle[:5])
                  + (f" +{len(idle) - 5} more" if len(idle) > 5 else "") + f" at done while {len(out['open'])} "
@@ -1811,8 +1842,15 @@ def handoffs(prompt):
     return out
 
 
+REPORT_ACTION = re.compile(
+    r"\b(?:merge|blocked|please|requests?|needs?|asks?|must|awaiting|waiting for)\b|\?|"
+    r"(?:^|[,:.;!\n])\s*(?:run|send|review|fix|check|verify|publish|update|deploy|queue|land|provide|confirm)\b",
+    re.I,
+)
+
+
 def next_for(text, sender, orders):
-    if "DATA REQUEST:" in text:
+    if "DATA REQUEST:" in text.upper():
         return f"serve {sender}'s data request (references/connectors-setup.md § Remote data requests)"
     pr, sha = PR_RE.search(text), SHA_RE.search(text)
     if "done, preserved:" in text.lower():
@@ -1827,24 +1865,43 @@ def next_for(text, sender, orders):
 
 
 def record_handoffs(root, prompt, session=""):
-    orders = {d["pr"] for d in _decisions(root) if d["status"] == "pending" and d["pr"]}
-    made = []
-    for sender, text in handoffs(prompt):
+    reports=handoffs(prompt)
+    if not reports:return []
+    orders = None
+    made, existing = [], None
+    for sender, text in reports:
         pr = PR_RE.search(text)
+        if pr and orders is None:
+            orders={d['pr'] for d in _decisions(root) if d['status']=='pending' and d['pr']}
         named = re.search(r"\bitem:\s*([^|\n]+)", text, re.I)
-        existing, _ = collect(root, _ledger_text(root), session, include_old=True, complete=True, facts={})
-        if "REPORT TO ORCHESTRATOR:" in text and any(
-                (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]) for r in existing):
+        if (named or pr) and 'REPORT TO ORCHESTRATOR:' in text and existing is None:
+            existing,_=collect(root,_ledger_text(root),session,include_old=True,complete=True,facts={})
+        matched = [r for r in existing or () if (session_item(r, session) or not r.get('session') and named) and (
+                   (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]))]
+        if "REPORT TO ORCHESTRATOR:" in text and matched and "DATA REQUEST:" not in text.upper():
+            for row in matched:
+                changes = {"next": next_for(text, sender, orders or set()), "report": text[:1000],
+                           "owner": os.environ.get("HC_TERMINAL_ID") or "orchestrator"}
+                if any(row.get(key) != value for key, value in changes.items()):
+                    store_add(root, {"t": "update", "id": row["id"], "changes": changes,
+                                     "session": session, "evidence": f"worker report from {sender}"}, blocking=False)
+                    row.update(changes)
             event("ready", f"{sender} {text[:400]}")
-            continue  # reconcile_obligations updates the identified item instead of inventing a second one
+            continue
+        if (not pr and not REPORT_ACTION.search(text) and not RELAY_RE.search(text)
+                and re.search(r"\bPASS\b|done, preserved:", text, re.I)):
+            event('ready',f'{sender} status recorded')
+            continue
         url = URL_RE.search(text)
         row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6], "relay": bool(RELAY_RE.search(text)),
                                "url": url.group(0).rstrip(").,>") if url else "",
-                               "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "",
-                               "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders),
+                               "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "", "report":text[:1000],
+                               "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders or set()),
                                "session": session}, blocking=False)
         event("ready", f"{sender} {text[:400]}")
         made.append(row)
+        if existing is not None:
+            existing.append(row)
     return made
 
 
@@ -1931,14 +1988,15 @@ def unregistered_promises(root, text, turn_start):
     return found
 
 
-def unrelayed(root, sid, said, turn_start):
+def unrelayed(root, sid, said, turn_start, rows=None):
     """Handoff rows of this session that are READY or BLOCKED reports, arrived this turn or after the last reply,
     whose PR, link or sender the reply never names: Simon hears each one in the very next reply (the fix for a walk
     link relayed 40 min late and a timing verdict relayed 2 h late, 2026-12-10)."""
     since = (turn_start or _now() - 3600) - 5
-    text = said or ""
+    text = _strip_quoted(said)
     out = []
-    for r in store_rows(root):
+    for r in (store_state(root)[0].values() if rows is None else rows):
+        if r.get('state') in ('closed','superseded'):continue
         if r.get("source") != "handoff" or not r.get("relay") or r.get("ts", 0) < since:
             continue
         if sid and r.get("session") not in ("", sid):
@@ -2025,6 +2083,8 @@ def _hook(payload):
     if ledger.exists():
         register(ledger.resolve())  # every session's ledger joins the ledger of ledgers (`index`)
     snapshot = None
+    if ev=='UserPromptSubmit':
+        record_handoffs(root,str(payload.get('prompt') or ''),sid)
     if ev in ("UserPromptSubmit", "Stop"):
         if ev == "Stop":
             sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2038,8 +2098,11 @@ def _hook(payload):
             begin_stop(snapshot)
             if first_active_stop(snapshot):
                 return continuation_gate(snapshot,str(payload.get('last_assistant_message') or ''),require_wake=True)
-        snapshot.observe()
-        reconcile_obligations(snapshot, str(payload.get("prompt") or ""))
+        if ev=='Stop':
+            snapshot.observe()
+            reconcile_obligations(snapshot, str(payload.get("prompt") or ""))
+        elif str(payload.get('prompt') or '').startswith('SESSION WAKE ['):
+            snapshot.observe()  # Only a wake needs fresh remote facts before it can be silenced.
     if ev == "Stop" and payload.get("stop_hook_active"):
         # Continuations only emit guidance for state that changed since this turn's previous refusal.
         said = str(payload.get("last_assistant_message") or "")
@@ -2051,21 +2114,16 @@ def _hook(payload):
         if quiet_session_wake(snapshot, str(payload.get("prompt") or "")):
             return json.dumps({"decision": "block", "reason": "", "suppressOutput": True,
                                "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}})
-        record_handoffs(root, str(payload.get("prompt") or ""), sid)
         rows = snapshot.rows
         text = overdue_text(rows)
         miss = stop_miss_notice(sid)
         text = "\n".join(x for x in (miss, text) if x)
         human_keys, delivered = human_delivery(snapshot)
         simon = sum(delivered.get(k) != v for k, v in human_keys.items())
-        beat = ""
-        if "<hc" in str(payload.get("prompt") or ""):  # a Herdr child-exit or idle note is a heartbeat event
-            hb = heartbeat(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""), snapshot=snapshot)
-            beat = "\n".join("HEARTBEAT " + x for x in hb["findings"])
-        if text or simon or beat:
+        if text or simon:
             return (text + "\n" if text else "") + (f"NEEDS SIMON: {simon} undelivered step(s). Read the open items yourself and render one line each; "
                                                     f"ask for reply words or human-only UI steps, never a shell command."
-                                                    if simon else "") + ("\n" + beat if beat else "")
+                                                    if simon else "")
         return ""
     if ev == "Stop" and not payload.get("stop_hook_active"):
         start, said = turn_window(str(payload.get("transcript_path") or ""))
@@ -2095,7 +2153,8 @@ def _hook(payload):
                 "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
                 "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
         # Per-item guidance is deduplicated by turn and state even when the native active flag stays false.
-        reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said, require_wake=True)
+        reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said, require_wake=True,
+                                   final=str(payload.get("last_assistant_message") or ""))
         if reason:
             return json.dumps({"decision": "block", "reason": reason})
     return ""
