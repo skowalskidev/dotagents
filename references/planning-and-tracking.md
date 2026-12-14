@@ -310,6 +310,16 @@ DO classify a finite instruction naming one PR or thing with an end state as a t
 merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
 standing order; it ends only on Simon's later hold or cancel, never when one task completes.
 
+A finite hold naming a PR applies to that PR. A pronoun can take its target from a single PR in the
+immediately preceding native human topic. When the topic supplies no PR number, the hold keeps its
+words and remains unbound. Open PR inventory cannot supply that number.
+
+To repair a legacy feature hold whose extractor picked the wrong PR, the parent runs
+`decision_ledger.py correct-hold-binding <decision-id> <native-transcript> <frame-byte-offset> <event-uuid> --root <project>`.
+The journal records the source locator. Replay checks the original native quote and topic before
+recomputing the binding and earlier order states. If that evidence becomes unavailable, the original
+veto applies. Later holds still apply, and any merge needs its own authorization.
+
 `bin/decision_ledger.py` records each policy's typed clause, event time, scope and source in
 `.context/decisions.jsonl`. A mixed message can create both a policy and a finite task. A later
 matching hold or cancellation takes precedence even if the older grant is discovered afterwards.
