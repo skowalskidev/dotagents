@@ -4075,6 +4075,8 @@ def check_guarded_rollback_keeps_native_proof() -> None:
 def check_broker_task_runner_keeps_boundary() -> None:
     result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/data_broker.test.py")], capture_output=True, text=True, timeout=60)
     check(result.returncode == 0, "Task broker regression tests failed: " + result.stdout + result.stderr)
+    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/rollout_sources.test.py")], capture_output=True, text=True, timeout=60)
+    check(result.returncode == 0, "Rollout source coverage fixtures failed: " + result.stdout + result.stderr)
     text = " ".join(read("references/connectors-setup.md").split())
     for phrase in ("bounded event-driven runner", "10 hours or 100 reads", "BROKER DONE:",
                    "unique `request-id`", "15-second statement timeout", "servers keyless",
