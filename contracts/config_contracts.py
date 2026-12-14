@@ -373,6 +373,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
         "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
         "criteria": [
+            "Record learnings from remote-machine, connector or toolchain setup open; keep repairs unlanded until every required setup check passes end to end, then fold them in together. Individually green findings cannot start mid-setup landings; preserve explicit holds.",
             "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
             "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
             "Cite each third-party tool's official page for every claim about it.",
@@ -1063,7 +1064,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Turns a config part that underperformed, or was never invoked, into a durable "
                    "fix at its root under scoped standing authorization.",
         "criteria": [
-            "A config repair lands only after the task check it cites is fixed and verified green; the lesson is recorded meanwhile, except a defect blocking the fix itself.",
+            "A config repair waits for its task check to pass. Multi-step setup learnings wait for the whole setup to verify end to end and land together, per references/remote-machine-setup.md; record them open meanwhile. Other tasks retain the no-route blocking exception.",
             "Automatically repair evidence-backed own-config defects, validate, merge, push, activate and clean up under rules/self-healing-config.md; ask only outside its scope.",
             "Run config learning and bounded analysis once at the session's end on Simon's go, never per task batch, so it never slows the work. The active session owns repairs while delegated participants return evidence.",
             "A config defect blocking Simon's ask is routed around and its repair queued for the session's end; repair first only for a config ask, with no route around, or on his word.",
@@ -1978,10 +1979,10 @@ CONTRACTS: dict[str, dict] = {
             "Prompt, Stop and heartbeat reconcile PR state and exact head, fired task results, retired owners and named worker reports into the existing obligation event store; failed probes never fabricate closure or owner death.",
             "Snapshot subprocess probes share a six-second deadline. Untouched legacy and foreign rows stay outside the gate; a tagged update brings a legacy row into scope.",
             "Retry obligation-store contention five times over two seconds, then defer without a Stop block, partial append or refusal-count increment. Other evidence errors retain their gate (bin/observed_progress.test.py).",
-            "Persist the input turn and semantic item-state hashes without elapsed ages. Emit only new or changed item guidance once per state per turn; repeated false active flags cannot repeat the list or create a KPI miss.",
+            "Persist semantic item-state hashes without elapsed ages, volatile worker counters or identical-block timestamps. Unchanged findings stay quiet across turns; at most one visible block per input turn even with false active flags.",
             "An initial active continuation without a baseline seeds it and allows; record the flag. Genuine evidence errors report once per input turn; transient lock contention never blocks (bin/observed_progress.test.py).",
-            "Render human steps once with reply words or a human-only UI action; quiet turns retain receipts until facts change or Simon messages. Presentation grants no permission. Resolved findings clear stale KPI notices (bin/observed_progress.test.py).",
-            "Project reconcile lines referencing existing ids onto those items; retain unlinked human blockers. Fold reports into one PR next step per session and retain separate post-deploy work (bin/observed_progress.test.py).",
+            "Human presentation receipts survive messages until facts change. Recorded or previously named worker ETAs admit a live owner or its child/background wait until expiry, including remote owners. Blocks update owner and next; identical repeats are no change. Presentation grants no permission (bin/observed_progress.test.py).",
+            "Reconcile agent status never mints work: project only unreconciled typed asks by stable ask ids; a recorded verdict adds no second obligation. Keep explicit timed clauses and unlinked human blockers. Project referenced ids onto existing items. Fold reports into one PR next step; later blocks cannot revive superseded reports. Retain post-deploy work (bin/observed_progress.test.py).",
             "Infrastructure session wakes create no ask debt, including old recorded wake entries. Genuine unreconciled asks keep identical IDs in open and Stop (bin/observed_progress.test.py).",
             "Cron wakes require matching task id, armed_session and CronList inventory; event listeners require a live process birth fingerprint and expiry; quota wakes require this session's pending checkpoint and native armed timer.",
             "Stop runs closing_asks on the final reply (quoted blocks, fences and drafts stripped) and blocks once per reply, never on a stop_hook_active continuation, a worker session or a background-event turn: a go-or-hold, do-it-yourself or say-run-X start offer, or a fork with no recommendation phrase, is flagged. A production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, shared or TEST deploy, credentials or login stays exempt. A flagged Action needed line clears no hold (bin/obligations.test.py, bin/observed_progress.test.py).",
@@ -3032,6 +3033,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
         "criteria": [
             "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Apply the shared Setup learnings rule: collect open findings during setup, fold them in together after whole-setup verification.",
             "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
             "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
         ],
@@ -3124,6 +3126,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The one sanctioned path to change ~/.agents: routes a correction or a new part to its right home.",
         "criteria": [
             "Resolves standing or explicit authorization before applying; asks only for decisions outside that scope.",
+            "Hold multi-step setup learnings until every required setup check passes, then fold them in together; one repaired finding cannot trigger a mid-setup landing.",
             "Asks about a safeguard change only when it fails rules/self-healing-config.md § Safeguard changes.",
             "Drafts tracked changes in a config-update/<slug> worktree from origin/main; reviews, validates and secret-scans before landing.",
             "Existing authorization covers validation, main, push, safe activation and cleanup without another commit or merge question.",
@@ -3763,10 +3766,10 @@ CONTRACTS: dict[str, dict] = {
             "Skip a prompt made only of harness-injected blocks (<task-notification>, "
             "<system-reminder>): it records nothing and prompts no update, so it cannot reopen Stop. "
             "A prompt with any text left after removing them is recorded verbatim, blocks included.",
-            "Record a turn as a peer entry when, after removing <agent-message> and <cross-session-message> "
+            "Record a turn as a peer entry when, after removing <agent-message>, <hc> and <cross-session-message> "
             "blocks, nothing is left or it opens with another session's attribution (\"From the <name> session\", "
             "\"From <name> (session <id>)\", \"Another Claude session\"), whatever it quotes Simon as saying; "
-            "Simon's own lowercase opener or a later quoted relay stays his ask.",
+            "Simon's own lowercase opener or a later quoted relay stays his ask. A whole pasted_content envelope containing one hc report is peer data; human words outside it remain an ask. Peer data is retained quietly, creates no reconciliation debt, and cannot rearm an unchanged Stop, routing, runtime or archive reminder.",
             "gate refuses a branch or reason holding a line break and stamps its heading with the session "
             "id; the read-only gates mode prints only this session's fence-free gate lines, exits 3 when "
             "no ledger resolves and 4 while a lock-contention fallback file holds this session's prompts, "

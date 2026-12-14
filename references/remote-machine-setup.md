@@ -4,7 +4,7 @@ How `/sk:setup-remote-machine-copilot` turns a fresh remote Linux machine (a VPS
 box) into one that runs Claude Code and Codex sessions on this config: GitHub, both agents on their
 subscriptions, this config and its skills, the project runtimes, and a verified pass over each.
 The Mac setup is README § Agent setup; a cloud container is `dotfiles/cloud-setup.sh`. This file
-covers only what a remote machine adds.
+covers what a remote machine adds and owns § Setup learnings for any multi-step setup.
 
 WHY: each step below failed once when it was done by hand, with a later session wrongly reporting
 the box ready (the fix for a server that was called ready while its config files differed by mode
@@ -23,6 +23,18 @@ machine that already holds the routes (`rules/connectors.md`). A task needing th
 § Herdr spaces). Bare `ssh` is for these setup and admin steps only.
 TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every step Simon ran is in
 the one block.
+
+## Setup learnings
+
+DO record config learnings from a multi-step setup as `open` in `.context/config-lessons.md`.
+This applies to remote machines, connectors and toolchains. Keep their repairs unlanded while any
+required setup verification is red, partial or missing, even when one finding's own check passes.
+Fix and verify the setup first, then fold its learnings into one coherent config update after the
+whole setup verifies end to end. A later finding joins that batch; it never starts a per-finding
+landing during setup. Preserve explicit holds; a needed draft fix stays in the setup batch until
+end-to-end verification passes.
+TEST: two individually fixed findings stay open while a final setup row fails; after the full pass
+table is green, one config update covers both. A separately requested config change keeps its own scope.
 
 ## Run order: three scripts, one Simon block of two lines
 
