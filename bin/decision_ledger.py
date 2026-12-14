@@ -176,11 +176,16 @@ def standing_policy(text):
             return None
         return dict(action='policy', scope={'class': 'human hand-back'}, enforcement='shared rule + prompt hook')
     directive, remembered = re.subn(r'^remember\s+(?:that\s+)?', '', flat, count=1)
-    recurring = bool(re.search(r'\b(?:always|never|every|whenever|from now on|as a rule)\b', directive))
     if remembered:
-        finite = re.match(r'^(?:to\s+)?(?:build|fix|check|finish|review|merge|run|send|close|deploy|deliver|write)\b',
-                          directive)
-        if finite and not recurring or re.search(r'\b(?:tomorrow|today|this time|just once)\b', directive):
+        # An ambiguous reminder supplies no lasting instruction. A directive can
+        # state its recurrence, or describe a standing priority, route or obligation.
+        recurring = re.match(r'^(?:to )?(?:always|never|every|whenever|from now on|as a rule|by default)\b', directive)
+        noun = r"[a-z][\w'-]*(?: [a-z][\w'-]*){0,5}"
+        relation = re.fullmatch(noun + r" (?:first|via .+|(?:go|belong) (?:in|into|to) .+|(?:must|should) .+)", directive)
+        reported = re.search(r"\b(?:said|told|asked|reported|used to)\b", directive)
+        bounded = re.search(r"\b(?:this|that|these|those|today|tomorrow|tonight|just once|until|yesterday)\b", directive)
+        if (not recurring and not relation or reported or bounded
+                or re.match(r"^(?:about|how|whether|he|she|they|we were|you were)\b", directive)):
             return None
         flat = directive
     elif not re.match(r'^(?:always|never|from now on|stop asking me)\b',flat) and not re.fullmatch(r'(?:use )?remotes? first', flat):
@@ -660,6 +665,10 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
 
 def _fold_policies(out,policies,shown,keep_controls=False):
     for root, e in sorted(policies,key=lambda pair:(_instant(pair[1].get('ts')) or dt.datetime.min.replace(tzinfo=dt.timezone.utc),pair[1].get('ordinal',0))):
+        if e.get('action') == 'policy' and e.get('t') == 'standing':
+            if not any(row.get('action') == 'policy' and row['ordinal'] == e.get('ordinal')
+                       and row['quote'] == e.get('quote') for row in policy_rows(e)):
+                continue
         verified = standing_verified(e,root)
         if e['t']=='standing-end':
             for item in out.values():

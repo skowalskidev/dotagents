@@ -600,9 +600,15 @@ def standing_cases(dl):
         ('remember that remotes first', 'machine placement'),
         ('remember that setup learnings go into config', 'setup learnings'),
         ('remember secrets via a paste-prompt script', 'secret hand-off'),
+        ('remember incident reports via the review inbox', 'incident reports via the review inbox'),
     ):
         row = dl.standing_policy(text)
         check(row and row['action']=='policy' and row['scope']['class']==category,'remembered policy lost: '+text)
+    reminders = ("remember he asked not to merge", "remember he always asked not to merge",
+                 "remember about the quota: 85% used, resets tomorrow",
+                 "remember about the weekly limit: 85% used, resets Dec 12 at 6pm")
+    for reminder in reminders:
+        check(not dl.policy_rows({'message':reminder}), 'reminder promoted to display policy: '+reminder)
     for verb in ('build','fix','check','finish'):
         case = f'remember to {verb} the export'
         check(not dl.standing_clause(case),'finite reminder captured as a standing policy: '+case)
@@ -705,6 +711,15 @@ def standing_cases(dl):
         check(first==(root/dl.STORE).read_bytes(), 'duplicate native backfill')
         rows=dl.active_standing(root)
         check(len(rows)==3,'independent working policies in same category were combined')
+        for i, reminder in enumerate(reminders):
+            native = source(reminder, i+11)
+            historical = dict(native, t='standing', kind='standing', action='policy', ordinal=0,
+                              id=f'old-reminder-{i}',quote=reminder,scope={'class':'old reminder'})
+            dl.append(root,historical)
+        before = (root/dl.STORE).read_bytes()
+        check(not any(r['id'].startswith('old-reminder-') for r in dl.active_standing(root)),
+              'historical nonpolicy reminders survived replay')
+        check(before==(root/dl.STORE).read_bytes(), 'display reclassification rewrote source journal')
         current=pr('ops/tool/agent.py')
         check((match(current) or {}).get('action')=='merge','registered class missing')
         for changed in ({'author':{'login':'human'}}, {'headRefName':'work/fix'}, {'isCrossRepository': True},
