@@ -96,11 +96,23 @@ def clauses(message):
     parts = re.split(r'(?<=[.!?])\s+|[;\n]+|\s+and\s+(?=(?:always|never|hold|cancel|merge #)\b)',message,flags=re.I)
     out = []
     for part in (part.strip() for part in parts if part.strip()):
-        if out and re.match(r'^(?:except|excluding|unless|only|until|expires?|for (?:this|the next)|ask me before|with my approval)\b',part,re.I):
+        if out and re.match(r'^(?:after|once|when|if|before|except|excluding|unless|only|until|expires?|for (?:this|the next)|ask me before|with my approval)\b',part,re.I):
             out[-1] = out[-1].rstrip('.!') + ' ' + part
         else:
             out.append(part)
     return out
+
+
+def directive_clauses(message):
+    """Return complete typed directives for native standing and numbered controls."""
+    if not message or sensitive(message):
+        return []
+    # Preserve event provenance without interpreting examples, quoted dialogue or code as directives.
+    message = re.sub(r"(`{3,}|~{3,}).*?(?:\1|\Z)|^[ \t]*>.*?$", " ", message, flags=re.S|re.M)
+    message = re.sub(r'“[^”]*”|"[^"]*"', " ", message)
+    if re.search(r"\b(?:for example|example(?:s)?|hypothetical)\s*:", message, re.I):
+        message = re.split(r"\b(?:for example|example(?:s)?|hypothetical)\s*:", message, maxsplit=1, flags=re.I)[0]
+    return [part for part in clauses(message) if not part.endswith('?')]
 
 
 def standing_policy(text):
@@ -113,6 +125,12 @@ def standing_policy(text):
         return None
     if re.search(r'\b(?:example|hypothetically|suppose|i said|you said)\b', flat):
         return None
+    # A subsequent approval or timing condition has no automatic attestation here.
+    qualified = re.split(r'\s+(?:after|once|when|if|before)\b', text, maxsplit=1, flags=re.I)
+    if len(qualified)==2:
+        base = standing_policy(qualified[0].rstrip('.!'))
+        if base and base['action'] in ('merge','hold'):
+            return {**base,'action':'hold'}
     # Recognize restricted paths before interpreting the subject or verb.
     original = ' '.join(typed_only(text).split()).rstrip('.!')
     parts = re.split(r'\s+(except|excluding)\s+', original, maxsplit=1, flags=re.I)
@@ -185,13 +203,8 @@ def policy_rows(event):
     message = event.get('message', '')
     if not message or sensitive(message):
         return []
-    # Preserve event provenance without interpreting examples, quoted dialogue or code as directives.
-    message = re.sub(r"(`{3,}|~{3,}).*?(?:\1|\Z)|^[ \t]*>.*?$", " ", message, flags=re.S|re.M)
-    message = re.sub(r'“[^”]*”|"[^"]*"', " ", message)
-    if re.search(r"\b(?:for example|example(?:s)?|hypothetical)\s*:", message, re.I):
-        message = re.split(r"\b(?:for example|example(?:s)?|hypothetical)\s*:", message, maxsplit=1, flags=re.I)[0]
     rows = []
-    for index, quote in enumerate(clauses(message)):
+    for index, quote in enumerate(directive_clauses(message)):
         control = CONTROL.fullmatch(quote)
         if control:
             target = control[1].lower()
@@ -231,7 +244,7 @@ def numbered_vetoes(event, root):
         return []
     rows=[]
     token=r'(?:(?:https://github\.com/([\w.-]+/[\w.-]+)/pull/)|#)([1-9]\d*)'
-    for index, clause in enumerate(clauses(event.get('message',''))):
+    for index, clause in enumerate(directive_clauses(event.get('message',''))):
         match=re.fullmatch(r"(?:please\s+)?(hold|cancel|do not merge|do not land|don['’]t merge|never merge)\s+"
                            r"(?:prs?\s+)?(.+?)(?:\s+for now)?[.!]?",clause,re.I)
         if not match:

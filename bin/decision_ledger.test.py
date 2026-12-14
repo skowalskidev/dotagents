@@ -576,6 +576,18 @@ def standing_cases(dl):
               'finite restriction became permanent: '+statement)
     restricted = dl.policy_rows({'message':'Always merge SRE bot fixes. Ask me before merging them.'})
     check(not any(r.get('action')=='merge' for r in restricted),'approval qualifier was lost')
+    for qualifier in ('After Dana approves.', 'Once Dana approves.', 'When Dana approves.',
+                      'If Dana approves.', 'Before deployment.'):
+        message = 'Always merge SRE bot fixes.\n' + qualifier
+        rows = dl.policy_rows({'message':message})
+        check(len(rows)==1 and rows[0].get('action')=='hold' and qualifier in rows[0]['quote'],
+              'conditional continuation lost: '+qualifier)
+    for message in ('What do you think of this wording?\n"Merge #401"',
+                    'Could you hold #401?', '> Hold #401', '~~~text\nhold #401\n~~~'):
+        check(not dl.directive_clauses(message), 'example or question treated as instruction: '+message)
+        check(not dl.numbered_vetoes(dict(message=message,event_id='test'),PROJECT), 'spurious numbered veto')
+    check(dl.directive_clauses('What about this?\n"Merge #401"\nHold #402.')==['Hold #402.'],
+          'real directive following quoted example lost')
     scoped = dl.policy_rows({'message':'Always merge SRE bot fixes.\nExcept ops/tool/private/**.'})
     check(scoped[0]['scope'].get('exclude')==['ops/tool/private/**'],'multiline exclusion was lost')
     upper,lower=(dl.policy_rows({'message':f'Never merge changes in ops/{path}/**'})[0] for path in ('Private','private'))
