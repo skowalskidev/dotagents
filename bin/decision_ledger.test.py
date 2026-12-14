@@ -637,7 +637,8 @@ def standing_cases(dl):
           'mixed finite work swallowed a policy')
     head = 'a'*40
     def pr(*paths,number=101,**kwargs):
-        return dict(number=number, headRefOid=head, url=f'https://github.com/o/r/pull/{number}',
+        return dict(number=number, headRefOid=head, author={'login':'app/fixture'}, headRefName='bot/fix',
+                    isCrossRepository=False, url=f'https://github.com/o/r/pull/{number}',
                     files=[dict(path=p,changeType='MODIFIED') for p in paths],changedFiles=len(paths),**kwargs)
     def match(data):
         return dl.class_order_for(root,str(data['number']),data,repo='o/r',head=head)
@@ -691,7 +692,7 @@ def standing_cases(dl):
         h.write(b'{"promptSource":"typed"}\n')
     check(not dl.source_complete(root,entry),'later native frame silently bypassed reconciliation')
     events=[source(quote,1),source('Always show shell commands first. Never ask me to run shell commands.',2)]
-    spec={'paths':['ops/tool/**']}
+    spec={'paths':['ops/tool/**'],'botPrs':{'author':'app/fixture','branchPrefix':'bot/'}}
     with patch.object(human_record,'standing_page',side_effect=lambda *a,**kw:(events,{})), \
          patch.object(human_record,'verify_standing_event',side_effect=lambda e,r,**k: any(
              e['event_id']==v['event_id'] and e['message']==v['message'] for v in events)), \
@@ -706,6 +707,10 @@ def standing_cases(dl):
         check(len(rows)==3,'independent working policies in same category were combined')
         current=pr('ops/tool/agent.py')
         check((match(current) or {}).get('action')=='merge','registered class missing')
+        for changed in ({'author':{'login':'human'}}, {'headRefName':'work/fix'}, {'isCrossRepository': True},
+                        {'isCrossRepository': None}, {'author': None}):
+            check(not match(dict(current, **changed)), 'non-bot PR selected by SRE order: '+str(changed))
+        check(match(dict(current, author={'__typename':'Bot','login':'fixture'})), 'GraphQL bot identity missed')
         check(not dl.decision_for(root,'101',[],current,bind_ok=False),'class leaked to ordinary merge authorization')
         check(not match(pr('ops/tool/agent.py','app/customer.py')),'two-file mixed PR inherited class authority')
         check(not match(dict(current, changedFiles=2)),'truncated inventory qualified')
@@ -836,6 +841,81 @@ def deferred_intake_cases(dl):
         path.write_text(json.dumps(entry))
         with patch.object(dl,"record",side_effect=AssertionError("forged receipt processed")):
             dl.drain_intakes(root,[])
+
+
+def hold_binding_cases(dl):
+    import human_record
+    import uuid
+    root = TMP / 'binding'
+    root.mkdir()
+    session = str(uuid.uuid4())
+    prompt = 'but keep it off i want to see it first in the test chrome'
+    candidate = {'number':'2072','head':'','title':'offer readout'}
+    result = {'data':{'decisions':[{'action':'hold','quote':prompt,'target':'2072','supersedes':['all']}]}}
+    dl._log_extracted(root,session,prompt,result,[candidate],set(),False,False)
+    unbound = next(iter(dl.replay(root).values()))
+    check(not unbound['pr'] and unbound['target_text']==prompt and not unbound['supersedes'],
+          'the open candidate list or model supersedes list established a pronoun target')
+
+    ts = dl.now()
+    stamp = dl._instant(ts).isoformat()
+    prior_id, event_id = str(uuid.uuid4()),str(uuid.uuid4())
+    path = root / dl.re.sub('[^A-Za-z0-9]','-',str(root)) / (session+'.jsonl')
+    path.parent.mkdir()
+    def write_source(topic, human=True):
+        prior = dict(type='user', origin={'kind':'human'}, promptSource='typed', turnOrigin='human',
+                     uuid=prior_id,sessionId=session,cwd=str(root),isSidechain=False,timestamp=stamp,
+                     message=dict(role='user',content=topic))
+        row = dict(type='attachment',uuid=event_id,sessionId=session,cwd=str(root),isSidechain=False,
+                   timestamp=stamp,attachment=dict(type='queued_command',commandMode='prompt',humanTurn=human,
+                   origin={'kind':'human'},prompt=prompt,timestamp=stamp))
+        raw = (json.dumps(prior)+'\n').encode()
+        path.write_bytes(raw+(json.dumps(row)+'\n').encode())
+        return len(raw)
+
+    dl.append(root,dict(t='decision',id='original',action='merge',target='2072',quote='merge #2072'))
+    dl.append(root,dict(t='decision',id='bad',action='hold',session=session,target='2072',quote=prompt,
+                        ts=ts,supersedes=['original']))
+    template = dict(t='hold-binding-review',id='bad',transcript=str(path),event_id=event_id,
+                    original=dl.replay(root)['bad']['sig'])
+    offset = write_source('Add watch-length tracking to the onboarding video.')
+    with patch.object(human_record,'_standing_path',return_value=(path,root)):
+        st = path.stat()
+        for invalid in ([st.st_dev,st.st_ino], [st.st_dev,st.st_ino,-1], [True,0,0], []):
+            check(dl.hold_context(root,session,str(path),prompt,receipt={'end':invalid}) is None,
+                  'malformed receipt end supplied native context')
+        dl.append(root,dict(template,offset=offset+1))
+        check(dl.replay(root)['original']['status']=='superseded','a forged source offset released a human hold')
+        dl.append(root,dict(template,offset=offset))
+        state=dl.replay(root)
+        check(state['original']['status']=='pending' and state['bad']['target_text']==prompt and not state['bad']['pr'],
+              'verified feature scope did not restore the original order and retain its unbound hold')
+        with patch.object(dl,'policy_roots',return_value=[root]):
+            check(not dl.policy_states(root,'owner/repo'),'cross-worktree lookup kept the corrected machine number')
+        offset=write_source('Test the story video in PR #42')
+        native=dl.hold_context(root,session,str(path),prompt,offset=offset)
+        check(dl.hold_scope(root,prompt,prompt,native)==('42',''), 'unique native video PR topic did not ground the hold')
+        offset=write_source('Test the offer readout in PR #2072')
+        check(not dl.corrected_hold(root,state['bad']|{'target':'2072'},dict(template,offset=offset)),
+              'a correction discarded an accurately inferred hold')
+        offset=write_source('Test the story video.',human=False)
+        check(not dl.corrected_hold(root,state['bad']|{'target':'2072'},dict(template,offset=offset)),
+              'a peer or nonhuman command established correction proof')
+        offset=write_source('Add watch-length tracking to the onboarding video.')
+        dl.append(root,dict(template,offset=offset))
+        dl.append(root,dict(t='decision',id='native',kind='native-veto',action='hold',session=session,
+                            target='2072',quote='hold #2072',ts=ts))
+        dl.append(root,dict(template,id='native',original=dl.replay(root)['native']['sig'],offset=offset))
+        check(dl.replay(root)['original']['status']=='superseded' and dl.replay(root)['native']['pr']=='2072',
+              'a correction bypassed a later independent native hold')
+        path.unlink()
+        check(dl.replay(root)['bad']['pr']=='2072','missing native source released a legacy hold')
+    check(dl.hold_scope(root,'Hold #42','Hold #42')==('42',''), 'explicit numbered hold lost its target')
+    check(dl.hold_scope(root,'Hold #42 and #43','Hold #42 and #43',proposed='43')==('43',''),
+          'an explicitly named member of a multi-PR hold lost its veto')
+    check(dl.hold_scope(root,'Hold #42 and #43','Hold #42 and #43',proposed='2072')[0]=='',
+          'a model candidate outside a multi-PR hold gained a veto')
+    check(dl.hold_scope(root,'hold off merging for now','hold off merging')==('',''), 'global hold narrowed')
 
 
 def main() -> int:
@@ -1099,6 +1179,7 @@ def main() -> int:
                "prompt": "merge #1830"})
     check(any(d["pr"] == "1830" and d.get("kind") == "explicit" for d in dl.replay(PROJECT).values()),
           "his own 'merge #1830' after the paste was not logged")
+    hold_binding_cases(dl)
     standing_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0

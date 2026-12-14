@@ -91,6 +91,10 @@ by link, in the output.
    request reconciliation; split any ask they miss into one clause per requested outcome, scope word,
    timing or condition ("find others", "flag it when it happens", "tag the author"). Each clause is a
    criterion, quoted, tagged `ask <timestamp>`.
+8. **Prior accepted criteria on the same feature, always for a follow-up PR.** Apply
+   `references/planning-and-tracking.md` § Accepted criteria across follow-up PRs: read parent PRs,
+   the original outline/reviewer briefs and earlier Simon asks, register their feature thread, and
+   carry each source-tagged clause into Phase 3 even when this PR's brief or diff omits it.
 
 **Read the ledger's agreed pivots and the plan's `## Decisions & rationale` on top, whatever else was
 found.** A change agreed mid-run lives nowhere else, because nobody goes back and edits the ticket.
@@ -113,6 +117,8 @@ green forever.
 TEST: every clause of every ask has a row in the Phase 3 table, and every row traces to his words, a
 ticket or a ratified plan (the fix for a hand-back that judged a builder brief's two-incident list and
 never checked the ask's "find others" and "when it happens" clauses).
+TEST: a follow-up with the parent progress-bar clause missing cannot pass by proving only the new
+playback work. Missing access to the parent baseline is an explicit gap, never `none`.
 
 **If none of those exists, stop.** With no ask, plan or ticket, print the report, say plainly that
 there is no baseline to check against, and ask him to name the plan or ticket. Edit nothing, and
@@ -319,6 +325,10 @@ not done:
 
 ## Phase 7 · Hand it back
 
+- **Before ready or any preview hand-off, run the feature-thread check** in
+  `references/planning-and-tracking.md` § Accepted criteria across follow-up PRs. Every inherited
+  clause needs a current-result test or inspected screenshot, alongside this run's ask clauses.
+  A prior green PR or a stage receipt alone cannot prove that its accepted behavior survived.
 - **Contradicted criteria first, if there are any.** The reading said Met and the test said no. It is
   the most useful thing this skill produces, so it never gets buried.
 - The final user journey, system journey and mismatches, from the last round.

@@ -1410,7 +1410,7 @@ def class_evidence_order(repo, pr, head, root=None):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
         root = decision_ledger.root_of(root or os.getcwd())
-        facts = gh("pr", "view", str(pr), "--repo", repo, "--json", "number,url,headRefOid,files,changedFiles")
+        facts = gh("pr", "view", str(pr), "--repo", repo, "--json", "number,url,headRefOid,files,changedFiles,author,headRefName,isCrossRepository")
         order = decision_ledger.class_order_for(root, str(pr), facts, repo=repo, head=head)
         if order and order.get('action') == 'merge':
             guard = decision_ledger._guard()
