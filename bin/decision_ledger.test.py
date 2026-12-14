@@ -815,7 +815,7 @@ def standing_cases(dl):
     proof_path = root/'evidence'
     proof_path.write_bytes(b'fixture\n')
     stat=proof_path.stat()
-    receipt={'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
+    receipt={'schema':human_record.STANDING_SCHEMA,'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
     entry=dict(session='s1',transcript=str(proof_path),source_offset=0,source_length=4)
     def checkpoint():
         receipt['sig']=dl._sig(receipt)
@@ -1126,6 +1126,13 @@ def main() -> int:
     if pending:
         token = dl.forward(PROJECT, pending[0]["id"], "o/r")
         dl.receive(dict(token))
+        legacy = dict(token, id="scoped-relay", pr="2257", quote="merge those SRE bot fixes")
+        legacy["sig"] = dl._relay_sig(legacy)
+        dl.receive(legacy)
+        check(dl.relayed_for("2257","o/r") is None and not dl.order_quote(PROJECT,"scoped-relay"),
+              "a signed class-only relay became a finite grant or evidence waiver")
+        check(not g.logged_merge("2257", [], {"url":"https://github.com/o/r/pull/2257"}, str(PROJECT))[0],
+              "a class-only relay reached the real logged-merge path")
         infoR = dict(infoB, url=f"https://github.com/o/r/pull/{B}")
         check(dl.relayed_for(B, "o/r") is not None, "a received relay for B was not found")
         check(dl.relayed_for(B, "other/repo") is None, "a relay for another repo matched")

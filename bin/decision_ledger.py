@@ -93,7 +93,7 @@ def sensitive(text):
 
 
 def clauses(message):
-    parts = re.split(r'(?<=[.!?])\s+|[;\n]+|\s+and\s+(?=(?:always|never|hold|cancel|merge #)\b)',message,flags=re.I)
+    parts = re.split(r'(?<=[.!?])\s+|[;\n]+|\s+and\s+(?=(?:always|never|hold|cancel)\b|merge\s+(?:#?\d+\b|https?://))',message,flags=re.I)
     out = []
     for part in (part.strip() for part in parts if part.strip()):
         if out and re.match(r'^(?:after|once|when|if|before|except|excluding|unless|only|until|expires?|for (?:this|the next)|ask me before|with my approval)\b',part,re.I):
@@ -203,6 +203,25 @@ def standing_clause(text):
                     and re.search(r'\b(?:auto[- ]?)?merg\w*\b', text,re.I)))
 
 
+def finite_merge_text(text):
+    """Keep independent finite clauses and vetoes; scoped merge prose cannot authorize an ordinary PR."""
+    if not (SRE_CLASS.search(text) or PATH_GLOB.search(text)):
+        return text
+    parts = clauses(text)
+    keep = []
+    for clause in parts:
+        merge = re.search(r'\b(?:auto[- ]?)?merg\w*\b', clause, re.I)
+        veto = re.match(r"^(?:please\s+)?(?:hold|cancel|stop merging|never merge|do not merge|don't merge)\b", clause, re.I)
+        if not merge or veto or not (SRE_CLASS.search(clause) or standing_clause(clause)):
+            keep.append(clause)
+    return text if len(parts)==len(keep) else ' '.join(keep)
+
+
+def class_merge_quote(quote):
+    """A stored positive receipt must itself be an ordinary permission to authorize a finite merge."""
+    return standing_clause(quote) or finite_merge_text(quote) != quote
+
+
 def policy_rows(event):
     message = event.get('message', '')
     if not message or sensitive(message):
@@ -281,7 +300,8 @@ def source_complete(root, entry):
             return False
         path = Path(entry['transcript'])
         stat = path.stat()
-        if (evidence.get('transcript')!=str(path) or evidence.get('identity')!=[stat.st_dev,stat.st_ino]
+        import human_record
+        if (evidence.get('schema')!=human_record.STANDING_SCHEMA or evidence.get('transcript')!=str(path) or evidence.get('identity')!=[stat.st_dev,stat.st_ino]
                 or evidence['offset']!=evidence['size'] or evidence['size']>stat.st_size
                 or evidence['offset']<entry['source_offset']+entry['source_length']):
             return False
@@ -289,10 +309,9 @@ def source_complete(root, entry):
         if tail > 4<<20:
             return False
         # Tool output often follows a completed scan. A new human frame requires another capture.
-        import human_record
         with path.open('rb') as f:
             f.seek(evidence['offset'])
-            return not human_record._TYPED_SOURCE.search(f.read(tail))
+            return not human_record.source_tail_pending(f.read(tail))
     except (OSError,OverflowError,KeyError,TypeError,ValueError):
         return False
 
@@ -791,7 +810,7 @@ def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H)
         raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
     if not d.get("pr"):
         raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
-    if d["action"] in ("merge", "approve") and (d["status"] != "pending" or standing_clause(d.get("quote", ""))):
+    if d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
     stamp = dt.datetime.now(dt.timezone.utc)
     token = {"t": "relay", "id": decision_id, "action": "hold" if d["action"] in ("hold", "cancel") else "merge",
@@ -834,7 +853,7 @@ def relayed_for(number: str, repo: str) -> dict | None:
             continue
         if newest is None or t["ts"] >= newest["ts"]:
             newest = t
-    return newest if newest and newest["action"] == "merge" and not standing_clause(newest.get('quote','')) else None
+    return newest if newest and newest["action"] == "merge" and not class_merge_quote(newest.get('quote','')) else None
 
 
 def relay_key_sync() -> list:
@@ -1460,7 +1479,7 @@ def orders_nothing(quote: str) -> bool:
     """A merge quote that orders no PR of its own: a bare merge word (binds_nothing), a re-confirmation of earlier
     orders (reaffirms: those orders carry it), or someone else merging their own PRs (third_party_merge)."""
     named = bool(_guard().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
-    return binds_nothing(quote) or (not named and (standing_clause(quote) or reaffirms(quote) or third_party_merge(quote)))
+    return class_merge_quote(quote) or binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)))
 
 
 def _entered_since(node: dict, since: str):
@@ -1603,6 +1622,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
             policy=standing_policy(d.get('quote',''))
             target=next((x for x in state.values() if x.get('kind')=='standing' and x.get('verified') and policy and x.get('quote')==d.get('quote')),None)
             if target:append(root,dict(t='standing-converted',id=d['id'],standing_id=target['id']))
+    prompt = finite_merge_text(prompt)
     remaining = [c for c in clauses(prompt) if not standing_clause(c)]
     if not remaining:
         return
@@ -1749,26 +1769,16 @@ def hold_context(root, session, path, prompt, *, offset=None, receipt=None):
                 row = json.loads(raw)
                 kind = row.get('type')
                 a = row.get('attachment') or {}
-                if kind == 'attachment' and a.get('type') == 'queued_command':
-                    if (a.get('origin') != {'kind':'human'} or a.get('humanTurn') is not True
-                            or a.get('commandMode') != 'prompt' or a.get('isMeta') or a.get('via')
-                            or not isinstance(a.get('prompt'),str)
-                            or a.get('timestamp') != row.get('timestamp')):
-                        previous = None
-                        continue
-                    # Apply the same native session, project, envelope and message checks as a typed prompt.
-                    row = {**row, 'type':'user', 'promptSource':'typed', 'turnOrigin':'human',
-                           'origin':a['origin'], 'message':{'role':'user','content':a['prompt']}}
-                elif kind == 'assistant' and any(b.get('type')=='text' for b in
+                if kind == 'assistant' and any(b.get('type')=='text' for b in
                         row.get('message',{}).get('content',[]) if isinstance(b,dict)):
                     previous = None
                     continue
-                elif kind != 'user':
+                elif kind != 'user' and not (kind == 'attachment' and a.get('type') == 'queued_command'):
                     continue
                 content = row.get('message',{}).get('content')
                 if isinstance(content,list) and content and all(isinstance(b,dict) and b.get('type')=='tool_result' for b in content):
                     continue
-                event = hr._standing_frame(json.dumps(row).encode(),path,session,project,at,repos)
+                event = hr._standing_frame(raw,path,session,project,at,repos)
                 if event and event['message'] == prompt and (offset is None or at == offset):
                     recorded = _instant((receipt or {}).get('ts') or now())
                     if offset is not None or abs((recorded-_instant(event['ts'])).total_seconds())<=2:
@@ -2099,7 +2109,7 @@ def order_quote(root: Path, decision_id: str) -> str:
     for line in lines:
         try:
             t = json.loads(line)
-            if (t.get("id") == decision_id and t.get("action") == "merge" and not standing_clause(t.get("quote",""))
+            if (t.get("id") == decision_id and t.get("action") == "merge" and not class_merge_quote(t.get("quote",""))
                     and hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
                     and dt.datetime.fromisoformat(t["expires"]) >= stamp):
                 found = str(t.get("quote", ""))
