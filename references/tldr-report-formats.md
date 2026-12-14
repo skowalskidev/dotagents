@@ -25,6 +25,14 @@ DO start agent-doable work within existing authorization immediately. Keep `Acti
 only Simon can perform; never park a follow-up queue, cleanup, verification or authorized learning behind
 "say run X". TEST: `bin/obligations.py closing_asks` flags these start offers and preserves human-only gates.
 
+DO read the open-item query yourself and render pending steps directly, one line per item, grouped
+by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
+a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
+DO use a command block only when Simon explicitly requests the command itself. Put one command in
+its block and the expected result below it; keep prose and a second command outside that block.
+TEST: a hand-back contains the pending steps rather than an obligations.py open pointer; a merge
+approval uses reply words and its PR, while the agent executes the eventual gh command.
+
 DO copy this shape for a chat reply, Slack/DM, PR comment or message sent for Simon:
 
 ```
@@ -50,11 +58,9 @@ WHY, one per rule:
   step inside it is illustration, not a requirement.
 - The caps hold per message, not per part: a reply answering three questions that gives each part its
   own bullets and step block reaches 9 bullets, which is how replies kept growing.
-- State the expected result: "Run X" with no outcome can only be obeyed, never checked, so neither
-  of you can tell it went wrong. Put each command alone in its own fenced block and the expected
-  result as text on the next line: a copied line that also holds "Expect `other cmd`" passes the extra
-  words as arguments (the fix for a secret-set command that failed with "received 5 args").
-  TEST: no fenced command block holds prose or a second command.
+- An explicitly requested command carries its expected result; a copied line that also holds
+  "Expect `other cmd`" passes those extra words as arguments (the fix for a secret-set command that
+  failed with "received 5 args"). TEST: no requested command block holds prose or a second command.
 - Close the session without invented checks: a time-only "the next X will confirm" item blocks
   archiving for nothing.
 - The five writing rules live in `rules/communication.md`; `copilot-testing` and `parallelization.md`
@@ -74,8 +80,8 @@ build each line from a fresh read of their workers and PRs, never from memory.
 ```
 Priority: [#812 Back reopens checkout](https://github.com/org/repo/pull/812) ready: type `merge #812`
 Priority: P0 [ABC-42](https://linear.app/org/issue/ABC-42) fix: review round 2 of 2, push due 21:30
-Action needed: type `merge #812`, then paste the bot token from step 3
-- Step 3 of the bot setup: copy the token under Settings > API
+Action needed: reply merge 812, then approve the sign-in prompt
+- The sign-in screen requires confirmation on your device
 ```
 
 - NUMBER: one line per high-priority item, at most 3 lines; more than 3 open goes to one line naming
@@ -696,14 +702,15 @@ and "open the pdf for me").
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
 
 **DO answer every status or progress check ("status?", "how are the priorities", "are they
-progressing", "where are we") with the table `obligations.py status` prints, pasted as it comes,
+progressing", "where are we") by running `obligations.py status` yourself and rendering its table,
 below the § Priority line and the `Action needed` line:**
 
 ```bash
 python3 ~/.agents/bin/obligations.py status --root .
 ```
 
-Expect one markdown row per pending task: plan sections not done plus every open obligation (ledger
+Run this internally; never hand the command to Simon. Expand the row limit to render every pending
+human step, one line each, without a command pointer. Expect one markdown row per pending task: plan sections not done plus every open obligation (ledger
 clauses, merge orders, scheduled runs, worker hand-offs), one row per #PR, sorted live > high > normal
 > low, then oldest first; columns Priority | Task (linked) | Progress | State / next step | Owner |
 Needs Simon?. The bar is 8 cells from stages done out of total (`▓▓▓▓░░░░ 50%`), `-` for an item with
@@ -714,7 +721,7 @@ no stages; past 12 rows the rest collapse to `+N more`.
 |---|---|---|---|---|---|
 | live | Checkout walk | ▓▓▓▓▓▓░░ 75% | step 4 of the walk | simon | yes |
 | high | P0 login outage | ░░░░░░░░ 0% | reproduce on the local stack | mac/t3 | no |
-| normal | [Settings screen](https://github.com/org/repo/pull/101) | ▓▓▓▓░░░░ 50% | type merge #101 | - | yes |
+| normal | [Settings screen](https://github.com/org/repo/pull/101) | ▓▓▓▓░░░░ 50% | reply merge 101 | - | yes |
 ```
 
 - Priority and owner come from the plan section (`workflow-dashboard.py add-section --priority

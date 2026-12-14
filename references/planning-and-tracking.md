@@ -322,7 +322,8 @@ probe proves neither completion nor a dead owner. Manual close remains for judge
 DO check Stop, including `stop_hook_active`, against items this session created, re-owned or touched.
 An untagged legacy row stays outside this session's gate until a session-tagged update or named worker
 report touches it. Each in-scope item needs one of:
-- A Simon-only ask delivered once in `Action needed:`, either named or through `obligations.py open`.
+- A Simon-only ask rendered once in `Action needed:`, with its reply words or human-only UI action.
+  Read open items yourself; never hand Simon the query or a shell command.
   Keep its presentation receipt until its state, owner, next step or head changes, or Simon sends a
   message. An unchanged background turn ends with one line or no reply; it requires no repeated block.
   A terminal idle while blocked on Simon is a human wait rather than actionable idle work.
@@ -351,15 +352,21 @@ DO act on each refusal's named item and next action. An idle worker owning open 
 even beside an unrelated busy job or wake. A config branch this session queued and the marshal
 refused also refuses Stop until its owner repairs and re-enqueues it. Preserve other sessions' work.
 NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget.
-Hash only item IDs and refused branch IDs; persist the attempt before any network observation.
+Persist the input turn before evaluating Stop; hash semantic item and wake-proof state without elapsed
+ages or reply wording. Record stop_hook_active alongside the state, never as the only loop guard.
 DO retry obligation-store lock contention five times over at most two seconds, then defer that
 hook check silently. Preserve the prior refusal counter and open work; coordination contention
 supplies neither a work failure nor evidence of completion. Other evidence errors keep their gate.
 TEST: a real held flock produces no Stop block or partial append; releasing it during backoff lets
 one append through (`bin/observed_progress.test.py`).
 
-Refuse at most 3 times per unchanged ID set. The fourth Stop skips remote probes, logs a session-scoped `stop-miss`
-KPI miss and allows the turn to end; the next prompt resurfaces each item and its next action.
+DO refuse each unchanged item state at most once per input turn. Continuations report only new or
+changed items; an initial active continuation without a local baseline seeds it and allows. A local
+UserPromptSubmit turn receipt also deduplicates repeated false flags. Report a genuine evidence error
+once per turn, then allow the duplicate; lock contention never blocks. No unchanged refusal creates
+a give-up KPI miss. Open work remains tracked for its next event.
+TEST: true-flag, repeated-false-flag and changed-item replays log the flag and emit no duplicate item
+list (`bin/observed_progress.test.py`). Native behavior: https://code.claude.com/docs/en/hooks#stop.
 Keep waits in the background, with no polling loop.
 TEST: `bin/obligations.test.py` covers idle work, Simon-only allow, armed cron allow, refused branch,
 PR state/head, fired results, retired owner and worker report updates; `bin/scheduled_tasks.test.py`

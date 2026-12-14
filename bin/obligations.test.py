@@ -24,6 +24,12 @@ FAILS = []
 CHECKS = 0
 
 
+def fresh_turn(sid):
+    path=ob._stop_mark(sid).with_suffix('.turn.json')
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text('{"turn":"'+__import__('uuid').uuid4().hex+'"}')
+
+
 def check(cond, msg):
     global CHECKS
     CHECKS += 1
@@ -187,7 +193,7 @@ tr.write_text("\n".join(json.dumps(e) for e in [
 out = ob.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": str(root), "transcript_path": str(tr)})
 check('"block"' in out and "13:00 UTC" in out, f"the Stop hook blocks the unregistered promise: {out}")
 check(ob.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": str(root), "transcript_path": str(tr),
-               "stop_hook_active": True}) != "", "a stop_hook_active continuation still refuses open agent-doable work")
+               "stop_hook_active": True}) == "", "an active continuation without new state allows")
 (root / ".context" / "scheduled-tasks.json").write_text(json.dumps({"tasks": [
     {"id": "abc123", "job_id": "abc123", "cron": "0 20 8 12 *", "prompt": "re-read the flip at 13:00 UTC", "recurring": False,
      "created": local(0), "session": "s1", "armed_session": "s1", "status": "pending", "last_fired": None,
@@ -373,8 +379,10 @@ def kinds(hb):
 h = beat(TOP)
 check(kinds(h) == ["NOTHING MOVING"], f"open ask with nothing moving is a finding: {h['findings']}")
 check(ob.heartbeat_gate(hb_root, "hb", "Handed over; all good.") != "", "the Stop is blocked while nothing moves")
+fresh_turn('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "Action needed: approve the prod write for #12\n- rest") != "",
       "an unrelated Action needed cannot excuse the open config task")
+fresh_turn('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "No action needed\n- done") != "", "'No action needed' is not a surfaced step")
 check(kinds(beat(TOP, tasks="1")) == [], "a background task writing output counts as moving")
 # 1. workers finished, sat at done, nobody reassigned them
@@ -393,10 +401,12 @@ check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a"], ob.SUITE_
       "a queue inside 2x p95 is fine")
 # 2. draft mode held every check with the exit word asked only in chat
 ob._stop_mark("hb").unlink(missing_ok=True)
+fresh_turn('hb')
 (hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
 h = beat(TOP, tasks="1")
 check(kinds(h) == ["DRAFT HOLD"] and "2 change(s)" in h["findings"][0], f"draft rows are a hold: {h['findings']}")
 check(ob.heartbeat_gate(hb_root, "hb", "Moved the X.") != "", "a draft hold not surfaced blocks the Stop")
+fresh_turn('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") != "",
       "surfacing a hold alone cannot excuse agent-doable work")
 # 2b. a logged merge order releases its PR's draft rows (2026-12-11: orders for #2116, #2121, #2128 and #2129 sat
@@ -426,7 +436,7 @@ os.environ["OBLIGATIONS_TASKS"] = "0"
 ob.store_add(hb_root, {"t": "open", "id": "cap-task", "session": "cap", "source": "promise", "owner": "t1",
                        "item": "finish cap task", "next": "finish it", "pr": ""})
 got = [ob.heartbeat_gate(hb_root, "cap", "quiet") != "" for _ in range(5)]
-check(got == [True, True, True, False, False], f"three refusals then bounded give-up: {got}")
+check(got == [True, False, False, False, False], f"one refusal then same-state admission: {got}")
 # a worker (a Herdr terminal with a parent) is driven, not a driver: no heartbeat for it
 os.environ["OBLIGATIONS_LIVE"] = json.dumps(TOP + [{"address": "t9", "agent": "claude-code", "parent": "t1"}])
 check(ob.heartbeat(hb_root, "w", "t9")["findings"] == [], "a worker session gets no heartbeat findings")
@@ -485,6 +495,7 @@ import worker_liveness as wl
 
 
 def fixture(item='review #2261', owner='t9', **extra):
+    fresh_turn('strict')
     r = Path(tempfile.mkdtemp())
     ob._stop_mark('strict').unlink(missing_ok=True)
     (r / '.context').mkdir()
@@ -511,6 +522,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
               'idle worker with open PR produces its named refusal and next action')
     s = snap(r, [BUSY]); s.screens['t9'] = '› Ask Codex to do anything\nWorking (3s • esc to interrupt)'
     check(ob.continuation_gate(s, '#2261 owner t9 ETA 21:10') == '', f'busy worker proven by worker_liveness plus item ETA allows: {ob.continuation_gate(s, chr(35)+"2261 owner t9 ETA 21:10")}')
+    fresh_turn('strict')
     check('work' in ob.continuation_gate(s, '#2261 running'), 'no item ETA refuses')
     s.screens['t9'] = '› Ask Codex to do anything'
     check('work' in ob.continuation_gate(s, '#2261 ETA 21:10'), 'stale working status at idle prompt refuses')
@@ -525,6 +537,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
           'CommonMark blank line before the named action list remains inside the block')
     ob.reset_human_delivery(r, 'strict', 'show me the next step', [])
     check('work' in ob.continuation_gate(s, 'Action needed: approve #9999'), 'unrelated Action needed cannot waive an item')
+    fresh_turn('strict')
     check('work' in ob.continuation_gate(s, 'Action needed: approve #9999\n\n#2261 is waiting'), 'naming outside Action needed block refuses')
     ob.store_add(r, {'t': 'open', 'id': 'foreign', 'owner': 't2', 'session': 'another-session',
                      'source': 'promise', 'item': 'other session task', 'next': 'preserve', 'pr': ''})
@@ -610,6 +623,10 @@ with patch.object(s, 'read', return_value=str(common)):
 # Wiring: prompt, Stop (also the continuation), and heartbeat all reconcile on one bounded snapshot.
 for ev in ('UserPromptSubmit', 'Stop'):
     r = fixture()
+    if ev == 'Stop':
+        with patch.dict(os.environ,OBLIGATIONS_PR_STATES=json.dumps({'2261':'OPEN'}),OBLIGATIONS_LIVE='[]'):
+            ob.hook({'hook_event_name':'Stop','session_id':'strict','cwd':str(r),'stop_hook_active':False,
+                     'last_assistant_message':'Unchanged.'})
     with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
         ob.hook({'hook_event_name': ev, 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True,
                  'last_assistant_message': 'No action needed'})
@@ -621,7 +638,7 @@ with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'})
 r = fixture()
 with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([IDLE])), patch.object(ob, 'refused_config', return_value=[]):
     out = ob.hook({'hook_event_name': 'Stop', 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True})
-    check('idle with open work' in out, 'stop_hook_active cannot bypass open idle work')
+    check(out == '', 'first active continuation without a prior baseline allows unchanged work')
 # A self-owned item ("t1", the default owner of a scheduled task) is not judged by an unrelated Herdr terminal
 # addressed t1 (2026-12-13: a session holding an armed one-shot was blocked because the orchestrator went idle).
 r = fixture(owner='t1')
@@ -714,7 +731,7 @@ def slow_root(cwd):
 with patch.object(ob.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(ob, '_root', side_effect=slow_root), \
         patch.object(ob.ObligationSnapshot, 'observe', autospec=True, side_effect=lambda s: s) as obs, \
         patch.object(ob, 'continuation_gate', return_value='refuse'):
-    ob.hook({'cwd': str(r), 'session_id': 'strict', 'hook_event_name': 'Stop', 'stop_hook_active': True})
+    ob.hook({'cwd': str(r), 'session_id': 'strict', 'hook_event_name': 'Stop', 'stop_hook_active': False})
     check(obs.call_args[0][0].deadline == 106.0, 'root lookup time is inside the shared snapshot deadline')
 # Untagged legacy notes remain visible; tagged notes from another session never join this gate.
 text = '## 2026-12-12T12:00:00Z · reconcile\n<!-- session: another -->\n- foreign -> open: preserve | owner: t8\n'
@@ -732,7 +749,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
         ob.store_add(r, {'t': 'open', 'id': 'old-human-' + str(i), 'owner': 'simon', 'source': 'promise',
                          'item': 'old human ask ' + str(i), 'next': 'Simon decides', 'pr': ''})
     five_lines = ('Action needed: review your pending decisions.\n'
-                  '- Older asks: obligations.py open\n'
+                  '- Older asks remain recorded.\n'
                   '- The list retains the exact item and next step.\n'
                   '- No repeated decisions needed.\n'
                   '- Reply on the item you choose.')
@@ -742,9 +759,9 @@ with patch.object(ob, 'refused_config', return_value=[]):
     ob.store_add(r, {'t': 'open', 'id': 'new-human', 'session': 'strict', 'owner': 'simon', 'source': 'promise',
                      'item': 'approve new production write', 'next': 'approve it', 'pr': ''})
     s = snap(r)
-    check(ob.continuation_gate(s, five_lines) == '', 'open pointer delivers the complete new Simon item list')
-    named = 'Action needed: approve new-human production write.\n- Older asks: obligations.py open'
-    check(ob.continuation_gate(s, named) == '', 'named new item plus older-items pointer allows')
+    check('new-human' in ob.continuation_gate(s, five_lines), 'new human steps need their actual reply words, not a command pointer')
+    named = 'Action needed: reply yes for new-human production write.'
+    check(ob.continuation_gate(s, named) == '', 'named reply words deliver the new human step')
     check(ob.continuation_gate(s, 'Unchanged.') == '',
           'acknowledged old and new Simon asks need no reprinted block')
     r = fixture(next="waiting on Simon's #2261 phone walk")
@@ -775,23 +792,15 @@ with patch.object(ob, 'refused_config', return_value=[]):
         s.rows[0]['item'] = f'work, ETA {attempt}'
         s.rows[0]['next'] = f'new action {attempt}'
         verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
-    check(verdicts == [True, True, True, False], 'same item IDs allow fourth Stop despite changing findings')
+    check(verdicts == [True, True, True, True], 'changed next actions receive new guidance despite unchanged IDs')
 
-    # The fourth unchanged refusal ends the turn once, with a durable miss and next-prompt recovery notice.
+    # Repeated unchanged state is admitted after one nudge, without a fabricated KPI miss.
     r = fixture(); s = snap(r, [IDLE])
-    verdicts = [bool(ob.continuation_gate(s, 'No action needed')) for _ in range(4)]
-    check(verdicts == [True, True, True, False], 'unchanged finding set allows the fourth Stop')
-    misses = [e for e in ob.events() if e.get('kind') == 'stop-miss' and e.get('session') == 'strict']
-    check(misses and misses[-1].get('kpi') == 'stop_gate_give_up', 'bounded give-up logs an explicit KPI miss')
-    count = len(misses); ob.continuation_gate(s, 'No action needed')
-    check(len([e for e in ob.events() if e.get('kind') == 'stop-miss' and e.get('session') == 'strict']) == count,
-          'unchanged give-up does not log another miss on every Stop')
-    with patch.dict(os.environ, OBLIGATIONS_LIVE=json.dumps([IDLE])):
-        out = ob.hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'strict', 'cwd': str(r), 'prompt': 'status'})
-        check('STOP KPI MISS' in out and 'work' in out and 'hc send t9' in out,
-              'next prompt surfaces the missed item and its next action')
-        out = ob.hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'strict', 'cwd': str(r), 'prompt': 'status'})
-        check('STOP KPI MISS' not in out, 'the next-prompt recovery notice is acknowledged once')
+    before_misses=len([e for e in ob.events() if e.get('kind')=='stop-miss'])
+    verdicts=[bool(ob.continuation_gate(s,'No action needed')) for _ in range(4)]
+    check(verdicts==[True,False,False,False],'one refusal per unchanged state per input turn')
+    check(len([e for e in ob.events() if e.get('kind')=='stop-miss'])==before_misses,
+          'deduplicated unchanged guidance never logs a give-up KPI miss')
 
 r = fixture(); s = snap(r, [IDLE])
 with patch.object(ob, 'refused_config', return_value=[]):
@@ -799,7 +808,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
     rows = s.rows; s.rows = []
     check(ob.continuation_gate(s, '') == '', 'resolved finding set clears its intervention count')
     s.rows = rows
-    check('Block 1 of 3' in ob.continuation_gate(s, ''), 'reopened work receives a new bounded intervention set')
+    check('new or changed' in ob.continuation_gate(s, ''), 'reopened work receives a new bounded intervention set')
 r = fixture(); (r / ob.STORE).unlink()
 ob.store_add(r, {'t': 'open', 'id': 'manual-touch', 'owner': 't9', 'source': 'promise',
                  'item': 'legacy manually blocked ask', 'next': 'finish it', 'pr': ''})
@@ -820,7 +829,7 @@ for attempt in range(4):
     refusal = ['config queue ownership unavailable; next: inspect queue'] if attempt % 2 else []
     with patch.object(ob, 'refused_config', return_value=refusal):
         verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
-check(verdicts == [True, True, True, False], 'queue probe failures cannot reset the same item-ID refusal count')
+check(verdicts == [True, True, False, False], f'repeated queue-unknown evidence is reported only once in the turn: {verdicts}')
 r = fixture(); s = snap(r, [IDLE])
 verdicts = []
 for attempt in range(4):
@@ -828,32 +837,18 @@ for attempt in range(4):
                [f'config-update/refused: changed reason {attempt}'])
     with patch.object(ob, 'refused_config', return_value=refusal):
         verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
-check(verdicts == [True, True, True, False], 'unknown ownership retains known refused branch IDs across probe failures')
+check(verdicts == [True, True, True, False], f'changed branch reasons are new evidence; repeated unknown evidence stays quiet: {verdicts}')
 with patch.object(ob, 'refused_config', return_value=[]):
-    check('Block 1 of 3' in ob.continuation_gate(s, ''), 'verified empty queue removes prior refused branch IDs')
+    check(ob.continuation_gate(s, '') == '', 'verified empty queue removes branch findings without repeating unchanged work')
 
-# An exhausted observation budget cannot erase the refusal attempt or prevent bounded give-up.
-r = fixture()
-mark_path = Path(_T) / 'early-stop-mark.json'
-observations = []
-def interrupted_observe(snapshot):
-    mark = json.loads(mark_path.read_text())
-    observations.append(mark['n'])
-    check(mark['ids'] == ['work'], 'item-ID mark is written before the first observation/network read')
-    raise TimeoutError('simulated observation budget exhaustion')
-with patch.object(ob, '_stop_mark', return_value=mark_path), \
-        patch.object(ob, 'refused_config', return_value=[]), \
-        patch.object(ob.ObligationSnapshot, 'observe', interrupted_observe):
-    for attempt in range(3):
-        try:
-            ob.hook({'hook_event_name': 'Stop', 'stop_hook_active': True,
-                     'session_id': 'strict', 'cwd': str(r), 'last_assistant_message': f'ETA {attempt}'})
-        except TimeoutError:
-            pass
-    out = ob.hook({'hook_event_name': 'Stop', 'stop_hook_active': True,
-                   'session_id': 'strict', 'cwd': str(r), 'last_assistant_message': 'ETA changed again'})
-    check(observations == [1, 2, 3] and out == '', 'fourth same-ID Stop allows before another network read')
-    check(json.loads(mark_path.read_text())['pending_notice'], 'interrupted observations retain next-prompt recovery notice')
+# An already-active continuation with no prior local marker seeds its baseline without remote probes.
+r=fixture();mark_path=Path(_T)/'early-stop-mark.json'
+with patch.object(ob,'_stop_mark',return_value=mark_path), patch.object(ob,'refused_config',return_value=[]), \
+        patch.object(ob.ObligationSnapshot,'observe',side_effect=TimeoutError('probe must not run')) as observe:
+    out=ob.hook({'hook_event_name':'Stop','stop_hook_active':True,'session_id':'strict','cwd':str(r),
+                 'last_assistant_message':'Unchanged.'})
+    check(out=='','active continuation allows before an unnecessary remote read')
+    check(observe.call_count==0,'first active continuation never spends the observation budget')
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

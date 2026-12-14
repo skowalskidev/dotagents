@@ -9,7 +9,7 @@ repeat it on Simon's messages or changed outcomes. Delivered background waits fo
 Above it goes the `Priority:` line while a priority is open (that file's § Priority line).
 Then one bullet per distinct issue or outcome, then ONE end block
 (`Questions` or `Your call`) with each ask as a numbered step naming the exact thing and its
-link, URL or command, and a native-app repo's app build line.** Use AskUserQuestion for a fork.
+link or reply words, and a native-app repo's app build line.** Use AskUserQuestion for a fork.
 **DO open the final reply to a Simon prompt, or to the background work it started, with one bullet
 per question and point he wrote, mid-run ones too, in his order, before status:** yes/no + why,
 "you're right" or "correction: …"; **a check ask ("ensure it works", "see if X") ends with one bold
@@ -21,8 +21,7 @@ DO keep authorized work out of `Action needed`: `references/tldr-report-formats.
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
 verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first.** **DO put agent-doable multi-step work in ONE
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
-NUMBER: per message, however many parts it answers: at most 5 bullets and 5 steps, each one line of
-at most 20 words.
+NUMBER: at most 5 bullets and 5 steps, each ≤20 words; pending-item lists use one line per item.
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
@@ -48,8 +47,8 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 with the PR status block.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
-**DO state the expected result:** each command alone in a code block, "Expect Y" below.
-**DON'T** write an instruction with no stated outcome.
+**DO run commands yourself.** Ask Simon for reply words or a human-only UI step.
+Command requests: `references/tldr-report-formats.md` § Human-facing messages.
 
 **DO name the real thing:** the URL, the button label, the command, the flag, the file.
 **DON'T** write "the relevant page" or "the appropriate config".
