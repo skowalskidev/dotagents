@@ -1127,24 +1127,20 @@ submit)
   # "Another Claude session sent a message: ...") is Claude-authored, whatever it quotes Simon as saying
   # (the fix for three tokyo relays recorded as Simon's asks). The capitalised opener is the Claude form;
   # Simon's own lowercase "from the tokyo session, merge it" stays his ask.
-  kind=ask
-  own="$(printf '%s' "$stripped" | jq -Rrs '
-    if test("\\A\\s*<pasted_content\\b[^>]*>\\s*<hc\\b[^>]*>(?:(?!</?hc\\b)[\\s\\S])*</hc>\\s*</pasted_content\\b[^>]*>\\s*\\z"; "i") then "" else . end
-    | gsub("<(agent-message|cross-session-message|hc)\\b[^>]*>.*?</(agent-message|cross-session-message|hc)>"; ""; "mgi")
-    | gsub("^\\s+|\\s+$"; "")
-    | gsub("(?m)^\\s*>\\s*$"; "")
-    | if test("\\A(Another Claude session\\b|(From|Relayed from|Forwarded from|Message from)\\s+(the\\s+)?[A-Za-z0-9._-]+(\\s+session\\b(?![\u0027\u2019])|\\s*\\(session\\b))")
-      then "" else gsub("Another Claude session sent a message:"; ""; "g") | gsub("^\\s+|\\s+$"; "") end' 2>/dev/null)" || { mark_unrecorded; exit 0; }
+  kind="$(printf '%s' "$stripped" | python3 "$CFG_ROOT/bin/intent_intake.py" classify-input)" || { mark_unrecorded; exit 0; }
+  case "$kind" in ask|peer) ;; *) mark_unrecorded; exit 0 ;; esac
   # A copied terminal conversation is evidence. Preserve the paste as peer data and use only
   # the verified user commentary for the new ask; a whole single pasted HC remains transport.
   history=""
   if [[ "$prompt" == *"<pasted_content"* && ( "$prompt" == *"❯ "* || "$prompt" == *"› "* ||
          "$prompt" == *"You said:"* || "$prompt" == *"ChatGPT said:"* ) ]] &&
      comment="$(printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/obligations.py" chat-comment)"; then
-    own="$comment"
-    if [ -n "$own" ]; then history="$prompt"; prompt="$own"; fi
+    if [ -n "$comment" ]; then
+      history="$prompt"; prompt="$comment"; kind=ask
+    else
+      kind=peer
+    fi
   fi
-  [ -n "$own" ] || kind=peer
 
   # A real prompt that cannot be recorded (the ledger does not resolve) is marked like a failed append,
   # so the merge guard declines rather than miss it.

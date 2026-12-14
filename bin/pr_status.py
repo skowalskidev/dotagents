@@ -90,35 +90,37 @@ def status(pr, evidence, now):
     proof = evidence if evidence.get("head") == pr.get("headRefOid") else {}
     ci = ci_state(pr)
     conflict = {"CONFLICTING": "yes", "MERGEABLE": "no"}.get(pr.get("mergeable"), "unknown")
+    routine_reason = bool(re.fullmatch(r'(?:needs? main brought in|behind (?:main|base)|conflicts? with (?:main|base)|merge conflicts|dirty|behind|main merge needed)',
+                                      str(proof.get('blocked_reason') or '').strip(), re.I))
+    refresh = routine_reason or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND') or conflict == 'yes'
     state = pr.get("state")
     if state == "MERGED":
         merged = datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")).astimezone(now.tzinfo)
         label = "merged today" if merged.date() == now.date() else "merged " + str(merged.date())
     elif state == "CLOSED":
         label = "closed"
-    elif proof.get("blocked_reason"):
+    elif proof.get("decision"):
+        label = "needs your decision: " + proof["decision"]
+    elif proof.get("blocked_reason") and not routine_reason:
         label = "blocked: " + proof["blocked_reason"]
     elif pr.get("isDraft"):
         label = "draft parked"
-    elif conflict == "yes":
-        label = "blocked: merge conflicts"
     elif ci == "fail":
-        label = "blocked: CI failed"
+        label = "being built: fix failing CI"
     elif pr.get("autoMergeRequest") or proof.get("merging"):
         label = "merging" + (" (waiting on CI)" if ci == "pending" else "")
     elif pr.get("reviewDecision") == "CHANGES_REQUESTED":
-        label = "blocked: changes requested"
-    elif (proof.get("ready") and proof.get("gate") == "PASS" and ci == "pass"
-          and conflict == "no" and pr.get("mergeStateStatus") in ("CLEAN", "HAS_HOOKS")):
+        label = "being built: address review changes"
+    elif proof.get("ready") and proof.get("gate") == "PASS" and ci == "pass":
         label = f"ready for your word: `merge #{pr['number']}`"
     else:
         reason = "CI pending" if ci == "pending" else "verify landing gate / reviews"
-        if conflict == "unknown":
-            reason = "mergeability unknown; " + reason
-        label = "blocked: " + reason
+        label = "being built: " + (proof.get("remaining") or reason)
     updated = datetime.fromisoformat(pr["updatedAt"].replace("Z", "+00:00"))
     if state == "OPEN" and now - updated > timedelta(days=7):
         label += "; stale >7 days"
+    if state == 'OPEN' and refresh:
+        label += " (main merge runs before merge)"
     return label, ci, conflict, owner
 
 
@@ -130,11 +132,16 @@ def render(snapshot, evidence=None):
     evidence = evidence or {}
     now = datetime.fromisoformat(snapshot["at"])
     lines = [f"PR status: {snapshot['repo']} ({snapshot['viewer']}); {snapshot['at']}", "",
-             "| PR | State / reply words | CI | Conflicts | Owner |", "|---|---|---|---|---|"]
-    for pr in snapshot["prs"]:
-        state, ci, conflict, owner = status(pr, evidence.get(str(pr["number"]), {}), now)
+             "| PR | State / reply words | CI | Owner |", "|---|---|---|---|"]
+    ranked = []
+    groups = ('needs your decision', 'blocked', 'being built', 'merging', 'ready', 'draft parked', 'merged', 'closed')
+    for pr in snapshot['prs']:
+        facts = status(pr, evidence.get(str(pr['number']), {}), now)
+        rank = next((i for i, prefix in enumerate(groups) if facts[0].startswith(prefix)), len(groups))
+        ranked.append((rank, pr['number'], pr, facts))
+    for _, _, pr, (state, ci, conflict, owner) in sorted(ranked, key=lambda r: r[:2]):
         lines.append(f"| [#{pr['number']} {cell(pr['title'])}]({pr['url']}) | "
-                     f"{cell(state)} | {ci} | {conflict} | {cell(owner)} |")
+                     f"{cell(state)} | {ci} | {cell(owner)} |")
     if not snapshot["prs"]:
         lines.append("No matching PRs.")
     lines += ["", f"Coverage: {len(snapshot['authored_open'])} authored open; "
@@ -164,7 +171,7 @@ def main():
     parser.add_argument("--repo", help="OWNER/REPO, default: repository at --root")
     parser.add_argument("--gh", default="gh", help="CLI executable from the resolved connector route")
     parser.add_argument("--session-pr", type=int, action="append", default=[])
-    parser.add_argument("--evidence", type=Path, help="JSON keyed by PR number: head, owner, ready, gate, merging, blocked_reason")
+    parser.add_argument("--evidence", type=Path, help="JSON keyed by PR number: head, owner, ready, gate, merging, blocked_reason, decision, remaining")
     parser.add_argument("--snapshot", type=Path, help="Write the fetched inventory JSON for answer verification")
     parser.add_argument("--verify-answer", type=Path, help="Verify a final draft against the saved --snapshot; no service calls")
     args = parser.parse_args()
