@@ -1071,7 +1071,8 @@ submit)
   # Simon's own lowercase "from the tokyo session, merge it" stays his ask.
   kind=ask
   own="$(printf '%s' "$stripped" | jq -Rrs '
-    gsub("<(agent-message|cross-session-message|hc)\\b[^>]*>.*?</(agent-message|cross-session-message|hc)>"; ""; "mgi")
+    if test("\\A\\s*<pasted_content\\b[^>]*>\\s*<hc\\b[^>]*>(?:(?!</?hc\\b)[\\s\\S])*</hc>\\s*</pasted_content>\\s*\\z"; "i") then "" else . end
+    | gsub("<(agent-message|cross-session-message|hc)\\b[^>]*>.*?</(agent-message|cross-session-message|hc)>"; ""; "mgi")
     | gsub("^\\s+|\\s+$"; "")
     | if test("\\A(Another Claude session\\b|(From|Relayed from|Forwarded from|Message from)\\s+(the\\s+)?[A-Za-z0-9._-]+(\\s+session\\b(?![\u0027\u2019])|\\s*\\(session\\b))")
       then "" else gsub("Another Claude session sent a message:"; ""; "g") | gsub("^\\s+|\\s+$"; "") end' 2>/dev/null)" || { mark_unrecorded; exit 0; }

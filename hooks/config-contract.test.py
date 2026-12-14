@@ -1130,6 +1130,13 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         check(invoke('submit','<hc from="t9">READY #101</hc>')=='', 'Worker report emitted human intake noise.')
         check('· peer · session' in ledger.read_text(), 'Worker report was not retained as peer data.')
         check(invoke('stop')=='', 'A peer report created human-facing reconciliation debt.')
+        pasted='<pasted_content>\n<hc from="t9">\nREADY #101\n</hc>\n</pasted_content>'
+        check(invoke('submit',pasted)=='','A pasted worker envelope emitted human intake noise.')
+        check(invoke('stop')=='','A pasted worker envelope created reconciliation debt.')
+        mixed='Also build the export.\n'+pasted
+        check('GAUNTLET UPDATE' in invoke('submit',mixed),'Real human work beside a pasted report disappeared.')
+        check('"decision":"block"' in invoke('stop'),'Mixed human work escaped reconciliation.')
+        note('reconcile','Export request retained; peer report remains data.')
 
         out = invoke("submit", "Add D while B runs; retain C.")
         check("GAUNTLET UPDATE" in out, "A later request received no update reminder.")
