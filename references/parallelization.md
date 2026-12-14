@@ -440,7 +440,11 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   shouldn't be a cap ... still allow it to be to 100"), but it takes work a worker could run only while its
   load is under its core count (`ORCHESTRATOR_MAX_LOAD_PER_CORE` 1.0; Simon 2026-12-08: "my MacBook is getting
   tapped out ... push as much as you can to the remote server", the Mac at load 524 on 8 cores); past it that
-  work waits for a worker (exit 75, `--wait-min`). A worker with a provider CPU budget is full at its budget
+  work waits for a worker (exit 75, `--wait-min`), including when setup, login or reachability refusals
+  leave no eligible worker. A short `place --wait-min` gives ordinary work to a capable remote first:
+  it defers a cool orchestrator spill until that wait expires, then uses the orchestrator only below its
+  core cap. `worker_launch.py` uses the same bounded wait by default (`--wait-min 0.5`, 30 seconds),
+  outside its reservation lock. Explicit placement and live/high work retain their priority. A worker with a provider CPU budget is full at its budget
   (`references/remote-machine-setup.md` § CPU budget on a burstable VPS). Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
   orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:
   orchestrator`, or the local machine when no role is set. Why: Kubernetes keeps workloads off the

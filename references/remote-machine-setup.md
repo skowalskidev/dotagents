@@ -218,33 +218,26 @@ unmanaged direct `hc run` calls remain outside this config's admission protocol.
 
 ## CPU budget on a burstable VPS
 
-A shared-vCPU VPS runs on CPU credits: it is throttled, never stopped, once sustained use outruns them.
-Hostinger KVM 2, 4 and 8 earn credits under 60% of allocated CPU, a full balance lasts about 3 hours at
-100%, an empty one throttles the VPS to 30% (KVM 1: 40%), and the limit lifts once the balance is back to
-20% ([CPU credits](https://www.hostinger.com/support/how-cpu-credits-work-on-hostinger-vps/)). The VPS
-"keeps running" while limited, the throttle shows as CPU steal, and "Remove limitations" works once a week
+Hostinger currently permits short full-CPU bursts and applies adaptive temporary limits after sustained
+high usage. Its CPU-use-limit article publishes no fixed sustained entitlement or recovery duration
 ([CPU use limit](https://www.hostinger.com/support/6899741-what-is-the-cpu-use-limit-for-vps-at-hostinger/),
-[CPU steal](https://www.hostinger.com/support/9615642-understanding-cpu-steal-and-its-impact-on-vps-at-hostinger/)).
-A bigger plan raises the absolute CPU at every level, not the 3-hour burst. Evidence (2026-12-07, a 4-vCPU
-box): about 85% busy for 5 hours, then steal near 60% and usable CPU near 28% from 22:30 to 03:30; no reboot,
-no killed agent (the OOM kills that week were deno test runs, a memory problem, not the provider).
+checked 2026-12-14). Its [plan-limits page](https://www.hostinger.com/support/6976044-parameters-and-limits-of-hosting-plans-in-hostinger/)
+mentions 20% capacity when credits run out; the CPU-use-limit article describes limits that can tighten.
+Neither establishes a fixed sustainable budget. CPU steal can reflect a provider limit or shared-host contention
+([CPU steal](https://www.hostinger.com/support/9615642-understanding-cpu-steal-and-its-impact-on-vps-at-hostinger/)).
 
-- **DO register the box with `--cpu-budget` set under the provider's credit baseline with a 10-point
-  margin** (Hostinger KVM 2-8: `0.5`). A cap at or under the throttle floor (30%) only throws capacity away:
-  the throttle itself never goes lower.
+- **DO register a burstable box with a conservative local `--cpu-budget`** (`0.5` by default).
+  It is our scheduling budget, not a provider guarantee. Tune it only from sustained workload measurements
+  and the provider's account usage/limit status.
 - **DO cap the user's whole slice to the same number on the box**, from its own registry entry:
   `~/.agents/bin/machine_allocator.py cpu-slice --apply` runs `sudo systemctl set-property user-<uid>.slice
-  CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), which persists under `/etc/systemd/system.control`
-  and covers Herdr's units, ssh-started stacks and Chromium. The CFS quota is the kernel's bandwidth control
-  ([systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
-  [cgroup v2 cpu.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files)); `nice` only
-  reorders work inside the VM and does not lower total use.
-- **The allocator then stops placing there** once the box's 15-minute load per core reaches the budget, or
-  once steal is over 15% (the throttle is on), and sends the task to the Mac (`budget_reason`).
-- **DO re-check after a heavy day:** `LC_ALL=C sar -u` on the box; a `%steal` column over 15% for an hour
-  under the cap means the baseline is lower than documented. Then remove the cap
-  (`sudo systemctl set-property user-<uid>.slice CPUQuota=`) and the budget rather than lowering them under
-  the throttle floor.
+  CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), covering Herdr and ssh jobs. This is kernel CPU
+  bandwidth control ([systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html));
+  `nice` only orders work within the VM.
+- **The allocator stops placing there** at 15-minute load per core at or over the budget, or steal over
+  its local 15% threshold (`budget_reason`). Work waits or uses another machine within its own budget.
+- **DO re-check after a heavy day:** compare `LC_ALL=C sar -u` with the provider's account limit status.
+  Steal alone does not prove throttling. Preserve the cap while investigating; never remove it automatically.
 TEST: `systemctl show user-$(id -u).slice -p CPUQuotaPerSecUSec` prints `2s` on a 4-vCPU box with budget 0.5;
 `machine_allocator.test.py ProviderCpuBudget` passes; `machine_allocator.py status` names `provider CPU budget`
 for the box while its 15-minute load per core is at or over the budget.
