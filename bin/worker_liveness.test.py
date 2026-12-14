@@ -130,6 +130,17 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("hook", stdin="not json")
     check(r.returncode == 0 and r.stdout.strip() == "", "a malformed payload broke the hook")
 
+from worker_liveness import inspect_terminal
+
+for address, line in (("t12g", "• Working (1h 55m)"), ("t12b", "• Compacting (4m 2s)")):
+    term = {"agent": "codex", "address": address, "state": "live", "status": "working"}
+    screen = line + "\n›\nMessages to be submitted after next tool call"
+    check(inspect_terminal(term, screen)["verdict"] == "RUNNING", address + " queued while active")
+    check(inspect_terminal(term, screen[len(line):])["verdict"] == "WEDGED", address + " queued at idle")
+
+check(inspect_terminal({"agent":"claude-code","state":"live","status":"working"},
+                       "❯\n⏵⏵ auto mode on · 1 shell · esc to interrupt")["verdict"] == "RUNNING",
+      "Claude auto-mode footer remains active with a background shell")
 for f in FAILS:
     print("FAIL", f)
 print("worker_liveness.test: " + ("PASS" if not FAILS else f"{len(FAILS)} failure(s)"))
