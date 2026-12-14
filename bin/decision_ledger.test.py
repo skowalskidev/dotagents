@@ -62,8 +62,25 @@ def stub(table: dict) -> None:
     STUB.write_text(json.dumps(table))
 
 
+# Execute the actual foreground receipt capture, then drain its worker synchronously in fixtures.
+# No fixture can leave a child writing to the next test's project.
+INLINE_HOOK = [sys.executable, "-c", """import sys,io,json
+from pathlib import Path
+sys.path.insert(0,str(Path(sys.argv[1]).parent))
+import decision_ledger
+raw=sys.stdin.read()
+event=json.loads(raw).get("hook_event_name")
+sys.stdin=io.StringIO(raw)
+result=decision_ledger.main(["hook"])
+if result==0 and event in ("UserPromptSubmit","SessionStart"):
+    sys.stdin=io.StringIO(raw)
+    result=decision_ledger.main(["refresh"])
+sys.exit(result)
+""",str(ENGINE)]
+
+
 def hook(env: dict, payload: dict) -> str:
-    r = subprocess.run([sys.executable, str(ENGINE), "hook"], input=json.dumps({"cwd": str(PROJECT), **payload}),
+    r = subprocess.run(INLINE_HOOK, input=json.dumps({"cwd": str(PROJECT), **payload}),
                        capture_output=True, text=True, env=env, timeout=30)
     check(r.returncode == 0, f"hook exits 0 (got {r.returncode}: {r.stderr[-200:]})")
     return r.stdout
@@ -222,7 +239,7 @@ def finish_line(env: dict, dl) -> None:
     project = TMP / "fl-project"
     project.mkdir()
     fenv = {**env, "CLAUDE_PROJECT_DIR": str(project), "DECISION_LEDGER_NOW": "2026-03-01T10:00:00"}
-    r = subprocess.run([sys.executable, str(ENGINE), "hook"], capture_output=True, text=True, env=fenv, timeout=30,
+    r = subprocess.run(INLINE_HOOK, capture_output=True, text=True, env=fenv, timeout=30,
                        input=json.dumps({"cwd": str(project), "hook_event_name": "UserPromptSubmit",
                                          "prompt": "/sk:ship-finish-line-merge-or-close 1533 1546", "session_id": "s2"}))
     check(r.returncode == 0, f"finish-line prompt hook failed: {r.stderr[-200:]}")
@@ -387,7 +404,7 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     os.environ["PATH"] = cenv["PATH"]
 
     def say(text: str, session: str = "s9", transcript: str = "") -> str:
-        r = subprocess.run([sys.executable, str(ENGINE), "hook"], capture_output=True, text=True, env=cenv, timeout=60,
+        r = subprocess.run(INLINE_HOOK, capture_output=True, text=True, env=cenv, timeout=60,
                            input=json.dumps({"cwd": str(project), "hook_event_name": "UserPromptSubmit", "prompt": text,
                                              "session_id": session, "transcript_path": transcript}))
         check(r.returncode == 0, f"carry prompt hook failed: {r.stderr[-200:]}")
@@ -542,6 +559,47 @@ def merge_orders_not_lost(env: dict, dl) -> None:
           "(4) the guard read the David statement as an order for #2128")
     check(all(d["id"] != "david01" for d in dl.ready(project, "s9")), "(4) the David statement was surfaced as an order")
     os.environ["PATH"] = old_path
+
+
+def deferred_intake_cases(dl):
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as case:
+        root=Path(case)
+        trace=root/"native"
+        trace.write_text(json.dumps({"type":"assistant","message":{"content":"Prior reply"}})+"\n")
+        def submit(text):
+            dl.capture_intake(root,dict(session_id="burst",transcript_path=str(trace),prompt=text))
+        with patch.object(dl,"open_prs",side_effect=AssertionError("inventory on prompt")), \
+                patch.object(dl,"_extract",side_effect=AssertionError("model on prompt")), \
+                patch.object(dl._guard(),"said_corpus",side_effect=AssertionError("history on prompt")):
+            submit("merge #71")
+            submit("hold #71")
+        pending=sorted((root/".context"/"decision-intake").glob("*.json"))
+        receipts=[json.loads(p.read_text()) for p in pending]
+        check(len(receipts)==2 and not dl.replay(root),"coalescing lost a receipt or intake alone granted authority")
+        trace.write_text(trace.read_text()+json.dumps({"type":"assistant","message":{"content":"Do you want to merge?"}})+"\n")
+        check(dl.prior_reply(receipts[0])=="Prior reply","future assistant reply supplied delayed merge context")
+        def process(_root,receipt,prs):
+            action="hold" if receipt["prompt"].startswith("hold") else "merge"
+            dl.append(root,dict(t="decision",id=action,target="71",action=action,session="burst",quote=receipt["prompt"]))
+        with patch.object(dl,"record",side_effect=process):
+            dl.drain_intakes(root,[])
+            pending[0].write_text(json.dumps(receipts[0]))
+            dl.drain_intakes(root,[])
+        current=dl.replay(root)
+        check(current["merge"]["status"]=="superseded" and current["hold"]["ts"]==receipts[1]["ts"],
+              "delayed or retried intake revived an earlier grant after a hold")
+        submit("merge #72")
+        with patch.object(dl,"record",side_effect=RuntimeError("interrupted worker")):
+            try:dl.drain_intakes(root,[])
+            except RuntimeError:pass
+        check(len(list(pending[0].parent.glob("*.json")))==1,"interrupted worker lost an input")
+        # A copied or forged receipt cannot be replayed into an order.
+        path=next(pending[0].parent.glob("*.json"));entry=json.loads(path.read_text())
+        entry["prompt"]="merge #999"
+        path.write_text(json.dumps(entry))
+        with patch.object(dl,"record",side_effect=AssertionError("forged receipt processed")):
+            dl.drain_intakes(root,[])
 
 
 def main() -> int:
@@ -781,6 +839,7 @@ def main() -> int:
           "a merged PR's order is still pending (announced on every prompt)")
     gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
 
+    deferred_intake_cases(dl)
     finish_line(env, dl)
     order_binding(env, dl)
     order_quote(env, dl)

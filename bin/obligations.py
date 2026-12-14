@@ -433,13 +433,10 @@ def reported_symptom(prompt):
         report, re.I) else ''
 
 
-def capture_symptom(snapshot, prompt):
-    report = reported_symptom(prompt)
-    if not snapshot.sid or not report or CANCEL_SYMPTOM.fullmatch(prompt.strip()):
-        return
-    ident = symptom_id(snapshot.sid, report)
-    with store_lock(snapshot.root, blocking=False):
-        item = store_state(snapshot.root)[0].get(ident)
+def capture_symptom(root, sid, owner, report):
+    ident = symptom_id(sid, report)
+    with store_lock(root, blocking=False):
+        item = store_state(root)[0].get(ident)
         if item:
             diagnosis = item.get('diagnosis') or {}
             offset = None
@@ -454,34 +451,34 @@ def capture_symptom(snapshot, prompt):
                 return
             row = dict(t='recurrence', id=ident, evidence=report, offset=offset)
         else:
-            row = dict(t='open', id=ident, source='symptom', session=snapshot.sid,
-                       item=report, owner=snapshot.terminal or 'orchestrator', required=3, surface='reported surface',
+            row = dict(t='open', id=ident, source='symptom', session=sid,
+                       item=report, owner=owner or 'orchestrator', required=3, surface='reported surface',
                        next='Bind the reported live surface and check owner', pr='')
-        append_locked(snapshot.root, row)
+        append_locked(root, row)
 
 
 CANCEL_SYMPTOM = re.compile(r"(?:please\s+)?(?:cancel(?: verification(?: for)?)?|stop tracking)\s+(.+?)[.!]?", re.I)
 
 
-def capture_cancellation(snapshot, prompt):
+def capture_cancellation(root, sid, path, prompt):
     """An explicit instruction from the current native human input cancels only its named symptom."""
     match = CANCEL_SYMPTOM.fullmatch(prompt.strip())
-    if not match or not snapshot.transcript:
+    if not match or not path:
         return
     target = match[1].strip().strip('"')
-    ident = target if re.fullmatch(r's[0-9a-f]{12}', target) else symptom_id(snapshot.sid, target)
-    payload = dict(session_id=snapshot.sid, transcript_path=snapshot.transcript)
+    ident = target if re.fullmatch(r's[0-9a-f]{12}', target) else symptom_id(sid, target)
+    payload = dict(session_id=sid, transcript_path=path)
     receipt = unanswered_input(payload, expected=prompt.strip())
     if not receipt:
         return
-    with store_lock(snapshot.root, blocking=False):
-        item = store_state(snapshot.root)[0].get(ident, {})
-        if item.get('source') != 'symptom' or item.get('session') != snapshot.sid or item['state'] == 'cancelled':
+    with store_lock(root, blocking=False):
+        item = store_state(root)[0].get(ident, {})
+        if item.get('source') != 'symptom' or item.get('session') != sid or item['state'] == 'cancelled':
             return
-        if any(r.get('t') == 'cancel' and r.get('input') == receipt for r in store_rows(snapshot.root)):
+        if any(r.get('t') == 'cancel' and r.get('input') == receipt for r in store_rows(root)):
             return
-        return append_locked(snapshot.root, dict(t='cancel', id=ident, session=snapshot.sid, input=receipt,
-                                         transcript=snapshot.transcript, evidence=prompt.strip()))
+        return append_locked(root, dict(t='cancel', id=ident, session=sid, input=receipt,
+                                         transcript=path, evidence=prompt.strip()))
 
 
 def append_locked(root, row):
@@ -1677,7 +1674,26 @@ PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.
 CHAT_TURN = re.compile(r"^\s*(?:❯|›|You said:|ChatGPT said:)\s+", re.M)
 
 
-def chat_comment(prompt, transcript='', before=None):
+def chat_openers(transcript, limit=4 * 1024 * 1024):
+    """Bound the evidence for matching a pasted introduction, newest first."""
+    from itertools import islice
+    index = _transcript_index()
+    for raw in islice(native_tail(transcript, limit), 1000):
+        if b'"assistant"' not in raw or b'"end_turn"' not in raw:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        message = event.get("message") or {}
+        if event.get("type") != "assistant" or event.get("isSidechain") or message.get("stop_reason") != "end_turn":
+            continue
+        opener = index.content_text(message.get("content")).strip().split("\n", 1)[0][:100]
+        if len(opener) >= 40:
+            yield _local(event.get("timestamp")), opener
+
+
+def chat_comment(prompt, transcript='', before=None, openers=None):
     """Recover only words outside copied chat, or a prefix followed by a verified prior reply."""
     pastes = [m for m in PASTED.finditer(prompt) if CHAT_TURN.search(m[1])]
     if not pastes:
@@ -1686,23 +1702,8 @@ def chat_comment(prompt, transcript='', before=None):
     if outside or not transcript or len(pastes) != 1:
         return outside
     first = pastes[0][1].strip().splitlines()[0]
-    index = _transcript_index()
-    # Only the pasted first line can hold a fused introduction. Match a real assistant opener.
-    from itertools import islice
-    for raw in islice(native_tail(transcript), 1000):
-        if b'"assistant"' not in raw or b'"end_turn"' not in raw:
-            continue
-        try:
-            e = json.loads(raw)
-        except ValueError:
-            continue
-        msg = e.get('message') or {}
-        if e.get('type') != 'assistant' or e.get('isSidechain') or msg.get('stop_reason') != 'end_turn':
-            continue
-        if before and (_local(e.get('timestamp')) or float('inf')) > before:
-            continue
-        opener = index.content_text(msg.get('content')).strip().split('\n', 1)[0][:100]
-        if len(opener) >= 40 and opener in first:
+    for at, opener in chat_openers(transcript) if openers is None else openers:
+        if (not before or at and at <= before) and opener in first:
             return first[:first.index(opener)].strip()
     return ''
 
@@ -1757,8 +1758,9 @@ def next_for(text, sender, orders):
     return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
 
 
-def record_handoffs(root, prompt, session=""):
-    reports=handoffs(prompt)
+def record_handoffs(root, prompt, session="", reports=None):
+    if reports is None:
+        reports = handoffs(prompt)
     if not reports:return []
     orders = None
     made, existing = [], None
@@ -1971,19 +1973,8 @@ def pending_context(root, sid):
 
 
 def native_tail(path, limit=4 * 1024 * 1024):
-    """Bound bytes before decoding. Ignore a partial leading record."""
-    if not path or not Path(path).is_file():
-        return
-    with open(path, "rb") as trace:
-        size = trace.seek(0, os.SEEK_END)
-        start = max(0, size - limit)
-        trace.seek(start)
-        lines = trace.read(limit).splitlines()
-    if start and lines:
-        lines.pop(0)
-    for line in reversed(lines):
-        if line:
-            yield line
+    if path:
+        yield from _transcript_index().reverse_lines(path, max_bytes=limit)
 
 
 def latest_final(path, sid):
@@ -2084,6 +2075,26 @@ def unanswered_input(payload, expected=None):
     return ""
 
 
+def capture_prompt(payload):
+    """Preserve a distinct native worker handoff before maintenance can coalesce."""
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or payload.get("hook_event_name") != "UserPromptSubmit":
+        return
+    prompt = payload.get("prompt") or ""
+    sid = str(payload.get("session_id") or "")
+    reports = handoffs(prompt)
+    cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
+    symptom = reported_symptom(prompt) if sid and not cancel else ""
+    if not (reports or symptom or cancel):
+        return
+    root = _root(payload.get("cwd"))
+    if reports:
+        record_handoffs(root, prompt, sid, reports)
+    if symptom:
+        capture_symptom(root, sid, os.environ.get("HC_TERMINAL_ID"), symptom)
+    elif cancel:
+        capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
+
+
 def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
@@ -2096,25 +2107,26 @@ def hook(payload):
         return ""
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
+    capture_prompt(payload)
+    from prompt_hook import deferred_context
+    return deferred_context("obligations", payload, [sys.executable, str(Path(__file__).resolve()), "prompt-context"])
+
+
+def prompt_context(payload):
+    """Refresh durable work projections outside the foreground host hook."""
+    ev = payload.get("hook_event_name")
+    sid = payload.get("session_id") or ""
     root = _root(payload.get("cwd"))
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
         register(ledger.resolve())
-    if ev == "UserPromptSubmit":
-        record_handoffs(root, str(payload.get("prompt") or ""), sid)
     reconcile_replies(root, _ledger_text(root), payload)
     snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
-    if ev == "UserPromptSubmit":
-        prompt = str(payload.get("prompt") or "")
-        capture_symptom(snapshot, prompt)
-        if capture_cancellation(snapshot, prompt):
-            snapshot.refresh()
     if str(payload.get("prompt") or "").startswith("SESSION WAKE ["):
         snapshot.observe()
         reconcile_obligations(snapshot)
         if quiet_session_wake(snapshot, payload["prompt"]):
-            return json.dumps({"decision": "block", "reason": "", "suppressOutput": True,
-                               "hookSpecificOutput": {"hookEventName": ev, "suppressOriginalPrompt": True}})
+            return ""
     prior = latest_final(payload.get("transcript_path"), sid)
     if prior:
         at, said = prior
@@ -2470,13 +2482,16 @@ def pending_reply_asks(ledger, sid):
     return rows, captured and eligible and not fence
 
 
-def transcript_answers(path, sid, asks, since, prior):
+def transcript_answers(path, sid, asks, since, prior, *, max_bytes=None):
     """Read backward from the latest native final to its matching typed and queued inputs."""
     import hashlib
     index = _transcript_index()
-    remaining, replies, final = list(asks), {}, None
+    remaining, replies, final = {}, {}, None
+    for ask in asks:
+        remaining.setdefault(ask[2], []).append(ask)
+    openers = None
     inputs, wanted = [], {q for _, _, q, _ in asks}
-    for raw in index.reverse_lines(path):
+    for raw in index.reverse_lines(path, max_bytes=max_bytes):
         try:
             e = json.loads(raw)
         except ValueError:
@@ -2507,7 +2522,11 @@ def transcript_answers(path, sid, asks, since, prior):
                  isinstance(origin, dict) and origin.get('kind') in (None, 'human') and
                  e.get('turnOrigin') in (None, 'human') and
                  e.get('promptSource') in (None, 'typed', 'queued', 'queued_command'))
-        comment = chat_comment(content, path, before=ts) if human and '<pasted_content' in content else None
+        comment = None
+        if human and '<pasted_content' in content:
+            if openers is None:
+                openers = list(chat_openers(path, max_bytes or 4 * 1024 * 1024))
+            comment = chat_comment(content, path, before=ts, openers=openers)
         words = own_words(comment if comment is not None else content) if human else ''
         for part in split_asks(words):
             if part in wanted and e.get('uuid'):
@@ -2517,11 +2536,12 @@ def transcript_answers(path, sid, asks, since, prior):
     # Pair in source order, including unanswered occurrences. A repeated question must not
     # reuse a prior final while its own transcript record is still being flushed.
     for ts, part, input_uuid, reply in reversed(inputs):
-        candidates = [(abs(ts-t), i) for i, (t, _, q, ident) in enumerate(remaining)
-                      if q == part and abs(ts-t) <= 5 and (input_uuid not in prior or ident in prior[input_uuid])]
+        occurrences = remaining.get(part, [])
+        candidates = [(abs(ts-t), i) for i, (t, _, _, ident) in enumerate(occurrences)
+                      if abs(ts-t) <= 5 and (input_uuid not in prior or ident in prior[input_uuid])]
         if candidates:
             _, pos = min(candidates)
-            t, _, _, ident = remaining.pop(pos)
+            t, _, _, ident = occurrences.pop(pos)
             if reply and reply[0] >= t:
                 replies[ident] = dict(transcript=str(path), input=input_uuid, native_ask=ask_id(ts, part),
                                      reply=reply[1], sha256=reply[2])
@@ -2548,7 +2568,8 @@ def reconcile_replies(root, ledger, payload):
         for key, row in overrides.items():
             if key.startswith(prefix):
                 prior.setdefault(row['evidence']['input'], set()).add(row['id'])
-        evidence = transcript_answers(path, sid, asks, min(x[0] for x in missing), prior)
+        limit = 256 * 1024 if payload.get('hook_event_name') in ('UserPromptSubmit', 'SessionStart') else None
+        evidence = transcript_answers(path, sid, asks, min(x[0] for x in missing), prior, max_bytes=limit)
         if evidence:
             # Decisions and scheduled tasks already represent real work; a reply must not clone it.
             actions = [questions[i] for i in evidence if not question_only(questions[i])]
@@ -2739,6 +2760,7 @@ def main(argv):
     for option in ("root", "session", "producer"):
         cx.add_argument("--" + option, required=True)
     sub.add_parser("hook")
+    sub.add_parser("prompt-context")
     sub.add_parser("chat-comment")
     replies = sub.add_parser("answered-input")
     replies.add_argument("ledger")
@@ -2796,7 +2818,7 @@ def main(argv):
         except (OSError, ValueError):
             clear = False
         return 0 if clear else 1
-    if a.cmd == "hook":
+    if a.cmd in ("hook", "prompt-context"):
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
@@ -2806,7 +2828,7 @@ def main(argv):
         if not isinstance(payload, dict):
             return 0
         try:
-            out = hook(payload)
+            out = prompt_context(payload) if a.cmd == "prompt-context" else hook(payload)
         except Exception as exc:
             print("obligations hook deferred:", type(exc).__name__, file=sys.stderr)
             return 0
