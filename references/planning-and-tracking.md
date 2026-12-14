@@ -362,8 +362,8 @@ one append through (`bin/observed_progress.test.py`).
 
 DO refuse each unchanged item state at most once per input turn. Continuations report only new or
 changed items; an initial active continuation without a local baseline seeds it and allows. A local
-UserPromptSubmit turn receipt also deduplicates repeated false flags. Report a genuine evidence error
-once per turn, then allow the duplicate; lock contention never blocks. No unchanged refusal creates
+UserPromptSubmit turn receipt also deduplicates repeated false flags. Report each genuine evidence-error type
+once per turn, then allow its duplicate; lock contention never blocks. No unchanged refusal creates
 a give-up KPI miss. Open work remains tracked for its next event.
 TEST: true-flag, repeated-false-flag and changed-item replays log the flag and emit no duplicate item
 list (`bin/observed_progress.test.py`). Native behavior: https://code.claude.com/docs/en/hooks#stop.

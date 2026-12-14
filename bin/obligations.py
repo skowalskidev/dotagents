@@ -885,21 +885,27 @@ def _named(row, text):
                for token in (row.get("id"), row.get("item")))
 
 
-def action_block(said):
-    # Keep known inline shell commands visible to the hand-off check; quoted drafts still strip out.
-    source = re.sub(r'`[^`\n]*\b(?:obligations\.py\s+open|gh\s+pr\s+merge)(?:\s[^`\n]*)?`', lambda m:m[0][1:-1], said or '')
-    lines = _strip_quoted(source).splitlines()
-    start = next((i for i, l in enumerate(lines) if ACTION_RE.match(l)), None)
+def action_region(said):
+    lines=(said or '').splitlines()
+    start=next((i for i,line in enumerate(lines) if ACTION_RE.match(line)),None)
     if start is None:
-        return ""
-    block = [lines[start]]
-    for line in lines[start + 1:]:
-        if not line.strip():
-            continue
-        if not re.match(r"\s*(?:[-*]|\d+[.)])\s", line):
-            break
-        block.append(line)
-    return "\n".join(block)
+        return ''
+    block=[lines[start]];fence=None
+    for line in lines[start+1:]:
+        marker=re.match(r'^\s*(`{3,}|~{3,})',line)
+        if marker:
+            fence=None if fence==marker[1][0] else marker[1][0]
+            block.append(line);continue
+        if fence or not line.strip() or re.match(r'\s*(?:[-*]|\d+[.)]|>)\s',line):
+            block.append(line);continue
+        break
+    return '\n'.join(block)
+
+
+def action_block(said):
+    source=action_region(said)
+    source=re.sub(r'`((?:reply\s+)?(?:merge|approve|review|walk)\s+#?\d+)`',r'\1',source,flags=re.I)
+    return _strip_quoted(source).strip()
 
 
 def _wake_armed(snapshot):
@@ -1059,6 +1065,18 @@ def stop_turn(snapshot):
     try:
         return str(json.loads(_stop_mark(snapshot.sid).with_suffix('.turn.json').read_text())['turn'])
     except (OSError, ValueError, KeyError, TypeError):
+        try:
+            for raw in reversed(_transcript_index().tail_lines(getattr(snapshot,'transcript',''),3000)):
+                if 'promptId' not in raw:
+                    continue
+                try:
+                    entry=json.loads(raw)
+                except ValueError:
+                    continue
+                if entry.get('type')=='user' and entry.get('promptId'):
+                    return 'prompt:'+str(entry['promptId'])
+        except OSError:
+            pass
         start, _ = turn_window(getattr(snapshot, 'transcript', ''))
         return str(start or 'untracked-turn')
 
@@ -1069,7 +1087,7 @@ def stop_item_states(snapshot):
     for row in snapshot.rows:
         if session_item(row, snapshot.sid):
             data = [str(Path(snapshot.root).resolve())] + [row.get(k) for k in (
-                'id','owner','state','status','next','head','reason','task_id','wake')]
+                'id','item','owner','state','status','next','head','reason','task_id','wake')]
             if owner_kind(row.get('owner')) == 'worker' and getattr(snapshot,'terms',None) is not None:
                 import worker_liveness
                 terminal=worker_liveness.find_terminal(row.get('owner'),snapshot.terms)
@@ -1082,6 +1100,8 @@ def stop_item_states(snapshot):
             data.append(linked)
             if owner_kind(row.get('owner')) == 'self' and not waits_on_simon(row):
                 data.append(['session-wake',_wake_armed(snapshot)])
+            if row.get('wake') and not waits_on_simon(row):
+                data.append(['armed-wake',armed_wake(row,snapshot)])
             states[str(row['id'])] = hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
     for finding in refused_config(snapshot):
         key=finding.split(':',1)[0]
@@ -1092,31 +1112,15 @@ def stop_item_states(snapshot):
     return states
 
 
-def stop_repeat(snapshot):
-    """Read local facts first; identical continuation state needs no remote observation or re-listing."""
-    import hashlib
-    import atomic_file
-    path = _stop_mark(snapshot.sid).with_suffix('.seen.json')
-    turn = stop_turn(snapshot)
-    states = stop_item_states(snapshot)
-    digest = hashlib.sha256(json.dumps(states,sort_keys=True).encode()).hexdigest()
+def first_active_stop(snapshot):
+    """Seed every current guidance condition while allowing the initial native continuation."""
+    if not getattr(snapshot,'stop_hook_active',False):
+        return False
     try:
-        seen = json.loads(path.read_text())
-    except (OSError, ValueError):
-        seen = {}
-    prior = seen if seen.get('turn') == turn else {}
-    active = bool(getattr(snapshot,'stop_hook_active',False))
-    if active and not prior:
-        seen = dict(prior,turn=turn,items=prior.get('items',states),observed=states,
-                    row_ids=[str(r['id']) for r in snapshot.rows if session_item(r,snapshot.sid)],open_digest=digest,
-                    stop_hook_active=active,suppressed=prior.get('suppressed',0)+1,at=snapshot.now)
-        path.parent.mkdir(parents=True,exist_ok=True)
-        atomic_file.write_text(path,json.dumps(seen))
-        _stop_mark(snapshot.sid).unlink(missing_ok=True)
-        if hasattr(snapshot,'stop_attempt'):
-            del snapshot.stop_attempt
-        return True
-    return False
+        seen=json.loads(_stop_mark(snapshot.sid).with_suffix('.seen.json').read_text())
+    except (OSError,ValueError):
+        seen={}
+    return seen.get('turn') != stop_turn(snapshot)
 
 
 def bounded_stop(snapshot, findings):
@@ -1276,7 +1280,7 @@ def continuation_gate(snapshot, said, require_wake=False):
     human_keys, acknowledged = human_delivery(snapshot)
     def human_key(row):
         return human_fingerprint(snapshot.root, row)
-    shell_handoff = bool(re.search(r"\b(?:obligations\.py\s+open|gh\s+pr\s+merge)\b", action))
+    shell_handoff = bool(re.search(r"\b(?:obligations\.py\s+open|gh\s+pr\s+merge)\b", action_region(said)))
     if shell_handoff:
         findings.append("Run agent-doable commands yourself; render the pending steps and ask Simon only for reply words or a human-only UI action")
     if action_surfaced(action) and not shell_handoff:
@@ -1895,8 +1899,8 @@ def _hook(payload):
         if ev == "Stop":
             snapshot.stop_hook_active = bool(payload.get('stop_hook_active'))
             begin_stop(snapshot)
-            if stop_repeat(snapshot):
-                return ''
+            if first_active_stop(snapshot):
+                return continuation_gate(snapshot,str(payload.get('last_assistant_message') or ''),require_wake=True)
         snapshot.observe()
         reconcile_obligations(snapshot, str(payload.get("prompt") or ""))
     if ev == "Stop" and payload.get("stop_hook_active"):
@@ -2076,14 +2080,17 @@ def _cell(text, limit=70):
 
 
 def human_status_step(row):
-    """The agent runs the shell; a human approves in reply words."""
-    step = row.get('state', '')
-    if re.search(r'\bobligations\.py\s+open\b', step):
+    """Keep holds and choices intact; turn only a direct merge step into reply words."""
+    step=row.get('state','')
+    if re.search(r'\bobligations\.py\s+open\b',step):
         return "Agent renders the pending list."
-    if row.get('simon') and row.get('pr') and re.search(r'\bmerge\b', step, re.I):
+    shell=re.search(r'\bgh\s+pr\s+merge\b',step)
+    conditional=re.search(r"\b(?:not|don't|hold|until|before|after|choose|or|if|unless)\b",step,re.I)
+    direct=re.fullmatch(r'\s*(?:(?:reply|type|say)\s+)?`?merge\s+#?\d+`?[.!]?\s*',step,re.I)
+    if row.get('simon') and row.get('pr') and (direct or shell and not conditional):
         return f"Reply merge {row['pr']}."
-    if re.search(r'\bgh\s+pr\s+merge\b', step):
-        return f"Agent: merge #{row['pr']} after checks." if row.get('pr') else "Agent prepares the PR order."
+    if shell:
+        return step[:shell.start()]+"agent handles the merge command."
     return step
 
 
@@ -2319,11 +2326,12 @@ def stop_evidence_error(payload, error):
     except (OSError, ValueError):
         previous = {}
     name = type(error).__name__
-    repeated = previous.get('turn') == turn and previous.get('error') == name
+    errors=previous.get('errors',[]) if previous.get('turn')==turn else []
+    repeated=name in errors
     import atomic_file
     path.parent.mkdir(parents=True,exist_ok=True)
-    atomic_file.write_text(path,json.dumps(dict(turn=turn,error=name,stop_hook_active=bool(payload.get('stop_hook_active')))))
-    if repeated or payload.get('stop_hook_active') and previous.get('turn') != turn:
+    atomic_file.write_text(path,json.dumps(dict(turn=turn,errors=sorted(set(errors+[name])),stop_hook_active=bool(payload.get('stop_hook_active')))))
+    if repeated:
         return ''
     return json.dumps({"decision":"block","reason":"Stop evidence unavailable: "+name+
                        "; next: run obligations.py heartbeat and repair the failed check"})

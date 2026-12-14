@@ -363,6 +363,67 @@ class Progress(unittest.TestCase):
         (self.root/'stop.turn.json').write_text(json.dumps({'turn':'next'}))
         self.assertIn('ValueError',ob.stop_evidence_error(payload,ValueError('new input')))
 
+    def test_status_preserves_holds_prerequisites_and_choices(self):
+        for step in ('Walk the preview before merge','Do not merge until QA passes','Choose merge or close'):
+            self.assertEqual(ob.human_status_step(dict(pr='2048',simon=True,state=step)),step)
+
+    def test_reply_markdown_is_valid_but_fenced_shell_is_not_delivery(self):
+        snap=self.human_snapshot()
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: reply `merge 101`'),'')
+        ob.reset_human_delivery(self.root,'s1','new human message',[])
+        reason=ob.continuation_gate(snap,'Action needed: run this for #101\n```bash\ngh pr merge 101\n```')
+        self.assertIn('yourself',reason)
+
+    def test_changed_human_title_with_same_next_step_is_new_guidance(self):
+        snap=self.human_snapshot();snap.turn_id='one'
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        snap.rows[0]['item']='approve rollout instead of design'
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+
+    def test_event_listener_proof_changes_are_observed(self):
+        snap=self.human_snapshot();snap.turn_id='one'
+        snap.rows[0].update(owner='t1',status='waiting',wake={'kind':'gh-event','expires':999,'pid':77,'identity':'live'},next='finish work')
+        with patch.object(ob,'_listener_identity',return_value=None):
+            self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        with patch.object(ob,'_listener_identity',return_value='live'):
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        with patch.object(ob,'_listener_identity',return_value=None):
+            self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+
+    def test_first_active_seed_includes_missing_wake_condition(self):
+        snap=self.human_snapshot();snap.turn_id='one';snap.stop_hook_active=True
+        snap.rows[0].update(owner='orchestrator',status='waiting',next='finish work')
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.',require_wake=True),'')
+        snap.stop_hook_active=False
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.',require_wake=True),'')
+
+    def test_alternating_errors_report_each_type_once_after_normal_baseline(self):
+        snap=self.human_snapshot();snap.turn_id='one'
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: reply merge 101'),'')
+        (self.root/'stop.turn.json').write_text(json.dumps({'turn':'one'}))
+        payload=dict(hook_event_name='Stop',session_id='s1',stop_hook_active=True)
+        results=[bool(ob.stop_evidence_error(payload,err)) for err in (ValueError(),TypeError(),ValueError(),TypeError())]
+        self.assertEqual(results,[True,True,False,False])
+
+    def test_native_seed_records_global_wake_guidance_without_relisting(self):
+        snap=self.human_snapshot();snap.turn_id='native-one'
+        snap.rows[0].update(owner='orchestrator',status='waiting',next='finish work')
+        snap.observe=lambda:snap
+        with patch.object(ob,'_root',return_value=self.root),patch.object(ob,'ObligationSnapshot',return_value=snap), \
+             patch.object(ob,'reconcile_obligations'):
+            payload=dict(hook_event_name='Stop',session_id='s1',last_assistant_message='Unchanged.')
+            self.assertEqual(ob.hook(dict(payload,stop_hook_active=True)),'')
+            self.assertEqual(ob.hook(dict(payload,stop_hook_active=False)),'')
+
+    def test_existing_session_false_flags_use_stable_transcript_prompt_id(self):
+        snap=self.human_snapshot();path=self.root/'turn.jsonl';snap.transcript=str(path)
+        first=dict(type='user',promptId='same-native-turn',timestamp='2026-12-14T09:00:00Z',message={'content':'Stop hook feedback'})
+        path.write_text(json.dumps(first)+'\n')
+        before=ob.stop_turn(snap)
+        path.write_text(path.read_text()+json.dumps(dict(first,timestamp='2026-12-14T09:00:01Z'))+'\n')
+        self.assertEqual(ob.stop_turn(snap),before)
+        self.assertEqual(before,'prompt:same-native-turn')
+
     def test_wake_is_background_not_a_human_ask(self):
         self.assertEqual(ob.own_words(st.wake_prompt('s1')), '')
 
