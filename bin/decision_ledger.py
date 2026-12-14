@@ -281,7 +281,8 @@ def source_complete(root, entry):
             return False
         path = Path(entry['transcript'])
         stat = path.stat()
-        if (evidence.get('transcript')!=str(path) or evidence.get('identity')!=[stat.st_dev,stat.st_ino]
+        import human_record
+        if (evidence.get('schema')!=human_record.STANDING_SCHEMA or evidence.get('transcript')!=str(path) or evidence.get('identity')!=[stat.st_dev,stat.st_ino]
                 or evidence['offset']!=evidence['size'] or evidence['size']>stat.st_size
                 or evidence['offset']<entry['source_offset']+entry['source_length']):
             return False
@@ -289,10 +290,9 @@ def source_complete(root, entry):
         if tail > 4<<20:
             return False
         # Tool output often follows a completed scan. A new human frame requires another capture.
-        import human_record
         with path.open('rb') as f:
             f.seek(evidence['offset'])
-            return not human_record._TYPED_SOURCE.search(f.read(tail))
+            return not human_record.source_tail_pending(f.read(tail))
     except (OSError,OverflowError,KeyError,TypeError,ValueError):
         return False
 

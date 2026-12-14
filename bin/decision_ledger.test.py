@@ -678,7 +678,7 @@ def standing_cases(dl):
     proof_path = root/'evidence'
     proof_path.write_bytes(b'fixture\n')
     stat=proof_path.stat()
-    receipt={'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
+    receipt={'schema':human_record.STANDING_SCHEMA,'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
     entry=dict(session='s1',transcript=str(proof_path),source_offset=0,source_length=4)
     def checkpoint():
         receipt['sig']=dl._sig(receipt)
