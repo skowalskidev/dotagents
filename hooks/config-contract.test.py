@@ -4066,11 +4066,12 @@ def check_guarded_rollout_controls_before_rollback() -> None:
                      "every other deploy", "If control drops equally", "sample-ratio mismatch (SRM)",
                      "minimum error count", "failed conversion path corroborates", "p < 0.01",
                      "sequentially valid test", "minimum mature sample", "not enough data",
-                     "0% first", "only if the broken code still runs at 0%", "actual typed order",
-                     "cannot create human authorization", "Everything else remains read-only",
+                     "0% first", "With no switch", "this session actually merged or deployed",
+                     "agent-created authorization flag alone cannot grant a merge", "every observation stays read-only",
+                     "SOFT signals never authorize an automatic rollback", "normal queue",
                      "morning summary", "rollback/recovery receipts"):
         check(required in text, "Guarded rollout lost: " + required)
-    positions = [text.find(label) for label in ("Validate the evidence", "Check allocation", "Check HARD", "Check SOFT", "mitigate by")]
+    positions = [text.find(label) for label in ("Validate the evidence", "Check allocation", "Check HARD", "Check SOFT", "DO mitigate")]
     check(all(p >= 0 for p in positions) and positions == sorted(positions),
           "Attribution and allocation checks must precede hard/soft mitigation")
     fixtures = {}

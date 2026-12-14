@@ -1466,21 +1466,25 @@ Missing thresholds or telemetry yield `not enough data`, never an inferred healt
    An arm with zero conversions while control converts is hard only after the declared mature
    exposure floor and expected-conversion floor are met and a failed conversion path corroborates
    it. A lone error or a thin zero-conversion sample is not a hard break.
-4. **Check SOFT metrics.** Roll back a negative conversion difference only after each arm meets its
+4. **Check SOFT metrics.** Report a negative conversion difference only after each arm meets its
    predeclared minimum mature sample and `p < 0.01` under a sequentially valid test (or a correction
    covering all five looks and monitored comparisons). Below minimum, or without a valid test,
    record `not enough data`; without a significant negative difference, record `no rollback`.
+   SOFT signals never authorize an automatic rollback, including a significant conversion difference.
    Do not promote an inconclusive soft result to HARD to bypass the sample or significance gate.
 
-**DO mitigate by setting the named switch/arm to 0% first**, then verify real requests stop reaching
-it. Confirm tester overrides, cached assignments and code that executes before flag evaluation.
-**DO revert the PR only if the broken code still runs at 0%**, with an observed failure on that path;
-keep unrelated newer work and use the existing PR/deploy verification procedure for the revert.
-Simon's own `revert if it breaks` order for the named rollout authorizes exactly that switch-off and,
-only if required, its PR revert, through the provisioned write path, torn down afterward. Recover the
-actual typed order or its verified relay; a watcher template, agent brief or copied quote cannot
-create human authorization. Without that order or an already authorized Deploy TLDR rollback,
-report the failure and request the exact mitigation write. Everything else remains read-only.
+**DO mitigate a confirmed HARD break or SRM by setting the named switch/arm to 0% first**, then
+verify real requests stop reaching it. Confirm tester overrides, cached assignments and code that
+executes before flag evaluation. With no switch, or an observed failure still running at 0%, open a
+revert PR and merge it at once through the normal queue, after its pinned-head checks, preserving
+unrelated newer work. Run the existing deploy verification procedure for the revert.
+**DO use Simon's standing rollback order for a PR this session actually merged or deployed**, even
+while he sleeps, without another merge word or an orchestrator relay. Bind the original PR, session,
+deployed SHA and confirmed watch evidence to the revert's pinned head under § Guarded rollback
+authority. SOFT, unconfirmed and equally declining control signals authorize no write. A template,
+PR-body label or agent-created authorization flag alone cannot grant a merge. This standing order
+covers only the switch-off and necessary revert of that session's own release; every other write
+keeps its existing approval, and every observation stays read-only.
 **DO verify switch-off/revert recovery and notify the owner with the evidence.** Send a morning
 summary in Simon's timezone with each arm's exposures, mature denominators, conversions, errors,
 allocation check, baseline/control deltas, sample threshold, test/p-value, confounder checks and the
