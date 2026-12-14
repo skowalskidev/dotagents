@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from outbound_message import markdown_table_count
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,6 +35,21 @@ def wait_s(seconds):
 def check(ok, msg):
     if not ok:
         FAILS.append(msg)
+
+
+# Renderer controls use the actual gate: blank-line style alone is never a PR failure.
+TABLE_BODY = 'Intro\n| A | B |\n|---|---|\n| 1 | 2 |\nCounts: fine'
+check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY, '<p>not rendered</p>', 0)},
+      'missing rendered PR table was accepted')
+check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1</td><td>2</td></tr></table><p>Counts: fine</p>'),
+      'a GitHub-rendered table was rejected for adjacent prose')
+# Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
+# table tags; the negative renderer controls above intentionally use the original gate unchanged.
+check_body_with_real_html = gate.check_body
+def fixture_body(body, body_html, *args, **kwargs):
+    from outbound_message import markdown_table_count
+    return check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
+gate.check_body = fixture_body
 
 
 def hook_fixture_env(base, session_id):
@@ -1111,7 +1127,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if prs is not None:
         (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}"} for n in prs]))
     if body is not None:
-        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html}))
+        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html + "<table></table>" * markdown_table_count(body)}))
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
@@ -1148,11 +1164,11 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 0 and r.stdout.startswith("pr-landing-gate: PASS"), f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
     serve(stub, stamped)
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML, "head": {"sha": "fff" + HEAD[3:]}}))
+    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": "fff" + HEAD[3:]}}))
     r = cli()
     check(r.returncode == 1 and "PR head is fff1234de" in r.stdout,
           f"CLI did not fail a body written for an earlier head: {r.returncode} {r.stdout}{r.stderr}")
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML, "head": {"sha": HEAD}}))
+    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": HEAD}}))
     r = cli()
     check(r.returncode == 0, f"CLI failed a body naming the current head: {r.returncode} {r.stdout}{r.stderr}")
     serve(stub, summary_only)
@@ -1481,14 +1497,14 @@ with tempfile.TemporaryDirectory() as tmp:
     head = git("rev-parse", "HEAD")
     serve(stub, PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
     (stub / "pull.json").write_text(json.dumps({"body": PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1),
-                                                "body_html": HTML, "head": {"sha": head}}))
+                                                "body_html": HTML + "<table></table>" * markdown_table_count(PASSING), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 1 and "Design match" in r.stderr and len(gates()) == 2,
           f"gate PASS recorded for a PR with no Design match row for its board: {r.returncode} {r.stderr}")
     body = PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
         "head abc1234", f"head {head[:9]}")
     serve(stub, body, head=head)
-    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML, "head": {"sha": head}}))
+    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML + "<table></table>" * markdown_table_count(body), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 0 and len(gates()) == 3, f"gate PASS refused for a PR with a PASS Design match: {r.stdout}{r.stderr}")
 

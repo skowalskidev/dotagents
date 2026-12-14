@@ -1638,7 +1638,8 @@ def check_delegated_worker_leaves_supervisor_record_alone() -> None:
 
 
 def check_prompt_dispatch_is_bounded() -> None:
-    result = run([sys.executable, str(ROOT / "bin/prompt_hook.test.py")], timeout=30)
+    # The native adapter imports tomllib; use its installed Python, as its owning suite does.
+    result = run(["python3", str(ROOT / "bin/prompt_hook.test.py")], timeout=30)
     check(result.returncode == 0, "Prompt latency regression:\n" + result.stdout + result.stderr)
 
 

@@ -367,7 +367,24 @@ def _psi_some10(resource):
         return None
 
 
+def managed_agent_count(terminals):
+    """Local live native Herdr agents; executable names may be version numbers."""
+    return len({t['address'] for t in terminals if isinstance(t, dict) and t.get('address') and '/' not in t['address']
+                and t.get('state', 'live') == 'live' and t.get('agent') in ('claude-code', 'codex')})
+
+
 def _agent_count():
+    try:
+        result = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=3)
+        data = json.loads(result.stdout) if result.returncode == 0 else {}
+        if isinstance(data, dict) and isinstance(data.get('terminals'), list):
+            return managed_agent_count(data['terminals'])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return _native_agent_count()  # unmanaged/native-name lower bound when Herdr cannot be read
+
+
+def _native_agent_count():
     names = []
     proc = Path('/proc')
     if proc.is_dir() and any(proc.glob('[0-9]*/comm')):
