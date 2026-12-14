@@ -571,32 +571,13 @@ def hook(payload):
         if out:
             out.append('Act on each QUEUE NEXT line in this turn (references/parallelization.md § Keep every machine '
                        'fed from one queue); relay each READY or BLOCKED report to Simon in this reply.')
-        return '\n'.join(out)
-    if ev == 'Stop' and not payload.get('stop_hook_active') and uses_queue(payload):
-        rows, workers = alloc.read_parked(), read_workers()
-        work, loads = None, None
-        if all_done(rows):  # the queue ran out: rebuild it from open work before calling the fleet done
-            import obligations
-            root = obligations._root(payload.get('cwd'))
-            work = open_work(root, str(payload.get('session_id') or ''))
-            if work and workers:
-                try:
-                    loads, _ = alloc.live_loads(alloc.read_registry())
-                except Exception:  # noqa: BLE001 - an unreachable box never blocks the refill
-                    loads = None
-        hold = quota_hold()
-        found, rows, workers = findings(rows, workers, apply=True, work=work, loads=loads,
-                                        active=machine_activity(machines_by_name()), hold=hold)
-        import obligations
-        found += stalled(agent_terminals(), open_prs(obligations._root(payload.get('cwd'))), now_ts(), apply=True,
-                         hold=hold)
-        if found:
-            write(rows, workers)
-            import obligations
-            if obligations._gate_once('work-queue', str(payload.get('session_id') or ''), '\n'.join(found)):
-                return json.dumps({'decision': 'block', 'reason': '\n'.join(found) + '\nApply each fix now; the queue '
-                                   'stays empty only when every item is done or waits on a named human-only step. '
-                                   'Fires once per finding set.'})
+        # Local queue reminders are guidance. Live refill remains an explicit check --apply action.
+        if uses_queue(payload):
+            local, _, _ = findings(rows, workers, apply=False, hold=quota_hold())
+            out += local
+        text = obligations.quiet_context(obligations._root(payload.get('cwd')),
+            str(payload.get('session_id') or ''), 'work-queue', out)
+        return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
     return ''
 
 

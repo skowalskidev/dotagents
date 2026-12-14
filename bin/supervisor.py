@@ -876,10 +876,10 @@ def apply(pid_: str, t: float = None, observe=None, stop=None, kill_term=None) -
 
 # ------------------------------------------------------------------------------------------ hook and readouts
 def hook(payload: dict) -> str:
-    """UserPromptSubmit/Stop: start a detached pass at most every DEBOUNCE_S for this session; on a prompt, return
+    """UserPromptSubmit/SessionStart: start a detached pass at most every DEBOUNCE_S for this session; on a prompt, return
     this session's report lines (and the fleet's, in a session that is not a delegated worker) and its pending
-    proposals, each with the visible `apply` command its agent runs."""
-    if os.environ.get("AGENT_SUPERVISOR") == "off":
+    proposals, each with the `apply` command its agent runs in quiet context."""
+    if payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart") or os.environ.get("AGENT_SUPERVISOR") == "off":
         return ""
     sid = str(payload.get("session_id") or "")
     if not SID_RE.match(sid):
@@ -901,7 +901,9 @@ def hook(payload: dict) -> str:
     lines = take_inbox(sid)
     if os.environ.get("AGENT_DELEGATED_WORKER") != "1":
         lines += take_inbox(FLEET)
-    return "\n".join(lines[:8] + proposal_lines(sid)[:9])
+    import obligations
+    text = obligations.quiet_context(obligations._root(payload.get("cwd")), sid, "supervisor", lines[:8] + proposal_lines(sid)[:9])
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}) if text else ""
 
 
 def summary(t: float = None) -> str:

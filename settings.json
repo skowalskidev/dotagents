@@ -296,6 +296,51 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/scenario-handoff-guard.py",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/ready-claim-guard.py context",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/config-branch-gate.py",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/worker_liveness.py hook",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/routing_check.py hook",
+            "timeout": 8
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -379,53 +424,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/intent-ledger.sh stop",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/bare-reference-guard.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/scenario-handoff-guard.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/ready-claim-guard.py stop",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/config-branch-gate.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/decision_ledger.py hook",
-            "timeout": 15
-          },
-          {
-            "type": "command",
             "command": "$HOME/.agents/bin/obligations.py hook",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/worker_liveness.py hook",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/work_queue.py hook",
-            "timeout": 60
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/supervisor.py hook",
-            "timeout": 5
           }
         ]
       }
