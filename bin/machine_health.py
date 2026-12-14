@@ -71,8 +71,6 @@ def findings(rows):
                 add('herdr-update-failed', update.get('reason') or 'Herdr update failed')
             if update.get('stale'):
                 add('herdr-update-stale', 'no verified Herdr release check in 3 days; ' + update.get('reason', ''))
-            if update.get('status') == 'deferred':
-                add('herdr-update-deferred', update.get('reason') or 'Herdr update awaits idle machine')
     return out
 
 

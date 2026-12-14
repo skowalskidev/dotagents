@@ -14,6 +14,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
 
+# Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
+worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
+
 FAILS = []
 
 

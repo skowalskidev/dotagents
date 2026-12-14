@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Herdr updater safety, retries, scheduler integration and health, entirely offline."""
 import importlib.util
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 import herdr_update as u
 import machine_status as status
 import machine_health as health
+import worker_launch
 
 
 class Update(unittest.TestCase):
@@ -28,6 +30,8 @@ class Update(unittest.TestCase):
         with patch.object(u, "inventory", return_value=self.parts), \
                 patch.object(u, "latest", return_value="0.1.23"), \
                 patch.object(u, "busy", return_value=held or []), \
+                patch.object(u, "staged_core", return_value=contextlib.nullcontext(Path("/staged/core"))), \
+                patch.object(u, "running_version", return_value=after), \
                 patch.object(u, "command", side_effect=fail) as cmd, \
                 patch.object(u, "version", return_value=after):
             result = u.run()
@@ -39,7 +43,7 @@ class Update(unittest.TestCase):
         cmd.assert_not_called()
         row, cmd = self.execute()
         self.assertEqual(row["status"], "ok")
-        cmd.assert_called_once_with(["/fixture/hc", "update", "--version", "0.1.23"], timeout=600)
+        cmd.assert_called_once_with(["/fixture/hc", "update", "--from", "/staged/core"], timeout=120)
         self.assertEqual(u.read_state()["parts"][0]["version"], "0.1.23")
 
     def test_failure_and_timeout_persist_and_retry(self):
@@ -51,6 +55,14 @@ class Update(unittest.TestCase):
 
     def test_false_success_is_failure(self):
         self.assertEqual(self.execute(after="0.1.22")[0]["status"], "failed")
+
+    def test_current_cli_with_old_running_core_defers_and_then_updates(self):
+        self.parts[0].update(version="0.1.23", running="0.1.22")
+        self.assertEqual(self.execute(["t-live"])[0]["status"], "deferred")
+        row, cmd = self.execute()
+        self.assertEqual(row["status"], "ok")
+        cmd.assert_called_once_with(["/fixture/hc", "update", "--version", "0.1.23"], timeout=120)
+        self.assertEqual(row["parts"][0]["running"], "0.1.23")
 
     def test_current_and_newer_never_update_or_downgrade(self):
         for value in ("0.1.23", "0.2.0"):
@@ -99,7 +111,9 @@ class Update(unittest.TestCase):
         self.parts.append(dict(part="app", binary="/fixture/app", version="0.1.20", native=True))
         with patch.object(u, "inventory", return_value=self.parts), \
                 patch.object(u, "latest", return_value="0.1.23"), \
-                patch.object(u, "busy", side_effect=[[], ["t-new"]]), \
+                patch.object(u, "busy", side_effect=[[], [], ["t-new"]]), \
+                patch.object(u, "staged_core", return_value=contextlib.nullcontext(Path("/staged/core"))), \
+                patch.object(u, "running_version", return_value="0.1.23"), \
                 patch.object(u, "command") as cmd, \
                 patch.object(u, "version", return_value="0.1.23"), patch.object(u, "update_app") as app:
             self.assertEqual(u.run()["status"], "deferred")
@@ -119,13 +133,45 @@ class Update(unittest.TestCase):
         self.assertNotIn("HC_ADDRESS", env)
         self.assertNotIn("HERDR_RELEASES_URL", env)
 
-    def test_health_reports_stale_failed_and_deferred(self):
-        for value in ({"status": "failed", "stale": False}, {"status": "ok", "stale": True},
-                      {"status": "deferred", "stale": False}):
+    def test_staging_checksum_failure_never_extracts_or_installs(self):
+        manifest = {"version": "0.1.23", "targets": {"linux-x86_64": {
+            "url": u.RELEASES + "/core/0.1.23/core.tar.gz", "sha256": "0" * 64}}}
+        def download_archive(argv, **kw):
+            Path(argv[argv.index("--output") + 1]).write_bytes(b"damaged")
+            return ""
+        with patch.object(u, "download", return_value=json.dumps(manifest)), \
+                patch.object(u.platform, "machine", return_value="x86_64"), patch.object(u.sys, "platform", "linux"), \
+                patch.object(u, "command", side_effect=download_archive) as cmd:
+            with self.assertRaisesRegex(RuntimeError, "checksum"):
+                with u.staged_core("0.1.23"):
+                    self.fail("damaged release admitted")
+            self.assertEqual(cmd.call_count, 1)
+
+    def test_worker_and_mutation_leases_exclude_each_other(self):
+        launcher = str(Path(__file__).with_name("codex-launch.py"))
+        with worker_launch.update_admission(None, launcher) as admitted:
+            self.assertTrue(admitted)
+            with u.mutation_guard() as exclusive:
+                self.assertFalse(exclusive)
+        with u.mutation_guard() as exclusive:
+            self.assertTrue(exclusive)
+            with worker_launch.update_admission(None, launcher) as admitted:
+                self.assertFalse(admitted)
+
+    def test_startup_idle_and_done_agent_processes_hold_updates(self):
+        for state in ("idle", "done", "working", None):
+            with patch.object(u, "command", return_value=json.dumps({"terminals": [
+                    {"address": "t-new", "agent": "codex", "state": "live", "status": state}]})):
+                self.assertEqual(u.busy(), ["t-new"])
+
+    def test_health_reports_stale_and_failed_but_routine_deferral_is_only_status(self):
+        for value in ({"status": "failed", "stale": False}, {"status": "ok", "stale": True}):
             findings = health.findings({"box": {"herdr_available": True, "herdr_update": value}})
             self.assertTrue(any(f["kind"].startswith("herdr-update-") for f in findings))
         self.assertFalse(health.findings({"box": {"herdr_available": True,
                                                  "herdr_update": {"status": "ok", "stale": False}}}))
+        self.assertFalse(health.findings({"box": {"herdr_available": True,
+                                                 "herdr_update": {"status": "deferred", "stale": False}}}))
 
     def test_status_missing_invalid_and_old_record_stay_visible(self):
         with patch.object(status.Path, "home", return_value=Path(self.tmp.name)):
@@ -135,6 +181,9 @@ class Update(unittest.TestCase):
             for content in ("broken", json.dumps({"status": "ok", "verified_at": 1})):
                 path.write_text(content)
                 self.assertTrue(status.herdr_update_status(1000000)["stale"])
+            path.write_text(json.dumps({"status": "deferred", "verified_at": 0, "first_checked_at": 1000000}))
+            self.assertFalse(status.herdr_update_status(1000001)["stale"])
+            self.assertTrue(status.herdr_update_status(1000000 + 4 * u.DAY)["stale"])
 
     def test_existing_schedulers_call_one_shared_updater(self):
         here = Path(__file__).resolve().parent

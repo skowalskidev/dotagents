@@ -168,8 +168,8 @@ machine with its live load.
 ### Automatic Herdr updates
 
 DO run `python3 ~/.agents/bin/herdr_update.py inventory` on each machine after installing Herdr.
-DEFAULT: update installed native releases through `hc update` for core (the `hc` CLI is the same
-binary), and the [vendor app installer](https://releases.herdr.dev/app/install.sh) for a closed
+DEFAULT: stage core from Herdr's stable manifest with its SHA-256 check and signed Mac bundle, then
+use `hc update --from` (the `hc` CLI is the same binary). Use the [vendor app installer](https://releases.herdr.dev/app/install.sh) for a closed
 desktop app. Headless boxes install core only. Stock app mods ship with the app and refresh on its
 next start; personal mods stay with their source repo, per [Herdr mods](https://github.com/herdrdev/herdr-app/blob/master/docs/mods.md).
 DO preserve install ownership: a legacy `herdr` or non-native install raises a failure for migration,
@@ -180,13 +180,18 @@ DO use the existing scheduler only: the nightly launchd job on macOS and `agents
 on Linux (§ 5). Both call `bin/herdr_update.py`; a successful release check lasts 24 hours, while a
 deferred or failed pass retries on the next tick. Latest stable comes from Herdr's `core/latest.json`
 and `app/latest.json`; no prerelease, downgrade or forced protocol-generation change. Busy or unknown
-local terminal state defers mutations; remote terminals do not hold this machine. An open desktop app
-defers its installer. No terminal is killed or explicitly restarted.
+local terminal state defers mutations; every live agent holds, including startup/idle/done agents
+whose processes the reaper has not ended. Remote terminals do not hold this machine. An open desktop
+app defers its installer. No terminal is killed or explicitly restarted.
+DO coordinate managed launches through `worker_launch.py`: its bounded shared admission lease lasts
+through native liveness; the updater takes the exclusive lease and rechecks liveness after download.
+An unavailable lease returns 75 without starting a worker. Verify installed and running core versions.
 
 DO verify `python3 ~/.agents/bin/herdr_update.py run --force` after setup. `--force` only bypasses the
 24-hour cadence. Expect `ok` with installed/latest versions equal, or `deferred` naming busy terminals.
 DO inspect `state/herdr-update/latest.json` and its bounded `history.jsonl` on that machine; machine
-status and health show failed, deferred and stale checks (no verification in 3 days).
+status shows deferred checks; health reports failed or stale checks (no verification in 3 days,
+counted from the first check when the machine has never completed one).
 TEST: `python3 bin/herdr_update.test.py` proves busy/unknown holds, retries, version verification,
 no downgrades, scheduler wiring and health findings without touching the host.
 
@@ -206,8 +211,8 @@ All five tool-owner rows prescribe an owner-specific update command; they are no
 for interchangeable tools. The platform owners settle scheduling. Countercheck: Herdr's app already
 updates its own core, but headless boxes have no app. A package-managed installation would change its
 update route, not add a second installer. `hc update` preserves terminals, but this config adds the
-stricter idle gate Simon requested. Sources do not promise an atomic exclusion against a human
-starting a terminal during a download; the updater checks immediately before each mutation.
+stricter idle gate Simon requested. Managed worker admission is excluded during the native swap;
+unmanaged direct `hc run` calls remain outside this config's admission protocol.
 
 ## CPU budget on a burstable VPS
 

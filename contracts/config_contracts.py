@@ -35,8 +35,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
         "criteria": [
-            "Use Herdr's documented native update routes and stable manifests; preserve package ownership, custom mods and newer versions.",
-            "Defer mutations for busy or unknown local terminals; recheck before each part, never signal or restart worker terminals.",
+            "Use verified stable release staging and Herdr's documented native swap; preserve package ownership, custom mods, signed bundles and newer versions.",
+            "Defer mutations for live agents or unknown local terminals; recheck after download, coordinate managed admission and verify both installed and running core versions.",
             "Serialize passes, debounce verified checks for 24 hours, and retry failures or deferrals on the next existing scheduler tick.",
             "Persist bounded private version and outcome metadata; machine status and health expose failures, deferrals and verification older than three days.",
             "Run bin/herdr_update.test.py offline; fixtures never update the launching host or install a new scheduler.",
@@ -315,6 +315,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission, and unavailable admission returns 75 without starting a worker.",
             "With no --on, reserve machine_allocator.place's platform-, boundary- and load-aware choice; infer macOS from native/home-config briefs or accept --needs macos|linux|any. Print one placement reason; --on here stays local (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
@@ -691,7 +692,7 @@ CONTRACTS: dict[str, dict] = {
             "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
             "Reviewed idle/zombie identities can silence repeats for at most 24 hours with evidence; changed identities, expired reviews, unknowns and other incidents remain visible. Reviews never authorize cleanup.",
             "AGENT_MACHINE_HEALTH=off disables triggers in offline fixtures; keep bin/machine_health.test.py passing without contacting machines.",
-            "Surface failed, deferred and stale Herdr update records without starting updates or clearing unresolved incidents.",
+            "Surface failed and stale Herdr update records without starting updates or clearing unresolved incidents; routine deferral stays in status until stale.",
         ],
     },
     "skills/sk/skills/monitor-machines-health-periodic/SKILL.md": {

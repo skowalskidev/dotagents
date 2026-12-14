@@ -23,11 +23,13 @@ by the machine registry's declared logins (machine_allocator.py). The email is c
 """
 import argparse
 import copy
+import contextlib
 import datetime as dt
 import fcntl
 import json
 import os
 import re
+import select
 from pathlib import Path
 import shlex
 import subprocess
@@ -434,6 +436,34 @@ def connector_problem(args):
     return connector_fallback.brief_problem(args.brief, connector_cwd)
 
 
+@contextlib.contextmanager
+def update_admission(ssh_on, launcher):
+    """Hold a bounded shared lease on the target until native worker liveness is established."""
+    helper = str(Path(launcher).with_name('herdr_update.py'))
+    argv = ['python3', helper, 'admission-lease']
+    if ssh_on:
+        argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ssh_on, shlex.join(argv)]
+    proc = None
+    ready = False
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True)
+        ready = bool(select.select([proc.stdout], [], [], 15)[0]) and proc.stdout.readline().strip() == 'ready'
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        yield ready
+    finally:
+        if proc is not None:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()  # only this launch's bounded helper, never a terminal or worker
+                proc.wait(timeout=5)
+            proc.stdout.close()
+
+
 def launch(args, run=subprocess.run, sleep=time.sleep):
     args = copy.copy(args)
     explicit = args.on is not None
@@ -499,14 +529,18 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             cmd += ['--on', herdr_on]
         if args.parent:
             cmd += ['--parent', args.parent]
+        launcher = launcher_path(provider, ssh_on, run)
         cmd += ['--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
-                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher_path(provider, ssh_on, run),
+                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher,
                 args.brief]
-        r = run(cmd, capture_output=True, text=True, timeout=60)
-        if r.returncode != 0:
-            ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
-        else:
-            ok, reason = started(args.name, provider, args.wait, run, sleep)
+        with update_admission(ssh_on, launcher) as admitted:
+            if not admitted:
+                return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
+            r = run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
+            else:
+                ok, reason = started(args.name, provider, args.wait, run, sleep)
         if ok:
             try:
                 remember_launch(args, provider, run)

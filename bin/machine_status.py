@@ -57,10 +57,10 @@ def herdr_update_status(now):
         row = json.loads(path.read_text())
         if not isinstance(row, dict) or not isinstance(row.get("parts", []), list):
             raise ValueError("unreadable update metadata")
-        verified = float(row.get("verified_at") or 0)
+        verified = float(row.get("verified_at") or row.get("first_checked_at") or 0)
         return {"status": row["status"], "stale": not 0 <= now - verified <= 3 * DAY,
                 "reason": row.get("reason", ""),
-                "parts": [{k: p.get(k) for k in ("part", "version", "latest")} for p in row.get("parts", [])]}
+                "parts": [{k: p.get(k) for k in ("part", "version", "running", "latest")} for p in row.get("parts", [])]}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"status": "unknown", "stale": True, "reason": "no readable Herdr update record", "parts": []}
 
@@ -596,6 +596,7 @@ def render(rows, samples=None):
                    ' Docker/cache metadata: --json storage_metadata')
         update = r.get('herdr_update', {})
         versions = ', '.join(str(p.get('part')) + ' ' + str(p.get('version')) + '/' + str(p.get('latest'))
+                             + (' running=' + str(p['running']) if p.get('running') else '')
                              for p in update.get('parts', []))
         out.append('  Herdr update=' + str(update.get('status', 'unknown')) +
                    (' STALE' if update.get('stale', True) else '') + ' ' + versions +
