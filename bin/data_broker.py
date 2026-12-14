@@ -403,6 +403,8 @@ def bind_template(template, config, request, now):
         if offset:
             raise ValueError("SQL checkpoint does not accept a log day offset")
         bound["parameters"] = [start.isoformat(), end.isoformat(), sha]
+    elif template["adapter"] in ("github-deploy-history", "provider-status-history") and offset:
+        raise ValueError("history checkpoint does not accept a log day offset")
     bound["window"] = [(start - dt.timedelta(days=offset)).isoformat(), (end - dt.timedelta(days=offset)).isoformat()]
     bound["day_offset"] = offset
     return bound
@@ -417,6 +419,9 @@ def task_finished(screen, task):
 def result_receipt(config, template, rows, route, now=None, key=None):
     """Measurement provenance only: this receipt never grants human authorization."""
     import decision_ledger
+    if template.get("adapter") in ("github-deploy-history", "provider-status-history"):
+        import rollout_sources
+        rollout_sources.validate_result(template, rows)
     rows = project_rows(rows, template["columns"], template.get("schema"))
     scope = config.get("rollout_scope") or {}
     entry = dict(t="data-broker-result", at=(now or _now()).isoformat(), task=config["task"],
@@ -448,8 +453,12 @@ def validate_templates(templates):
         if template["id"] in ids:
             raise ValueError("duplicate read template id")
         ids.add(template["id"])
-        if template.get("adapter") not in ("supabase-sql", "supabase-logs") or template.get("capability") != "supabase.read":
-            raise ValueError("automatic templates support the Supabase read-only adapter; other kinds stay gated")
+        import rollout_sources
+        history = template.get("adapter") in rollout_sources.ADAPTERS
+        if history:
+            rollout_sources.validate(template)
+        elif template.get("adapter") not in ("supabase-sql", "supabase-logs") or template.get("capability") != "supabase.read":
+            raise ValueError("automatic templates require a supported fixed read adapter")
         if template.get("cost") != "unmetered":
             raise ValueError("metered/free-trial calls require per-call spend approval outside the runner")
         if not isinstance(template.get("columns"), list) or not template["columns"]:
@@ -458,7 +467,8 @@ def validate_templates(templates):
         v, _ = verdict(dict(req, query="SELECT 1"), lambda cap: True, _now().replace(minute=0))
         if v != "run":
             raise ValueError("read template capability is not read-only")
-        read_sql(req["query"])
+        if not history:
+            read_sql(req["query"])
         if any(not isinstance(c, str) or PII_COLUMN.search(c) for c in template["columns"]):
             raise ValueError("read template includes a sensitive output column")
     if not ids:
@@ -512,7 +522,7 @@ def load_service_config(path, now=None, registry=None):
     config["token_env"] = conf.get("tokenEnv", "SUPABASE_ACCESS_TOKEN")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", config["task"]):
         raise ValueError("invalid task identifier")
-    if not config["supabase_ref"]:
+    if not config["supabase_ref"] and any(t.get("adapter") in ("supabase-sql", "supabase-logs") for t in config["templates"]):
         raise ValueError("registry project ref missing")
     validate_templates(config["templates"])
     return config
@@ -532,6 +542,12 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
     routes, boundary, project = registry.resolve(template["capability"], config["cwd"], at=at)
     if boundary != config["boundary"] or project != config["project"]:
         raise ValueError("read route identity differs from dispatch")
+    if template["adapter"] in ("github-deploy-history", "provider-status-history"):
+        import rollout_sources
+        try:
+            return execute_history_template(config, template, routes, registry, opener, at_time)
+        except rollout_sources.Deferred:
+            return {"verdict": "deferred", "reason": "source connector quiet window"}
     for route in routes:
         if route.get("blocker") or route.get("related"):
             continue
@@ -602,6 +618,81 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
     return {"verdict": "refused", "reason": "no capable authorized automatic read route"}
 
 
+def execute_history_template(config, template, routes, registry, opener, clock):
+    """Fixed GET histories with the same registry, quiet-window and lifetime boundary."""
+    import rollout_sources
+    rollout_sources.validate(template)
+
+    def guard(route):
+        at = clock()
+        if at >= utc_time(config["expires"]):
+            raise ValueError("source task expired")
+        root, raw, project = registry.locate(route["provider"], route["route"], config["cwd"])
+        if project != config["project"] or registry.origin(config["cwd"]) != config["origin"]:
+            raise ValueError("source project identity changed")
+        if QUIET[0] <= at.minute <= QUIET[1] or registry.quiet_block(registry.route_windows(root, raw), at, project):
+            raise rollout_sources.Deferred()
+        return raw
+
+    if template["adapter"] == "github-deploy-history":
+        # The native helper owns named-login authentication and rejects all write argument shapes.
+        # No token or raw provider body is returned by this adapter.
+        candidates = [r for r in routes if not r.get("blocker") and not r.get("related")]
+        if not candidates:
+            return {"verdict": "refused", "reason": "no authorized history read route"}
+        for route in candidates:
+            guard(route)
+        try:
+            import guarded_rollback
+            gh = guarded_rollback.github(config["cwd"], capability="github.read")
+            route = gh.route
+            def get(path):
+                guard(route)
+                return gh(["api", path])
+            row = rollout_sources.deploy_history(template, config.get("rollout_scope") or {}, get)
+            registry.record(route["provider"], route["route"], "ok" if row["read_complete"] else "fail", config["cwd"],
+                            reason="bounded deployment history " + ("complete" if row["read_complete"] else "incomplete"))
+            return {"verdict": "ran", "rows": [row], "route": route}
+        except (AttributeError, TypeError, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
+            return {"verdict": "refused", "reason": "verified native history read unavailable"}
+    hosts = {p["host"] for p in template["providers"]}
+    for route in routes:
+        if route.get("blocker") or route.get("related") or route.get("kind") != "api":
+            continue
+        raw = guard(route)
+        if (registry.secret_location(raw) or raw.get("requires") or raw.get("cli")
+                or raw.get("readOnly") is not True or not hosts <= set(raw.get("publicStatusHosts") or [])):
+            continue
+        try:
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    raise ValueError("status redirect refused")
+            status_open = opener if opener is not urllib.request.urlopen else urllib.request.build_opener(NoRedirect()).open
+            def get(host, path):
+                guard(route)
+                # Hosts and paths are constructed by the home adapter, never returned links.
+                if host not in hosts or not re.fullmatch(r"/api/v2/(?:summary|incidents|scheduled-maintenances)(?:/(?:active|unresolved))?\.json", path):
+                    raise ValueError("unknown public status endpoint")
+                request = urllib.request.Request("https://" + host + path, headers={"Accept": "application/json",
+                    "User-Agent": "GuardedRolloutSourceReader/1.0"})
+                remaining = (utc_time(config["expires"]) - clock()).total_seconds()
+                with status_open(request, timeout=min(15, remaining)) as response:
+                    body = response.read(MAX_BODY + 1)
+                if len(body) > MAX_BODY:
+                    raise ValueError("status history body exceeds budget")
+                result = json.loads(body)
+                if not isinstance(result, dict):
+                    raise ValueError("status history shape invalid")
+                return result
+            row = rollout_sources.provider_history(template, get)
+            registry.record(route["provider"], route["route"], "ok" if row["read_complete"] else "fail", config["cwd"],
+                            reason="bounded provider history " + ("complete" if row["read_complete"] else "incomplete"))
+            return {"verdict": "ran", "rows": [row], "route": route}
+        except (OSError, ValueError, RuntimeError):
+            registry.record(route["provider"], route["route"], "fail", config["cwd"], reason="provider history unavailable")
+    return {"verdict": "refused", "reason": "no account-free authorized public history route"}
+
+
 class TaskBroker:
     """One task's bounded state machine; callbacks keep clocks, transport and reads independently testable."""
     def __init__(self, config, *, execute=execute_template, send=None, audit=None, now=_now, log=LOG, key=None):
@@ -649,6 +740,7 @@ class TaskBroker:
             if v == "deferred":
                 continue
             receipt = None
+            bound = None
             if v == "run":
                 try:
                     bound = bind_template(template, self.config, req, self.now())
@@ -675,6 +767,13 @@ class TaskBroker:
                         v, body = "refused", "read result does not match the approved aggregate schema"
                 else:
                     body = v + ": " + why
+                if receipt is None and template.get("adapter") in ("github-deploy-history", "provider-status-history") and bound is not None:
+                    # A failed newest source read, including a malformed aggregate, vetoes old clear proof.
+                    import rollout_sources
+                    receipt = result_receipt(self.config, bound, [rollout_sources.incomplete(bound)],
+                                             {"provider": "unavailable", "route": "unavailable"}, self.now(), self.key)
+                    _log([receipt], self.log)
+                    body = json.dumps({"receipt": digest(receipt)[:24], "result": receipt["result"]})
             else:
                 body = v + ": " + why
             _log([dict(t="request", at=self.now().isoformat(), task=self.config["task"],

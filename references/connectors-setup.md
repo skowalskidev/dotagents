@@ -598,8 +598,9 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   The config binds `version: 1`, `task`, `terminal`, its `terminal_birth` (`hc get` created_ms), the
   original `session_id`, home `cwd`, exact `origin`, registry `boundary` and `project`, and UTC `expires`.
   Its `templates` list holds `id`, `capability`, `adapter`, `cost`, fixed `query` and allowed `columns`.
-  Automatic execution supports `supabase.read` with `adapter: supabase-sql` or `supabase-logs` and
-  `cost: unmetered`; other adapters remain gated, never executed as worker-supplied shell commands.
+  Automatic execution supports `supabase.read` with `adapter: supabase-sql` or `supabase-logs`, plus
+  the fixed history adapters below, all with `cost: unmetered`; other adapters remain gated,
+  never executed as worker-supplied shell commands.
   Obtain project refs and token variable names only from the selected registry manifest.
   Keep task configs and actual SQL in private task state, never the public config repository.
 - **DO have workers request `query: template:<id>`** (or the exact approved SQL), with a unique
@@ -624,6 +625,43 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   The orchestrator sees one audit line in terminal metadata/stdout, never a read request in its chat.
   A `rollout_scope` binds `repo`, `original_pr`, `original_merge_sha` and the owning session for the
   separate `guarded_rollback` runtime; the broker itself executes no production writes.
+- **DO treat source history as evidence with explicit coverage**, using `bin/rollout_sources.py`:
+  `github-deploy-history` uses `github.read` and role `rollout-deploy-history`;
+  `provider-status-history` uses `provider-status.read` and role `rollout-provider-history`.
+  Each requires `bindings: rollout-checkpoint`, `query` equal to its adapter name, the fixed
+  aggregate `columns` and `schema` returned by `rollout_sources.schema(adapter)`. Both bind the
+  exact assessment `window_start/window_end`; history scans start 15 minutes before exposure.
+  `read_complete` and nonnegative `source_gap_count` come from the home reader, never SQL literals.
+  Failed or malformed newest reads produce signed incomplete receipts and re-evaluate the latest
+  checkpoint, so an old clear receipt cannot survive a failed refresh.
+  GitHub recipes hold private `workflows: [{file, blob_sha, mutation_jobs: [{name, steps}]}]`.
+  Names are exact executable workflow/job/step source names, pinned by the workflow Git blob;
+  include manual database actions and every app entry surface. Scope binds the evidenced
+  `original_deploy_run_id`, `original_deploy_run_attempt` and `original_deploy_job_ids`.
+  The reader scans all available bounded run/attempt pages, counts overlapping started mutation
+  steps even in failed or cancelled jobs and same-SHA reruns, and exempts only those exact owning
+  identities. It returns `other_deploy_count` (mutation-step occurrences) and
+  `other_code_change_count` (distinct non-original deployed SHAs). Changed source, repeated/truncated
+  pages, concurrent reruns or a read budget exhaustion add gaps. Workflow exhaustion alone leaves
+  `read_complete: false`: intermediate default-ref changes and out-of-band provider mutations
+  require separate source-backed evidence. No GitHub environment deployment record is presumed.
+  See [GitHub workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) and
+  [attempt-specific jobs](https://docs.github.com/en/rest/actions/workflow-jobs).
+  Provider recipes hold private `providers: [{host, components: [source-verified component IDs]}]`;
+  prove the actual infrastructure region/services first. Allowed official hosts are
+  `status.supabase.com` and `www.cloudflarestatus.com`. Resolve an account-free API route with
+  `readOnly: true`, `publicStatusHosts` covering those hosts, and no secret, requires or CLI fields.
+  Only fixed HTTPS GET paths run; redirects are refused. The reader returns
+  `providers_expected/providers_checked` and `provider_incident_count/provider_maintenance_count`.
+  Incidents without component attribution count as potentially relevant; missing start/end timing
+  is incomplete. Current green status never clears historical incidents. Cloudflare's
+  [official API contract](https://www.cloudflarestatus.com/api) and
+  [OpenAPI](https://www.cloudflarestatus.com/openapi/v2.yaml) bound incident and maintenance history
+  to the 50 most recent records without a documented cursor: a full page is incomplete, even if
+  its oldest item predates the window. Supabase's compatible public history endpoint
+  (`https://status.supabase.com/api/v2/incidents.json`) lacks a verified exhaustive-history contract;
+  it remains incomplete. Unknown region/components, incomplete telemetry or config audit coverage
+  keep mitigation manual; no template registration asserts those gaps resolved.
 - **DO keep servers keyless (Simon's broker-only decision, 15 Dec 2026).** Revisit a server-scoped
   read-only role only if measured broker waits recur and Simon explicitly authorizes that change.
   A busy broker or sleeping orchestrator never authorizes copying a production key to a server.

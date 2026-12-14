@@ -1922,6 +1922,17 @@ CONTRACTS: dict[str, dict] = {
             "Keep bin/guarded_rollback.test.py passing with no service writes or model calls in fixtures.",
         ],
     },
+    "bin/rollout_sources.py": {
+        "mission": "Simon sees source-backed rollout confounders and coverage gaps before a rollback decision.",
+        "purpose": "Read fixed deployment attempts and official public incident/maintenance history through the task broker.",
+        "criteria": [
+            "Use home-owned workflow/blob/step and provider/component recipes; worker input selects only an elapsed checkpoint.",
+            "Count overlapping started mutation steps across older runs, attempts, failed partial jobs and same-SHA redeploys; exempt only evidenced original run, attempt and job identities.",
+            "Keep global deploy coverage incomplete without ref-history and out-of-band mutation evidence. Capped provider history, unverified history contracts, missing component inventory and unknown incident/maintenance timing are incomplete.",
+            "Use bounded fixed GETs, registry identity, account-free status routes, quiet windows and task expiry; no provider response text or credentials reach receipts.",
+            "Run bin/rollout_sources.test.py offline, including failed newest reads that produce signed incomplete veto receipts and direct worker replies.",
+        ],
+    },
     "bin/data_broker.py": {
         "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
                    "credential itself.",
