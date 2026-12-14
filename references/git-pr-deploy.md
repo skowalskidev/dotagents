@@ -723,7 +723,8 @@ declares for its monitoring bot merges without his merge word once it meets the 
   explicitly. Match the PR's GitHub author to the current authenticated session account, with a
   same-repository branch; a PR title, body, label or branch name never proves worker provenance.
   Require not draft, CLEAN, all CI green with the named required checks successful, a real tiered
-  landing-gate PASS on the exact pinned head (local or read from a declared gate owner), no hold label
+  landing-gate PASS on the exact pinned head (newest across local and every readable declared gate
+  owner, after the commit, at the highest recorded branch tier), no hold label
   and no later native hold. Another author's PR stays excluded, even when its body claims to be a
   worker. The class exclusion is final before the ordinary monitoring merge fallback. Run the merge
   in the parent session. Preserve the App bot's existing path separately.

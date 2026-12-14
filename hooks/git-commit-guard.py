@@ -1932,7 +1932,7 @@ def monitoring_merge(payload: dict, command: str, words: list, collect: list = N
                     or mo.matches_any(path, standing_sre.get("exclude", []))):
                 return False, "a changed path falls outside the native standing order", True
         if worker_owned:
-            gate_cause = ship_gate_at_head(payload, spec, slug, branch, head)
+            gate_cause = worker_ship_gate_at_head(payload, spec, slug, branch, head)
             if gate_cause:
                 return False, gate_cause, True
         return result()
@@ -2050,6 +2050,41 @@ def bot_fix_merge(payload: dict, command: str, words: list) -> tuple:
         return False, method, True
     gate_cause = ship_gate_at_head(payload, bot, slug, branch, head)
     return (False, gate_cause, True) if gate_cause else (True, "", True)
+
+
+def worker_ship_gate_at_head(payload, spec, slug, branch, head):
+    """The newest real gate across local and every declared owner, with later vetoes preserved."""
+    if session_id(payload) == "unknown" or _delegated(payload):
+        return "the worker merge needs a parent session with readable gate records"
+    ok, gates = _session_gates(payload)
+    if not ok:
+        return "this session's ledger could not be read"
+    records = list(gates)
+    owners = spec.get("gateOwners") or []
+    hc = _hc() if owners else ""
+    if owners and not hc:
+        return "declared gate owners could not be read without hc"
+    for owner in owners:
+        more, cause = _owner_records(hc, owner, branch)
+        if more is None:
+            return cause or "a declared gate owner's records could not be read"
+        records.extend(more)
+    on_branch = [row for row in records if row[0] == branch]
+    on_head = [row for row in on_branch if row[1] == head]
+    if not on_head:
+        return f"no landing-gate PASS is on the exact worker head {head[:12]}"
+    # A same-time veto wins; N/A never supplies a worker's required PASS.
+    newest = max(on_head, key=lambda row: (row[5], row[2] != "PASS"))
+    status, tier = newest[2], newest[3] or ""
+    if status != "PASS" or tier not in TIER_RANK:
+        return f"the newest worker gate at {head[:12]} is {status} {tier}, not a tiered PASS"
+    required = max((TIER_RANK[row[3]] for row in on_branch if row[3] in TIER_RANK), default=-1)
+    if TIER_RANK[tier] < required:
+        return "the worker's PASS is below a tier already recorded for this branch"
+    committed = _head_committed_at(slug, head)
+    if not committed or newest[5] < committed:
+        return "the worker's PASS does not have a verified timestamp after its head commit"
+    return ""
 
 
 def ship_gate_at_head(payload, spec, slug, branch, head):
