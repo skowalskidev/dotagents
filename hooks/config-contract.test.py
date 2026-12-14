@@ -100,6 +100,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("scenario-preconditions-before-every-walk",
      "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
+    ("existing-stack-phone-preview-is-immediate", "Existing-stack phone preview stays in the orchestrator turn with one bounded helper call, no worker relay or whole-stack restart."),
     ("paced-steps-hand-off-on-done", "Paced steps end on Reply \"done\"; Claude captures the surface, logs and state itself and never asks what the human sees."),
     ("production-compatibility-includes-runtime-gates", "Production verification includes runtime eligibility, current legitimate cohorts and unknown evidence; age and green fixtures cannot clear compatibility gaps."),
     ("pr-feedback-covers-current-revisions", "PR feedback covers every surface and body revision; the landing gate returns late feedback to its single resolver before passing."),
@@ -1404,6 +1405,16 @@ def check_asks_resurface_and_roles_route() -> None:
     for test in ("obligations.test.py", "agent_roles.test.py", "observed_progress.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
+
+
+def check_existing_stack_phone_preview_is_immediate() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "phone_preview.test.py")])
+    check(result.returncode == 0, "phone_preview regressions failed:\n" + result.stdout + result.stderr)
+    skill = read("skills/sk/skills/work-preview-on-phone/SKILL.md")
+    check("same turn" in skill and "never relay it to a worker" in skill and "phone_preview.py" in skill,
+          "Existing-stack phone preview again delegates the quick path.")
+    check("phone_preview.py" in read("references/testing-strategy.md").split("## Verify once", 1)[0],
+          "Quick path no longer includes the existing-stack phone helper.")
 
 
 def check_ready_machine_hands_queued_work_out() -> None:
