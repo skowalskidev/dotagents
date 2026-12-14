@@ -404,6 +404,9 @@ def _class_lookup(state, number, pr, slug, head, spec):
             if action=='hold' or action=='merge' and (order.get('scope',{}).get('paths') or order.get('scope',{}).get('exclude')):
                 matches.append({**order,'action':'hold'})
             continue
+        if (action=='merge' and order.get('scope',{}).get('class')=='sre-bot-fixes'
+                and not monitoring_only.registered_bot_pr(pr, spec)):
+            continue
         if action=='merge' and (not complete or not order.get('verified')):
             continue
         if action=='merge' and not order.get('source_complete'):
@@ -869,7 +872,7 @@ def _policy_pr_page(root, slug):
     query = """query($owner:String!,$name:String!,$cursor:String){
       repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:20,after:$cursor,
       orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{endCursor hasNextPage}
-      nodes{number title headRefName headRefOid changedFiles url files(first:100){nodes{path changeType}}}}}}"""
+      nodes{number title headRefName headRefOid author{login __typename} isCrossRepository changedFiles url files(first:100){nodes{path changeType}}}}}}"""
     command = ['gh','api','--hostname','github.com','graphql','-f','query='+query,
                '-f','owner='+owner,'-f','name='+name]
     if cursor:
@@ -1658,7 +1661,9 @@ def pickup_orders(root, payload):
 
 def surface_text(decisions: list) -> str:
     classes=[f"Standing merge orders: {d['id']}, #{d['pr']} matches {d['scope']['class']}. Run its validation bar; "
-             f"after gate PASS and green CI on {d['head']}, mark it ready if draft and run "
+             f"after {'the named bot checks pass' if d['scope']['class']=='sre-bot-fixes' else 'gate PASS and green CI'} "
+             f"on {d['head']}, mark it ready if draft, "
+             f"{'require CLEAN status, ' if d['scope']['class']=='sre-bot-fixes' else ''}then run "
              f"`gh pr merge {d['pr']} --repo {d['repo']} --squash --match-head-commit {d['head']}` "
              "without asking Simon. Skip a PR another live session owns. A later hold supersedes it." for d in decisions if d.get('standard_change')]
     return "\n".join(classes+[

@@ -637,7 +637,8 @@ def standing_cases(dl):
           'mixed finite work swallowed a policy')
     head = 'a'*40
     def pr(*paths,number=101,**kwargs):
-        return dict(number=number, headRefOid=head, url=f'https://github.com/o/r/pull/{number}',
+        return dict(number=number, headRefOid=head, author={'login':'app/fixture'}, headRefName='bot/fix',
+                    isCrossRepository=False, url=f'https://github.com/o/r/pull/{number}',
                     files=[dict(path=p,changeType='MODIFIED') for p in paths],changedFiles=len(paths),**kwargs)
     def match(data):
         return dl.class_order_for(root,str(data['number']),data,repo='o/r',head=head)
@@ -691,7 +692,7 @@ def standing_cases(dl):
         h.write(b'{"promptSource":"typed"}\n')
     check(not dl.source_complete(root,entry),'later native frame silently bypassed reconciliation')
     events=[source(quote,1),source('Always show shell commands first. Never ask me to run shell commands.',2)]
-    spec={'paths':['ops/tool/**']}
+    spec={'paths':['ops/tool/**'],'botPrs':{'author':'app/fixture','branchPrefix':'bot/'}}
     with patch.object(human_record,'standing_page',side_effect=lambda *a,**kw:(events,{})), \
          patch.object(human_record,'verify_standing_event',side_effect=lambda e,r,**k: any(
              e['event_id']==v['event_id'] and e['message']==v['message'] for v in events)), \
@@ -706,6 +707,10 @@ def standing_cases(dl):
         check(len(rows)==3,'independent working policies in same category were combined')
         current=pr('ops/tool/agent.py')
         check((match(current) or {}).get('action')=='merge','registered class missing')
+        for changed in ({'author':{'login':'human'}}, {'headRefName':'work/fix'}, {'isCrossRepository': True},
+                        {'isCrossRepository': None}, {'author': None}):
+            check(not match(dict(current, **changed)), 'non-bot PR selected by SRE order: '+str(changed))
+        check(match(dict(current, author={'__typename':'Bot','login':'fixture'})), 'GraphQL bot identity missed')
         check(not dl.decision_for(root,'101',[],current,bind_ok=False),'class leaked to ordinary merge authorization')
         check(not match(pr('ops/tool/agent.py','app/customer.py')),'two-file mixed PR inherited class authority')
         check(not match(dict(current, changedFiles=2)),'truncated inventory qualified')

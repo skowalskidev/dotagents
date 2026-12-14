@@ -1473,13 +1473,13 @@ def class_policy_failures(only):
     bar_calls = []
     with patch.object(dl, "root_of", return_value=TMP), patch.object(dl, "policy_states", return_value={"s": verified}), \
             patch.object(monitoring_only, "origin_slug", return_value="acme/bot"), \
-            patch.object(monitoring_only, "spec_for", return_value=({"paths": ["ops/sre-agent/**"]}, "")), \
+            patch.object(monitoring_only, "spec_for", return_value=({"paths": ["ops/sre-agent/**"], "botPrs": {"author": "app/fixture", "branchPrefix": "bot/"}}, "")), \
             patch.object(g, "judged_merge", side_effect=AssertionError("per-PR judge reached")), \
-            patch.object(g, "monitoring_merge", side_effect=lambda _p, _c, w: (bar_calls.append(w[3]) or True, "", True)):
+            patch.object(g, "monitoring_merge", side_effect=lambda _p, _c, w, **kw: (bar_calls.append(w[3]) or True, "", True)):
         for number in numbers:
             cmd = command.replace("401", number)
             facts.update(number=int(number), url=f"https://github.com/acme/bot/pull/{number}",
-                         author={"login": "app/pointsgpt-sre-agent"}, changedFiles=1,
+                         author={"login": "app/fixture"}, headRefName="bot/fix", isCrossRepository=False, changedFiles=1,
                          files=[{"path": "ops/sre-agent/health.py", "changeType": "MODIFIED"}])
             denial = g._merge_denial({**payload, "tool_input": {"command": cmd}},
                                      [g.Word(t) for t in cmd.split()[3:]], TMP, g.Scan(cmd, str(TMP)))
@@ -1492,8 +1492,37 @@ def class_policy_failures(only):
         if 'naming the repository once' not in denial:
             errors.append('class-policy: bare command did not explain the explicit repository requirement')
         pickup = dl.surface_text([{**verified, 'pr': '2337', 'head': head, 'standard_change': True, 'repo': 'acme/bot'}])
+        sequence = ["named bot checks pass", "mark it ready if draft", "require CLEAN status", "then run"]
+        if not all(fragment in pickup for fragment in sequence) or sorted(sequence, key=pickup.find) != sequence:
+            errors.append("class-policy: draft pickup orders its CI, ready and CLEAN checks incorrectly")
         if f'gh pr merge 2337 --repo acme/bot --squash --match-head-commit {head}' not in pickup:
             errors.append('class-policy: pickup command did not bind repository and head')
+    bar = _guard_module()
+    spec = {"paths": ["ops/sre-agent/**"], "requiredChecks": ["Bot / test"],
+            "botPrs": {"author": "app/fixture", "branchPrefix": "bot/"}}
+    good = {**facts, "number": 401, "url": "https://github.com/acme/bot/pull/401",
+            "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "reviewDecision": "APPROVED", "baseRefName": "main", "statusCheckRollup": BOT_GREEN}
+    cases = [({}, True), ({"author": {"login": "human"}}, False), ({"headRefName": "feature/fix"}, False),
+             ({"isCrossRepository": True}, False), ({"isDraft": True}, False),
+             ({"mergeable": "UNKNOWN"}, False), ({"mergeStateStatus": "HAS_HOOKS"}, False),
+             ({"statusCheckRollup": [{**BOT_GREEN[0], "conclusion": "FAILURE"}]}, False),
+             ({"files": [{"path": "product/file.py", "changeType": "MODIFIED"}]}, False),
+             ({"headRefOid": "b"*40}, False)]
+    with patch.object(bar, "_monitoring_module", return_value=monitoring_only), \
+            patch.object(monitoring_only, "spec_for", return_value=(spec, "")), \
+            patch.object(bar, "monitoring_default_branch", return_value="main"), \
+            patch.object(bar, "monitoring_merge_method", return_value=""), \
+            patch.object(bar, "monitoring_base_moves", return_value=""), \
+            patch.object(bar, "_ledger_read", side_effect=AssertionError("SRE class consulted a session gate")):
+        for change, expect in cases:
+            with patch.object(bar, "monitoring_pr", return_value={**good, **change}):
+                passed = bar.monitoring_merge(payload, command, words, standing_sre=verified["scope"])[0]
+                if passed != expect:
+                    errors.append("class-policy: unexpected fresh SRE validation result for "+str(list(change)))
+        with patch.object(bar, "monitoring_pr", return_value=good), patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
+            if bar.monitoring_merge(payload, command, words, standing_sre=verified["scope"])[0]:
+                errors.append("class-policy: delegated caller passed fresh SRE validation")
     if bar_calls != list(numbers):
         errors.append("class-policy: identical SRE PRs did not each reach the monitoring bar once")
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
@@ -1580,7 +1609,7 @@ def class_policy_failures(only):
     with patch.object(dl,'root_of',return_value=FEATURE), patch.object(obligations,'registered',return_value=[str(POLICY_LEDGER)]):
         if resolver.policy_checkout(FEATURE,'acme/bot') != BOTREPO:
             errors.append('class-policy: an explicitly targeted repository skipped its registered veto journal')
-    return errors, 41
+    return errors, 53
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:

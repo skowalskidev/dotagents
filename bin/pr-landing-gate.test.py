@@ -1594,6 +1594,7 @@ with tempfile.TemporaryDirectory() as tmp:
     event = dict(message=quote, event_id="fixture-policy", session="fixture", ts="2026-12-14T01:00:00Z",
                  transcript=str(root / "native.jsonl"))
     facts = dict(number=7, url="https://github.com/acme/bot/pull/7", headRefOid="a"*40,
+                 author={"login":"app/fixture"}, headRefName="bot/fix", isCrossRepository=False,
                  files=[dict(path="ops/bot/a.py", changeType="MODIFIED")], changedFiles=1)
     with patch.dict(os.environ, DECISION_LEDGER_HOME=str(root / "keys")), \
             patch.object(human_record, "verify_standing_event", return_value=True), \
@@ -1601,7 +1602,7 @@ with tempfile.TemporaryDirectory() as tmp:
             patch.object(dl, "policy_roots", return_value=[root]), \
             patch.object(dl, "source_complete", return_value=True), \
             patch.object(mo, "origin_slug", return_value="acme/bot"), \
-            patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"]}, "")), \
+            patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"],"botPrs":{"author":"app/fixture","branchPrefix":"bot/"}}, "")), \
             patch.object(gate, "gh", side_effect=lambda *_: facts):
         legacy = dict(action='merge',pr='7',status='pending',quote='Always merge SRE bot fixes')
         with patch.object(dl,'replay',return_value={'old':legacy}), patch.object(dl,'relayed_for',return_value=None):
