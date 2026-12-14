@@ -21,12 +21,13 @@ MAX_OUTPUT = 256 * 1024
 ACTIVE = set()
 
 
-def _directory(producer, payload):
+def _directory(producer, payload, create=True):
     identity = json.dumps([str(Path(payload.get("cwd") or os.getcwd()).resolve()),
                            str(payload.get("session_id") or ""), producer])
     base = Path(os.environ.get("AGENT_PROMPT_STATE", str(Path.home() / ".agents/state/prompt-hooks")))
     directory = base / hashlib.sha256(identity.encode()).hexdigest()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     return directory
 
 
@@ -103,6 +104,15 @@ def _kill(process):
     for stream in (process.stdin, process.stdout, process.stderr):
         if stream:
             stream.close()
+
+
+def take_ready(producer, payload):
+    """Consume a producer's completed context without starting work or creating empty state."""
+    try:
+        directory = _directory(producer, payload, create=False)
+        return _take(directory) if (directory / "context").is_file() else ""
+    except OSError:
+        return ""
 
 
 def deferred_context(producer, payload, worker_argv, budget=30):
@@ -261,6 +271,12 @@ def dispatch(payload):
     ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30)
     if ready:
         contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
+    quota = take_ready('quota-post', payload)
+    if quota:
+        from quota_resume import current_notice
+        notice = current_notice(quota)
+        if notice and not any(notice in part.split('\n\n') for part in contexts):
+            contexts.append(notice)
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                        'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
 

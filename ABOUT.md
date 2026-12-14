@@ -7,6 +7,9 @@ Worker briefs, relays and known vendor dashboards share a connector-first check.
 requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
 human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
 
+Consolidation closes superseded PRs as soon as the pushed replacement opens, keeps their branches,
+and transfers existing merge orders and holds. Closed PRs leave the standing-order report.
+
 Existing-stack phone previews run in the orchestrator turn with one bounded helper, using private
 Tailscale Serve routes and a Next-only restart. Scoped teardown restores the local API URL.
 

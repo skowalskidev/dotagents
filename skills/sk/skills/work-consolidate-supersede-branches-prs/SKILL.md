@@ -17,12 +17,12 @@ This is a SPINE. It composes the parts below at each stage — invoke each, neve
 `/sk:meta-dotagents-copilot-start-here-for-any-task`. Read `references/parallelization.md` for the fan-out
 craft and `references/git-pr-deploy.md` for the branch/PR/deploy rules.
 
-## Step 0 — Establish the inputs, confirm the two forks, never touch the base
+## Step 0 — Establish the inputs, preserve the base
 
 - **List every input** — each branch's head ref, its PR if one exists (`gh pr view` for the ticket list +
   body), the additional feature asks, and the base (`git rev-parse origin/master`).
-- **Confirm the two forks that waste the most work if guessed, in ONE AskUserQuestion up front:** the merge
-  TOPOLOGY (a NEW branch off one head with the rest merged in), and whether to CLOSE the superseded PRs.
+- **Confirm the merge topology only when the request leaves it unresolved.** Consolidation closes the
+  superseded PRs as soon as the replacement is pushed and opened; do not ask whether to leave them open.
 - **NEVER merge, push, or write the base.** The new branch is the only ref you push, and only when a
   PR/push is actually asked for. Any new PR stays DRAFT until the human flips it.
 
@@ -92,9 +92,12 @@ resolve, or FLAG (don't delete) a real-but-unwired feature. A suppression carrie
 - **Create the DRAFT PR with a Deploy-TLDR-first body** (`/sk:ship-pr`): the cross-repo order, build
   prerequisites, deploy commands INCLUDING what the deploy REMOVES (a dropped scheduled job/function),
   index-before-functions, and the post-deploy smoke. Link only the tickets this PR actually delivers.
-- **CLOSE each superseded PR with a comment linking the new one**; a bare superseded branch with no PR is
-  noted in the plan and deleted only once merged (`references/git-pr-deploy.md`). Leave the new PR draft —
-  the human flips ready, requests review, and deploys.
+- **Complete `references/git-pr-deploy.md` § Superseding PRs immediately after the replacement is pushed
+  and opened.** Close every original with `Superseded by #N`, retain its branch and transfer existing
+  merge orders and holds through `decision_ledger.py supersede`. Do not defer closure until Simon's
+  test, review or merge word. Verify the originals are CLOSED and no active order still targets them
+  before hand-back. A bare-branch consolidation records that no replacement PR exists yet; close no
+  original until it does. Leave the replacement DRAFT.
 
 ## Rules
 
