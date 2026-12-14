@@ -1553,6 +1553,53 @@ def class_policy_failures(only):
         with patch.object(bar, "monitoring_pr", return_value=good), patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
             if bar.monitoring_merge(payload, command, words, standing_sre=verified["scope"])[0]:
                 errors.append("class-policy: delegated caller passed fresh SRE validation")
+    # Session-worker authored SRE #2347 uses GitHub's author, never a body claim, and needs a real gate.
+    spec = {**spec, "workerPaths": ["ops/sre-agent/**"]}
+    worker_payload = {**payload, "session_id": "worker-gate-fixture"}
+    worker = {**good, "author": {"__typename": "User", "login": "session-owner"},
+              "headRefName": "sre/checkpoint", "labels": []}
+    gate = [(worker["headRefName"], head, "PASS", "standard", "All stages ran", "2026-03-01T10:10:00Z")]
+    worker_cases = [({}, gate, True), ({"author": {"login": "teammate"}, "body": "session-worker authored"}, gate, False),
+                    ({"files": worker["files"] + [{"path": "site/web/app/page.tsx", "changeType": "MODIFIED"}],
+                      "changedFiles": 2}, gate, False), ({"isDraft": True}, gate, False),
+                    ({"isCrossRepository": True}, gate, False), ({"headRefOid": "b"*40}, gate, False),
+                    ({"labels": [{"name": "hold"}]}, gate, False), ({"labels": None}, gate, False),
+                    ({}, [], False),
+                    ({}, [(gate[0][0], head, "N/A", "standard", "waived by Simon: fixture", gate[0][5])], False),
+                    ({}, [gate[0], (gate[0][0], head, "BLOCKED", "standard", "needs repair", gate[0][5])], False)]
+    with patch.object(bar, "_monitoring_module", return_value=monitoring_only), \
+            patch.object(monitoring_only, "spec_for", return_value=(spec, "")), \
+            patch.object(bar, "monitoring_default_branch", return_value="main"), \
+            patch.object(bar, "monitoring_merge_method", return_value=""), \
+            patch.object(bar, "monitoring_base_moves", return_value=""), \
+            patch.object(bar, "_own_login", return_value="session-owner"), \
+            patch.object(bar, "_head_committed_at", return_value="2026-03-01T10:00:00Z"):
+        for change, records, expect in worker_cases:
+            with patch.object(bar, "monitoring_pr", return_value={**worker, **change}), \
+                    patch.object(bar, "_session_gates", return_value=(True, records)):
+                passed = bar.monitoring_merge(worker_payload, command, words, standing_sre=verified["scope"])[0]
+                if passed != expect:
+                    errors.append("class-policy: worker SRE authority failed "+str(change)+" gate="+str(records))
+
+    # A local PASS must never hide a newer declared gate-owner veto on the worker's head.
+    owner_spec = {**spec, "gateOwners": [{"machine": "gate-box", "ledgerPath": "/srv/gate.md"}]}
+    old_pass = gate[0]
+    newer_block = (old_pass[0], head, "BLOCKED", "standard", "failure", "2026-03-01T10:20:00Z")
+    newer_pass = (old_pass[0], head, "PASS", "standard", "All stages ran", "2026-03-01T10:30:00Z")
+    gate_cases = [([old_pass], [newer_block], False), ([newer_pass], [newer_block], True),
+                  ([], [newer_pass], True), ([old_pass], None, False),
+                  ([(old_pass[0], "b"*40, *old_pass[2:])], [], False),
+                  ([old_pass], [(old_pass[0], head, "PASS", "deep", "All stages ran", old_pass[5])], True),
+                  ([newer_pass], [(old_pass[0], "b"*40, "PASS", "deep", "All stages ran", old_pass[5])], False)]
+    with patch.object(bar, "_hc", return_value="hc"), \
+            patch.object(bar, "_head_committed_at", return_value="2026-03-01T10:00:00Z"):
+        for local, remote, expect in gate_cases:
+            with patch.object(bar, "_session_gates", return_value=(True, local)), \
+                    patch.object(bar, "_owner_records", return_value=(remote, "unreadable" if remote is None else "")):
+                cause = bar.worker_ship_gate_at_head(worker_payload, owner_spec, "acme/bot", worker["headRefName"], head)
+                if bool(not cause) != expect:
+                    errors.append("class-policy: worker cross-owner gate failed: "+str((local, remote, cause)))
+
     if bar_calls != list(numbers):
         errors.append("class-policy: identical SRE PRs did not each reach the monitoring bar once")
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")

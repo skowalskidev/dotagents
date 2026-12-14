@@ -404,7 +404,7 @@ def active_standing(root):
     return [d for d in state.values() if d.get('kind')=='standing' and d['status']=='active']
 
 
-def _class_lookup(state, number, pr, slug, head, spec):
+def _class_lookup(state, number, pr, slug, head, spec, login=""):
     import monitoring_only
     if (not isinstance(pr,dict) or str(pr.get('number'))!=str(number) or
             str(pr.get('url','')).lower()!=f'https://github.com/{slug}/pull/{number}'.lower() or
@@ -434,9 +434,9 @@ def _class_lookup(state, number, pr, slug, head, spec):
             if action=='hold' or action=='merge' and (order.get('scope',{}).get('paths') or order.get('scope',{}).get('exclude')):
                 matches.append({**order,'action':'hold'})
             continue
-        if (action=='merge' and order.get('scope',{}).get('class')=='sre-bot-fixes'
-                and not monitoring_only.registered_bot_pr(pr, spec)):
-            continue
+        actor_refused = (action=='merge' and order.get('scope',{}).get('class')=='sre-bot-fixes'
+                         and not monitoring_only.registered_bot_pr(pr, spec)
+                         and not monitoring_only.session_worker_pr(pr, login, spec))
         if action=='merge' and (not complete or not order.get('verified')):
             continue
         if action=='merge' and not order.get('source_complete'):
@@ -452,7 +452,8 @@ def _class_lookup(state, number, pr, slug, head, spec):
             applies = all((not scope.get('paths') or monitoring_only.matches_any(p, scope['paths']))
                           and not monitoring_only.matches_any(p, scope.get('exclude',[])) for p in paths)
         if applies:
-            matches.append(order)
+            matches.append({**order,'action':'hold','reason':'the SRE order excludes another author or a fork'}
+                           if actor_refused else order)
         elif action=='merge' and complete and (scope.get('paths') or scope.get('exclude')):
             matches.append({**order,'action':'hold'})
     if not matches:
@@ -463,13 +464,26 @@ def _class_lookup(state, number, pr, slug, head, spec):
                 surfaced=int(order.get('shown',{}).get(str(number))==head))
 
 
+def _session_worker_login(root):
+    """Read the same authenticated GitHub identity as the merge guard; never infer it from a PR."""
+    try:
+        result = _run(["gh", "api", "user", "--hostname", "github.com"], cwd=root,
+                      capture_output=True, text=True, timeout=2)
+        data = json.loads(result.stdout) if result.returncode == 0 else {}
+        return str(data.get("login") or "").lower()
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return ""
+
+
 def class_order_for(root, number, pr=None, repo=None, head=None, state=None):
     """Return a scoped policy decision only for an explicitly identified repository and pinned PR."""
     import monitoring_only
     if not repo or repo.lower()!=monitoring_only.origin_slug(root).lower() or not re.fullmatch(r'[1-9]\d*',str(number)):
         return None
     spec,error=monitoring_only.spec_for(repo)
-    return _class_lookup(policy_states(root,repo) if state is None else state,number,pr,repo,head,spec if not error else None)
+    login = (_session_worker_login(root) if spec and not error and spec.get('workerPaths')
+             and not monitoring_only.registered_bot_pr(pr or {}, spec) else '')
+    return _class_lookup(policy_states(root,repo) if state is None else state,number,pr,repo,head,spec if not error else None,login)
 
 
 
@@ -1947,10 +1961,13 @@ def ready(root: Path, session: str = "", prs=None, policies=None, *, state=None)
     if not spec or error:
         return normal
     numbers = {d['pr'] for d in normal}
-    for pr in prs or []:
+    candidates = prs or []
+    login = (_session_worker_login(root) if spec.get('workerPaths') and any(not monitoring_only.registered_bot_pr(p,spec)
+                                               for p in candidates) else '')
+    for pr in candidates:
         number = str(pr.get('number',''))
         if number not in numbers:
-            order = _class_lookup(state, number, pr, slug, pr.get('headRefOid'), spec)
+            order = _class_lookup(state, number, pr, slug, pr.get('headRefOid'), spec, login)
             if order and order['action']=='merge' and not order['surfaced']:
                 normal.append(order)
     return normal

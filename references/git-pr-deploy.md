@@ -716,6 +716,20 @@ declares for its monitoring bot merges without his merge word once it meets the 
   bot's PR at a PASS merges with no word; no gate, a BLOCKED gate, a moved head, a delegated worker, a
   person's PR and a fork are held; (REMOTE) the gate owner's PASS merges, and its older-head PASS, later
   BLOCKED, lower tier, pre-commit stamp, unreadable or unlisted ledger and a typed record are held.
+- **DO include session/worker-authored bot fixes under the verified standing SRE order only when**
+  the project's overlay explicitly declares `monitoringOnly.workerPaths`. Every changed file must
+  match both that narrower list and `monitoringOnly.paths`; keep application, database and function
+  paths outside the worker list. List bot-owned synthetic test directories and workflow files
+  explicitly. Match the PR's GitHub author to the current authenticated session account, with a
+  same-repository branch; a PR title, body, label or branch name never proves worker provenance.
+  Require not draft, CLEAN, all CI green with the named required checks successful, a real tiered
+  landing-gate PASS on the exact pinned head (newest across local and every readable declared gate
+  owner, after the commit, at the highest recorded branch tier), no hold label
+  and no later native hold. Another author's PR stays excluded, even when its body claims to be a
+  worker. The class exclusion is final before the ordinary monitoring merge fallback. Run the merge
+  in the parent session. Preserve the App bot's existing path separately.
+  TEST: a worker's bot-only PR at its exact-head PASS qualifies; a teammate's PR, a mixed app/database
+  change, a fork, draft, hold, missing/older gate or whole-gate N/A does not.
 - **A delegated subagent never merges on this path; it hands the merge back to the parent session.**
   Its transcript holds the task brief, not Simon's messages and answers, so the guard declines a
   monitoring-only merge from it (`hooks/git-commit-guard.py` `_delegated`); report "#N passed the bar"
@@ -1385,14 +1399,16 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    named a runtime clause: the outcome the PR exists for, the next real production event that shows it
    (a bot PR that should self-merge merges, a scheduled run posts, a metric moves) and its window. An
    event more than 30 min away gets a timed resume (§ Timed resumes in the same reference), never a wait.
-4. **On a failed smoke or observation, act in this order, unprompted:** run the PR's `Rollback:` when the
-   failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
+4. **On a failed smoke or observation, act in this order, unprompted:** for a switched rollout, apply
+   § Guarded rollout before attributing the failure or running its rollback. Run the PR's `Rollback:`
+   when the failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
    cause, a regression test that fails on the deployed code, and its own Deploy TLDR, and take it
    through `/sk:ship-finish-line-merge-or-close`; then go back to 1 on its deploy. A follow-up of a
    finish-line PR carries `Follow-up fix for #N` and merges under that finish-line order, at most 3
    (`/sk:ship-finish-line-merge-or-close` § Authority); any other fix PR asks `merge #<fix>` the moment
    it is green, never later.
-5. Stop when every row reads `observed` with a production event after the last deploy.
+5. Stop when every row reads `observed` with a production event after the last deploy and every
+   guarded-rollout checkpoint has a verdict or a durable watcher owner and next run.
 
 The order follows canary practice: judge a release on production evidence, roll back on a failed
 analysis, then fix forward ([Google SRE Workbook, Canarying Releases](https://sre.google/workbook/canarying-releases/);
@@ -1415,6 +1431,7 @@ no API, a login, a physical device). A gated write a route can do is Claude's st
 word or a "say yes and I run it" ask. TEST: every step labelled for Simon names why no route can run it
 (the fix for a secret-store write handed over as SQL-editor steps while a database API route worked).
 **DO stop and run a step's `Rollback:` only when its `Check:` or `Smoke:` fails,** then report it.
+For a switched rollout, apply § Guarded rollout before treating a metric movement as that failure.
 **DO hold a step only when Simon said to keep it off** ("merge but keep it off", "don't turn it on"),
 or it needs a credential, device or app build only he has: name it in the hand-back with its exact
 action. A step whose own text names a trigger condition (e.g. "once the new app build runs on 50% of
@@ -1431,6 +1448,81 @@ TEST: after a merge word, every Deploy TLDR step shows ran with its smoke result
 failed check, or held with Simon's quoted keep-off or a Simon-only blocker; zero steps are re-asked
 (the fix for a 50/50 test PR merged on Simon's merge word whose switch turn-on was written "only on
 Simon's word", so the feature sat off for an hour until he asked twice).
+
+### Guarded rollout
+
+**DO attach a named watcher to every user-facing deploy behind a switch or experiment arm.** Record
+its task owner, PR and deployed SHA, switch, control, exposure time, read templates, rollback route and
+Simon's exact rollback authority. Schedule durable checkpoints at +15 min, +1 h, +2 h, +4 h and +8 h
+from exposure; keep the task open through the last verdict. Schedule reads outside the SRE quiet
+window; defer an overlapping checkpoint to the first permitted time and record both times. Reuse the
+existing task scheduler and data broker; a sleeping human or busy orchestrator is not a scheduler.
+**DO keep every observation read-only** through `rules/connectors.md`, with no paid call or synthetic
+production conversion. Record numeric hard-error count/rate floors, funnel-collapse thresholds,
+minimum mature sample per arm, conversion delay and expected allocation before observing results.
+Missing thresholds or telemetry yield `not enough data`, never an inferred healthy rollout.
+
+**DO evaluate the following in order at each checkpoint, before any rollback:**
+1. **Validate the evidence.** Exclude test traffic at its shared source; deduplicate assignment units,
+   align platform, exposure and maturity windows, and confirm the metric writer and complete reads.
+   Compare new arm, concurrent control and the same-hour baseline. Check provider outages and every
+   other deploy in the window. If control drops equally, record `no rollback: shared decline`; the
+   change is not established as the cause. A provider outage or overlapping deploy needs evidence of
+   additional harm confined to this change before attributing a regression. Missing evidence stays
+   `not enough data`; it is never permission to write.
+2. **Check allocation.** A confirmed sample-ratio mismatch (SRM), against the planned allocation and
+   its predeclared statistical test, is a rollout failure: invalidate conversion comparisons and
+   mitigate under the scoped authority below. Missing exposure logs alone do not establish SRM.
+3. **Check HARD breaks.** Roll back an attributed, unambiguous failure immediately, without waiting
+   for conversion significance: new-arm error/5xx spikes above both the same-hour baseline and the
+   concurrent control with the predeclared minimum error count and rate excess; funnel volume
+   collapse beyond its floor; or client errors traced to the new code with a failed real path.
+   An arm with zero conversions while control converts is hard only after the declared mature
+   exposure floor and expected-conversion floor are met and a failed conversion path corroborates
+   it. A lone error or a thin zero-conversion sample is not a hard break.
+4. **Check SOFT metrics.** Report a negative conversion difference only after each arm meets its
+   predeclared minimum mature sample and `p < 0.01` under a sequentially valid test (or a correction
+   covering all five looks and monitored comparisons). Below minimum, or without a valid test,
+   record `not enough data`; without a significant negative difference, record `no rollback`.
+   SOFT signals never authorize an automatic rollback, including a significant conversion difference.
+   Do not promote an inconclusive soft result to HARD to bypass the sample or significance gate.
+
+**DO mitigate a confirmed HARD break or SRM by setting the named switch/arm to 0% first**, then
+verify real requests stop reaching it. Confirm tester overrides, cached assignments and code that
+executes before flag evaluation. With no switch, or an observed failure still running at 0%, open a
+revert PR and merge it at once through the normal queue, after its pinned-head checks, preserving
+unrelated newer work. Run the existing deploy verification procedure for the revert.
+**DO use Simon's standing rollback order for a PR this session actually merged or deployed**, even
+while he sleeps, without another merge word or an orchestrator relay. Bind the original PR, session,
+deployed SHA and confirmed watch evidence to the revert's pinned head under § Guarded rollback
+authority. SOFT, unconfirmed and equally declining control signals authorize no write. A template,
+PR-body label or agent-created authorization flag alone cannot grant a merge. This standing order
+covers only the switch-off and necessary revert of that session's own release; every other write
+keeps its existing approval, and every observation stays read-only.
+**DO verify switch-off/revert recovery and notify the owner with the evidence.** Send a morning
+summary in Simon's timezone with each arm's exposures, mature denominators, conversions, errors,
+allocation check, baseline/control deltas, sample threshold, test/p-value, confounder checks and the
+rollback/recovery receipts. Summarize insufficient data as such, never as success.
+
+DO use controlled canary analysis rather than a before/after-only alarm
+([Google SRE, Canarying Releases](https://sre.google/workbook/canarying-releases/)).
+[LaunchDarkly regression detection](https://launchdarkly.com/docs/home/releases/regression-detection)
+supports concurrent-control comparisons, sequential testing and minimum samples;
+[its rollback rules](https://launchdarkly.com/docs/home/releases/managing-guarded-rollouts) include SRM.
+[Argo Rollouts analysis](https://argo-rollouts.readthedocs.io/en/stable/features/analysis/) also
+separates Failed from Inconclusive and aborts failed canaries to zero weight.
+The five checkpoints, `p < 0.01`, hard-break handling and insufficient-data verdict above are Simon's
+policy, not a claim about LaunchDarkly defaults.
+
+TEST: keep these policy fixtures in the watcher/checkpoint review; each uses valid, test-free reads
+and scoped rollback authority. They test the instructions, not a live watcher's runtime.
+
+| Fixture | Evidence | Expected decision |
+|---|---|---|
+| Equal control drop | Both arms fall from 10% to 5%, 1,000 mature exposures each; no arm-specific errors | no rollback: shared decline |
+| New-arm hard 5xx | New 40/200 vs control 0/200 and same-hour baseline 0/200; declared floor 5 errors and 5 percentage points; provider/deploy checks clear | rollback: switch to 0% first |
+| Under-minimum sample | New 0/9 vs control 3/9 conversions; declared minimum 100 per arm; no hard-path failure | not enough data |
+| Confirmed SRM | Planned 50/50, observed 900/100 unique assignments; declared allocation test fails; telemetry verified complete | failure: invalidate comparisons and switch to 0% |
 
 ### Prod check after every production deploy
 
@@ -1477,7 +1569,8 @@ calling the feature live or telling anyone it is done. Read production read-only
    least 1 once 20 requests reached the path, or name why none arrived.
 3. **Verdict.** A new 401, 403 or 5xx, or zero records past 20 requests, is a FAIL: report it at once
    and start `/sk:work-investigate-and-fix`. A flip that was a Deploy TLDR step runs its `Rollback:`
-   under § A merge word runs the Deploy TLDR; any other flip's switch-off waits for Simon's yes.
+   under § A merge word runs the Deploy TLDR, after the evidence/attribution checks in § Guarded
+   rollout; the scoped rollback order there also authorizes switch-off, otherwise it waits for Simon's yes.
 4. **Again.** Repeat steps 1-2 once at 30 minutes or 100 requests, whichever comes first; a
    percentage rollout repeats them at every step.
 **DON'T rest a switch-on on the pre-flip prod check, a green deploy or a page that loads:** the flip
