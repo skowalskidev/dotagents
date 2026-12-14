@@ -8,6 +8,9 @@ requires recorded API, CLI, MCP and app-route failures. Browser service steps ge
 human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
 
 ## Claude and Codex
+Listed test accounts get the chosen experiment variant inside the existing flag call, with a
+base/head latency check and no added request. Code-link tester safeguards stay in place.
+
 
 Both agents use the same rules, references and skills in this repository, and the same local connector registry through one loader.
 Codex receives linked instructions and reads the current connector definitions through its native

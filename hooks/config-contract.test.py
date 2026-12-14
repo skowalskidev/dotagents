@@ -98,6 +98,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("scenario-preconditions-before-every-walk",
      "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
+    ("tester-variants-default-without-loading-cost", "Listed test accounts get the chosen variant at 0/off inside the existing flag call; the five code-link guarantees and latency proof remain required."),
     ("paced-steps-hand-off-on-done", "Paced steps end on Reply \"done\"; Claude captures the surface, logs and state itself and never asks what the human sees."),
     ("production-compatibility-includes-runtime-gates", "Production verification includes runtime eligibility, current legitimate cohorts and unknown evidence; age and green fixtures cannot clear compatibility gaps."),
     ("pr-feedback-covers-current-revisions", "PR feedback covers every surface and body revision; the landing gate returns late feedback to its single resolver before passing."),
@@ -1391,6 +1392,29 @@ def check_refresh_merges_replay_stack_churn() -> None:
     for rel in ("references/git-pr-deploy.md", "references/parallelization.md",
                 "skills/sk/skills/ship-check-merge-readiness/SKILL.md"):
         check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
+
+
+def tester_variant_gaps(text):
+    section = text.split("### Tester access path:", 1)[-1].split("## Human-driven sessions", 1)[0]
+    required = ("1. **No change without the code.**", "2. **Fresh test device only.**",
+                "3. **The real happy path.**", "4. **Out of every readout.**", "5. **One rollback.**",
+                "6. **Listed test accounts get the variant by default.**", "0/off", "INSIDE the existing deal/flag call",
+                "one indexed lookup", "no extra network round trip or client wait", "p50/p95",
+                "on base and head", "Drop this", "latency increase beyond that noise",
+                "preserving authorization, entitlement and safety checks", "removing the account from the list",
+                "unlisted visitor", "docs.statsig.com/server/introduction")
+    normalized = re.sub(r"\s+", " ", section)
+    return [item for item in required if item not in normalized]
+
+
+def check_tester_variants_default_without_loading_cost() -> None:
+    text = read("references/testing-strategy.md")
+    check(not tester_variant_gaps(text), "Tester variant rule gaps: " + repr(tester_variant_gaps(text)))
+    removed = text.replace("no extra network round trip or client wait", "extra request allowed")
+    check("no extra network round trip or client wait" in tester_variant_gaps(removed),
+          "Tester variant contract accepted an extra loading request.")
+    removed = text.replace("6. **Listed test accounts get the variant by default.**", "")
+    check(tester_variant_gaps(removed), "Tester variant contract accepted a missing default.")
 
 
 def check_asks_resurface_and_roles_route() -> None:

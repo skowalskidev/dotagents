@@ -810,7 +810,8 @@ because its settings table was empty).
 
 DO ship every change to what real users see (an experiment arm, a new onboarding or paywall, a gated
 flow) with a tester access path in the same PR: a code-gated link or a test-account list that lets
-Simon or an agent reach that variant on production on demand. Hold it to all five:
+Simon or an agent reach that variant on production on demand. Keep rules 1-5 for code-gated links;
+apply rule 6 to the authenticated test-account route:
 1. **No change without the code.** A request without the code makes no database read; a wrong code
    reads only the code check and writes nothing.
 2. **Fresh test device only.** It takes over a fresh, signed-out test device; it never re-deals a
@@ -820,6 +821,15 @@ Simon or an agent reach that variant on production on demand. Hold it to all fiv
 4. **Out of every readout.** The walked device's deal carries a test marker that every readout and
    experiment metric filters out.
 5. **One rollback.** Clearing the code switches it off, documented in the Deploy TLDR.
+6. **Listed test accounts get the variant by default.** As soon as an account is added to the
+   project's test-account list, deal it the chosen variant even while the rollout switch is 0/off.
+   Resolve membership server-side INSIDE the existing deal/flag call: one indexed lookup within
+   that same query/request, no extra network round trip or client wait. Use the authenticated test
+   account's membership instead of a walk code; keep real visitors on normal allocation. Override
+   rollout allocation only, preserving authorization, entitlement and safety checks. Keep rules 3-4
+   for this route too; removing the account from the list rolls it back. Measure that call's p50/p95
+   on base and head with the same workload and record request counts and benchmark noise. Drop this
+   automatic tester path if it adds a request or a reproducible latency increase beyond that noise.
 WHY: a path that leaks to one real visitor skews the experiment it exists to prove.
 TEST: the PR carries a test that a request without the code makes zero database reads and a wrong
 code writes zero rows, and a test that the walked device's deal is marked and excluded from the
@@ -827,6 +837,14 @@ readout; its Deploy TLDR names the code-set step, its smoke and its rollback
 (`references/git-pr-deploy.md` § Deploy safety, check 3). (the fix for a guided-onboarding experiment
 arm Simon could not reach on production: a walk code stored in its switch row, set right after
 deploy, let him walk it with normal visitors untouched.)
+TEST for rule 6: a newly listed test account receives the chosen arm at 0/off; an unlisted visitor
+keeps the normal deal; removing membership restores normal allocation. The PR records base/head
+p50/p95 with zero added requests and no measurable latency regression, or omits the automatic path.
+Practice: [LaunchDarkly individual targeting](https://launchdarkly.com/docs/home/flags/individual-targeting),
+[Statsig experiment overrides](https://docs.statsig.com/experiments/setup/overrides) and
+[server-side evaluation](https://docs.statsig.com/server/introduction). The 0/off tester default is
+our policy; LaunchDarkly's [flag-off check](https://launchdarkly.com/docs/sdk/concepts/flag-evaluation-rules)
+precedes individual targeting.
 
 ## Human-driven sessions — prove the environment and the provider identity
 
