@@ -283,22 +283,30 @@ def mac_logs(since):
 def sar_rows(text, date, total_gib):
     """LC_ALL=C S_TIME_FORMAT=ISO sar output; use kbavail for the same RAM definition as the live probe."""
     header, rows, previous = [], [], None
+    current_date, last_clock = date, None
     for line in text.splitlines():
         parts = line.split()
         if not parts or not re.fullmatch(r"\d{2}:\d{2}:\d{2}", parts[0]):
             continue
+        clock = dt.time.fromisoformat(parts[0])
+        seconds = clock.hour * 3600 + clock.minute * 60 + clock.second
+        # A sysstat day file ends with the next day's midnight sample. It is real measured
+        # coverage, not a gap or an idle interval; preserve its date across file rotation.
+        if last_clock is not None and last_clock - seconds > 12 * 3600:
+            current_date += dt.timedelta(days=1)
+        last_clock = seconds
+        stamp = dt.datetime.combine(current_date, clock).astimezone().timestamp()
         if "LINUX" in parts and "RESTART" in parts:
             previous = None
             continue
         if any(k in parts for k in ("%idle", "kbmemused", "kbswpused", "MBfsused")):
             header = parts[1:]
             if "%idle" in header:
-                previous = dt.datetime.combine(date, dt.time.fromisoformat(parts[0])).astimezone().timestamp()
+                previous = stamp
             continue
         if not header or len(parts[1:]) != len(header):
             continue
         data = dict(zip(header, parts[1:]))
-        stamp = dt.datetime.combine(date, dt.time.fromisoformat(parts[0])).astimezone().timestamp()
         row = {"at": stamp}
         if "%idle" in data and data.get("CPU") == "all":
             row["cpu_percent"] = 100 - float(data["%idle"])
