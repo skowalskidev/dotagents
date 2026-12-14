@@ -1515,6 +1515,9 @@ with tempfile.TemporaryDirectory() as tmp:
             patch.object(mo, "origin_slug", return_value="acme/bot"), \
             patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"]}, "")), \
             patch.object(gate, "gh", side_effect=lambda *_: facts):
+        legacy = dict(action='merge',pr='7',status='pending',quote='Always merge SRE bot fixes')
+        with patch.object(dl,'replay',return_value={'old':legacy}), patch.object(dl,'relayed_for',return_value=None):
+            check(not gate.merge_ordered('acme/bot',7,root,classes=False),'legacy class row granted ordinary waiver')
         for row in dl.policy_rows(event):
             dl.append(root, {**event, **row})
         check(bool(gate.class_evidence_order("acme/bot", 7, "a"*40, root)), "pinned class waiver was refused")

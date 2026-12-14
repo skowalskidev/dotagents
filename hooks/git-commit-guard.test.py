@@ -1074,7 +1074,7 @@ def carry_cases(judge: dict, cmd: str, gate: tuple) -> list:
     on_head = _history([(C40, t0, 1)], {}, head=C40)
     conds = ("merge #1186 If it makes the interface consistent, and it, was a legitimate regression, and it was not "
              "intentional.")
-    met = (f"feat-b {B40} PASS standard ship gate; conditions met: interface consistent across the 4 tabs; regression "
+    met = (f"feat-b {B40} PASS standard ship gate; conditions met: interface consistent across the 4 tabs; legitimate regression "
            "from #1700; not intentional per its PR body",)
     six = STATUS("1923", "1719", "1647", "1387", "1351", "1186")
     pr402 = f"{M} 402 -R github.com/acme/bot --match-head-commit {C40} --squash"
@@ -1444,9 +1444,9 @@ def class_policy_failures(only):
         if decide()[0] is not False:
             errors.append("class-policy: a new head inherited the previous head's policy classification")
         facts["headRefOid"] = head
-        event = dict(message='merge #401 once Dana approves', ts='2026-03-01T10:01:00Z')
+        event = dict(message='merge #401 once Dana approves', matched_clause='merge #401 once Dana approves', ts='2026-03-01T10:01:00Z')
         control[0] = (g._aware(event['ts']), True, event)
-        g.order_at_head = lambda *_: (False, 'Dana approval is absent')
+        g.order_at_head = lambda _,override,*args: (False, 'Dana approval is absent' if override['quote']==event['matched_clause'] else 'wrong condition')
         if decide() != (False, 'Dana approval is absent'):
             errors.append('class-policy: an unmet native override fell through to monitoring approval')
         g.order_at_head = lambda *_: (True, '')
@@ -1459,6 +1459,10 @@ def class_policy_failures(only):
         lookup.return_value = order
         if decide()[0] is not False:
             errors.append('class-policy: an unextracted native hold was ignored')
+    with patch.object(dl,'policy_states',return_value={}):
+        control[0]=(g._aware(event['ts']),True,event)
+        if g.class_merge_decision(payload,command,['gh','pr','merge','401'],TMP,'acme/bot','401') is not None:
+            errors.append('ordinary explicit order entered class pin gate')
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
     g.standing_order = lambda *_: (_ for _ in ()).throw(AssertionError("ordinary approval path reached"))
     reason = g._merge_denial(payload, [g.Word(t) for t in words[3:]], TMP, g.Scan(command, str(TMP)))
@@ -1468,7 +1472,7 @@ def class_policy_failures(only):
     import human_record
     import monitoring_only
     reader = _guard_module()
-    native = dict(message='merge https://github.com/other/repo/pull/401', ts='2026-03-01T10:01:00Z', eligible_for_grant=True)
+    native = dict(event_id='fixture',message='merge https://github.com/other/repo/pull/401', ts='2026-03-01T10:01:00Z', eligible_for_grant=True)
     with patch.object(human_record, 'standing_events', side_effect=lambda *a: [native]), \
             patch.object(human_record, 'verify_standing_event', return_value=True):
         p = dict(transcript_path='native', session_id='fixture')
@@ -1490,6 +1494,33 @@ def class_policy_failures(only):
             bot = dict(files=[dict(path='ops/bot/fix.py',changeType='MODIFIED')],changedFiles=1)
             if not reader.policy_native_control(p,TMP,'acme/bot','401',{},pr=bot):
                 errors.append('class-policy: a native cancellation hidden from the journal did not veto')
+            private = dict(files=[dict(path='ops/bot/private/a.py',changeType='MODIFIED')],changedFiles=1)
+            ident='s-0123456789ab'
+            def read(message, n='401', facts=bot, state=None):
+                native.update(message=message,eligible_for_grant=True)
+                with patch.object(monitoring_only,'origin_slug',return_value='acme/bot'):
+                    return reader.policy_native_control(p,TMP,'acme/bot',n,state or {},pr=facts)
+            for message,n,expected in [('hold #401','402',False), ('hold #401 and #402','402',True),
+                    ('cancel https://github.com/acme/bot/pull/401','401',True),
+                    ('hold https://github.com/other/repo/pull/401 and #402','401',False),
+                    ('hold https://github.com/other/repo/pull/401 and #402','402',True),
+                    ('What do you think of this wording?\n"Merge #401"','401',False)]:
+                if bool(read(message,n))!=expected: errors.append('native scope: '+message+' for '+n)
+            if not read('Never merge changes in ops/bot/private/**', facts=private):
+                errors.append('native scope: path parsed as repository')
+            for action,facts,expected in [('policy',private,False),('merge',bot,False),('merge',private,True)]:
+                target=dict(action=action,scope={'class':'sre-bot-fixes','paths':['ops/bot/private/**']})
+                if bool(read('cancel '+ident,facts=facts,state={ident:target}))!=expected:
+                    errors.append('native cancellation scope: '+action+str(facts))
+            got=read('Merge #401. Only after Dana approves.')
+            if not got or 'Only after Dana approves' not in got[2].get('matched_clause',''):
+                errors.append('qualified clause lost on native override')
+            if not reader.conditions_unmet('conditions met: load test passed',['once Dana approves']):
+                errors.append('unrelated attestation satisfied approval')
+            if not reader.conditions_unmet('conditions met: ticket 402 closed',reader.order_conditions('Merge #401 once ticket 401 closed')):
+                errors.append('mismatched condition ticket ID was accepted')
+            if reader.conditions_unmet('conditions met: Dana approved',['once Dana approves']):
+                errors.append('matching approval was rejected')
     import worker_liveness
     import obligations
     ownership = _guard_module()
@@ -1516,7 +1547,7 @@ def class_policy_failures(only):
     with patch.object(dl,'root_of',return_value=FEATURE), patch.object(obligations,'registered',return_value=[str(POLICY_LEDGER)]):
         if resolver.policy_checkout(FEATURE,'acme/bot') != BOTREPO:
             errors.append('class-policy: an explicitly targeted repository skipped its registered veto journal')
-    return errors, 18
+    return errors, 33
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:
@@ -1621,6 +1652,7 @@ def gate_first_failures(only: str) -> tuple:
     mod.typed_messages = lambda *_a, **_k: (calls.append("network"), ([], None))[1]
     mod._monitoring_module = lambda: type("Mo", (), {"origin_slug": staticmethod(lambda _w: "acme/web"),
                                                      "spec_for": staticmethod(lambda _s: (None, ""))})
+    mod.policy_checkout = lambda *_: None  # synthetic checkout with no policy journal
     mod.standing_order = lambda *_a, **_k: {}
     mod.inherited_order = lambda *_a, **_k: (None, "")
     mod.monitoring_merge = spent

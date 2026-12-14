@@ -2436,14 +2436,14 @@ NOT_AN_ORDER_AFTER_RE = re.compile(r"\A[\s-]*(?:ready|readiness|able|queue[ds]?|
                                    r"|upstream|base|the base)\b", re.I)
 REFERENT_AFTER_RE = re.compile(r"\A\W*(?:it|this|that|them|both|these|those)\b", re.I)
 # A condition the bar satisfies: "merge if ready", "once it's ready just merge it", "when you're done, merge".
-CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|as soon as)\b[^.!?\n]{0,48}?\b(?:ready|green|done"
+CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as)\b[^.!?\n]{0,48}?\b(?:ready|green|done"
                             r"|finish\w*|pass\w*|safe|clean|complete\w*|good|works?)\b", re.I)
 PR_NUMBERS_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
 # A condition the bar does not prove: "merge #1785 If it makes the interface consistent, and it, was a legitimate
 # regression, and it was not intentional", "merge <url> But ensure that it does not regress the happy paths"
 # (2026-12-08). Each clause needs its own entry in the gate PASS reason's "conditions met:" list (order_conditions).
-CONDITION_OPEN_RE = re.compile(r"\b(?:if|when|whenever|once|after|as soon as|as long as|so long as|provided|assuming"
+CONDITION_OPEN_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as|as long as|so long as|provided|assuming"
                                r"|unless|ensure|make sure)\b", re.I)
 BAR_WORDS = frozenset("""if when whenever once after as soon it its s re ve is are they you we the all ci check checks
 checked test tests tested gate ready green done finish finished pass passes passed passing safe clean complete
@@ -2468,8 +2468,8 @@ def order_conditions(quote: str) -> list:
     m = CONDITION_OPEN_RE.search(flat)
     if not m:
         return []
-    text = re.sub(r"https?://\S+|#\d+|\b\d+\b", " ", flat[m.start():])
-    if _bar_only(text):
+    text = flat[m.start():]
+    if _bar_only(re.sub(r"https?://\S+|#\d+|\b\d+\b", " ", text)):
         return []
     return [p.strip(" ,.") for p in CONDITION_SPLIT_RE.split(text) if p.strip(" ,.") and not _bar_only(p)]
 
@@ -2487,6 +2487,24 @@ def conditions_unmet(reason: str, conditions: list) -> str:
         return (f"the gate PASS records {len(entries)} of the {len(conditions)} conditions in your order as met "
                 f"(end the gate reason with `conditions met: <one entry per condition, ; between>` for: "
                 f"{'; '.join(c[:60] for c in conditions)})")
+    def subject(text):
+        text = re.sub(r"^only\s+(?=after\b|when\b|if\b|once\b)", "", text.strip(), flags=re.I)
+        words = re.findall(r"[a-z0-9]+", text.lower())
+        ignore = set("if when whenever once after that the a an it its s is are was were makes of them out case".split())
+        equivalent = {'approves':'approve','approved':'approve','erroring':'error'}
+        return [equivalent.get(word,word) for word in words if word not in ignore]
+    for condition in conditions:
+        wanted = subject(condition)
+        for i,entry in enumerate(entries):
+            stated = subject(entry)
+            detail = stated[len(wanted):]
+            if (wanted and stated[:len(wanted)]==wanted and
+                    (not detail or detail[0] in {'per','across','from','via','at','by','on'}) and
+                    not set(detail) & {'not','never','no','pending','unmet','failed','denied'}):
+                entries.pop(i)
+                break
+        else:
+            return f"the gate PASS must attest the condition in your order: {condition}"
     return ""
 
 
@@ -3353,10 +3371,6 @@ def policy_native_control(payload, root, slug, number, state, pr=None, cache=Non
             cache[path,sid] = human_record.standing_events(path, sid, root, terminal)
         for event in cache[path,sid]:
             text = event['message']
-            refs = re.findall(r'github\.com/([\w.-]+/[\w.-]+)/pull/\d+|([\w.-]+/[\w.-]+)#\d+|(?:--repo|-R|\brepository|\brepo|\bin)\s+([\w.-]+/[\w.-]+)', text)
-            named = [part.lower().removesuffix('.git') for row in refs for part in row if part]
-            if named and any(repo != slug.lower() for repo in named):
-                continue
             stamp = _aware(event.get('ts'))
             if not stamp:
                 continue
@@ -3366,6 +3380,13 @@ def policy_native_control(payload, root, slug, number, state, pr=None, cache=Non
                     continue
                 if not human_record.verify_standing_event(event, root, allow_first=True):
                     continue
+                scope = row.get('scope') or {}
+                cancel_all = row.get('t')=='standing-end' and row['id']=='all standing orders'
+                if row.get('t')=='standing-end' and not cancel_all:
+                    target = state.get(row['id']) or {}
+                    if target.get('action') not in ('merge','hold'):
+                        continue
+                    scope = target.get('scope') or {}
                 if pr is None:
                     controls.append((stamp, False, event))
                     continue
@@ -3377,27 +3398,39 @@ def policy_native_control(payload, root, slug, number, state, pr=None, cache=Non
                         not all(isinstance(f,dict) and isinstance(f.get('path'),str) for f in files)):
                     controls.append((stamp, False, event))
                     continue
-                scope = row.get('scope') or {}
-                if row.get('t') == 'standing-end':
-                    if row['id'] != 'all standing orders':
-                        scope = (state.get(row['id']) or {}).get('scope') or {}
-                        if not scope:
-                            continue
+                if cancel_all:
                     applies = not monitoring_only.classify(files, count, spec)
                 else:
-                    applies = any((scope.get('class') != 'sre-bot-fixes' or monitoring_only.matches_any(f['path'],spec['paths']))
+                    applies = any((scope.get('class') != 'sre-bot-fixes' or monitoring_only.path_matches(f['path'],spec))
                                   and (not scope.get('paths') or monitoring_only.matches_any(f['path'],scope['paths']))
                                   and not monitoring_only.matches_any(f['path'],scope.get('exclude',[])) for f in files)
                 if applies:
                     controls.append((stamp, False, event))
-            finite = ' '.join(c for c in decision_ledger.clauses(text) if not decision_ledger.standing_clause(c))
-            if holds(finite, number) and _hold_scope_covers(finite, set(), number):
-                if human_record.verify_standing_event(event, root, allow_first=True):
-                    controls.append((stamp, False, event))
-            elif event.get('eligible_for_grant') and explicit_order(finite, number):
-                if human_record.verify_standing_event(event, root):
-                    controls.append((stamp, True, event))
-    return max(controls, key=lambda row: (row[0], not row[1], str(row[2].get('event_id') or ''))) if controls else None
+            for clause in decision_ledger.directive_clauses(text):
+                if decision_ledger.standing_clause(clause):
+                    continue
+                matched = {**event,'matched_clause':clause}
+                vetoes = decision_ledger.numbered_vetoes({**event,'message':clause},root)
+                if vetoes:
+                    if (any(row['target']==number for row in vetoes)
+                            and human_record.verify_standing_event(event,root,allow_first=True)):
+                        controls.append((stamp,False,matched))
+                    continue
+                refs = re.findall(r'github\.com/([\w.-]+/[\w.-]+)/pull/\d+|([\w.-]+/[\w.-]+)#\d+|'
+                                  r'(?:--repo|-R|\brepository|\brepo|\bin)\s+([\w.-]+/[\w.-]+)(?![\w./*-])',
+                                  clause,re.I)
+                if any(ref.lower().removesuffix('.git')!=slug.lower() for group in refs for ref in group if ref):
+                    continue
+                if (not PR_REF_RE.search(clause) or names_pr(clause,number)) and holds(clause,number):
+                    if human_record.verify_standing_event(event,root,allow_first=True):
+                        controls.append((stamp,False,matched))
+                elif event.get('eligible_for_grant') and explicit_order(clause,number):
+                    if human_record.verify_standing_event(event,root):
+                        controls.append((stamp,True,matched))
+    if controls:
+        stamp,positive,event = max(controls,key=lambda row:(row[0],not row[1],str(row[2].get('event_id') or '')))
+        return stamp,positive,{**event,'supersedes_veto':positive and any(not row[1] for row in controls)}
+    return None
 
 
 def class_owner_problems(payload, slug):
@@ -3465,17 +3498,20 @@ def class_merge_decision(payload, command, words, where, slug, number):
     state = decision_ledger.policy_states(root, slug)
     native_cache = {}
     control = policy_native_control(payload, root, slug, number, state, cache=native_cache)
-    if not control and not any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold")
+    if (not control or control[1] and not control[2].get("supersedes_veto")) and not any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold")
                                or d.get('action') in ('hold','cancel') for d in state.values()):
         return None
     pr = monitoring_pr(number, slug)
     head = pinned_head(words)
-    if (not pr or not FULL_SHA_RE.fullmatch(head or "") or
-            pr.get("headRefOid") != head or
+    if (not pr or not FULL_SHA_RE.fullmatch(pr.get('headRefOid') or '') or
             str(pr.get("url", "")).lower() != f"https://github.com/{slug}/pull/{number}".lower()):
         return False, "the class policy needs a complete current PR read and its exact --match-head-commit"
-    order = decision_ledger.class_order_for(root, number, pr, repo=slug, head=head, state=state)
+    order = decision_ledger.class_order_for(root, number, pr, repo=slug, head=pr['headRefOid'], state=state)
     control = policy_native_control(payload, root, slug, number, state, pr=pr, cache=native_cache)
+    if not order and (not control or control[1] and not control[2].get('supersedes_veto')):
+        return None
+    if head != pr['headRefOid']:
+        return False, "the class policy needs its exact --match-head-commit"
     if order and order.get('reason') == 'source backfill incomplete':
         return False, 'native policy backfill is incomplete; finish capture before merging'
     policy_time = _aware((order or {}).get('ts'))
@@ -3485,7 +3521,7 @@ def class_merge_decision(payload, command, words, where, slug, number):
             return False, 'a later native instruction holds this PR'
         if _delegated(payload):
             return False, 'a delegated worker cannot merge'
-        quote = explicit_order(event['message'], number)
+        quote = event['matched_clause']
         override = dict(at=-1, quote=quote, head='', when=event['ts'],
                         conditional=bool(CONDITIONAL_RE.search(quote) or order_conditions(quote)))
         allowed, cause = order_at_head(number, override, payload, words, slug, root)

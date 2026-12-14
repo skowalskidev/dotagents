@@ -1433,10 +1433,9 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
         import monitoring_only
         if monitoring_only.origin_slug(root).lower() != repo.lower():
             return bool(decision_ledger.relayed_for(str(pr), repo))
-        bare = getattr(decision_ledger, "binds_nothing", lambda quote: False)
         state = decision_ledger.replay(root)
         if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-               and not bare(d.get("quote", "")) for d in state.values()):
+               and not decision_ledger.orders_nothing(d.get("quote", "")) for d in state.values()):
             return True
         return bool(decision_ledger.relayed_for(str(pr), repo))
     except Exception:
