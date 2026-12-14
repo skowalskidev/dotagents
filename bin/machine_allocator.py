@@ -81,6 +81,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -344,12 +345,51 @@ def _fixture(machine, key):
     return entry.get(key), True
 
 
+def ssh_argv(machine, timeout=6):
+    """Build strict OpenSSH argv from private registry metadata, never a shell fragment.
+
+    A string destination resolves its registry row so every caller shares the same trusted route.
+    Options are deliberately limited to host-key identity, a private known-hosts file, identity and port.
+    """
+    if isinstance(machine, str):
+        target = machine
+        matches = [m for m in read_registry().get('machines', [])
+                   if target in (m.get('name'), m.get('herdr'), m.get('ssh'))]
+        if len(matches) > 1:
+            raise ValueError('ambiguous registry SSH route')
+        machine = matches[0] if matches else {'ssh': target}
+        machine = dict(machine, ssh=machine.get('ssh') or target)
+    target = machine.get('ssh')
+    if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
+        raise ValueError('invalid registry SSH destination')
+    options = machine.get('ssh_options', {})
+    if not isinstance(options, dict):
+        raise ValueError('ssh_options must be an object of supported OpenSSH settings')
+    argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=%d' % timeout,
+            '-o', 'StrictHostKeyChecking=yes']
+    for key, value in options.items():
+        if key not in ('HostKeyAlias', 'UserKnownHostsFile', 'IdentityFile', 'Port') or not isinstance(value, str):
+            raise ValueError('unsupported registry SSH option: %s' % key)
+        if key == 'HostKeyAlias':
+            valid = bool(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.:-]*', value))
+        elif key == 'Port':
+            valid = value.isdecimal() and 1 <= int(value) <= 65535
+        else:
+            path = Path(value)
+            valid = (path.is_absolute() and bool(re.fullmatch(r'/[A-Za-z0-9_./-]+', value))
+                     and path.is_file() and path.stat().st_uid == os.getuid()
+                     and not path.stat().st_mode & 0o022)
+        if not valid:
+            raise ValueError('invalid registry SSH option: %s' % key)
+        argv += ['-o', key + '=' + value]
+    return argv + [target]
+
+
 def _remote(machine, flag):
     try:
-        out = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'],
-                              'python3 ~/.agents/bin/host_platform.py ' + flag],
+        out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
                              capture_output=True, text=True, timeout=20, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
@@ -1501,10 +1541,10 @@ def push_hold(machine, plan, run=subprocess.run):
               # mktemp, never a fixed name: two sessions holding one box would share a temp (bin/atomic_file.py)
               'mkdir -p ~/.local/state/agents && t=$(mktemp %s.XXXXXX) && cat > "$t" && mv "$t" %s' % (target, target))
     try:
-        out = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'], script],
+        out = run(ssh_argv(machine) + [script],
                   input='' if plan is None else json.dumps(plan), capture_output=True, text=True, timeout=20,
                   check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return out.returncode == 0
 
@@ -2441,7 +2481,7 @@ def main(argv=None):
     p.add_argument('--name', required=True)
     p.add_argument('--dedicated', choices=('on', 'off'))
     p.add_argument('--cpu-budget', type=float, help='update the existing CPU share (0 < share <= 1); Linux workers '
-                   'at 1 use measured steal >10% and memory/swap backoff, without changing setup or memory limits')
+                   'at 1 use measured steal >10%% and memory/swap backoff, without changing setup or memory limits')
     p.add_argument('--cpu-credit-policy', help='JSON local estimator assumptions: baseline, burst_hours, reserve; '
                    'not a provider credit balance; requires a full-budget Linux worker')
     p.set_defaults(fn=cmd_profile)

@@ -35,9 +35,11 @@ fi
 eval "$(fnm env --shell bash)"
 node_pin="$(pin .nvmrc)"; node_pin="${node_pin:-lts-latest}"
 fnm install "$node_pin" && fnm default "$node_pin" && fnm use "$node_pin" >/dev/null
-# node, npm and npx on the non-login PATH that hc terminals and `hc exec` get: links to fnm's default
-# alias, so they follow `fnm default` and need no `bash -lc`.
-for b in node npm npx; do ln -sf "$HOME/.local/share/fnm/aliases/default/bin/$b" "$HOME/.local/bin/$b"; done
+# Keep non-login/boot commands on this installed repo pin, even if fnm's default later changes.
+node_exec="$(node -p process.execPath)"
+[ -x "$node_exec" ] || { echo 'remote-box-userspace: selected Node executable is missing' >&2; exit 1; }
+node_bin="${node_exec%/*}"
+for b in node npm npx; do ln -sf "$node_bin/$b" "$HOME/.local/bin/$b"; done
 
 # Deno from the pin, sha256 checked against the release's own checksum file
 deno_pin="$(pin .dvmrc)"
@@ -51,7 +53,30 @@ fi
 
 # Codex, Playwright and Bun (gstack needs Bun; npm avoids the curl|bash installer)
 npm install -g @openai/codex@latest playwright@latest bun@latest >/dev/null
+npm_bin="$(npm prefix -g)/bin"
+for b in bun bunx; do ln -sf "$npm_bin/$b" "$HOME/.local/bin/$b"; done
 npx -y playwright install chromium >/dev/null
+
+# Python browser tests need the binding as well as Chromium. uv owns the isolated environment;
+# matching Node/Python versions reuse the same browser revision, without system pip or sudo.
+if ! command -v uv >/dev/null 2>&1; then
+  curl -fsSLo uv-install.sh https://astral.sh/uv/install.sh
+  UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 sh uv-install.sh
+fi
+playwright_version="$(node -p 'require(process.argv[1]+"/playwright/package.json").version' "$(npm root -g)")"
+uv run --no-project --with "playwright==$playwright_version" python3 -c 'from playwright.sync_api import sync_playwright' >/dev/null
+
+# ripgrep is required by native config checks. Respect an existing user-space rg just like an apt one.
+if ! command -v rg >/dev/null 2>&1; then
+  rg_version=16.0.0
+  rg_archive="ripgrep-$rg_version-x86_64-unknown-linux-musl.tar.gz"
+  rg_url="https://github.com/BurntSushi/ripgrep/releases/download/$rg_version/$rg_archive"
+  curl -fsSLo "$rg_archive" "$rg_url"
+  curl -fsSLo "$rg_archive.sha256" "$rg_url.sha256"
+  sha256sum --check --strict "$rg_archive.sha256"
+  tar -xzf "$rg_archive"
+  install -m 755 "${rg_archive%.tar.gz}/rg" "$HOME/.local/bin/rg"
+fi
 
 # Claude Code, Anthropic's native installer (downloaded to a file, then run)
 if [ ! -x "$HOME/.local/bin/claude" ]; then
@@ -100,6 +125,12 @@ PY
   [ -d "$ANDROID_HOME/system-images/android-$api.0/google_apis/x86_64" ] || { echo "android: $img did not install" >&2; exit 1; }
   avdmanager list avd 2>/dev/null | grep -q 'Name: agent' || echo no | avdmanager create avd -n agent -k "$img" -d pixel_7 >/dev/null
   echo "android: java $jdk, sdk $api, avd agent"
+fi
+
+if [ -x "$HOME/.local/bin/hc" ]; then
+  bash "${AGENT_HOME:-$HOME/.agents}/dotfiles/herdr-startup.sh"
+else
+  echo 'herdr startup: run dotfiles/herdr-startup.sh after native hc installation'
 fi
 
 cd "$HOME" && rm -rf "$HOME/.cache/remote-box"
