@@ -348,6 +348,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Preserve provider-qualified placement failures across the whole fallback order; return BUSY when any eligible provider is capacity-blocked, REFUSED only when all refuse. A later missing login never erases a retryable capacity result (bin/worker_launch.test.py).",
             "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
             "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Infer macOS for native/home-config briefs; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
@@ -1312,6 +1313,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Guarded rollout owns five durable checkpoints, read-only observations outside the SRE quiet window, hard/soft regression evidence, SRM failure, false-positive checks, scoped switch-first rollback and the morning per-arm summary.",
             "After one completed migration-batch remerge pass, hand back merge in order now; another main migration never relaunches the batch without Simon merging or explicitly requesting a pass. Report changed mergeability honestly.",
             "Every merge runs as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha>` (plus the repo's method flag) alone in its own Bash call; reads of the head, CI and gate run in earlier calls, never chained with &&, ;, |, cd or a second merge.",
             "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
@@ -1486,6 +1488,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A daily health check flags real regressions in conversion, capacity and errors and stays quiet on noise, so Simon acts on every red row.",
         "purpose": "The daily pulse's method, vendor-sourced thresholds, monitor block schema and triage table.",
         "criteria": [
+            "Composes git-pr-deploy.md Guarded rollout for user-facing switches or experiment arms without duplicating its decision policy.",
             "Cover traffic, errors, saturation and latency plus the business funnel, symptoms first, and read every log source.",
             "Compare with the same weekday on the previous 4 weeks; logs with the previous 24h; short-retention tables against stored snapshots.",
             "State each threshold with its primary source: SRE book, NIST, Datadog, Supabase Detecting issues, RevenueCat.",
@@ -1813,6 +1816,7 @@ CONTRACTS: dict[str, dict] = {
                    "master, verify criteria + journeys with a test per verdict, multi-model + security "
                    "review, resolve threads, screenshot, meet the Deploy-TLDR standard, reconcile.",
         "criteria": [
+            "Composes git-pr-deploy.md Guarded rollout for user-facing switches or experiment arms without duplicating its decision policy.",
             "Runs the testing-strategy merge-prep local gate list on the final head before any ready-flip, enqueue or merge it performs.",
             "Defer automated verification until the whole authorized batch and review fixes converge; compose the shared timing, evidence-reuse and failure-rerun policy.",
             "Runs no stage per feedback message during draft mode, feedback after a shipped batch included; it runs once, after Simon's exit word and the whole queue is built.",
@@ -2080,6 +2084,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Orders refresh onto main, still-valid, production data, a no-regression proof and the ship gate "
                    "for named PRs, gives each one verdict, acts on it and records it in bin/finish_line_ledger.py.",
         "criteria": [
+            "Composes git-pr-deploy.md Guarded rollout for user-facing switches or experiment arms without duplicating its decision policy.",
             "Acts only on PRs Simon named; a typed invocation with PR numbers is his merge and close word for them, "
             "read by hooks/git-commit-guard.py MERGE_WORD_SKILLS; with no numbers it asks for them.",
             "Merges a named PR only when nothing needs Simon's eyes, decision or validation (else FLAG), and merges up to 3 "

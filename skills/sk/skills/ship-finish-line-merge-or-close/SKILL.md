@@ -73,7 +73,8 @@ Simon's "cancel" means close.
      merge-queue repo the same command enqueues; never `--admin` or `--auto`. Then run its Deploy TLDR and
      prove production live (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR), then
      observe the intended outcome and loop fix PRs until it holds (§ Shipping is not done until the deploy
-     is verified). A PR already merged runs this step alone.
+     is verified), including § Guarded rollout for a user-facing switch or arm. A PR already merged
+     runs this step alone.
    - CLOSE: `gh pr close <N> --comment "<one-line reason> <evidence link>"`. Keep the branch.
    - FLAG: stop that PR; the others keep moving.
 9. **Record** every verdict: `python3 ~/.agents/bin/finish_line_ledger.py record --repo <owner/name> --pr <N>
