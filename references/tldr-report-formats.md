@@ -700,6 +700,7 @@ and "open the pdf for me").
 ## Status table
 
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
+DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
 **DO route a PR status ask to § PR inventory, even when it says only "which PRs" or "status of prs".**
 **DO answer a non-PR status or progress check ("status?", "how are the priorities", "are they
@@ -755,14 +756,17 @@ The script uses the GitHub CLI's paginated API, checks the fetched count against
 and includes authored PRs merged today in local time. A failed or truncated read is an incomplete
 inventory, never an empty list. Keep snapshots and account names local, outside committed files.
 
-**DO render one linked row per PR: PR | State / reply words | CI | Conflicts | Owner.** Keep every row,
+**DO render one linked row per PR: PR | State / reply words | CI | Owner.** Keep every row,
 including drafts and PRs stale over 7 days; no `+N more`, top-N, or five-bullet cap applies to this table.
-State each as merged today, merging, ready for his word (`merge #N`), blocked with reason and owner,
-or draft parked; append `stale >7 days` when its last update is older than 7 days.
-Unknown CI or conflicts stay unknown. Green CI alone never proves ready: use `--evidence <local-json>`
-keyed by PR number with `head`, `owner`, `ready`, `gate`, `merging` or `blocked_reason`; readiness needs
-the current head, landing gate PASS, passing checks and no conflicts. Without proof, show the missing
-verification and owner. A status request grants no merge permission.
+State each as merged today, merging, ready for his word (`merge #N`), needs his decision, being built
+with work remaining, blocked with real reason and owner, or draft parked; append `stale >7 days`
+when its last update is older than 7 days.
+Unknown CI stays unknown. Green CI alone never proves ready: use `--evidence <local-json>`
+keyed by PR number with `head`, `owner`, `ready`, `gate`, `merging`, `blocked_reason`, `decision` or
+`remaining`; readiness needs the current head, landing gate PASS and passing checks. Without proof,
+name the remaining verification and owner. Group by substantive state, never GitHub's base status;
+put routine base refresh only in an ending `(main merge runs before merge)` FYI. A status request
+grants no merge permission; the merge flow still refreshes the base and runs its required new-head checks.
 
 **DO derive the reply from that inventory and verify the final draft before sending:**
 `python3 ~/.agents/bin/pr_status.py --snapshot <local-json> --verify-answer <draft-file>`.
@@ -794,6 +798,15 @@ line holds the words to type.
 ## PR status block
 
 The pointer lives in `rules/communication.md` § Five rules. This section holds the rule, shape and TEST.
+
+**DO report a PR's substantive state:** done/ready with ship gate and CI passed, needs Simon's exact
+decision, being built with what remains, or blocked with the real reason and owner. Bringing main in
+is the routine last step, never a primary state or a task for Simon. Do not group a PR under
+`Needs main brought in`, `behind main`, `conflicts with main` or `DIRTY`. A gated, CI-passing PR stays
+`ready (main merge runs before merge)` when its base needs refresh. Put that FYI at the end only.
+Keep the merge-time base refresh and all required checks; the status wording skips none of them.
+TEST: `bin/pr_status.test.py` renders a DIRTY, conflicting but gated PR as ready with the ending FYI,
+while keeping actual missing decisions, failed CI and provider access as substantive work or blockers.
 
 **DO use § PR inventory for a PR status ask. For other hand-backs, end every reply to Simon in a session that opened, pushed, reviewed or merged a PR with one
 `PR status` block: each such PR once, under its state, as a markdown link with its full URL and a

@@ -937,7 +937,9 @@ line.
 
 `hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
 terminal. DO use the pull path the data broker already uses: the worker prints one line starting
-`REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output. For
+`REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output.
+DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
+reports too; routine base refresh belongs only in the ending FYI, never the report's verdict. For
 each remote task it dispatched, the Orchestrator keeps `hc wait <machine>/<tN>` running in the background
 (it ends when the worker's turn ends, it blocks, errors or exits) and reads the terminal (`hc read`) for the
 report line, the same way as `DATA REQUEST:` (`references/connectors-setup.md` § Remote data requests).

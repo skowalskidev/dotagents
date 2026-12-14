@@ -1566,7 +1566,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
-            "PR inventory renders every authored open PR, requested review and session-pushed PR exactly once with state, CI, conflicts and owner; it composes bin/pr_status.py and its answer validator, with no row cap. Status table is for non-PR progress only.",
+            "PR inventory renders every authored open PR, requested review and session-pushed PR exactly once with substantive state, CI and owner; routine base refresh appears only in an ending FYI, never a primary state or group. Compose bin/pr_status.py and its answer validator with no row cap. Status table is for non-PR progress only.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
             "§ Priority line: while a high-priority item is open, every reply to Simon opens with one `Priority:` line per item (at most 3), above the Action needed line, holding its blocker or its exact merge words, built from a fresh read of its worker and PR.",
@@ -1955,7 +1955,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
         "criteria": [
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
-            "Render one linked row per PR with state, reply words, CI, conflicts and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence; unknown checks and conflicts stay unknown.",
+            "Render one linked row per PR with substantive state, reply words, CI and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence and passing CI. DIRTY/BEHIND or base conflicts add an ending FYI only; they never determine grouping or a blocked verdict. Actual merge checks remain required.",
             "Verify every inventory row occurs exactly once in the final draft, including all authored open PRs. The 24-PR fixture rejects the reported 13-row session subset and duplicate rows.",
         ],
     },
