@@ -133,6 +133,8 @@ def question_only(prompt):
 
 def request_text(prompt):
     """Match requests outside quoted evidence and generated hook/status lines."""
+    if re.search(r"(?:<|&lt;)(?:pasted_content|hc)\b", prompt or "", re.I):
+        prompt = _own_text()(prompt)
     lines, fence = [], None
     for line in (prompt or '').splitlines():
         marker = re.match(r'^\s*(`{3,}|~{3,})', line)
@@ -195,13 +197,23 @@ def required_line(prompt, worker=False):
 
 # ------------------------------------------------------------------ transcript side
 
-def _typed():
+@functools.lru_cache(maxsize=1)
+def _kpi():
     import importlib.util
     spec = importlib.util.spec_from_file_location("_kpi", CODE / "bin" / "kpi.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    reader = mod._typed_reader()
-    return lambda entry: mod._is_typed(entry, reader)
+    return mod
+
+
+@functools.lru_cache(maxsize=1)
+def _own_text():
+    return _kpi()._typed_reader()
+
+
+def _typed():
+    reader = _own_text()
+    return lambda entry: _kpi()._is_typed(entry, reader)
 
 
 def _last_request_lines(path, typed):
