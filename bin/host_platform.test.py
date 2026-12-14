@@ -17,6 +17,42 @@ LINUX = {'os': 'linux', 'machine': 'x86_64', 'capabilities': {'apt': True}}
 
 
 class HostPlatformTests(unittest.TestCase):
+    def test_tonight_cpu_uses_latest_ten_minute_average_not_instant(self):
+        import host_platform as hp
+        history = [dict(at=600*(n+1), start_at=600*n, cpu_percent=v, steal_percent=2)
+                   for n,v in enumerate((65,12,30,19,47,36,38))]
+        with patch.object(hp, '_linux_cpu') as probe:
+            row = hp.linux_cpu_average(history=history, now=4300)
+        self.assertEqual(row['cpu_average_percent'], 38)
+        self.assertEqual(row['cpu_average_idle_percent'], 62)
+        self.assertEqual(row['cpu_average_window_s'], 600)
+        self.assertEqual(row['cpu_average_source'], 'sysstat')
+        probe.assert_not_called()
+        with patch('time.sleep') as settle, patch.object(hp, '_linux_cpu', return_value=(1, 70, 0)) as probe:
+            row = hp.linux_cpu_average(history=history, now=99999)
+        settle.assert_called_once_with(1)
+        probe.assert_called_once_with(interval=5.0, include_iowait=False)
+        self.assertEqual(row['cpu_average_percent'], 30)
+        self.assertEqual(row['cpu_average_source'], 'settled sample')
+
+    def test_allocator_load_consumes_average_even_when_instant_is_missing(self):
+        import host_platform as hp
+        average = dict(cpu_average_percent=38, cpu_average_idle_percent=62,
+                       cpu_average_steal_percent=2, cpu_average_busy_percent=35, cpu_history=[])
+        with patch.object(hp.Path, 'exists', return_value=True), \
+                patch.object(hp, '_meminfo', return_value={}), \
+                patch.object(hp, '_linux_cpu', return_value=(None,None,0)), \
+                patch.object(hp, 'linux_cpu_average', return_value=average), \
+                patch.object(hp, 'smoothed_idle', side_effect=lambda x:x), \
+                patch.object(hp, 'memory_capacity', return_value={}), \
+                patch.object(hp, '_agent_count', return_value=4), \
+                patch.object(hp, '_psi_some10', return_value=0):
+            row = hp.load(cpu_history=True)
+        self.assertEqual(row['cpu_idle_percent'],62)
+        self.assertEqual(row['cpu_busy_percent'],35)
+        self.assertEqual(row['steal_percent'],2)
+        self.assertIsNone(row['cpu_instant_percent'])
+
     def test_version_named_claude_workers_count_from_native_herdr_sessions(self):
         import host_platform as hp
         terms=[dict(address='t'+str(n),agent='claude-code',state='live') for n in range(4)]

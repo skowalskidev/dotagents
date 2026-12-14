@@ -627,6 +627,15 @@ class FullCpuBudget(unittest.TestCase):
     HEALTHY = dict(IDLE_LINUX, load_per_core=3.0, load15_per_core=3.44, cpu_idle_percent=0,
                    psi_memory_some10=0, swap_io_mib_s=0, steal_percent=2.5)
 
+    def test_tonight_four_vcpu_backlog_refuses_more_even_with_a_cool_average(self):
+        load = dict(self.HEALTHY, load_per_core=15.8/4, load5_per_core=8.9/4,
+                    load15_per_core=5.3/4, cpu_idle_percent=62, cpu_average_percent=38,
+                    cpu_instant_percent=98.7, agents=1)
+        result = alloc.place([self.BOX], {'box':load}, task())
+        self.assertEqual(result['placements'],[])
+        self.assertIn('sustained load backlog',result['busy']['box'])
+        self.assertIsNone(alloc.cpu_backlog_reason(self.BOX, dict(load,load5_per_core=.5)))
+
     def test_full_budget_admits_load_that_the_old_partial_budget_refused(self):
         before = dict(self.BOX, cpu_budget=0.5)
         self.assertIn('provider CPU budget', alloc.budget_reason(before, self.HEALTHY))

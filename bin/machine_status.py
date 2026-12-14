@@ -396,7 +396,9 @@ def raw_load():
     else:
         idle, swap = host_platform._mac_cpu()
         steal = None
-    return {'cpu_idle_percent': idle, 'cpu_idle_raw_percent': idle, 'steal_percent': steal,
+    average = host_platform.linux_cpu_average() if linux else {}
+    average.pop('cpu_history', None)
+    return {**average, 'cpu_idle_percent': average.get('cpu_average_idle_percent', idle), 'cpu_idle_raw_percent': idle, 'steal_percent': average.get('cpu_average_steal_percent', steal),
             'swap_io_mib_s': swap, 'psi_cpu_some10': host_platform._psi_some10('cpu'),
             'psi_memory_some10': host_platform._psi_some10('memory')}
 
@@ -442,7 +444,7 @@ def snapshot(since):
     counters, counter_at = network_counters(), time.monotonic()
     load = raw_load()
     linux = sys.platform.startswith("linux")
-    raw_idle = load['cpu_idle_raw_percent']
+    raw_idle = load.get('cpu_average_idle_percent', load['cpu_idle_raw_percent'])
     if hasattr(host_platform, "memory_capacity"):
         memory = host_platform.memory_capacity()
     elif linux:
@@ -515,7 +517,10 @@ def snapshot(since):
         uptime = now - int(match[1]) if match else None
     swap_total, swap_free = memory.get("swap_total_gib"), memory.get("swap_free_gib")
     swap_used = swap_total - swap_free if swap_total is not None and swap_free is not None else None
-    row = dict(at=now, host=socket.gethostname(), os="linux" if linux else "macos", since=since,
+    row = dict(at=now, host=socket.gethostname(), os="linux" if linux else "macos", since=since, cores=os.cpu_count() or 1,
+               cpu_instant_percent=100-load["cpu_idle_raw_percent"] if load["cpu_idle_raw_percent"] is not None else None,
+               cpu_average_source=load.get("cpu_average_source", "native macOS sample"),
+               cpu_average_window_s=load.get("cpu_average_window_s"), cpu_average_at=load.get("cpu_average_at"),
                cpu_percent=round(100 - raw_idle, 1) if raw_idle is not None else None,
                load=list(os.getloadavg()), ram_used_gib=used, ram_total_gib=total, ram_percent=percent(used, total),
                ram_definition="total minus MemAvailable (Linux) or free+inactive+speculative pages (macOS)",
@@ -595,7 +600,7 @@ def fmt(value, suffix="", digits=1):
 
 def render(rows, samples=None):
     samples = samples or []
-    columns = ["Machine", "CPU %", "Load 1/5/15", "RAM GiB", "Swap GiB", "Disk GiB (%)", "A/B/C RSS GiB", "Agents/stale", "Up h", "Last OOM (UTC)"]
+    columns = ["Machine", "CPU % avg/instant", "Load 1/5/15 (vCPU)", "RAM GiB", "Swap GiB", "Disk GiB (%)", "A/B/C RSS GiB", "Agents/stale", "Up h", "Last OOM (UTC)"]
     body = []
     for name, r in rows.items():
         if r.get("unknown"):
@@ -604,7 +609,8 @@ def render(rows, samples=None):
         totals = r["process_rss_mib"]
         stamp = (r.get("logs") or {}).get("last_oom")
         jetsam = (r.get("logs") or {}).get("last_jetsam")
-        body.append([name, fmt(r.get("cpu_percent")), "/".join(fmt(x) for x in r["load"]),
+        body.append([name, fmt(r.get("cpu_percent")) + "/" + fmt(r.get("cpu_instant_percent")),
+                     "/".join(fmt(x) for x in r["load"]) + " (" + str(r.get("cores", "?")) + ")",
                      fmt(r.get("ram_used_gib")) + "/" + fmt(r.get("ram_total_gib")),
                      fmt(r.get("swap_used_gib")) + "/" + fmt(r.get("swap_total_gib")),
                      fmt(r.get("disk_used_gib"), digits=0) + "/" + fmt(r.get("disk_total_gib"), digits=0) + " (" + fmt(r.get("disk_percent"), "%") + ")",
@@ -621,6 +627,9 @@ def render(rows, samples=None):
     for name, r in rows.items():
         if r.get("unknown"):
             continue
+        measured_at = dt.datetime.fromtimestamp(r['cpu_average_at'], dt.timezone.utc).strftime('%H:%M:%S UTC') if r.get('cpu_average_at') else 'time unknown'
+        out.append(f"{name} CPU headline: {r.get('cpu_average_source', 'unknown window')} {r.get('cpu_average_window_s', '?')}s at {measured_at}; instant is diagnostic, not the headline.")
+
         out.append(f"{name} agents: {r.get('agent_count_source', 'unavailable')}; raw executable-name lower bound={r.get('agent_processes', '?')}.")
         history = [s for s in samples if s.get("machine") == name] + r.get("history", []) + [r]
         out.append(name + "  " + "  ".join(m.replace("_percent", "").upper() + " " + sparkline(history, m, r["at"]) for m in METRICS))
