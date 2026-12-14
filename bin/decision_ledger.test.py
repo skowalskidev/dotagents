@@ -44,7 +44,7 @@ def setup() -> dict:
     PROJECT.mkdir()
     env = {**os.environ, "PATH": f"{TMP / 'bin'}:{os.environ['PATH']}", "CLAUDE_HAIKU_JUDGE": "on",
            "CLAUDE_HAIKU_JUDGE_STUB": str(STUB), "CLAUDE_HAIKU_JUDGE_HOME": str(TMP / "hj"),
-           "DECISION_LEDGER_HOME": str(TMP / "state"), "CLAUDE_PROJECT_DIR": str(PROJECT)}
+           "DECISION_LEDGER_HOME": str(TMP / "state"), "AGENT_QUIET_CONTEXT_STATE":str(TMP/"digest"), "CLAUDE_PROJECT_DIR": str(PROJECT)}
     env.pop("AGENT_DELEGATED_WORKER", None)
     os.environ.update({k: v for k, v in env.items() if k.startswith(("CLAUDE_", "DECISION_"))})
     return env
@@ -188,14 +188,14 @@ def order_binding(env: dict, dl) -> None:
                  "tool_input": {"command": "gh pr " + "merge 1350 --squash"}}
     hook(env, run_merge)
     queue_gh(env, "OPEN", timeline=[])
-    out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    out = prompt(env,"thanks")
     check("left the merge queue" not in out, f"a merge that never queued was surfaced as an ejection: {out[:160]}")
     check(dl.replay(PROJECT)["num00001"]["status"] == "pending" and not dl.replay(PROJECT)["num00001"].get("ejected"),
           "a never-queued merge did not return to pending without an ejection")
     # #1350 re-armed: auto-merge set with no queue entry yet is still queued.
     hook(env, run_merge)
     queue_gh(env, "OPEN", auto=True)
-    out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    out = prompt(env,"thanks")
     check("left the merge queue" not in out and dl.replay(PROJECT)["num00001"]["status"] == "queued",
           f"an armed auto-merge was read as an ejection: {out[:160]}")
     # A real ejection still asks for the re-queue once: added to the queue after the run, then out of it.
@@ -311,7 +311,7 @@ def order_survives_timeouts(env: dict, dl) -> None:
           "#2043: a timed-out extraction of a merge order was dropped, not kept for a retry")
     stub({"decision-extract:automerge": decision("merge", said, target="2043", condition="now"),
           "decision-bind": "timeout", "merge-order": "timeout"})
-    hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    hook(env, {"hook_event_name": "SessionStart", "session_id": "s1"})
     check(any(d.get("pr") == "2043" and d["action"] == "merge" and d["quote"] == said
               for d in dl.replay(PROJECT).values()), "#2043: the retried extraction did not log the merge order")
     stub({"decision-extract": "timeout", "decision-bind": "timeout", "merge-order": "timeout"})
@@ -322,6 +322,17 @@ def order_survives_timeouts(env: dict, dl) -> None:
           f"#2043: the guard did not read the logged order with every model step timing out: {order}")
     check(g.logged_merge("2043", window, {"url": "https://github.com/o/r/pull/2043"}, str(PROJECT)) == (True, ""),
           "#2043: a judge timeout voided the logged order")
+    # Repeated extraction failure is bookkeeping. The original session gets one quiet next-prompt notice.
+    dl.append(PROJECT,dict(t='unextracted',id='lost-fixture',session='s-lost',
+                           data={'message':'merge the named release when ready'}))
+    for _ in range(dl.UNEXTRACTED_TRIES-1):
+        dl.append(PROJECT,dict(t='extract_try',id='lost-fixture'))
+    check(not hook(env,dict(hook_event_name='Stop',session_id='s-lost')),'unread merge request blocked Stop')
+    def digest(sid):
+        return hook(env,dict(hook_event_name='UserPromptSubmit',session_id=sid,prompt='thanks'))
+    check('Extraction timed out' not in digest('s-other'),'lost notice crossed sessions')
+    check('Extraction timed out' in digest('s-lost') and not digest('s-lost'),
+          'lost notice was missing or repeated')
     # Typed in the orchestrator's session, merged from the session that holds the PR.
     dl.append(PROJECT, {"t": "decision", "id": "x-2044", "session": "orch", "action": "merge", "kind": "explicit",
                         "target": "2044", "condition": "now", "quote": "merge #2044", "head": ""})
@@ -782,7 +793,7 @@ def main() -> int:
     check(len(state) == 3 and all(not d["pr"] for d in state.values()), "decisions were not logged unbound")
     check((PROJECT / ".context" / "decisions.jsonl").exists(), "decisions.jsonl was not written")
 
-    # 2. Stop binds PR B silently; the next prompt receives its actionable context.
+    # 2. Stop does no ledger work; the next prompt binds PR B and receives its context.
     prs((A, "Older unrelated work", "poi-9-older"), (B, "Alert rule for the split test", "poi-1-alert-rule"))
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
     check(not out, f"Stop visibly acknowledged the bound merge: {out[:200]}")
@@ -876,8 +887,8 @@ def main() -> int:
     # 6. executed after the merge runs
     prs((B, "Alert rule for the split test", "poi-1-alert-rule"))
     stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
-    prompt(env, "yes merge it")
-    check(f"#{B}" in prompt(env, "ok go"), "a bound pending merge was not surfaced on the next prompt")
+    check(f"#{B}" in prompt(env,"yes merge it"), "a new bound merge was not delivered quietly")
+    check(not prompt(env,"ok go"), "an unchanged merge reminder repeated on the next prompt")
     other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
                        "and ready for me to do the final human review tomorrow", "session_id": "s2"})
     check("Logged decision" not in other, f"another session's prompt surfaced this session's merge: {other[:160]}")
@@ -900,7 +911,7 @@ def main() -> int:
     queue_gh(env, "OPEN", queued=True)
     check('"block"' not in hook(env, {"hook_event_name": "Stop", "session_id": "s1"}), "a merge still queued was surfaced")
     queue_gh(env, "MERGED")
-    hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    hook(env, {"hook_event_name": "SessionStart", "session_id": "s1"})
     check(any(d["status"] == "executed" and d["pr"] == B for d in dl.replay(PROJECT).values()),
           "a merged PR's order was not marked executed")
     (TMP / "bin" / "gh").write_text(f"#!/bin/sh\ncat {PRS}\n")
@@ -945,7 +956,7 @@ def main() -> int:
     prompt(env, Q)
     stub({"decision-extract": decision("merge", "should we go harder?", target="1712")})
     prompt(env, Q)
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
+    check(decision_lines() == decision_lines(text=before),
           "a question or a verb-less fragment was logged as a merge order")
     check(dl.keep("merge both", {"action": "merge", "quote": "merge both"}, False), "'merge both' was not kept")
     check(dl.keep("merge #1712", {"action": "merge", "quote": "merge #1712"}, False), "'merge #1712' was not kept")

@@ -42,9 +42,8 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
-                                Stop: every open item needs its own named Simon-only step, busy owner plus ETA,
-                                or armed wake. Each unchanged item state is refused once per input turn.
-                                Prompt, Stop and heartbeat reconcile facts in one bounded snapshot.
+                                Stop asks for a final reply only on an unanswered human input.
+                                Open work and changes are projected at prompt intake.
 
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
 session re-reads (https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents); Temporal
@@ -64,7 +63,7 @@ from pathlib import Path
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
                           Path(__file__).resolve().parent.parent / "state" / "obligation-events.jsonl"))
-KINDS = ("landed", "ready", "merged", "stop-miss")
+KINDS = ("landed", "ready", "merged")
 MAX_AGE_S = 14 * 86400
 DEFAULT_WITHIN_H = 4
 REGISTRY = LOG.parent / "obligation-ledgers.txt"
@@ -742,7 +741,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
              "session": t.get("armed_session") or t.get("session", ""), "item": t["prompt"][:120], "next": nxt,
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
-    # Keep unreconciled asks in the same view as Stop; their IDs must be closable before a refusal.
+    # Include unanswered inputs in the same durable work view as their eventual reply receipts.
     for ask in ask_verdicts(ledger_asks(ledger_text,session),ledger_text,now,overrides):
         if ask["verdict"] != "none":
             continue
@@ -758,7 +757,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     return out, old
 
 
-# One event snapshot, shared by reconciliation and Stop admission. No retries or polling.
+# One bounded snapshot for reconciliation, intake and the heartbeat.
 RECONCILE_BUDGET_S = 6.0  # leaves 4 s for local replay/output inside the installed 10 s hook
 
 
@@ -938,57 +937,6 @@ def _named(row, text):
                for token in (row.get("id"), row.get("item")))
 
 
-def action_fence(fence,line):
-    marker=re.match(r'^\s*(`{3,}|~{3,})(.*)$',line)
-    if not marker:
-        return fence
-    if fence:
-        if marker[1][0]==fence[0] and len(marker[1])>=len(fence) and not marker[2].strip():
-            return None
-        return fence
-    return marker[1]
-
-
-def action_region(said):
-    lines=(said or '').splitlines()
-    start=None;fence=None
-    for i,line in enumerate(lines):
-        previous=fence;fence=action_fence(fence,line)
-        if not previous and not fence and ACTION_RE.match(line):
-            start=i;break
-    if start is None:
-        return ''
-    block=[lines[start]];fence=None
-    for line in lines[start+1:]:
-        previous=fence;fence=action_fence(fence,line)
-        if previous or fence:
-            block.append(line);continue
-        if fence or not line.strip() or re.match(r'\s*(?:[-*]|\d+[.)]|>)\s',line):
-            block.append(line);continue
-        break
-    return '\n'.join(block)
-
-
-def action_block(said):
-    lines=[];fence=None
-    for line in action_region(said).splitlines():
-        previous=fence;fence=action_fence(fence,line)
-        if not previous and not fence:
-            lines.append(line)
-    source='\n'.join(lines)
-    source=re.sub(r'`((?:reply\s+)?(?:merge|approve|review|walk)\s+#?\d+)`',r'\1',source,flags=re.I)
-    return _strip_quoted(source).strip()
-
-
-def _wake_armed(snapshot):
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    try:
-        import scheduled_tasks
-        return scheduled_tasks.wake_armed(snapshot.root, snapshot.sid)
-    except Exception:
-        return False
-
-
 def armed_wake(row, snapshot):
     import scheduled_tasks
     for t, _, _ in snapshot.tasks:
@@ -1096,174 +1044,8 @@ def waits_on_simon(row):
         row.get("next", ""), re.I))
 
 
-def _stop_mark(sid):
+def session_state_path(sid):
     return LOG.parent / "obligation-gates" / (re.sub(r"[^\w.-]", "", sid or "nosession") + ".continuation")
-
-
-def begin_stop(snapshot):
-    """Persist an attempt from local item IDs before remote observation can spend the budget."""
-    if hasattr(snapshot, "stop_attempt"):
-        return snapshot.stop_attempt
-    import hashlib
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import atomic_file
-    refused = refused_config(snapshot)
-    path = _stop_mark(snapshot.sid)
-    try:
-        old = json.loads(path.read_text())
-    except (OSError, ValueError):
-        old = {}
-    branches = {f.split(":", 1)[0] for f in refused if f.startswith("config-update/")}
-    if any(f.startswith("config queue ownership unavailable;") for f in refused):
-        branches.update(i for i in old.get("ids", []) if i.startswith("config-update/"))
-    ids = sorted({str(r["id"]) for r in snapshot.rows if session_item(r, snapshot.sid)} | branches)
-    digest = hashlib.sha256("\n".join(ids).encode()).hexdigest()
-    same = old.get("digest") == digest
-    mark = {"digest": digest, "ids": ids, "n": old.get("n", 0) + 1 if same else 1,
-            "at": snapshot.now, "findings": old.get("findings", []) if same else [],
-            "pending_notice": old.get("pending_notice", False),
-            "notice_findings": old.get("notice_findings", old.get("findings", [])) if old.get("pending_notice") else [],
-            "logged": old.get("logged", False) if same else False}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_file.write_text(path, json.dumps(mark))
-    snapshot.stop_attempt = mark
-    return mark
-
-
-def stop_turn(snapshot):
-    if getattr(snapshot, 'turn_id', None):
-        return str(snapshot.turn_id)
-    try:
-        return str(json.loads(_stop_mark(snapshot.sid).with_suffix('.turn.json').read_text())['turn'])
-    except (OSError, ValueError, KeyError, TypeError):
-        try:
-            for raw in reversed(_transcript_index().tail_lines(getattr(snapshot,'transcript',''),3000)):
-                if 'promptId' not in raw:
-                    continue
-                try:
-                    entry=json.loads(raw)
-                except ValueError:
-                    continue
-                if entry.get('type')=='user' and entry.get('promptId'):
-                    return 'prompt:'+str(entry['promptId'])
-        except OSError:
-            pass
-        start, _ = turn_window(getattr(snapshot, 'transcript', ''))
-        return str(start or 'untracked-turn')
-
-
-def stop_item_states(snapshot):
-    import hashlib
-    import scheduled_tasks
-    states = {}
-    for row in snapshot.rows:
-        if session_item(row, snapshot.sid):
-            data = [str(Path(snapshot.root).resolve())] + [row.get(k) for k in (
-                'id','item','owner','state','next','head','reason','task_id','wake')]
-            if row.get('merge_order'):
-                data.append(row.get('queue_mark'))
-            if owner_kind(row.get('owner')) in ('worker','self'):
-                data.append(['eta-current',worker_eta(snapshot,row)])
-            linked=[[kind]+[t.get(k) for k in ('id','status','armed_session','listed_session','last_fired','result')]
-                    for t,kind,_ in getattr(snapshot,'tasks',[]) if scheduled_tasks.linked_task(row,t)]
-            data.append(linked)
-            if owner_kind(row.get('owner')) == 'self' and not waits_on_simon(row):
-                data.append(['session-wake',_wake_armed(snapshot)])
-            if row.get('wake') and not waits_on_simon(row):
-                data.append(['armed-wake',armed_wake(row,snapshot)])
-            states[str(row['id'])] = hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
-    for finding in refused_config(snapshot):
-        key=finding.split(':',1)[0]
-        states[key]=hashlib.sha256(finding.encode()).hexdigest()
-    tasks = [[kind]+[t.get(k) for k in ('id','status','job_id','armed_session','listed_session','last_fired','result')]
-             for t,kind,_ in getattr(snapshot,'tasks',[]) if snapshot.sid in (t.get('session'),t.get('armed_session'))]
-    states['@scheduled']=hashlib.sha256(json.dumps(tasks,sort_keys=True).encode()).hexdigest()
-    return states
-
-
-def first_active_stop(snapshot):
-    """Seed every current guidance condition while allowing the initial native continuation."""
-    if not getattr(snapshot,'stop_hook_active',False):
-        return False
-    try:
-        seen=json.loads(_stop_mark(snapshot.sid).with_suffix('.seen.json').read_text())
-    except (OSError,ValueError):
-        seen={}
-    return seen.get('turn') != stop_turn(snapshot)
-
-
-def bounded_stop(snapshot, findings):
-    """Only new semantic work gets visible guidance; at most one visible block per input turn."""
-    import atomic_file
-    import hashlib
-    mark = begin_stop(snapshot)
-    del snapshot.stop_attempt
-    path = _stop_mark(snapshot.sid)
-    seen_path = path.with_suffix('.seen.json')
-    turn = stop_turn(snapshot)
-    try:
-        seen = json.loads(seen_path.read_text())
-    except (OSError, ValueError):
-        seen = {}
-    prior = seen if seen.get('turn') == turn else {}
-    previous = seen.get('items', {})
-    states = stop_item_states(snapshot)
-    row_ids={str(row['id']) for row in snapshot.rows if session_item(row,snapshot.sid)}
-    observed=seen.get('observed',{})
-    if seen.get('version')!=3:
-        # Migrate already-delivered guidance when its last observed old-format state was unchanged.
-        previous=dict(previous);observed=dict(observed)
-        for ident in row_ids:
-            if ident in previous and previous[ident]==observed.get(ident):
-                previous[ident]=observed[ident]=states[ident]
-    current, changed = {}, []
-    for finding in sorted(set(findings)):
-        ident = next((i for i in states if finding.startswith(i+' (') or finding.startswith(i+':')), None)
-        key = ident or 'system:' + finding.split(':',1)[0]
-        fingerprint = states[ident] if ident else hashlib.sha256(finding.encode()).hexdigest()
-        current[key] = fingerprint
-        if previous.get(key) != fingerprint:
-            changed.append(finding)
-    # A continuation arriving without our first-block evidence is allowed; seed its baseline.
-    active = bool(getattr(snapshot, 'stop_hook_active', False))
-    if active and not prior:
-        changed = []
-    limited=bool(prior.get('blocked'))
-    emitted=[] if limited else changed
-    retained = {k:v for k,v in previous.items() if k in row_ids or k not in seen.get('row_ids',[])}
-    if not limited:
-        retained.update(current)
-    seen = dict(version=3,turn=turn,items=retained,observed=states,row_ids=sorted(row_ids),open_digest=hashlib.sha256(json.dumps(states,sort_keys=True).encode()).hexdigest(),
-                blocked=bool(limited or emitted),stop_hook_active=active,
-                suppressed=prior.get('suppressed',0)+int(bool(findings) and not emitted),at=snapshot.now)
-    seen_path.parent.mkdir(parents=True,exist_ok=True)
-    atomic_file.write_text(seen_path,json.dumps(seen))
-    if not emitted:
-        path.unlink(missing_ok=True)
-        return ''
-    mark.update(findings=emitted,pending_notice=False,logged=False)
-    atomic_file.write_text(path,json.dumps(mark))
-    return ('Open work prevents Stop (new or changed items):\n' + '\n'.join('- '+f for f in emitted)
-            + '\nAddress these steps; unchanged items will not be listed again in this turn.')
-
-
-def stop_miss_notice(sid):
-    path = _stop_mark(sid)
-    try:
-        mark = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return ""
-    if not mark.get("pending_notice"):
-        return ""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import atomic_file
-    mark["pending_notice"] = False
-    atomic_file.write_text(path, json.dumps(mark))
-    findings = [f for f in mark.get("notice_findings", mark.get("findings", []))
-                if "name Simon's exact step" not in f and not f.startswith('Unchanged Simon asks:')]
-    if not findings:
-        return ''
-    return "STOP KPI MISS: prior recorded agent work still needs its next action:\n" + "\n".join("- "+f for f in findings)
 
 
 def session_wake_requirement(snapshot):
@@ -1300,7 +1082,7 @@ def quiet_session_wake(snapshot, prompt):
     workers = [{k:t.get(k) for k in ('address','agent','state','status','turn')} for t in snapshot.terms
                if t.get('address') != snapshot.terminal]
     digest = hashlib.sha256(json.dumps([rows, snapshot.prs, workers], sort_keys=True).encode()).hexdigest()
-    path = _stop_mark(snapshot.sid).with_suffix('.wake.json')
+    path = session_state_path(snapshot.sid).with_suffix('.wake.json')
     try:
         previous = path.read_text()
     except OSError:
@@ -1309,67 +1091,6 @@ def quiet_session_wake(snapshot, prompt):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, digest)
     return previous == digest
-
-
-def reset_human_delivery(root, sid, prompt, tasks):
-    """Mark a new input turn without forgetting an unchanged human step's presentation."""
-    import scheduled_tasks
-    text = (prompt or "").strip()
-    if (not text or text.startswith('SESSION WAKE [') or
-            any(t.get('session') == sid
-                and ((t.get('status') == 'pending' and t.get('armed_session') == sid)
-                     # A one-shot is marked done by the earlier firing hook within this ten-second event budget.
-                     or (t.get('status') in ('pending', 'done') and t.get('fired_session') == sid and t.get('last_fired')
-                         and 0 <= _now() - (_local(t['last_fired']) or 0) <= RECONCILE_BUDGET_S + 4))
-                and scheduled_tasks.norm(t.get('prompt', '')) == scheduled_tasks.norm(text)
-                for t, _, _ in tasks) or
-            not (own_words(text) or ACK.fullmatch(text))):
-        return
-    _stop_mark(sid).with_suffix('.wake.json').unlink(missing_ok=True)
-    import atomic_file
-    atomic_file.write_text(_stop_mark(sid).with_suffix('.turn.json'),json.dumps({'turn':uuid.uuid4().hex}))
-
-
-def human_fingerprint(root, row):
-    """A receipt proves presentation of this exact step and grants no action permission."""
-    import hashlib
-    data = [str(Path(root).resolve()), row.get('id'), row.get('item'), row.get('next'),
-            row.get('owner'), row.get('pr'), row.get('head'), row.get('reason'),row.get('state')]
-    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
-
-
-def human_delivery(snapshot):
-    keys = {str(r['id']): human_fingerprint(snapshot.root, r) for r in snapshot.rows if waits_on_simon(r)}
-    try:
-        saved = json.loads(_stop_mark(snapshot.sid).with_suffix('.simon.json').read_text())
-    except (OSError, ValueError):
-        saved = {}
-    if not isinstance(saved,dict):
-        saved={}
-    accepted={k:v for k,v in saved.items() if keys.get(k)==v}
-    if saved.get('@v')!=2:
-        import hashlib
-        history=store_rows(snapshot.root)
-        legacy_next={r['id']:r.get('next') for r in ledger_items(_ledger_text(snapshot.root),snapshot.now,True,snapshot.sid)[0]}
-        for raw in history:
-            if raw.get('t')=='open':
-                legacy_next[str(raw.get('id'))]=raw.get('next')
-            elif raw.get('t')=='update' and 'next' in raw.get('changes',{}):
-                legacy_next[str(raw.get('id'))]=raw['changes']['next']
-        for row in snapshot.rows:
-            ident=str(row['id'])
-            if ident not in saved or ident in accepted or ident not in keys:
-                continue
-            stamps=[row.get('since')]+[r.get('ts') for r in history if r.get('t')=='block'
-                    and r.get('id') in (ident,'#'+str(row.get('pr')))
-                    and (r.get('evidence') or r.get('reason') or '')==(row.get('reason') or '')
-                    and (r.get('owner') or row.get('owner'))==row.get('owner')]
-            for next_step in (row.get('next'),legacy_next.get(ident)):
-                for since in stamps:
-                    data=[str(Path(snapshot.root).resolve()),row.get('id'),row.get('item'),next_step]+[row.get(k) for k in ('owner','pr','head')]+[since]+[row.get(k) for k in ('reason','state','status')]
-                    if hashlib.sha256(json.dumps(data).encode()).hexdigest()==saved[ident]:
-                        accepted[ident]=keys[ident];break
-    return keys,accepted
 
 
 def eta_deadline(text, reference):
@@ -1403,7 +1124,7 @@ def worker_wait_key(snapshot,row):
 
 
 def worker_eta(snapshot,row,said=''):
-    path=_stop_mark(snapshot.sid).with_suffix('.workers.json')
+    path=session_state_path(snapshot.sid).with_suffix('.workers.json')
     try:
         receipts=json.loads(path.read_text())
     except (OSError,ValueError):
@@ -1461,93 +1182,6 @@ def settle_report_deliveries(snapshot, said):
         snapshot.rows = [row for row in snapshot.rows if row["id"] not in closed]
 
 
-def continuation_gate(snapshot, said, require_wake=False, final=None):
-    """Session-owned items need their own next actor or wake, with bounded intervention."""
-    settle_report_deliveries(snapshot, said if final is None else final)
-    begin_stop(snapshot)
-    findings = list(refused_config(snapshot))
-    if require_wake:
-        wake = session_wake_requirement(snapshot)
-        if wake:
-            findings.append(wake)
-    action = action_block(said)
-    ack_path = _stop_mark(snapshot.sid).with_suffix('.simon.json')
-    human_keys, acknowledged = human_delivery(snapshot)
-    def human_key(row):
-        return human_fingerprint(snapshot.root, row)
-    shell_handoff = bool(re.search(r"\b(?:obligations\.py\s+open|gh\s+pr\s+merge)\b", action_region(said)))
-    if shell_handoff:
-        findings.append("Run agent-doable commands yourself; render the pending steps and ask Simon only for reply words or a human-only UI action")
-    if action_surfaced(action) and not shell_handoff:
-        for row in snapshot.rows:
-            if waits_on_simon(row) and _named(row, action):
-                acknowledged[str(row['id'])] = human_key(row)
-    for r in snapshot.rows:
-        if not session_item(r, snapshot.sid):
-            continue
-        if r.get('platform_wait'):
-            continue
-        label = f"{r['id']} ({r['item']})"
-        if waits_on_simon(r):
-            if action_surfaced(action) and not shell_handoff and _named(r, action):
-                acknowledged[str(r['id'])] = human_key(r)
-                continue
-            if acknowledged.get(str(r['id'])) == human_key(r):
-                continue
-            findings.append(f"{label}: next: name Simon's exact step in the Action needed block")
-            continue
-        owner = r.get("owner", "")
-        # Even an armed wake cannot hide an idle worker that still owns open work. A self owner ("t1", "me")
-        # names this session, never the Herdr terminal that happens to be addressed t1.
-        import worker_liveness
-        term = worker_liveness.find_terminal(owner, snapshot.terms or []) if owner_kind(owner) == "worker" else None
-        eta=worker_eta(snapshot,r,said)
-        if worker_waiting(snapshot,r,term,eta):
-            continue
-        if term:
-            observation = snapshot.worker_status(owner)
-            if observation["verdict"] == "WEDGED":
-                findings.append(f"{label}: WEDGED {owner}: {observation['reason']}; next: {observation['next']}")
-                continue
-        if term and term.get("status") in ("idle", "done"):
-            findings.append(f"{label}: owner {owner} idle with open work; next: hc send {owner} the next action or take it over")
-            continue
-        if armed_wake(r, snapshot):
-            continue
-        if eta and owner_kind(owner) == "worker" and snapshot.busy(owner):
-            continue
-        # This session owns it (a background job it started, a scheduled run it is mid-way through): the item ETA plus
-        # the armed SESSION WAKE cron guarantee it resumes; the harness also re-invokes it when the job exits.
-        if eta and owner_kind(owner) == "self" and _wake_armed(snapshot):
-            continue
-        # Agent-tool workers use worker_liveness, and must be linked by id and fresh tool activity this turn.
-        sub = next((s for s in _subagents(snapshot.sid, snapshot.transcript, snapshot.now)
-                    if owner in (s.get("agent"), "agent-" + str(s.get("agent")))), None) if owner.startswith("agent-") else None
-        start, _ = turn_window(snapshot.transcript)
-        if eta and sub and sub.get("verdict") == "RUNNING" and (_local(sub.get("last_at")) or 0) >= (start or snapshot.now):
-            continue
-        findings.append(f"{label}: next: {r.get('next') or 'do the step'}; prove a busy owner with ETA or arm its wake")
-    import atomic_file
-    ack_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_file.write_text(ack_path, json.dumps(dict(acknowledged,**{'@v':2})))
-    return bounded_stop(snapshot, findings)
-
-
-
-# --- Heartbeat: one owner that will not let a driving session go quiet (Simon, 2026-12-11: "you really need to fix
-# config because things keep going quiet"; "ok it looks like youre not finishing taks again fix the config to do what
-# i asked for today look through chat history"). Five causes that night, one check each:
-#   1. workers finished, sat at done, and nobody reassigned them         -> IDLE WORKER
-#   2. draft mode held every check, the exit word asked for only in chat -> DRAFT HOLD (Action needed line required)
-#   3. the config land queue stalled for hours behind a hung suite lock  -> LAND QUEUE STUCK (> 2x suite p95)
-#   4. subagents sat ~20 min each waiting on background jobs             -> STALLED SUBAGENT (bin/worker_liveness.py)
-#   5. the orchestrator handed over and stopped driving                  -> NOTHING MOVING while asks are open
-# It reads what exists (collect(), the ledger asks, hc ls, worker_liveness, the land queue, scheduled tasks); it adds
-# no daemon. It runs on every Stop and on every prompt carrying a Herdr child-exit or idle note (`<hc`), and only for
-# a DRIVING session: one outside Herdr, or a Herdr terminal with no parent (workers are driven, they do not drive).
-# Practice: a supervisor checks its children on every exit event and restarts or escalates (Erlang/OTP supervision,
-# https://www.erlang.org/doc/system/sup_princ.html); a control loop reconciles desired against actual state on every
-# event (https://kubernetes.io/docs/concepts/architecture/controller/).
 SUITE_P95_S = float(os.environ.get("AGENT_SUITE_P95_S", 3600))  # full config suite on the loaded Mac: ~1 h (11 Dec)
 TASK_FRESH_MIN = 10            # a background task that wrote output this recently is moving
 SUBAGENT_WINDOW_H = 2          # subagent transcripts older than this are history, not live work
@@ -1807,7 +1441,6 @@ ASK_KIND = re.compile(
     r"\b(?:prod(?:uction)?|live users?|paid|billable|credits?|spend|uninstall\w*|delet\w+|eras\w+|wip\w+|drop|force[- ]push"
     r"|passwords?|2fa|credentials?|sign[- ]?in|log[- ]?in|send|post|dm|e-?mail|publish|submit for review|teammate'?s?"
     r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
-BACKGROUND_PROMPT = ("<hc", "<task-notification", "SESSION WAKE [")
 
 
 def _strip_quoted(text):
@@ -1847,35 +1480,6 @@ def action_surfaced(said):
     return False
 
 
-def background_turn(transcript):
-    """True when the turn answers a worker report or background notification, not a typed message."""
-    try:
-        lines = _transcript_index().tail_lines(transcript, 3000)
-    except OSError:
-        return False
-    first = ""
-    for line in lines:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        content = (e.get("message") or {}).get("content")
-        if e.get("type") != "user" or e.get("isSidechain"):
-            continue
-        if isinstance(content, list):
-            content = " ".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
-        if isinstance(content, str) and content.strip():
-            first = content.strip()
-    return first.startswith(BACKGROUND_PROMPT)
-
-
-def heartbeat_gate(root, sid, said, terminal="", transcript="", now=None):
-    """The Stop decision: a block reason, or "" to let the turn end."""
-    snapshot = ObligationSnapshot(root, sid, terminal, transcript, now).observe()
-    reconcile_obligations(snapshot)
-    return continuation_gate(snapshot, said)
-
-
 PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.I | re.S)
 CHAT_TURN = re.compile(r"^\s*(?:❯|›|You said:|ChatGPT said:)\s+", re.M)
 
@@ -1892,7 +1496,7 @@ def chat_comment(prompt, transcript='', before=None):
     index = _transcript_index()
     # Only the pasted first line can hold a fused introduction. Match a real assistant opener.
     from itertools import islice
-    for raw in islice(index.reverse_lines(transcript), 1000):
+    for raw in islice(native_tail(transcript), 1000):
         if b'"assistant"' not in raw or b'"end_turn"' not in raw:
             continue
         try:
@@ -2088,43 +1692,6 @@ def unregistered_promises(root, text, turn_start):
     return found
 
 
-def unrelayed(root, sid, said, turn_start, rows=None):
-    """Handoff rows of this session that are READY or BLOCKED reports, arrived this turn or after the last reply,
-    whose PR, link or sender the reply never names: Simon hears each one in the very next reply (the fix for a walk
-    link relayed 40 min late and a timing verdict relayed 2 h late, 2026-12-10)."""
-    since = (turn_start or _now() - 3600) - 5
-    text = _strip_quoted(said)
-    out = []
-    for r in (store_state(root)[0].values() if rows is None else rows):
-        if r.get('state') in ('closed','superseded'):continue
-        if r.get("source") != "handoff" or not r.get("relay") or r.get("ts", 0) < since:
-            continue
-        if sid and r.get("session") not in ("", sid):
-            continue
-        tokens = [t for t in (r.get("url"), r.get("from")) if t]
-        named = any(t in text for t in tokens) or (r.get("pr") and re.search(r"#?%s\b" % r["pr"], text))
-        if not named:
-            out.append(r)
-    return out
-
-
-def _gate_once(name, sid, payload_text):
-    import hashlib
-    mark = LOG.parent / "obligation-gates" / f"{sid or 'nosession'}.{name}"
-    digest = hashlib.sha256(payload_text.encode()).hexdigest()
-    try:
-        if mark.read_text() == digest:
-            return False
-    except OSError:
-        pass
-    try:
-        mark.parent.mkdir(parents=True, exist_ok=True)
-        mark.write_text(digest)
-    except OSError:
-        return False
-    return True
-
-
 def _root(cwd):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import scheduled_tasks
@@ -2143,126 +1710,224 @@ def _ledger_text(root):
         return ""
 
 
-def record_store_deferral(payload):
+def context_directory(root, sid):
+    import hashlib
+    scope = json.dumps([str(Path(root).resolve()), sid])
+    base = Path(os.environ.get("AGENT_QUIET_CONTEXT_STATE", LOG.parent / "quiet-context"))
+    return base / hashlib.sha256(scope.encode()).hexdigest()
+
+
+def context_update(root, sid, producer, findings, queue=False):
+    import fcntl
+    import hashlib
+    import atomic_file
+    directory = context_directory(root, sid)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / hashlib.sha256(producer.encode()).hexdigest()
+    current = dict((f, f) if isinstance(f, str) else f for f in findings)
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            previous = json.loads(path.read_text())
+        except (FileNotFoundError, ValueError):
+            previous = {}
+        delta = [text for key, text in current.items() if previous.get(key) != text]
+        if queue:
+            pending = path.with_suffix(".pending")
+            try:
+                delta = list(dict.fromkeys([v for v in json.loads(pending.read_text()) if v in current.values()] + delta))
+            except FileNotFoundError:
+                pass
+            if delta:
+                atomic_file.write_text(pending, json.dumps(delta))
+            else:
+                pending.unlink(missing_ok=True)
+        if previous != current:
+            atomic_file.write_text(path, json.dumps(current))
+        return "\n".join(delta)
+
+
+def queue_context(root, sid, producer, findings):
+    """Stage a changed diagnostic for the next intake hook."""
     try:
-        import atomic_file
-        path = _stop_mark(str(payload.get('session_id') or '')).with_suffix('.deferred.json')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_file.write_text(path, json.dumps(dict(at=time.time(), reason='store-lock-contention',
-                               allowed=True, stop_hook_active=bool(payload.get('stop_hook_active')))))
+        context_update(root, sid, producer, findings, queue=True)
     except OSError:
-        pass  # Diagnostic failure cannot turn coordination contention into a Stop block.
+        pass
+
+
+def quiet_context(root, sid, producer, findings):
+    """Deliver changed findings once per session. Resolved findings can recur."""
+    try:
+        return context_update(root, sid, producer, findings)
+    except OSError:
+        return ""
+
+
+def pending_context(root, sid):
+    import fcntl
+    lines = []
+    for path in context_directory(root, sid).glob("*.pending"):
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lines.extend(json.loads(path.read_text()))
+                path.unlink()
+        except (OSError, ValueError):
+            continue
+    return "\n".join(lines)
+
+
+def native_tail(path, limit=4 * 1024 * 1024):
+    """Bound bytes before decoding. Ignore a partial leading record."""
+    if not path or not Path(path).is_file():
+        return
+    with open(path, "rb") as trace:
+        size = trace.seek(0, os.SEEK_END)
+        start = max(0, size - limit)
+        trace.seek(start)
+        lines = trace.read(limit).splitlines()
+    if start and lines:
+        lines.pop(0)
+    for line in reversed(lines):
+        if line:
+            yield line
+
+
+def latest_final(path, sid):
+    """Read the preceding native reply for next-prompt bookkeeping."""
+    if not path:
+        return None
+    index = _transcript_index()
+    for raw in native_tail(path):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("sessionId") != sid or row.get("isSidechain") or row.get("type") != "assistant":
+            continue
+        msg = row.get("message") or {}
+        text = index.content_text(msg.get("content"))
+        if msg.get("stop_reason") == "end_turn" and text.strip():
+            return _local(row.get("timestamp", "")), text
+    return None
+
+
+def unanswered_input(payload):
+    """Identify the latest native human input only when this turn lacks a final."""
+    path = payload.get("transcript_path")
+    sid = payload.get("session_id")
+    if not sid:
+        return ""
+    if not path:
+        from human_record import transcript_for
+        path = transcript_for(sid, "")
+    if not path or not Path(path).is_file():
+        return ""
+    index = _transcript_index()
+    for raw in native_tail(path):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        native = row.get("payload") or {}
+        if row.get("type") == "event_msg":
+            if native.get("type") == "task_complete" and (native.get("last_agent_message") or "").strip():
+                return ""
+            if native.get("type") == "agent_message" and native.get("phase") == "final_answer" and (native.get("message") or "").strip():
+                return ""
+            if native.get("type") == "user_message":
+                words = NOT_SIMON.sub("", native.get("message") or "").strip()
+                if not words or PEER_OPENER.search(words) or words.startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")):
+                    return ""
+                return native.get("turn_id") or row.get("timestamp") or ""
+        if row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "user":
+            content = native.get("content") or []
+            words = NOT_SIMON.sub("", "\n".join(p.get("text", "") for p in content if p.get("type") == "input_text")).strip()
+            if words and not PEER_OPENER.search(words) and not words.startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")):
+                return native.get("id") or row.get("timestamp") or ""
+            continue
+        if row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "assistant" and native.get("phase") == "final_answer":
+            if any((part.get("text") or "").strip() for part in native.get("content", []) if part.get("type") == "output_text"):
+                return ""
+        if row.get("sessionId") != sid or row.get("isSidechain") or row.get("isMeta"):
+            continue
+        msg = row.get("message") or {}
+        kind = row.get("type")
+        if kind == "assistant":
+            parts = msg.get("content") or []
+            if (msg.get("stop_reason") == "end_turn" and index.content_text(parts).strip()
+                and not any(isinstance(p, dict) and p.get("type") == "tool_use" for p in parts)):
+                return ""
+            continue
+        attachment = row.get("attachment") or {}
+        queued = kind == "attachment" and attachment.get("type") == "queued_command"
+        if kind != "user" and not queued:
+            continue
+        parts = attachment.get("prompt") if queued else msg.get("content")
+        image = isinstance(parts, list) and any(isinstance(p, dict) and p.get("type") == "image" for p in parts)
+        content = index.content_text(parts)
+        if not image and not content.strip():
+            continue
+        origin = attachment.get("origin", row.get("origin")) or {}
+        if (attachment.get("isMeta") or attachment.get("isSidechain") or
+            attachment.get("commandMode", attachment.get("mode")) not in (None, "prompt") or
+            origin.get("kind") not in (None, "human") or row.get("turnOrigin") not in (None, "human") or
+            row.get("promptSource") not in (None, "typed", "queued", "queued_command")):
+            continue
+        comment = chat_comment(content, path, before=_local(row.get("timestamp", ""))) if "<pasted_content" in content else None
+        words = NOT_SIMON.sub("", content if comment is None else comment).strip()
+        if ((not words and not image) or words.startswith("SESSION WAKE [") or
+            (PEER_OPENER.search(words) and not (image or re.match(r"^\[Image\s*#?\d+\]", words, re.I)))):
+            continue
+        return row.get("uuid") or ""
+    return ""
 
 
 def hook(payload):
-    # Lock coordination never invents a work failure or consumes a Stop refusal.
-    is_stop = payload.get('hook_event_name') == 'Stop'
-    path = _stop_mark(str(payload.get('session_id') or ''))
-    if payload.get('hook_event_name') == 'UserPromptSubmit' and payload.get('session_id'):
-        import atomic_file
-        path.parent.mkdir(parents=True,exist_ok=True)
-        atomic_file.write_text(path.with_suffix('.turn.json'),json.dumps({'turn':uuid.uuid4().hex}))
-    try:
-        previous = path.read_text() if is_stop else None
-    except FileNotFoundError:
-        previous = None
-    try:
-        return _hook(payload)
-    except BlockingIOError:
-        if is_stop:
-            if previous is None:
-                path.unlink(missing_ok=True)
-            else:
-                import atomic_file
-                atomic_file.write_text(path, previous)
-            record_store_deferral(payload)
-        return ''
-
-
-def _hook(payload):
-    deadline = time.monotonic() + RECONCILE_BUDGET_S
-    root = _root(payload.get("cwd"))
-    sid = str(payload.get("session_id") or "")
     ev = payload.get("hook_event_name")
+    sid = payload.get("session_id") or ""
+    if ev == "Stop":
+        ident = unanswered_input(payload)
+        if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
+            return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})
+        return ""
+    if ev not in ("UserPromptSubmit", "SessionStart"):
+        return ""
+    root = _root(payload.get("cwd"))
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
-        register(ledger.resolve())  # every session's ledger joins the ledger of ledgers (`index`)
-    snapshot = None
-    if ev=='UserPromptSubmit':
-        record_handoffs(root,str(payload.get('prompt') or ''),sid)
-    if ev in ("UserPromptSubmit", "Stop"):
-        if ev == "Stop":
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            import scheduled_tasks
-            start, _ = turn_window(str(payload.get("transcript_path") or ""))
-            reconcile_replies(root, _ledger_text(root), payload)
-            scheduled_tasks.on_result(root, sid, str(payload.get("last_assistant_message") or ""), start)
-        snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""),
-                                      str(payload.get("transcript_path") or ""), deadline=deadline)
-        if ev == "Stop":
-            snapshot.stop_hook_active = bool(payload.get('stop_hook_active'))
-            begin_stop(snapshot)
-            if first_active_stop(snapshot):
-                return continuation_gate(snapshot,str(payload.get('last_assistant_message') or ''),require_wake=True)
-        if ev=='Stop':
-            snapshot.observe()
-            reconcile_obligations(snapshot, str(payload.get("prompt") or ""))
-        elif str(payload.get('prompt') or '').startswith('SESSION WAKE ['):
-            snapshot.observe()  # Only a wake needs fresh remote facts before it can be silenced.
-    if ev == "Stop" and payload.get("stop_hook_active"):
-        # Continuations only emit guidance for state that changed since this turn's previous refusal.
-        said = str(payload.get("last_assistant_message") or "")
-        reason = continuation_gate(snapshot, said, require_wake=True)
-        if reason:
-            return json.dumps({"decision": "block", "reason": reason})
+        register(ledger.resolve())
     if ev == "UserPromptSubmit":
-        reset_human_delivery(root, sid, str(payload.get("prompt") or ""), snapshot.tasks)
-        if quiet_session_wake(snapshot, str(payload.get("prompt") or "")):
+        record_handoffs(root, str(payload.get("prompt") or ""), sid)
+    reconcile_replies(root, _ledger_text(root), payload)
+    snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
+    if str(payload.get("prompt") or "").startswith("SESSION WAKE ["):
+        snapshot.observe()
+        reconcile_obligations(snapshot)
+        if quiet_session_wake(snapshot, payload["prompt"]):
             return json.dumps({"decision": "block", "reason": "", "suppressOutput": True,
-                               "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}})
-        rows = snapshot.rows
-        text = overdue_text(rows)
-        miss = stop_miss_notice(sid)
-        text = "\n".join(x for x in (miss, text) if x)
-        human_keys, delivered = human_delivery(snapshot)
-        simon = sum(delivered.get(k) != v for k, v in human_keys.items())
-        if text or simon:
-            return (text + "\n" if text else "") + (f"NEEDS SIMON: {simon} undelivered step(s). Read the open items yourself and render one line each; "
-                                                    f"ask for reply words or human-only UI steps, never a shell command."
-                                                    if simon else "")
-        return ""
-    if ev == "Stop" and not payload.get("stop_hook_active"):
-        start, said = turn_window(str(payload.get("transcript_path") or ""))
-        said = (said + "\n" + str(payload.get("last_assistant_message") or "")).strip()
-        loose = unregistered_promises(root, said, start)
-        if loose and _gate_once("promise", sid, "\n".join(loose)):
-            return json.dumps({"decision": "block", "reason": (
-                "Your reply promises a later check with nothing registered:\n" + "\n".join("- " + p for p in loose) +
-                "\nRegister it now: CronCreate the time (bin/scheduled_tasks.py records it durably), or for an event "
-                "(\"after deploy\") `obligations.py add \"<item>\" --next \"<action>\" --source promise`. "
-                "Fires once per promise set.")})
-        quiet = unrelayed(root, sid, said, start)
-        if quiet and _gate_once("relay", sid, "\n".join(r["id"] for r in quiet)):
-            return json.dumps({"decision": "block", "reason": (
-                "Worker results you have not relayed to Simon in this reply:\n" + "\n".join(
-                    "- %s" % r["item"] for r in quiet) + "\nRelay each now, in this reply: what is ready or blocked, "
-                "its PR or link, and what Simon does next (references/parallelization.md § Keep every machine fed "
-                "from one queue). Fires once per result set.")})
-        asks = []
-        if os.environ.get("AGENT_DELEGATED_WORKER") != "1" and not background_turn(str(payload.get("transcript_path") or "")):
-            asks = closing_asks(str(payload.get("last_assistant_message") or "") or said)
-        if asks and _gate_once("ask", sid, "\n".join(asks)):
-            return json.dumps({"decision": "block", "reason": (
-                "Your reply ends with a question Simon should not have to answer:\n" + "\n".join("- " + a for a in asks) +
-                "\nA go-or-hold or do-it-yourself ask about authorized work: do the step and write \"Doing X now\". "
-                "A choice between options: lead with your recommended pick and its one-line why. An ask that must stay "
-                "(production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, "
-                "credentials) names that kind. Advisory: fires once per reply (bin/obligations.py closing_asks).")})
-        # Per-item guidance is deduplicated by turn and state even when the native active flag stays false.
-        reason = continuation_gate(snapshot, str(payload.get("last_assistant_message") or "") or said, require_wake=True,
-                                   final=str(payload.get("last_assistant_message") or ""))
-        if reason:
-            return json.dumps({"decision": "block", "reason": reason})
+                               "hookSpecificOutput": {"hookEventName": ev, "suppressOriginalPrompt": True}})
+    prior = latest_final(payload.get("transcript_path"), sid)
+    if prior:
+        at, said = prior
+        import scheduled_tasks
+        scheduled_tasks.on_result(root, sid, said, at)
+        settle_report_deliveries(snapshot, said)
+        if re.search(r"\bETA\b", said, re.I):
+            for row in snapshot.rows:
+                if _named(row, said):
+                    worker_eta(snapshot, row, said)
+    findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}") for r in snapshot.rows]
+    if prior:
+        for topic, items in (("Unregistered follow-up", unregistered_promises(root, said, at)),
+                             ("Closing question", closing_asks(said))):
+            findings.extend((topic + text, topic + ": " + text) for text in items)
+    context = quiet_context(root, sid, "obligations", findings)
+    context = "\n".join(filter(None, (context, pending_context(root, sid))))
+    if context:
+        return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""
 
 
@@ -2654,7 +2319,7 @@ def transcript_answers(path, sid, asks, since, prior):
 
 
 def reconcile_replies(root, ledger, payload):
-    """Store pointers to exact final answers; both Stop gates consume the same scoped receipts."""
+    """Store exact reply receipts for intake, dashboard, ask and status projections."""
     sid, path = payload.get('session_id'), payload.get('transcript_path')
     if not sid or not path:
         return False
@@ -2804,30 +2469,6 @@ def index(remote=(), now=None):
 
 
 
-def stop_evidence_error(payload, error):
-    """Report a genuine evidence failure once per input turn, including false active-flag retries."""
-    if payload.get('hook_event_name') != 'Stop':
-        return ''
-    from types import SimpleNamespace
-    snap = SimpleNamespace(sid=str(payload.get('session_id') or ''),transcript=str(payload.get('transcript_path') or ''))
-    turn = stop_turn(snap)
-    path = _stop_mark(snap.sid).with_suffix('.errors.json')
-    try:
-        previous = json.loads(path.read_text())
-    except (OSError, ValueError):
-        previous = {}
-    name = type(error).__name__
-    errors=previous.get('errors',[]) if previous.get('turn')==turn else []
-    repeated=name in errors
-    import atomic_file
-    path.parent.mkdir(parents=True,exist_ok=True)
-    atomic_file.write_text(path,json.dumps(dict(turn=turn,errors=sorted(set(errors+[name])),stop_hook_active=bool(payload.get('stop_hook_active')))))
-    if repeated:
-        return ''
-    return json.dumps({"decision":"block","reason":"Stop evidence unavailable: "+name+
-                       "; next: run obligations.py heartbeat and repair the failed check"})
-
-
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2864,6 +2505,9 @@ def main(argv):
         c.add_argument("--owner", default="")
         c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
         c.add_argument("--root")
+    cx = sub.add_parser("context")
+    for option in ("root", "session", "producer"):
+        cx.add_argument("--" + option, required=True)
     sub.add_parser("hook")
     sub.add_parser("chat-comment")
     replies = sub.add_parser("answered-input")
@@ -2891,6 +2535,9 @@ def main(argv):
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
+    if a.cmd == "context":
+        print(quiet_context(a.root, a.session, a.producer, [v for v in sys.stdin.read().splitlines() if v.strip()]))
+        return 0
     if a.cmd == "event":
         print(json.dumps(event(a.kind, a.text)))
         if a.kind == "merged":  # the merge is the moment its worktree, refs and worker become removable
@@ -2914,7 +2561,7 @@ def main(argv):
         try:
             clear = reconcile_replies(_root(payload.get('cwd')), Path(a.ledger).read_text(), payload)
         except StoreContention:
-            record_store_deferral(payload)
+            print("receipt store busy", file=sys.stderr)
             return 0
         except (OSError, ValueError):
             clear = False
@@ -2931,7 +2578,8 @@ def main(argv):
         try:
             out = hook(payload)
         except Exception as exc:
-            out = stop_evidence_error(payload, exc)
+            print("obligations hook deferred:", type(exc).__name__, file=sys.stderr)
+            return 0
         if out:
             print(out)
         return 0

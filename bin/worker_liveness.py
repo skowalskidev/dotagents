@@ -503,6 +503,8 @@ def cmd_hook() -> int:
         return 0
     if not isinstance(payload, dict):
         return 0
+    if payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart"):
+        return 0
     session = str(payload.get("session_id") or "")
     d = subagent_dir(session, str(payload.get("transcript_path") or ""))
     if d is None:
@@ -511,26 +513,12 @@ def cmd_hook() -> int:
     horizon = now.timestamp() - STALE_HOURS * 3600
     recent = [p for p in d.glob("agent-*.jsonl") if p.stat().st_mtime >= horizon]
     stalled = [r for r in (inspect(p, QUIET_MIN, now) for p in recent) if r["verdict"] == "STALLED"]
-    if not stalled:
-        return 0
-    store = state_dir() / f"{session or d.parent.name}.json"
-    try:
-        seen = json.loads(store.read_text())
-    except (OSError, ValueError):
-        seen = {}
-    fresh = [r for r in stalled if seen.get(r["agent"]) != r["last_at"]]
-    if not fresh:
-        return 0
-    for r in fresh:
-        seen[r["agent"]] = r["last_at"]
-    try:
-        store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_text(json.dumps(seen))
-    except OSError:
-        return 0  # no record means it could block forever; skip rather than loop
-    print(json.dumps({"decision": "block", "reason":
-                      "A delegated worker stopped without handing back: " + " | ".join(line(r) for r in fresh)
-                      + ". " + TAKEOVER}))
+    import obligations
+    findings = [(r["agent"], f"Delegated worker agent-{r['agent']} stopped without hand-back; last entry {r['last_at']}. " + TAKEOVER)
+                for r in stalled]
+    text = obligations.quiet_context(obligations._root(payload.get("cwd")), session, "worker-liveness", findings)
+    if text:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"], "additionalContext": text}}))
     return 0
 
 
