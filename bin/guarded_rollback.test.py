@@ -270,18 +270,23 @@ class NativeOwnership(unittest.TestCase):
         record=dict(t="guarded-native-deploy",session_id="owner-session",repo="acme/app",workflow="deploy.yml",native_id="run",transcript="/native")
         original=dict(merged=True,merge_commit_sha=A,base=dict(repo=dict(full_name="acme/app")),head=dict(sha=B))
         run=dict(head_sha=A,status="completed",conclusion="success",event="workflow_dispatch",path=".github/workflows/deploy.yml")
+        status=dict(state="success",log_url="https://github.com/acme/app/actions/runs/123")
         def gh(args):
             endpoint=args[1]
             if endpoint.endswith("/pulls/10"): return original
             if endpoint.endswith("/actions/runs/123"): return run
             if "/deployments?" in endpoint: return [dict(id=7,sha=A,environment="production")]
             if endpoint.endswith("/deployments/7/statuses?per_page=100"):
-                return [dict(state="success",log_url="https://github.com/acme/app/actions/runs/123")]
+                return [status]
             raise AssertionError(endpoint)
         native=dict(workflow="deploy.yml",repo="acme/app",ref="main",transition="123")
         with patch.object(gr,"signed_rows",side_effect=lambda path: [record] if path==gr.MERGES else []), \
              patch.object(gr,"native_path",return_value=True),patch.object(gr,"native_merges",return_value={"run":native}):
             self.assertTrue(gr.owned_merge(data,"/fixture",gh))
+            for url in ("https://example.invalid/acme/app/actions/runs/123", "https://github.com/other/repo/actions/runs/123"):
+                status["log_url"]=url
+                self.assertFalse(gr.owned_merge(data,"/fixture",gh))
+            status["log_url"]="https://github.com/acme/app/actions/runs/123"
             run["event"]="push"
             self.assertFalse(gr.owned_merge(data,"/fixture",gh))
             run["event"]="workflow_dispatch"

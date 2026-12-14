@@ -458,7 +458,8 @@ def successful_deployment(gh, repo, sha, run_id, environment):
         if not isinstance(statuses, list) or not statuses or len(statuses) >= 100:
             continue
         current = statuses[0]
-        if current.get("state") == "success" and re.search(r"/actions/runs/" + run_id + r"(?:/|$)", str(current.get("log_url") or "")):
+        run_url = r"https://github\.com/" + re.escape(repo) + r"/actions/runs/" + re.escape(run_id) + r"(?:/|$)"
+        if current.get("state") == "success" and re.match(run_url, str(current.get("log_url") or "")):
             return True
     return False
 
