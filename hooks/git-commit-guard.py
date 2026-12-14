@@ -3536,7 +3536,12 @@ def class_merge_decision(payload, command, words, where, slug, number):
     owner = class_owner_problem(payload, number, slug)
     if owner:
         return False, owner
-    ok, cause, _ = monitoring_merge(payload, command, words)
+    if not merge_target(words)[2]:
+        _, _, _, why = monitoring_shape(command.strip())
+        return False, why or "the monitoring-only merge needs an explicit --repo"
+    ok, cause, declared = monitoring_merge(payload, command, words)
+    if not declared and not ok:
+        return False, "the target repository has no applicable monitoring-only declaration"
     return ok, cause or "the registered monitoring-only bar has not passed"
 
 

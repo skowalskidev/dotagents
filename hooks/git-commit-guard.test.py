@@ -1485,6 +1485,15 @@ def class_policy_failures(only):
                                      [g.Word(t) for t in cmd.split()[3:]], TMP, g.Scan(cmd, str(TMP)))
             if denial:
                 errors.append(f"class-policy: #{number} missed the existing monitoring bar: {denial}")
+        bare = command.replace('401', '2337').replace(' -R acme/bot', '')
+        facts.update(number=2337, url='https://github.com/acme/bot/pull/2337')
+        denial = g._merge_denial({**payload, 'tool_input': {'command': bare}},
+                                 [g.Word(t) for t in bare.split()[3:]], TMP, g.Scan(bare, str(TMP)))
+        if 'naming the repository once' not in denial:
+            errors.append('class-policy: bare command did not explain the explicit repository requirement')
+        pickup = dl.surface_text([{**verified, 'pr': '2337', 'head': head, 'standard_change': True, 'repo': 'acme/bot'}])
+        if f'gh pr merge 2337 --repo acme/bot --squash --match-head-commit {head}' not in pickup:
+            errors.append('class-policy: pickup command did not bind repository and head')
     if bar_calls != list(numbers):
         errors.append("class-policy: identical SRE PRs did not each reach the monitoring bar once")
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
@@ -1571,7 +1580,7 @@ def class_policy_failures(only):
     with patch.object(dl,'root_of',return_value=FEATURE), patch.object(obligations,'registered',return_value=[str(POLICY_LEDGER)]):
         if resolver.policy_checkout(FEATURE,'acme/bot') != BOTREPO:
             errors.append('class-policy: an explicitly targeted repository skipped its registered veto journal')
-    return errors, 39
+    return errors, 41
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:

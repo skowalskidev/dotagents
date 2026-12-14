@@ -1658,7 +1658,8 @@ def pickup_orders(root, payload):
 
 def surface_text(decisions: list) -> str:
     classes=[f"Standing merge orders: {d['id']}, #{d['pr']} matches {d['scope']['class']}. Run its validation bar; "
-             f"after gate PASS and green CI on {d['head']}, mark it ready if draft and merge with the pinned head, "
+             f"after gate PASS and green CI on {d['head']}, mark it ready if draft and run "
+             f"`gh pr merge {d['pr']} --repo {d['repo']} --squash --match-head-commit {d['head']}` "
              "without asking Simon. Skip a PR another live session owns. A later hold supersedes it." for d in decisions if d.get('standard_change')]
     return "\n".join(classes+[
         (f"Logged decision {d['id']}: #{d['pr']} left the merge queue without merging; Simon's order "
