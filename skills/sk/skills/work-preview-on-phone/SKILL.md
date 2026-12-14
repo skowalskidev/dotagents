@@ -35,7 +35,10 @@ Next with the tailnet API URL, then curl-verifies both endpoints and prints the 
 parent is proved by Next's development lock; pass `--dev-lock` for a custom `distDir`. It preserves
 other routes and the API process, records its PID and teardown command, and restores the local Next
 API URL if verification fails. Setup has a 110-second budget. A reused working share needs no restart.
-Read the printed URL and return it immediately; transport verification does not prove phone login.
+Read the printed URL. Before a follow-up feature's preview hand-off, apply
+`references/planning-and-tracking.md` § Accepted criteria across follow-up PRs and run its required
+feature-thread proof check; a reachable server proves no inherited visual clause. Return the URL
+once that check passes; transport verification does not prove phone login.
 If a precondition needs repair, keep the work in this orchestrator turn and use the relevant step
 below; ask only for a verified human-only gate. Once done, execute the printed teardown command
 yourself; teardown restores the local API URL in Next. TEST: `bin/phone_preview.test.py` covers both routes, no API signal, PID reuse, recovery,

@@ -76,7 +76,7 @@ import atomic_file  # noqa: E402
 
 DECISION_WORDS = re.compile(
     r"\b(?:merg\w*|land\w*|ship\w*|push\w*|deploy\w*|hold|wait|stop|cancel\w*|go|ok(?:ay)?|yes|approve\w*"
-    r"|don'?t|do not|auto)\b", re.I)
+    r"|don'?t|do not|auto|(?:keep|leave) (?:it|this|that) (?:off|disabled))\b", re.I)
 ACTIONS = {"merge", "hold", "cancel", "approve"}
 HAIKU_S = 8.0
 
@@ -571,6 +571,7 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     if _intake_batch is not None and root == _intake_batch["root"]:
         lines.extend(json.dumps({**r,"sig":_sig(r)}) for r in _intake_batch["rows"])
     key = _key() if lines else None
+    corrections = correction_requests(lines,key)
     policies, shown, converted = [], [], []
     for line in lines:
         try:
@@ -589,6 +590,8 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
         elif t=='standing-surfaced':
             shown.append(e)
         elif t == "decision" and e.get("action") in ACTIONS:
+            if e['id'] in corrections:
+                e = corrected_hold(source_root or root,e,corrections[e['id']]) or e
             d = {**e, "status": "pending", "pr": e["target"] if re.fullmatch(r"\d+", str(e.get("target", ""))) else "",
                  "surfaced": 0}
             if e["action"] in ("hold", "cancel"):
@@ -722,6 +725,7 @@ def policy_states(root, repo):
                 continue
             if lines and verify_key is None:
                 verify_key = (_home()/'decision-ledger.key').read_bytes()
+            corrections = correction_requests(lines,verify_key)
             for line in lines:
                 e=json.loads(line)
                 if not isinstance(e,dict) or not hmac.compare_digest(str(e.get('sig','')), _sig(e,verify_key)):
@@ -732,6 +736,10 @@ def policy_states(root, repo):
                 elif kind=='standing-surfaced':
                     shown.append(e)
                 elif kind=='decision' and e.get('action') in ('hold','cancel') and re.fullmatch(r'[1-9]\d*',str(e.get('target',''))):
+                    if e['id'] in corrections:
+                        e = corrected_hold(path,e,corrections[e['id']]) or e
+                        if not e['target']:
+                            continue
                     ident=str(path)+':'+str(e['id'])
                     out[ident]={**e,'pr':str(e['target']),'status':'recorded','surfaced':0}
         _fold_policies(out,policies,shown,keep_controls=True)
@@ -1632,7 +1640,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                       "data": data, "explicit": sorted({n for n, _, _ in explicit}),
                       "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge})
     logged_merge = _log_extracted(root, str(payload.get("session_id") or ""), prompt, got, prs,
-                                  {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge)
+                                  {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge, payload)
     _set_prev(root, logged_merge or bool(explicit))
 
 
@@ -1695,8 +1703,157 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
     return lost
 
 
+_HOLD_PR = re.compile(r"(?:#|\bPR\s+|/pull/)([1-9]\d*)\b", re.I)
+_FEATURE_OFF = re.compile(r"(?:but\s+)?(?:keep|leave)\s+(?:it|that|this)\s+(?:off|disabled)"
+                          r"(?:[, ]+i (?:want|need) to see it first(?: in (?:the )?(?:test |preview )?"
+                          r"(?:chrome|browser))?)?[.!]?", re.I)
+_GLOBAL_PAUSE = re.compile(r"(?:please )?(?:hold off (?:on )?(?:merging|landing)|(?:hold|cancel|pause|stop) "
+                           r"(?:(?:all|every) (?:merges?|pull requests?|prs?)|everything)|"
+                           r"(?:do not|don't|never) (?:merge|land) anything)(?: for now)?[.!]?", re.I)
+
+
+def hold_context(root, session, path, prompt, *, offset=None, receipt=None):
+    """Read an original native prompt and its uninterrupted human topic within a bounded source window."""
+    import human_record as hr
+    if not path or not session or not prompt:
+        return None
+    try:
+        path, project = hr._standing_path(path, session, root)
+        with path.open('rb') as f:
+            end = f.seek(0, 2)
+            anchor = (receipt or {}).get("end")
+            if anchor is not None:
+                if (not isinstance(anchor,(list,tuple)) or len(anchor)!=3
+                        or any(type(value) is not int or value<0 for value in anchor)):
+                    return None
+                stat = os.fstat(f.fileno())
+                if anchor[:2] != [stat.st_dev, stat.st_ino]:
+                    return None
+                end = min(end,anchor[2]+256*1024)
+            if offset is not None:
+                if type(offset) is not int or not 0 <= offset < end:
+                    return None
+                f.seek(offset)
+                end = offset + len(f.readline(128 * 1024))
+            start = max(0, end - 512 * 1024)
+            f.seek(start)
+            if start:
+                f.readline(end - start)
+            previous = found = None
+            repos = {}
+            while f.tell() < end:
+                at = f.tell()
+                raw = f.readline(end-at)
+                if not raw.endswith(b'\n'):
+                    break
+                row = json.loads(raw)
+                kind = row.get('type')
+                a = row.get('attachment') or {}
+                if kind == 'attachment' and a.get('type') == 'queued_command':
+                    if (a.get('origin') != {'kind':'human'} or a.get('humanTurn') is not True
+                            or a.get('commandMode') != 'prompt' or a.get('isMeta') or a.get('via')
+                            or not isinstance(a.get('prompt'),str)
+                            or a.get('timestamp') != row.get('timestamp')):
+                        previous = None
+                        continue
+                    # Apply the same native session, project, envelope and message checks as a typed prompt.
+                    row = {**row, 'type':'user', 'promptSource':'typed', 'turnOrigin':'human',
+                           'origin':a['origin'], 'message':{'role':'user','content':a['prompt']}}
+                elif kind == 'assistant' and any(b.get('type')=='text' for b in
+                        row.get('message',{}).get('content',[]) if isinstance(b,dict)):
+                    previous = None
+                    continue
+                elif kind != 'user':
+                    continue
+                content = row.get('message',{}).get('content')
+                if isinstance(content,list) and content and all(isinstance(b,dict) and b.get('type')=='tool_result' for b in content):
+                    continue
+                event = hr._standing_frame(json.dumps(row).encode(),path,session,project,at,repos)
+                if event and event['message'] == prompt and (offset is None or at == offset):
+                    recorded = _instant((receipt or {}).get('ts') or now())
+                    if offset is not None or abs((recorded-_instant(event['ts'])).total_seconds())<=2:
+                        if found:
+                            return None
+                        found = (event, previous)
+                previous = event
+        return found
+    except (AttributeError, KeyError, OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
+def hold_scope(root, prompt, quote, context=None, *, proposed=""):
+    """Only the actual directive or its single native antecedent supplies a finite PR target."""
+    clauses_ = directive_clauses(prompt)
+    matching = [c for c in clauses_ if quote.casefold() in c.casefold()]
+    clause = matching[0] if len(matching)==1 else ''
+    if not clause:
+        return '', quote
+    if _GLOBAL_PAUSE.fullmatch(clause):
+        return '', ''
+    explicit = numbered_vetoes({'event_id':'scope','message':clause}, root)
+    numbers = {item['target'] for item in explicit}
+    if len(numbers)==1 or proposed in numbers:
+        return (proposed if proposed in numbers else numbers.pop()), ''
+    named = re.fullmatch(r"(?:please )?(?:hold|cancel|do not merge|don't merge|pause) (?:PR #?|#)([1-9]\d*)"
+                         r"(?: for now| until [^#]+)?[.!]?", clause, re.I)
+    if named:
+        return named[1], ''
+    if (context and context[1] and len(clauses_)==1 and not _HOLD_PR.search(clause)
+            and re.match(r"(?:but )?(?:hold|pause|cancel|keep|leave) (?:it|this|that)\b", clause, re.I)):
+        prior = context[1]['message']
+        hits = set(_HOLD_PR.findall(prior))
+        if (context[0]['project']==context[1]['project'] and len(hits)==1 and len(directive_clauses(prior))==1
+                and not re.search(r'https?://|[?`"<>]|\b(?:except|instead|not|unrelated|example|ignore|excluding)\b',prior,re.I)
+                and re.match(r'(?:please )?(?:add|build|fix|implement|review|test|work on|show|merge|hold)\b',prior,re.I)):
+            return hits.pop(), ''
+    return '', quote
+
+
+def corrected_hold(root, row, request):
+    """A correction is a source locator. Re-derive the scope or leave the original veto in force."""
+    if (row.get('action')!='hold' or row.get('kind') or not str(row.get('target','')).isdigit()
+            or request.get('original') != row.get('sig') or not row.get('sig')):
+        return None
+    quote = row.get('quote','')
+    source = hold_context(root,row.get('session'),request.get('transcript'),quote,offset=request.get('offset'))
+    if (not source or not source[1] or source[0]['event_id']!=request.get('event_id')
+            or source[1]['project']!=source[0]['project']):
+        return None
+    stamp, logged = _instant(source[0]['ts']), _instant(row.get('ts'))
+    if not stamp or not logged or abs((stamp-logged).total_seconds())>2:
+        return None
+    # Legacy rows lack scope provenance. Only repair independently identifiable feature-state controls.
+    # A bare merge pause, an explicit PR, or a class control stays a veto.
+    prior = source[1]['message']
+    if (not _FEATURE_OFF.fullmatch(quote) or len(directive_clauses(quote))!=1
+            or re.search(r'#\d|/pull/|\b(?:prs?|merge\w*|land|deploy|release|orders?|all|every|except|unless|hold|cancel)\b',quote,re.I)
+            or re.search(r'\b(?:merge\w*|land|ship|deploy|release|standing order|branch|patch)\b',prior,re.I)
+            or not re.search(r"\b(?:add|build|change|implement|test|track|show|enable|disable|feature|flag)\b",prior,re.I)
+            or _HOLD_PR.search(prior) and not hold_scope(root,quote,quote,source)[0]):
+        return None
+    target, description = hold_scope(root,quote,quote,source)
+    if target == row['target']:
+        return None
+    return {**row, 'target':target, 'target_text':description, 'supersedes':[], 'head':'',
+            'binding_corrected':source[0]['event_id']}
+
+
+def correction_requests(lines, key):
+    requests = {}
+    for line in lines:
+        if 'hold-binding-review' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry,dict) and entry.get('t')=='hold-binding-review' and hmac.compare_digest(str(entry.get('sig','')), _sig(entry,key)):
+            requests[entry.get('id')] = entry
+    return requests
+
+
 def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, logged: set, prev_merge: bool,
-                   asked_merge: bool) -> bool:
+                   asked_merge: bool, receipt=None) -> bool:
     """Append each decision an extract verdict holds whose quote is in the typed prompt and that keep() accepts; True
     when one is a merge or approve."""
     heads, logged_merge = {p["number"]: p.get("head", "") for p in prs}, False
@@ -1713,12 +1870,18 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
             continue  # already logged from the explicit order
         if item["action"] in ("merge", "approve") and orders_nothing(quote):
             continue  # "merge v", "merge the ones I asked you to", "tell david to merge his own prs": no PR of its own
+        description = str(item.get("target_text") or "")[:300]
+        supersedes = [str(x) for x in (item.get("supersedes") or [])][:10]
+        if item["action"] in ("hold","cancel"):
+            source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
+            target, description = hold_scope(root,prompt,quote,source,proposed=target)
+            supersedes = []  # replay derives covered orders from the grounded scope
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session,
-                      "action": item["action"], "target": target, "target_text": str(item.get("target_text") or "")[:300],
+                      "action": item["action"], "target": target, "target_text": description,
                       "exclude": [re.sub(r"\D", "", str(x)) for x in (item.get("exclude") or []) if re.sub(r"\D", "", str(x))],
                       "condition": str(item.get("condition") or "now")[:80], "quote": quote[:300],
-                      "supersedes": [str(x) for x in (item.get("supersedes") or [])][:10],
+                      "supersedes": supersedes,
                       "open_before": [p["number"] for p in prs], "head": heads.get(target, "")})
     return logged_merge
 
@@ -2204,6 +2367,20 @@ def main(argv: list) -> int:
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             print(f"supersede incomplete: {exc}", file=sys.stderr)
             return 2
+    if argv[0] == "correct-hold-binding" and len(argv) >= 5:
+        ident, path, offset, event_id = argv[1:5]
+        row = replay(root).get(ident,{})
+        if row.get('binding_corrected') == event_id:
+            return 0
+        if not offset.isdecimal():
+            return 2
+        request = dict(t='hold-binding-review',id=ident,original=row.get('sig'),transcript=path,
+                       offset=int(offset),event_id=event_id)
+        if not corrected_hold(root,row,request):
+            print("Native source does not establish a mistaken feature hold binding.",file=sys.stderr)
+            return 1
+        append(root,request)
+        return 0
     if argv[0] == "list":
         for d in replay(root).values():
             print(f"{d['id']}\t{d['status']}\t{d['action']}\t#{d['pr'] or '-'}"
