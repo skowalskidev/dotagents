@@ -293,6 +293,10 @@ DO reuse matching live capability evidence; otherwise run one bounded read-only 
 candidate path. Check tool schemas and CLI version/help for the requested action. When a feature is
 missing, check current official docs/releases before calling it unsupported (e.g. an older CLI can
 read a private resource but lack its attachment command). Reads never prove upload/write support.
+DO check supported tool-exposure controls before declaring an installed tool unavailable. For example,
+Claude Code's `--tools WebSearch,WebFetch` selects those built-in tools
+([CLI reference](https://code.claude.com/docs/en/cli-reference)); it does not grant a permission or
+override authentication, managed restrictions or a policy denial. Recheck the exact action afterward.
 
 DO classify the failure before selecting a remedy:
 - Verified expired/absent OAuth on the required path: request that host's login flow, not another

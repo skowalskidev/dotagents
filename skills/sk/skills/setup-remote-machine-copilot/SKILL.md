@@ -23,6 +23,14 @@ whole verification passes.
 
 ## Step 1 · Front-load Simon's block
 
+- Join every remote to Tailscale at setup start (§ 1 in the reference), retaining OpenSSH keys;
+  front-load its login URL and trusted-device key-expiry step. Register the verified MagicDNS name.
+- Detect startup risks before the human block (§ Startup detection in the reference).
+  Safe cloud/wired hosts need no new network repair or reboot. Only a documented affected Linux
+  worker uses preflight `--startup-risk`, which front-loads its exact reboot grant; encryption
+  requiring human unlock stays explicit and is never disabled. Do not assume a Wi-Fi laptop uses
+  desktop NetworkManager: inspect its actual renderer first.
+
 Follow the reference's § Run order: preflight, config clone and the user-space script first, then
 Simon's two-line block, his only steps on the box (the sudo + login `ssh -t` line running the ONE root
 script that covers the box's whole capability profile, whose sudo script also keeps the box from ever sleeping per reference § 1b, and the `additionalDirectories` line) plus any

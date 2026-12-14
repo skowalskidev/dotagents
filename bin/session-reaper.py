@@ -859,7 +859,8 @@ def trigger_remotes(repo: str) -> dict:
     out = {}
     for alias in remotes():
         try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", alias, remote_cmd],
+            import machine_allocator
+            r = subprocess.run(machine_allocator.ssh_argv(alias) + [remote_cmd],
                                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
             out[alias] = r.returncode
         except (OSError, subprocess.TimeoutExpired):

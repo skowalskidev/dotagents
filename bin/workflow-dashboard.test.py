@@ -30,6 +30,9 @@ try:
     HAVE_PLAYWRIGHT = True
 except ImportError:
     HAVE_PLAYWRIGHT = False
+    if os.environ.get('AGENT_REQUIRE_BROWSER_TESTS') == '1':
+        raise SystemExit('SETUP: Python Playwright is required for dashboard browser coverage; '
+                         'run remote-box-userspace.sh or uv run --with playwright python3 bin/workflow-dashboard.test.py')
 
 
 @contextmanager

@@ -1,0 +1,11 @@
+[Unit]
+Description=Start the native Herdr core at user-manager startup
+ConditionPathIsExecutable=%h/.local/bin/hc
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/hc server start
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

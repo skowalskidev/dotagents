@@ -581,7 +581,8 @@ def writeback() -> dict:
         lines = "".join(f"{r['sid']} {r['verdict']} {float(r.get('analyzed') or 0):.3f}\n" for r in rs
                         if _session_learning().SID_RE.match(r["sid"]) and r["verdict"] in ("done", "empty"))
         try:
-            p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, script],
+            import machine_allocator
+            p = subprocess.run(machine_allocator.ssh_argv(host, timeout=15) + [script],
                                input=lines, capture_output=True, text=True, timeout=600)
             ok = p.returncode == 0
         except (OSError, subprocess.TimeoutExpired):

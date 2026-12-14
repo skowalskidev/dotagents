@@ -60,7 +60,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `contracts/skill_naming.py` | The `<group>-<what-it-does>` prefixes skills are named by, so typing a group narrows the slash menu instead of scrolling all 16. The suite fails on a skill matching no group; the principle behind it is in `references/code-best-practices.md` |
 | `hooks/retro-trigger-log.sh` | SessionEnd hook — appends one JSON line of guard-denial counts to `~/.agents/logs/`. Detects and reports only; `/sk:agent-config-self-development-research` reads it for class-level findings |
 | `bin/install-third-party-skills.sh` | Clones the third-party skill packs `references/skill-stack.md` stacks on; `--setup-gstack` also runs gstack's setup and restores the tracked `settings.json` it writes into |
-| `bin/remote-box-preflight.sh` | Read-only reach and installed-root-setup checks; a provisioned box needs no sudo probe or repeated password step. Missing prerequisites retain the checksum-pinned bootstrap line (`references/remote-machine-setup.md` § Run order) |
+| `bin/remote-box-preflight.sh` | Read-only reach, installed setup and exact reboot-policy checks; no credential refresh or privileged action. Missing prerequisites retain the checksum-pinned one-time bootstrap line (`references/remote-machine-setup.md` § Run order) |
 | `hooks/work-resource-guard.sh` | PreToolUse work/personal isolation guard — Bash + data-driven `mcp__.*` connector boundary (from the connector registry through `bin/connector_registry.py`, shared-account routes included) + Firebase prod write-guard + a route's `quietWindow` (denies its MCP tools during the declared minutes of the hour). Also denies a CLI left unpinned when its own default profile belongs to the other boundary. A command that only mentions the other boundary's literal (a grep pattern, a doc line) is cleared by the Haiku step; no verdict keeps the deny |
 | `hooks/work-resource-guard.test.py` | Its both-directions suite, driven through the hook's real stdin contract. The 9 must-NOT-fire cases pin that a name in prose is never a block |
 | `hooks/git-commit-guard.test.py` | Both directions for the merge/push guard with a fake `gh`: every false-block example Simon hit passes, every real hold denies, obfuscated merges deny. `--only <text>` runs a subset |
@@ -177,9 +177,10 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `.githooks/commit-msg` | Conventional-commit gate — rejects a non-conforming subject line. The written standard lives in `references/git-pr-deploy.md`; this makes it bite in this repo |
 | `dotfiles/sync-config.sh` | On-demand commit + push of config changes (used by `/sk:agent-config-sync`) |
 | `dotfiles/cloud-setup.sh` (+ `dotfiles/cloud-setup.test.sh`) | Cloud counterpart to `bootstrap.sh` — clones this repo to `~/.agents` on a fresh cloud box (Claude Code on the web, a container) and runs `bin/agents-link.sh install` to link what Claude Code reads into `~/.claude`. Paste its contents into the environment's setup-script field; comment out the agents-link line for a Codex-only box |
-| `dotfiles/Brewfile` | Reproducible CLI deps (gitleaks, jq, ffmpeg, pillow) — `brew bundle` |
-| `dotfiles/apt-packages.txt` | The Brewfile's Linux counterpart for a remote box (ruby, python3-pil, ffmpeg, zsh, bubblewrap), so the contract suite and the lander pass there; `dotfiles/cloud-setup.sh` installs it with passwordless sudo |
-| `dotfiles/remote-box-userspace.sh`, `dotfiles/remote-box-sudo.sh`, `dotfiles/remote-box-login.sh` | A remote agent box in three runs: no-sudo runtimes and agent CLIs, one sudo pass, and the three subscription logins Simon runs once over `ssh -t` (`references/remote-machine-setup.md` § Run order) |
+| `dotfiles/Brewfile` | Reproducible CLI deps (gitleaks, jq, ffmpeg, pillow, uv, ripgrep) — `brew bundle` |
+| `dotfiles/apt-packages.txt` | The Brewfile's Linux counterpart for a remote box (ruby, python3-pil, ffmpeg, zsh, bubblewrap, libatomic1), so the contract suite and the lander pass there; `dotfiles/cloud-setup.sh` installs it with passwordless sudo |
+| `dotfiles/remote-box-userspace.sh`, `dotfiles/remote-box-sudo.sh`, `dotfiles/remote-box-login.sh` | User-space tooling, initial tailnet enrollment, one-time root prerequisites and subscription logins; startup-risk detection selects affected-only reboot delegation and proof (`references/remote-machine-setup.md` § Startup detection / Run order) |
+| `dotfiles/herdr-startup.sh`, `dotfiles/agents-herdr-start.service` | Linux user startup trigger invokes native `hc server start` once; existing linger starts the user manager, and Herdr retains service/process/update ownership |
 | `skills/sk/skills/agent-config-sync/` | The `/sk:agent-config-sync` skill — safe commit + push of this repo |
 | `skills/sk/skills/setup-connectors/` | The `/sk:setup-connectors` skill — guided connector setup + doctor + migration audit (no arg does all three) |
 | `skills/sk/skills/setup-remote-machine-copilot/` | The `/sk:setup-remote-machine-copilot` skill — guided setup and check of a remote Linux agent box; does what it can over SSH, one block of human-only steps, verify pass table |
@@ -355,7 +356,8 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
   same installed Node 24 patch, including commands run from project subdirectories.
   The gauntlet app needs no manual install: `bin/workflow-dashboard.py` runs `npm ci` in
   `apps/gauntlet` before starting it whenever `package-lock.json` changed since the last install.
-- **uv** (Astral's Python runner) for the two Python Playwright tests: `uv --version`; if missing, `brew install uv`.
+- **uv** (Astral's Python runner) for Python Playwright tests: `uv --version`; on Mac install with `brew install uv`; the remote user-space bootstrap installs it without sudo.
+- **ripgrep** (`rg`) on the non-login PATH. The remote user-space bootstrap installs the upstream-SHA-verified binary when missing; an existing user-space install is sufficient.
 - **Username:** `settings.json` hook commands use absolute `$HOME/...` paths. If your `settings.json`
   still carries a hardcoded home dir, repoint the paths at your own `$HOME`: `sed -i '' "s#/Users/<olduser>#$HOME#g" ~/.agents/settings.json`.
 
@@ -400,7 +402,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    The connector-first hook uses `settings.json` for browser-family tools as well as navigation; GitHub media routing and empty-lookup setup live in `references/connectors-setup.md`; verify with `python3 ~/.agents/bin/connector_fallback.test.py`. Expect `OK` with temporary registry fixtures only.
 4. **Install tooling + enable the secret-scan gate** (see [§ Staying in sync](#staying-in-sync-no-daemon)):
    ```bash
-   brew bundle --file ~/.agents/dotfiles/Brewfile     # gitleaks, jq, ffmpeg, pillow
+   brew bundle --file ~/.agents/dotfiles/Brewfile     # gitleaks, jq, ffmpeg, pillow, uv, ripgrep
    git -C ~/.agents config core.hooksPath .githooks    # secret gate + conventional-commit gate
    npm install -g playwright                           # Node Playwright, found by bin/node_playwright.py in `npm root -g`
    npx playwright install chromium                     # its matching Chromium
@@ -412,6 +414,9 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    two `npm`/`npx` lines (or install with `--reinstall-packages-from=current`).
    `bin/mockup-shell.test.py` and the browser cases of `bin/workflow-dashboard.test.py` import Python
    Playwright: run them as `uv run --with playwright python3 bin/mockup-shell.test.py`.
+   The standard dashboard criterion requires the Python binding and runs through uv offline, so
+   missing browser dependencies fail setup rather than silently skipping browser assertions. The
+   remote bootstrap installs the binding at the Node Playwright version and caches its browser.
    The SessionStart sync-reminder hook is already wired in `settings.json` (no separate install). There is
    **no sync daemon** — syncing runs at task completion or on demand via the `/sk:agent-config-sync` skill.
    Keep the existing nightly job installed with `python3 ~/.agents/bin/nightly_learning.py install`
@@ -547,9 +552,10 @@ background sync daemon** (deliberately, to avoid idle CPU; there is no scheduled
   worktree is better aimed than the last. Machine-local, self-trimming to 200 lines, and excluded by the
   allowlist. Reading it is step 6 of `/sk:work-isolate-environment`.
 - **`<worktree>/.claude-slot.json`** — the lane and discovered port map for ONE worktree, deliberately
-  living inside that worktree so deleting it deletes the state. Ignored through `~/.gitignore_global`
-  (`**/.claude-slot.json`) rather than any repo's committed `.gitignore`, so one line covers every repo,
-  personal and work, and teammates never see it. Not part of this repo.
+  living inside that worktree so deleting it deletes the state. `port-slot.sh` verifies it is ignored
+  before writing, using Git's private `info/exclude` when the global rule is absent or overridden.
+  Fresh clones and linked worktrees keep it out of source snapshots without changing a project's
+  committed `.gitignore` or global Git configuration. Tracked metadata is refused, not overwritten.
 - **`<worktree>/.context/<slug>-plan.md`, dashboard HTML, mockups, evidence and dashboard runtime receipt**
   — the task's durable-across-restart record and derived view. They stay together until the work is
   finished and promoted; removing the approved worktree deletes all of them and stops its verified viewer.

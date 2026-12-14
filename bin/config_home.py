@@ -24,6 +24,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+import machine_allocator
 
 AGENT_HOME = Path(os.environ.get("AGENT_HOME", str(Path.home() / ".agents")))
 REFUSAL = "config lands only on the home machine"
@@ -68,7 +69,7 @@ def _remote_files(host: str, root: str, rels: tuple, days: float) -> list:
     find = ("cd %s 2>/dev/null && { for p in %s; do [ -e \"$p\" ] && find \"$p\" -type f; done; "
             "[ -d projects ] && find projects -name '*.jsonl' -mtime -%d; true; }"
             % (root, " ".join(rels), max(1, int(days))))
-    cmd = ["sh", "-c", find] if host == "local" else ["ssh", "-o", "BatchMode=yes", host, find]
+    cmd = ["sh", "-c", find] if host == "local" else machine_allocator.ssh_argv(host) + [find]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise SystemExit(f"listing evidence on {host} failed: {p.stderr.strip()[:200]}")
@@ -100,7 +101,7 @@ def _remote_codex_files(host: str, root: str, days: float) -> list:
     n = str(max(1, int(days)))
     cmd = [sys.executable, "-c", CODEX_LIST, n, root]
     if host != "local":
-        cmd = ["ssh", "-o", "BatchMode=yes", host, f"python3 - {n} {shlex.quote(root)}"]
+        cmd = machine_allocator.ssh_argv(host) + [f"python3 - {n} {shlex.quote(root)}"]
     p = subprocess.run(cmd, input=None if host == "local" else CODEX_LIST, capture_output=True, text=True,
                        timeout=120)
     if p.returncode:

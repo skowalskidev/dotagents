@@ -130,7 +130,7 @@ def order(brief=''):
 
 def remote_home(on, run):
     """The machine's home over ssh: `hc run --on` takes the program path literally, so ~ is not expanded."""
-    r = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', on, 'printf %s "$HOME"'],
+    r = run(machine_allocator.ssh_argv(on, timeout=8) + ['printf %s "$HOME"'],
             capture_output=True, text=True, timeout=20)
     return (r.stdout or '').strip() if r.returncode == 0 else ''
 
@@ -145,7 +145,7 @@ def identity():
 
 def on_machine(on, command, run):
     """Run a shell command here or, with on, over ssh in a login shell (the non-login PATH misses CLIs)."""
-    cmd = (['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', on, 'bash -lc ' + shlex.quote(command)]
+    cmd = (machine_allocator.ssh_argv(on, timeout=8) + ['bash -lc ' + shlex.quote(command)]
            if on else ['bash', '-lc', command])
     try:
         r = run(cmd, capture_output=True, text=True, timeout=30)
@@ -459,7 +459,7 @@ def update_admission(ssh_on, launcher):
                  'os.execvp("python3", ["python3", p, "admission-lease"])')
     argv = ['python3', '-c', bootstrap, helper]
     if ssh_on:
-        argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ssh_on, shlex.join(argv)]
+        argv = machine_allocator.ssh_argv(ssh_on, timeout=8) + [shlex.join(argv)]
     proc = None
     ready = False
     try:

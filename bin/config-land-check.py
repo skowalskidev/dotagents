@@ -530,8 +530,9 @@ def remote_suite(root, host, extra, timeout):
     """Run the suite for root's HEAD on host: a git bundle of the commits the host lacks goes over ssh into
     ~/.agents there, a detached worktree runs it, then both are removed. None when the host cannot be used."""
     try:
-        theirs = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host,
-                                 "git -C ~/.agents rev-parse HEAD"], capture_output=True, text=True, timeout=20)
+        import machine_allocator
+        theirs = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) +
+                                ["git -C ~/.agents rev-parse HEAD"], capture_output=True, text=True, timeout=20)
         base = theirs.stdout.strip() if theirs.returncode == 0 else ""
         if theirs.returncode == 255:
             return None
@@ -544,7 +545,7 @@ def remote_suite(root, host, extra, timeout):
                   "&& w=$(mktemp -d) && git worktree add -q --detach \"$w\" refs/land/suite "
                   f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
                   "git worktree remove --force \"$w\" 2>/dev/null; git update-ref -d refs/land/suite; rm -f \"$b\"; exit $rc")
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, script], input=bundle,
+        r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
                            capture_output=True, timeout=timeout)
         if r.returncode == 255:
             return None

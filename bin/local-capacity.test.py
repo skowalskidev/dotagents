@@ -3650,6 +3650,112 @@ esac
         self.assertIn("ownership unknown", rows.stderr)
 
 
+class PortStateIgnoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="port-state-ignore-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.global_config = self.base / "global.gitconfig"
+        self.registry = self.base / "registry"
+        self.claims = self.base / "claims"
+        self.registry.write_text('''#!/bin/sh
+case "$1" in
+  whoami) echo 'session: fixture' ;;
+  reap|list|check|release) exit 0 ;;
+  claim) git check-ignore -q -- .claude-slot.json || exit 91; printf '%s\\n' "$*" >> "$PORT_TEST_CLAIMS" ;;
+  *) exit 92 ;;
+esac
+''')
+        self.registry.chmod(0o755)
+        self.environment = dict(os.environ, HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1",
+                                GIT_CONFIG_GLOBAL=str(self.global_config), PORT_REGISTRY_SH=str(self.registry),
+                                PORT_SLOT_LOG=str(self.base / "runs.jsonl"), PORT_TEST_CLAIMS=str(self.claims),
+                                AGENT_IDENTITY_FILE=str(self.base / "no-identity.json"))
+        self.source = self.base / "source"
+        self.source.mkdir()
+        self.git(self.source, "init", "-q", "-b", "main")
+        (self.source / "app.txt").write_text("tracked source\n")
+        (self.source / ".gitignore").write_text("*.cache\n")
+        self.git(self.source, "add", "app.txt", ".gitignore")
+        self.git(self.source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "fixture")
+        self.checkout = self.base / "fresh clone"
+        self.git(self.base, "clone", "-q", str(self.source), str(self.checkout))
+        self.script = SCRIPT.with_name("port-slot.sh")
+
+    def git(self, cwd, *arguments):
+        return subprocess.run(["git", "-C", str(cwd), *arguments], env=self.environment,
+                              text=True, capture_output=True, check=True, timeout=wait_s(15)).stdout.strip()
+
+    def lane(self, cwd=None, slot=0, claim=False, use_cache=False):
+        arguments = [] if use_cache else ["--base", "web=39000"]
+        return subprocess.run(["bash", str(self.script), *arguments, "--slot", str(slot),
+                               "--claim" if claim else "--json", "--quiet"], cwd=cwd or self.checkout,
+                              env=self.environment, text=True, capture_output=True, timeout=wait_s(15))
+
+    def assert_ignored(self, checkout):
+        self.assertEqual(self.git(checkout, "check-ignore", ".claude-slot.json"), ".claude-slot.json")
+        self.assertNotIn(".claude-slot.json", self.git(checkout, "ls-files", "--others", "--exclude-standard"))
+        self.assertNotIn(".claude-slot.json", self.git(checkout, "ls-files"))
+        self.assertEqual((checkout / ".gitignore").read_text(), "*.cache\n")
+        self.assertEqual(self.git(checkout, "status", "--porcelain"), "")
+
+    def test_fresh_clone_without_global_excludes_keeps_source_snapshot_stable_across_lane_changes(self):
+        tracked = self.git(self.checkout, "ls-files", "--cached", "--others", "--exclude-standard")
+        for slot in (1, 2):
+            result = self.lane(slot=slot)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["slot"], slot)
+            self.assert_ignored(self.checkout)
+            self.assertEqual(self.git(self.checkout, "ls-files", "--cached", "--others", "--exclude-standard"), tracked)
+            self.assertEqual((self.checkout / "app.txt").read_text(), "tracked source\n")
+        self.assertFalse(self.global_config.exists())
+        exclude = Path(self.git(self.checkout, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+        self.assertEqual(exclude.read_text().splitlines().count("/.claude-slot.json"), 1)
+
+    def test_custom_global_excludes_and_existing_private_rules_are_preserved(self):
+        custom = self.base / "custom-ignore"
+        custom.write_text("*.personal\n")
+        self.global_config.write_text('[core]\n\texcludesFile = "' + str(custom) + '"\n')
+        before = self.global_config.read_bytes()
+        exclude = Path(self.git(self.checkout, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+        exclude.write_text("# user's private rule\n/private-file\n")
+        result = self.lane()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_ignored(self.checkout)
+        self.assertEqual(self.global_config.read_bytes(), before)
+        self.assertEqual(custom.read_text(), "*.personal\n")
+        self.assertIn("/private-file", exclude.read_text())
+
+    def test_linked_worktree_uses_shared_private_exclude_and_reclaims_existing_state(self):
+        linked = self.base / "linked worktree"
+        self.git(self.checkout, "worktree", "add", "-q", "--detach", str(linked))
+        existing = {"schema": 1, "workspace": self.git(linked, "rev-parse", "--show-toplevel"), "slot": 0,
+                    "services": {"web": {"base": 39000, "port": 39000, "env": "PORT"}}}
+        (linked / ".claude-slot.json").write_text(json.dumps(existing))
+        for checkout in (linked, self.checkout, linked):
+            result = self.lane(cwd=checkout, slot=1, claim=True, use_cache=checkout == linked)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_ignored(checkout)
+        self.assertEqual(len(self.claims.read_text().splitlines()), 3)
+        private_paths = [self.git(path, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+                         for path in (self.checkout, linked)]
+        self.assertEqual(private_paths[0], private_paths[1])
+        self.assertEqual(Path(private_paths[0]).read_text().splitlines().count("/.claude-slot.json"), 1)
+
+    def test_tracked_metadata_is_not_overwritten_or_claimed(self):
+        state = self.checkout / ".claude-slot.json"
+        state.write_text('{"tracked": true}\n')
+        self.git(self.checkout, "add", ".claude-slot.json")
+        result = self.lane(claim=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("is tracked; refusing to overwrite", result.stderr)
+        self.assertEqual(state.read_text(), '{"tracked": true}\n')
+        self.assertFalse(self.claims.exists())
+
+
 class HeavyHoldTests(unittest.TestCase):
     """A capped machine's hold (machine_allocator.py hold-sync) makes a lower-priority run wait before admission and
     lets a priority run through; no hold file admits as before (2026-12-10: server over its CPU budget, priority

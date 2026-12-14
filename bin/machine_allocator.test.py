@@ -51,6 +51,54 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
     return {'boundary': boundary, 'kind': kind, 'size': size, 'agent': agent}
 
 
+class SSHTransport(unittest.TestCase):
+    def test_stable_route_retains_strict_host_identity_and_no_interactive_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            known = Path(directory) / 'known-hosts'
+            known.write_text('fixture trusted public key\n')
+            known.chmod(0o600)
+            box = dict(LINUX, ssh='worker@example.ts.net', ssh_options={
+                'HostKeyAlias': 'worker', 'UserKnownHostsFile': str(known)})
+            argv = alloc.ssh_argv(box, timeout=8)
+            self.assertEqual(argv[-1], 'worker@example.ts.net')
+            for option in ('BatchMode=yes', 'ConnectTimeout=8', 'StrictHostKeyChecking=yes',
+                           'HostKeyAlias=worker', 'UserKnownHostsFile='+str(known)):
+                self.assertIn(option, argv)
+            with mock.patch.object(alloc, 'read_registry', return_value={'machines': [box]}):
+                for alias in ('box', 'worker@example.ts.net'):
+                    self.assertEqual(alloc.ssh_argv(alias, timeout=8), argv)
+            with mock.patch.object(alloc.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '{}', '')) as call:
+                self.assertEqual(alloc._remote(box, '--load-json'), {})
+                self.assertEqual(call.call_args.args[0][:-1], alloc.ssh_argv(box))
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('AGENT_ALLOCATOR_PROBE_FIXTURE', None)
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+                self.assertTrue(alloc.push_hold(box, {'priority': 'normal'}, run=run))
+                self.assertEqual(run.call_args.args[0][:-1], alloc.ssh_argv(box))
+
+    def test_registry_cannot_inject_commands_or_weaken_host_key_policy(self):
+        for options in ({'ProxyCommand':'sh -c bad'}, {'StrictHostKeyChecking':'no'},
+                        {'BatchMode':'no'}, {'UserKnownHostsFile':'/dev/null'},
+                        {'HostKeyAlias':'worker\nProxyCommand=bad'}, {'Port':'22 -oProxyCommand=bad'},
+                        ['-o', 'StrictHostKeyChecking=no']):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                alloc.ssh_argv(dict(LINUX, ssh_options=options))
+        for target in ('-oProxyCommand=bad', 'worker;bad', 'worker bad', 'worker\nbad'):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                alloc.ssh_argv(dict(LINUX, ssh=target))
+
+    def test_private_trust_file_must_exist_and_be_owned_without_shared_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            known = Path(directory) / 'known-hosts'
+            box = dict(LINUX, ssh_options={'UserKnownHostsFile': str(known)})
+            with self.assertRaises(ValueError): alloc.ssh_argv(box)
+            known.write_text('fixture trusted public key\n')
+            known.chmod(0o666)
+            with self.assertRaises(ValueError): alloc.ssh_argv(box)
+            known.chmod(0o600)
+            self.assertIn('UserKnownHostsFile='+str(known), alloc.ssh_argv(box))
+
+
 class HardFilters(unittest.TestCase):
     def test_full_fixed_swap_refuses_even_an_idle_dedicated_box(self):
         load = dict(IDLE_LINUX, swap_total_gib=8.0, swap_free_gib=33 / 1024)

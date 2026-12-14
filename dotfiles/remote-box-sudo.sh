@@ -6,14 +6,14 @@
 #
 # Installs gh from GitHub's apt repository, dotfiles/apt-packages.txt, Playwright's Chromium
 # libraries, Docker Engine (memory-capped; the user joins docker and kvm), the Android emulator's
-# libraries, keeps the box from ever sleeping (screen blanks, box stays up), and puts claude, codex (the config launcher with the native binary pinned) and any
+# libraries, keeps the box from ever sleeping (screen blanks, box stays up), and puts claude, codex (the config launcher with user-space native discovery) and any
 # user-installed gitleaks on the non-login PATH in /usr/local/bin. Idempotent.
 #
 # It is the ONE root script of a Linux box: it covers every capability row of the box's profile
 # (references/remote-machine-setup.md § Run order, capability profile), each section tagged `# cap: <id>`,
 # and ends by restarting the user manager when it added a group, so Herdr terminals and hc exec get it.
 # Simon runs it once, checksum-verified, in the one ssh -t line; nothing else on the box needs root.
-#   cap ids: apt-tools, browser-deps, launchers, never-sleep, console-password, screen-off,
+#   cap ids: reboot-permission, tailnet, boot-services, apt-tools, browser-deps, launchers, never-sleep, console-password, screen-off,
 #            performance, docker, docker-memory-cap, groups, android-libs, user-manager
 set -euo pipefail
 DOT="${AGENT_HOME:-$HOME/.agents}"
@@ -37,6 +37,11 @@ check_root_setup() {
     echo 'missing: installed ALSA runtime' >&2; missing=1
   fi
   for target in claude codex gitleaks; do need test -x "/usr/local/bin/$target"; done
+  need command -v tailscale
+  need systemctl is-enabled --quiet tailscaled
+  if ! tailscale status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")' >/dev/null 2>&1; then
+    echo 'missing: joined tailnet' >&2; missing=1
+  fi
   for target in sleep suspend hibernate hybrid-sleep; do
     if [ "$(systemctl is-enabled "$target.target" 2>/dev/null || true)" != masked ]; then
       echo "missing: masked $target.target" >&2; missing=1
@@ -61,10 +66,70 @@ check_root_setup() {
 }
 case "${1:-}" in
   --check) [ "$#" -eq 1 ] || { echo 'usage: remote-box-sudo.sh [--check]' >&2; exit 2; }; check_root_setup; exit ;;
+  --enable-agent-reboot) [ "$#" -eq 1 ] || { echo 'usage: remote-box-sudo.sh [--check|--enable-agent-reboot]' >&2; exit 2; } ;;
+  --with-agent-reboot) [ "$#" -eq 1 ] || { echo 'usage: remote-box-sudo.sh [--check|--enable-agent-reboot|--with-agent-reboot]' >&2; exit 2; } ;;
   '') ;;
-  *) echo 'usage: remote-box-sudo.sh [--check]' >&2; exit 2 ;;
+  *) echo 'usage: remote-box-sudo.sh [--check|--enable-agent-reboot|--with-agent-reboot]' >&2; exit 2 ;;
 esac
 sudo -v
+
+# cap: reboot-permission
+# Explicit one-time setup authority delegates only the exact reboot command, never a shell,
+# apt, arbitrary systemctl arguments or service restarts. Candidate and backup names are ignored
+# by sudo's includedir; validate before publishing and restore the prior rule if the full check fails.
+if [ "${1:-}" = --enable-agent-reboot ] || [ "${1:-}" = --with-agent-reboot ]; then
+reboot_user="$(id -un)"
+case "$reboot_user" in ''|*[!a-zA-Z0-9_-]*) echo 'remote-box-sudo: invalid reboot user' >&2; exit 1 ;; esac
+reboot_rule=/etc/sudoers.d/90-agent-reboot
+reboot_candidate="/etc/sudoers.d/.90-agent-reboot.$$"
+reboot_backup="$reboot_candidate.backup"
+reboot_source="$(mktemp)"
+printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n' "$reboot_user" > "$reboot_source"
+if [ -e "$reboot_rule" ] && ! sudo cmp -s "$reboot_source" "$reboot_rule"; then
+  rm -f "$reboot_source"
+  echo 'remote-box-sudo: existing reboot policy differs; preserved for owner inspection' >&2
+  exit 1
+fi
+sudo install -o root -g root -m 0440 "$reboot_source" "$reboot_candidate"
+rm -f "$reboot_source"
+if ! sudo /usr/sbin/visudo -c -f "$reboot_candidate"; then
+  sudo rm -f "$reboot_candidate"
+  exit 1
+fi
+reboot_had_rule=0
+if [ -e "$reboot_rule" ]; then sudo cp -p "$reboot_rule" "$reboot_backup"; reboot_had_rule=1; fi
+sudo mv -f "$reboot_candidate" "$reboot_rule"
+if ! sudo /usr/sbin/visudo -c; then
+  if [ "$reboot_had_rule" -eq 1 ]; then sudo mv -f "$reboot_backup" "$reboot_rule"; else sudo rm -f "$reboot_rule"; fi
+  echo 'remote-box-sudo: reboot rule failed full validation; previous policy restored' >&2
+  exit 1
+fi
+sudo rm -f "$reboot_backup"
+echo 'remote-box-sudo: reboot permission installed (exact systemctl reboot only)'
+if [ "${1:-}" = --enable-agent-reboot ]; then exit 0; fi
+fi
+
+# cap: tailnet
+# Join during the initial human root block, before later work depends on a DHCP address.
+# Existing OpenSSH keys stay in use; Tailscale SSH's interactive check mode stays disabled.
+if ! command -v tailscale >/dev/null 2>&1; then
+  tailscale_installer="$(mktemp)"
+  curl -fsSL https://tailscale.com/install.sh -o "$tailscale_installer"
+  sudo sh "$tailscale_installer"
+  rm -f "$tailscale_installer"
+fi
+sudo systemctl enable --now tailscaled
+if tailscale status --json | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")'; then
+  sudo tailscale set --ssh=false
+else
+  sudo tailscale up --ssh=false --hostname="$(hostname -s)"
+fi
+echo 'remote-box-sudo: tailnet joined; disable this trusted worker key expiry in the admin Machines page'
+
+# cap: boot-services
+# Start the existing user manager at boot, without requiring a console or graphical login.
+# Herdr keeps ownership of its native service; no second agent daemon is created here.
+sudo loginctl enable-linger "$(id -un)"
 
 # cap: apt-tools
 groups_before="$(id -nG "$USER")"
@@ -88,7 +153,7 @@ sudo env PATH="$node_bin:$PATH" "$node_bin/npx" -y playwright install-deps chrom
 sudo ln -sf "$HOME/.local/bin/claude" /usr/local/bin/claude
 codex_bin="$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -1)"
 [ -x "$codex_bin" ] || { echo "remote-box-sudo: no native codex binary under npm root; run remote-box-userspace.sh first" >&2; exit 1; }
-printf '#!/bin/sh\nexport AGENT_CODEX_BIN="%s"\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' "$codex_bin" \
+printf '#!/bin/sh\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' \
   | sudo tee /usr/local/bin/codex >/dev/null
 sudo chmod 755 /usr/local/bin/codex
 [ -x "$HOME/.local/bin/gitleaks" ] && sudo install -m 755 "$HOME/.local/bin/gitleaks" /usr/local/bin/gitleaks

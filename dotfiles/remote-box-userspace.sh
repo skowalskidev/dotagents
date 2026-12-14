@@ -53,6 +53,27 @@ fi
 npm install -g @openai/codex@latest playwright@latest bun@latest >/dev/null
 npx -y playwright install chromium >/dev/null
 
+# Python browser tests need the binding as well as Chromium. uv owns the isolated environment;
+# matching Node/Python versions reuse the same browser revision, without system pip or sudo.
+if ! command -v uv >/dev/null 2>&1; then
+  curl -fsSLo uv-install.sh https://astral.sh/uv/install.sh
+  UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 sh uv-install.sh
+fi
+playwright_version="$(node -p 'require(process.argv[1]+"/playwright/package.json").version' "$(npm root -g)")"
+uv run --no-project --with "playwright==$playwright_version" python3 -c 'from playwright.sync_api import sync_playwright' >/dev/null
+
+# ripgrep is required by native config checks. Respect an existing user-space rg just like an apt one.
+if ! command -v rg >/dev/null 2>&1; then
+  rg_version=16.0.0
+  rg_archive="ripgrep-$rg_version-x86_64-unknown-linux-musl.tar.gz"
+  rg_url="https://github.com/BurntSushi/ripgrep/releases/download/$rg_version/$rg_archive"
+  curl -fsSLo "$rg_archive" "$rg_url"
+  curl -fsSLo "$rg_archive.sha256" "$rg_url.sha256"
+  sha256sum --check --strict "$rg_archive.sha256"
+  tar -xzf "$rg_archive"
+  install -m 755 "${rg_archive%.tar.gz}/rg" "$HOME/.local/bin/rg"
+fi
+
 # Claude Code, Anthropic's native installer (downloaded to a file, then run)
 if [ ! -x "$HOME/.local/bin/claude" ]; then
   curl -fsSLo claude-install.sh https://claude.ai/install.sh && bash claude-install.sh
@@ -100,6 +121,12 @@ PY
   [ -d "$ANDROID_HOME/system-images/android-$api.0/google_apis/x86_64" ] || { echo "android: $img did not install" >&2; exit 1; }
   avdmanager list avd 2>/dev/null | grep -q 'Name: agent' || echo no | avdmanager create avd -n agent -k "$img" -d pixel_7 >/dev/null
   echo "android: java $jdk, sdk $api, avd agent"
+fi
+
+if [ -x "$HOME/.local/bin/hc" ]; then
+  bash "${AGENT_HOME:-$HOME/.agents}/dotfiles/herdr-startup.sh"
+else
+  echo 'herdr startup: run dotfiles/herdr-startup.sh after native hc installation'
 fi
 
 cd "$HOME" && rm -rf "$HOME/.cache/remote-box"

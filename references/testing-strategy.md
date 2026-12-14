@@ -259,6 +259,20 @@ waiting for an OOM or a timeout.**
    `/usr/bin/time -v` (Linux, "Maximum resident set size") or `/usr/bin/time -l` (macOS).
 4. Cap workers at the smallest of the tool default, cores minus one, and
    `floor(available GB x 0.75 / per-worker GB)`; pass the cap on the command line.
+DO count nested parallelism inside the admitted command: shards × workers per shard, plus browser,
+database and compiler processes. One lease does not make each child affordable. On a small box start
+with one shard and one worker, measure the combined peak RSS and CPU contention, then increase only
+within the same scope's memory and CPU budget. Size a Node heap from that command's actual cgroup
+limit with room for native allocations and children; do not copy the host's free RAM or raise a
+machine cap to hide an undersized heap. Check installed flags against the runtime's own docs
+([Node memory options](https://nodejs.org/api/cli.html#--max-old-space-sizesize-in-mib)).
+DO run timing gates under quiet CPU as well as healthy memory, preserve the original timing bar,
+and retry only failed cases or missing shards. Passing assertions and their original traces remain
+valid evidence; a timing control never fabricates a successful coverage-run manifest.
+DO give each concurrent job an independent mutable checkout/output directory and dependency cache.
+Freeze the tested source and preserve raw coverage before a later job can reset outputs. Reuse only
+immutable caches; a writable `node_modules` symlink is shared state, not job isolation. Keep personal
+launcher metadata locally ignored so it cannot enter the project's strict source snapshot.
 **NUMBER:** keep 25% of available memory free; on a box under 8 GB of RAM start at 1-2 workers. A
 start-time memory check alone does not hold memory down once jobs grow: GNU parallel's `--memfree`
 kills the youngest job when free memory later drops under half the limit
