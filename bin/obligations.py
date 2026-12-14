@@ -399,8 +399,17 @@ def store_add(root, row, blocking=True):
     path = Path(root) / STORE
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {"ts": _now(), **row}
-    with store_lock(root, blocking), open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row) + "\n")
+    with store_lock(root, blocking):
+        if row.get('report_key'):
+            for old in store_rows(root):
+                if old.get('source') != 'handoff' or old.get('session') != row.get('session') or old.get('from') != row.get('from'):
+                    continue
+                if old.get('report_key') == row['report_key'] or (not old.get('report_key') and
+                        (old.get('report') == row.get('report') and len(row.get('report', '')) < 1000
+                         or old.get('item') == row.get('item') and len(row.get('report', '')) < 140)):
+                    return None
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
     return row
 
 
@@ -498,6 +507,16 @@ def pr_states(root, numbers=()):
         except OSError:
             pass
     return out
+
+
+def queued_merge(row, fact):
+    """Fresh platform status can own the wait without altering the signed execution authority."""
+    if (not row.get('merge_order') or not isinstance(fact, dict) or
+            row.get('status') in ('simon', 'blocked') or waits_on_simon(row)):
+        return False
+    from decision_ledger import platform_queue_wait
+    native_head = fact.get('headRefOid')
+    return platform_queue_wait(fact, row.get('queue_head') or row.get('order_head') or native_head)
 
 
 def _decisions(root, session=""):
@@ -683,7 +702,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         since = _local(dcs.get("ts")) or now
         kind = "merge order" if dcs["action"] == "merge" else "order"
         d = {"id": "o-" + dcs["id"], "source": "decision", "owner": "t1", "pr": dcs["pr"], "since": since,
-             "session": dcs.get("session", ""), "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
+             "session": dcs.get("session", ""), "merge_order": dcs["action"] == "merge",
+             "order_head": dcs.get("head", ""), "queue_head": dcs.get("queue_head", ""),
+             "item": f"Simon's {kind} #{dcs['pr'] or '?'}: \"{dcs['quote'][:70]}\""}
         if dcs["action"] != "merge":
             d["next"] = (f"carry it out ({dcs.get('target_text') or dcs['quote']})"[:160] + "; when a guard or tool "
                          "blocks it, try every other allowed route before asking him")
@@ -702,6 +723,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             d["next"] = (f"queue #{dcs['pr']}: once CI is green on its head, gh pr merge {dcs['pr']} "
                          f"--match-head-commit <head sha>")
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
+        # Only this fresh PR snapshot can transfer the wait to the platform. The order stays open.
+        if facts and queued_merge(d, facts.get(d['pr'])):
+            d.update(platform_wait=True, status='waiting', next=f"Follow #{d['pr']} in GitHub's merge queue")
 
     for t, kind, when in _scheduled(root):
         if t.get('prompt', '').startswith('SESSION WAKE ['):
@@ -749,7 +773,7 @@ class ObligationSnapshot:
     def refresh(self):
         text = _ledger_text(self.root)
         with store_lock(self.root, blocking=False):
-            self.rows, _ = collect(self.root, text, self.sid, self.now, include_old=True, complete=True, facts={})
+            self.rows, _ = collect(self.root, text, self.sid, self.now, include_old=True, complete=True, facts=self.prs)
         for line, why in due(session_ledger(text, self.sid), events(), self.now):
             if not DONE.search(line):
                 continue
@@ -788,7 +812,7 @@ class ObligationSnapshot:
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url or "")
             if m:
                 query = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m[1]), json.dumps(m[2]), " ".join(
-                    f"p{n}:pullRequest(number:{n}){{state headRefOid url}}" for n in numbers[:100]))
+                    f"p{n}:pullRequest(number:{n}){{state headRefOid url mergeQueueEntry{{id}} autoMergeRequest{{enabledAt}}}}" for n in numbers[:100]))
                 raw = self.github_read(query)
                 try:
                     repo = ((json.loads(raw or "{}").get("data") or {}).get("repository") or {})
@@ -867,6 +891,12 @@ def reconcile_obligations(snapshot, prompt=""):
                 changed.append(store_add(root, {"t": "close", "id": r["id"], "ts": now,
                                                 "session": sid, "evidence": evidence}, blocking=False))
                 continue
+        if r.get('merge_order') and fact.get('state') == 'OPEN' and 'mergeQueueEntry' in fact and 'autoMergeRequest' in fact:
+            if queued_merge(r, fact):
+                proof = (fact.get('mergeQueueEntry') or {}).get('id') or (fact.get('autoMergeRequest') or {}).get('enabledAt')
+                changes['queue_mark'] = 'queued:' + str(proof)
+            elif str(r.get('queue_mark', '')).startswith('queued:'):
+                changes['queue_mark'] = 'departed:' + r['queue_mark']
         head = fact.get("headRefOid")
         if head and head != r.get("head"):
             changes["head"] = head
@@ -1130,6 +1160,8 @@ def stop_item_states(snapshot):
         if session_item(row, snapshot.sid):
             data = [str(Path(snapshot.root).resolve())] + [row.get(k) for k in (
                 'id','item','owner','state','next','head','reason','task_id','wake')]
+            if row.get('merge_order'):
+                data.append(row.get('queue_mark'))
             if owner_kind(row.get('owner')) in ('worker','self'):
                 data.append(['eta-current',worker_eta(snapshot,row)])
             linked=[[kind]+[t.get(k) for k in ('id','status','armed_session','listed_session','last_fired','result')]
@@ -1242,7 +1274,10 @@ def session_wake_requirement(snapshot):
                                        and not os.environ.get('CLAUDE_CODE_SESSION_ID')):
         return ''  # Native CronCreate is a Claude session tool, not a Codex capability.
     import scheduled_tasks
-    return scheduled_tasks.session_wake(snapshot.root, snapshot.sid, snapshot.rows)
+    check = [r for r in snapshot.rows if not r.get('platform_wait')]
+    if not check and snapshot.rows:
+        return ''
+    return scheduled_tasks.session_wake(snapshot.root, snapshot.sid, check)
 
 
 def quiet_session_wake(snapshot, prompt):
@@ -1449,6 +1484,8 @@ def continuation_gate(snapshot, said, require_wake=False, final=None):
                 acknowledged[str(row['id'])] = human_key(row)
     for r in snapshot.rows:
         if not session_item(r, snapshot.sid):
+            continue
+        if r.get('platform_wait'):
             continue
         label = f"{r['id']} ({r['item']})"
         if waits_on_simon(r):
@@ -1839,10 +1876,61 @@ def heartbeat_gate(root, sid, said, terminal="", transcript="", now=None):
     return continuation_gate(snapshot, said)
 
 
+PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.I | re.S)
+CHAT_TURN = re.compile(r"^\s*(?:❯|›|You said:|ChatGPT said:)\s+", re.M)
+
+
+def chat_comment(prompt, transcript='', before=None):
+    """Recover only words outside copied chat, or a prefix followed by a verified prior reply."""
+    pastes = [m for m in PASTED.finditer(prompt) if CHAT_TURN.search(m[1])]
+    if not pastes:
+        return None
+    outside = PASTED.sub('', prompt).strip()
+    if outside or not transcript or len(pastes) != 1:
+        return outside
+    first = pastes[0][1].strip().splitlines()[0]
+    index = _transcript_index()
+    # Only the pasted first line can hold a fused introduction. Match a real assistant opener.
+    from itertools import islice
+    for raw in islice(index.reverse_lines(transcript), 1000):
+        if b'"assistant"' not in raw or b'"end_turn"' not in raw:
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        msg = e.get('message') or {}
+        if e.get('type') != 'assistant' or e.get('isSidechain') or msg.get('stop_reason') != 'end_turn':
+            continue
+        if before and (_local(e.get('timestamp')) or float('inf')) > before:
+            continue
+        opener = index.content_text(msg.get('content')).strip().split('\n', 1)[0][:100]
+        if len(opener) >= 40 and opener in first:
+            return first[:first.index(opener)].strip()
+    return ''
+
+
+def report_prompt(prompt):
+    """A pasted single transport envelope is native; an envelope inside quoted chat is historical."""
+    prompt = prompt or ''
+    bare = prompt.strip()
+    if BLOCK_RE.fullmatch(bare) and len(list(BLOCK_RE.finditer(bare))) == 1:
+        return bare
+    pasted = PASTED.fullmatch(bare)
+    if pasted and BLOCK_RE.fullmatch(pasted[1].strip()) and len(list(BLOCK_RE.finditer(pasted[1]))) == 1:
+        return pasted[1].strip()
+    prompt = PASTED.sub('', prompt)
+    if CHAT_TURN.search(prompt):
+        prompt = prompt[:CHAT_TURN.search(prompt).start()]
+    return _strip_quoted(prompt)
+
+
 def handoffs(prompt):
     """[(sender, text)] for each worker or peer report in a prompt that asks the parent for a next step."""
     out = []
-    for m in BLOCK_RE.finditer(prompt or ""):
+    if '<' not in (prompt or ''):
+        return out
+    for m in BLOCK_RE.finditer(report_prompt(prompt)):
         body = m.group(3).strip()
         if READY_RE.search(body):
             sender = FROM_RE.search(m.group(2) or "")
@@ -1896,16 +1984,20 @@ def record_handoffs(root, prompt, session=""):
                     row.update(changes)
             event("ready", f"{sender} {text[:400]}")
             continue
-        if (not pr and not REPORT_ACTION.search(text) and not RELAY_RE.search(text)
-                and re.search(r"\bPASS\b|done, preserved:", text, re.I)):
+        if not REPORT_ACTION.search(text) and not RELAY_RE.search(text):
             event('ready',f'{sender} status recorded')
             continue
+        import hashlib
+        report_key = hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
         url = URL_RE.search(text)
         row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6], "relay": bool(RELAY_RE.search(text)),
                                "url": url.group(0).rstrip(").,>") if url else "",
-                               "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "", "report":text[:1000],
+                               "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "",
+                               "report_key": report_key, "report":text[:1000],
                                "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders or set()),
                                "session": session}, blocking=False)
+        if row is None:
+            continue
         event("ready", f"{sender} {text[:400]}")
         made.append(row)
         if existing is not None:
@@ -2375,7 +2467,7 @@ STOP = set("the and for that this with you your are was but not have has had its
 
 def own_words(text):
     """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
-    s = NOT_SIMON.sub("", text or "").strip()
+    s = re.sub(r"(?m)^\s*>[^\n]*$", "", NOT_SIMON.sub("", text or "")).strip()
     return "" if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or ACK.match(s) else s
 
 
@@ -2457,13 +2549,14 @@ def numbered_asks(asks, counts=None):
 
 def question_only(text):
     """A final reply addresses an information request. A request to act keeps its work verdict."""
-    plain = re.sub(r"^(?:(?:ok(?:ay)?|so|hey|please)[, ]+)+", "", text.strip(), flags=re.I)
+    plain = re.sub(r"^(?:(?:ok(?:ay)?|so|hey|please)[, ]+|https?://\S+\s+|\[image #\d+\]\s*)+", "", text.strip(), flags=re.I)
     if re.search(r"(?:[.!?;]\s+|\n|\b(?:and|then|also)\s+)(?:please\s+)?(?:merge|fix|build|deploy|"
                  r"implement|update|create|send|push|close|open|delete|remove|run|ship|check)\b", plain, re.I):
         return False
     return bool(re.match(r"(?:what|which|where|why|who|when|how|is|are|was|were|has|have|does|did|"
                          r"do (?:I|we)|(?:can|could|would) you (?:explain|tell|show|summarize)|"
-                         r"tell me|show me|give me|explain|describe|list|summarize)\b", plain, re.I))
+                         r"tell me|show me|give me|explain|describe|list|summarize|(?:more|another) examples?(?: of| from)?|for context)\b", plain, re.I)
+                or re.search(r"\bright(?:\?|\s+because\b|$)", plain, re.I))
 
 
 def pending_reply_asks(ledger, sid):
@@ -2534,13 +2627,17 @@ def transcript_answers(path, sid, asks, since, prior):
         content = index.content_text(attachment.get('prompt') if queued else msg.get('content'))
         if not content:
             continue  # tool results do not start a user turn
-        origin = e.get('origin') or {}
-        human = (isinstance(origin, dict) and origin.get('kind') in (None, 'human') and
-                 e.get('turnOrigin') in (None, 'human') and e.get('promptSource') in (None, 'typed', 'queued', 'queued_command'))
-        for part in split_asks(own_words(content) if human else ''):
+        origin = attachment.get('origin', e.get('origin')) or {}
+        human = (not attachment.get('isMeta') and not attachment.get('isSidechain') and
+                 isinstance(origin, dict) and origin.get('kind') in (None, 'human') and
+                 e.get('turnOrigin') in (None, 'human') and
+                 e.get('promptSource') in (None, 'typed', 'queued', 'queued_command'))
+        comment = chat_comment(content, path, before=ts) if human and '<pasted_content' in content else None
+        words = own_words(comment if comment is not None else content) if human else ''
+        for part in split_asks(words):
             if part in wanted and e.get('uuid'):
                 inputs.append((ts, part, e['uuid'], final))
-        if not queued:
+        if not queued or not words:
             final = None  # A different user/peer turn cannot borrow this final.
     # Pair in source order, including unanswered occurrences. A repeated question must not
     # reuse a prior final while its own transcript record is still being flushed.
@@ -2578,17 +2675,27 @@ def reconcile_replies(root, ledger, payload):
                 prior.setdefault(row['evidence']['input'], set()).add(row['id'])
         evidence = transcript_answers(path, sid, asks, min(x[0] for x in missing), prior)
         if evidence:
+            # Decisions and scheduled tasks already represent real work; a reply must not clone it.
+            actions = [questions[i] for i in evidence if not question_only(questions[i])]
+            decisions = _decisions(root, sid) if actions else []
+            tasks = [t for t, _, _ in (_scheduled(root) if actions else []) if t.get('status') == 'pending' and sid == t.get('session')]
+            repo_url = _repo_url(root) if any('/pull/' in q for q in actions) else ''
+            decision_work = [dict(id='o-' + d['id'], item=d['quote'], pr=d['pr']) for d in decisions]
+            scheduled_work = [dict(id='task-' + str(t['id']), item=t.get('prompt', '')) for t in tasks]
             with store_lock(root, blocking=False):
                 items, overrides = store_state(root)
                 ledger_work = ledger_items(ledger, session=sid, include_old=True)[0]
-                work = [r for r in items.values() if r.get('session') == sid] + ledger_work
+                work = [r for r in items.values() if r.get('session') == sid and r['state'] in ('open','blocked')]
+                work += ledger_work + decision_work + scheduled_work
                 with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
                     for ident, proof in evidence.items():
                         if prefix + ident in overrides:
                             continue
                         ask = questions[ident]
+                        named_ask = (re.sub(re.escape(repo_url) + r'/pull/(\d+)\b', r'#\1', ask, flags=re.I)
+                                     if repo_url else ask)
                         if not question_only(ask) and not any(
-                                row.get('item') == ask or _named(row, ask) for row in work):
+                                row.get('item') == ask or _named(row, named_ask) for row in work):
                             # A conversational answer is never a completion receipt for an untracked action.
                             action_id = 'work-' + ident
                             if action_id not in items:
@@ -2758,6 +2865,7 @@ def main(argv):
         c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
         c.add_argument("--root")
     sub.add_parser("hook")
+    sub.add_parser("chat-comment")
     replies = sub.add_parser("answered-input")
     replies.add_argument("ledger")
     hb = sub.add_parser("heartbeat", help="the five stall checks for a driving session; exit 1 on any finding")
@@ -2793,6 +2901,13 @@ def main(argv):
                                capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
             except Exception:  # noqa: BLE001 - cleanup never fails the event
                 pass
+        return 0
+    if a.cmd == 'chat-comment':
+        payload = json.load(sys.stdin)
+        comment = chat_comment(payload.get('prompt') or '', payload.get('transcript_path') or '')
+        if comment is None:
+            return 1
+        print(comment)
         return 0
     if a.cmd == "answered-input":
         payload = json.load(sys.stdin)

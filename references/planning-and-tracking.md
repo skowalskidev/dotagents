@@ -245,6 +245,11 @@ progress or peer reply cannot cover a human question. PRs, worker assignments an
 keep their own evidence requirements. A substantive request with no tracked work receives an owned
 work item. No separate reconciliation note is needed merely to acknowledge the input.
 
+A pasted terminal conversation supplies historical evidence. Intake retains the original paste and
+records the new commentary separately. Worker reports inside it do not reopen delivered work.
+A fresh matching-head queue entry or armed auto-merge request puts the existing merge order in
+platform wait. Check the queue again after ejection or head change. Only an observed merge completes it.
+
 ### Open obligations
 
 Simon, 2026-12-08: "add a class fix for not following through with agreed on tasks and sub tasks and checking

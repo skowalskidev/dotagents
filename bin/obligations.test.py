@@ -1000,5 +1000,84 @@ ob.settle_report_deliveries(s, "box/t3 delivered its walk link https://example.t
 check(sum(row.get("source")=="handoff" for row in s.rows)==2 and any(row["id"]=="work" for row in s.rows),
       "delivering a report preserves underlying work, explicit requests and data requests")
 
+# A fresh native queue entry is platform-owned waiting. Keep the order until actual merge.
+with tempfile.TemporaryDirectory() as case:
+    root = Path(case)
+    sha = 'a' * 40
+    order = dict(id='decision', action='merge', session='queue', status='pending', pr='2336', head=sha,
+                 quote='merge after regression checks', ts='2026-12-14T13:48:00Z')
+    with patch.object(ob,'_decisions',return_value=[order]), patch.object(ob,'_stop_mark',return_value=root/'gate.json'), \
+            patch.object(ob,'refused_config',return_value=[]):
+        snapshot = ob.ObligationSnapshot(root,'queue')
+        for entry, auto, head, covered in ((dict(id='native'),None,sha,True),
+                (None,dict(enabledAt='2026-12-14T13:48:01Z'),sha,True),
+                (None,None,sha,False),(dict(id='stale'),None,'b'*40,False)):
+            snapshot.prs={'2336':dict(state='OPEN',headRefOid=head,mergeQueueEntry=entry,autoMergeRequest=auto)}
+            ob.reconcile_obligations(snapshot)
+            row = next(r for r in snapshot.rows if r['id']=='o-decision')
+            check(bool(row.get('platform_wait'))==covered, 'only fresh same-head platform work covers a merge order')
+            if covered:
+                check(row['next'].startswith('Follow #2336') and not ob.continuation_gate(snapshot,'Status.'),
+                      'queued order remains open and cannot demand queueing again')
+            else:
+                check('queue #2336' in row['next'], 'ejection or a changed head restores actionable order')
+
+        armed = dict(state='OPEN', headRefOid=sha, mergeQueueEntry=dict(id='native',headCommit=dict(oid=sha)))
+        check(ob.queued_merge(dict(merge_order=True),armed), 'legacy empty authority head can observe an existing platform wait')
+        check(not ob.queued_merge(dict(merge_order=True,order_head='b'*40), armed) and
+              ob.queued_merge(dict(merge_order=True,order_head='b'*40,queue_head=sha), armed),
+              'execution head tracks the platform wait independently of original authorization')
+        check(ob.queued_merge(dict(merge_order=True,order_head=sha), dict(armed,mergeQueueEntry=dict(id='native',headCommit=dict(oid='c'*40)))),
+              'a synthetic merge-group SHA does not invalidate a native queue entry on the matching PR')
+
+        # A reply to the merge URL covers the typed request without duplicating its signed order.
+        ask = 'merge https://github.com/example/project/pull/2336'
+        ledger = '## 2026-12-14T13:48:00Z · ask · session queue\n\n```\n'+ask+'\n```\n'
+        trace = root/'trace.jsonl'
+        trace.write_text(''.join(json.dumps(dict(type=kind,uuid=kind,sessionId='queue',
+                timestamp='2026-12-14T13:48:00Z',message=msg))+'\n' for kind,msg in (
+                ('user',dict(content=ask)),('assistant',dict(stop_reason='end_turn',content='Queued.')))))
+        with patch.object(ob,'_repo_url',return_value='https://github.com/example/project'):
+            check(ob.reconcile_replies(root,ledger,dict(session_id='queue',transcript_path=str(trace))),
+                  'native reply addresses a merge URL')
+        check(not any(r.get('source')=='request' for r in ob.store_rows(root)),
+              'existing merge order owns the work without a second self-owned task')
+
+# Old quoted worker envelopes are evidence, while genuine transport remains actionable.
+with tempfile.TemporaryDirectory() as case:
+    root = Path(case)
+    wire = '<hc from="worker">DATA REQUEST: provide the missing sample</hc>'
+    prompt = '<pasted_content id="sample">'+wire+'</pasted_content id="sample">'
+    real = ob.record_handoffs(root,prompt,'original')
+    check(len(real)==1,'whole pasted worker transport retains a real data request')
+    ob.store_add(root,dict(t='close',id=real[0]['id'],evidence='sample delivered'))
+    check(not ob.record_handoffs(root,wire,'original'), 'duplicate closed report cannot acquire a new id')
+    check(bool(ob.record_handoffs(root,wire.replace('missing sample','updated new sample'),'other')),
+          'a different actionable report is retained')
+    past_reply = 'The check still fires twice for the same answered question.'
+    chat = '<pasted_content id="copied">more examples of it still happening '+past_reply+'\n❯ '+wire+'\n❯ merge #2336</pasted_content id="copied">'
+    trace = root/'chat.jsonl'
+    trace.write_text(json.dumps(dict(type='assistant',message={'content':past_reply,'stop_reason':'end_turn'}))+'\n')
+    check(not ob.handoffs(chat) and not ob.handoffs('> '+wire) and not ob.handoffs('```\n'+wire+'\n```'),
+          'terminal chat, Markdown quotations and fenced reports never mint worker work')
+    check(ob.chat_comment(chat,str(trace))=='more examples of it still happening' and
+          ob.chat_comment('Explain this.\n'+chat,str(trace))=='Explain this.',
+          'only genuine commentary survives a fused or separate chat paste')
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    (root/'.git/info/exclude').write_text('.context/\n')
+    conf = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, HOME=str(root/'home'), AGENT_HOME=str(conf), AGENT_INTENT_LEDGER='on', CLAUDE_PROJECT_DIR=str(root))
+    payload = dict(cwd=str(root),session_id='paste',transcript_path=str(trace))
+    for supplied in (prompt,chat):
+        subprocess.run(['bash',str(conf/'hooks/intent-ledger.sh'),'submit'],env=env,cwd=root,text=True,
+                       input=json.dumps(dict(payload,prompt=supplied)),capture_output=True,check=True)
+    ledger = (root/'.context/intent-ledger.md').read_text()
+    check([r[2] for r in ob.ledger_asks(ledger,'paste')]==['more examples of it still happening'] and
+          ledger.count('· peer · session paste')==2 and chat in ledger,
+          'native intake preserves opaque history while recording exactly one genuinely new comment')
+
+    check(not ob.record_handoffs(root,'<hc from="worker">REPORT TO ORCHESTRATOR: the confirmation finished successfully.</hc>','original'),
+          'plain worker status needs no PASS keyword to remain quiet')
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
