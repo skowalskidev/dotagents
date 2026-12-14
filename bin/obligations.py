@@ -423,6 +423,8 @@ def store_state(root):
             target = str(r.get("id", ""))
             hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
             for o in hits:
+                if t == 'block' and o['state'] == 'superseded':
+                    continue  # A waiting-state note cannot revive an older delivery report.
                 if r.get("session"):
                     o["touched_session"] = r["session"]
                 if t == "update":
