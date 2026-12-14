@@ -33,6 +33,11 @@ ACTIONS = STATE / "guarded-rollback-actions.jsonl"
 SHA = re.compile(r"[0-9a-f]{40}")
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_AGE = 3600
+SOURCE_ADAPTERS = {"rollout-deploy-history": "github-deploy-history",
+                   "rollout-provider-history": "provider-status-history"}
+SOURCE_TRIGGERS = set(SOURCE_ADAPTERS) | {
+    "rollout-telemetry-coverage", "rollout-config-coverage", "rollout-audit-capture",
+    "rollout-telemetry-diagnostic", "rollout-config-diagnostic", "rollout-audit-diagnostic"}
 
 
 def instant(value):
@@ -381,6 +386,15 @@ def same_rollout(a, b):
     return all(left.get(k) == right.get(k) for k in ("repo", "original_pr", "original_merge_sha", "exposed_at", "session_id", "switch"))
 
 
+def manual_held(receipt):
+    """Manual scope is a durable veto. A later agent-written auto marker cannot release it."""
+    if scope_of(receipt).get("mitigation_mode") == "manual":
+        return True
+    import data_broker
+    return any(same_rollout(receipt, row) and scope_of(row).get("mitigation_mode") == "manual"
+               and data_broker.verify_result_receipt(row) for row in signed_rows(EVIDENCE))
+
+
 def newest(receipt, path=EVIDENCE):
     import data_broker
     assessment = receipt.get("template_id") or (receipt.get("template") or {}).get("id")
@@ -401,6 +415,110 @@ def newest(receipt, path=EVIDENCE):
         return measured, fetched, index
     latest = max(enumerate(rows), key=order)[1]
     return latest.get("sig") == receipt.get("sig")
+
+
+def companion(assessment, role, adapter, now=None, path=EVIDENCE):
+    """Newest home source receipt, not an arbitrary returned status flag.
+
+    Select the latest role verdict before checking its shape/health, so a failed or malformed
+    source read cannot revive an older clear result. A later checkpoint also supersedes old checks.
+    """
+    import data_broker
+    now = now or dt.datetime.now(dt.timezone.utc)
+    wanted = source_window(assessment)
+    if not wanted:
+        return None
+    candidates = [row for row in signed_rows(path)
+        if same_rollout(row, assessment) and isinstance(row.get("template"), dict)
+        and row["template"].get("role") == role and data_broker.verify_result_receipt(row)]
+    if not candidates:
+        return None
+    def order(item):
+        index, row = item
+        fetched = instant(row.get("at"))
+        window = source_window(row)
+        # Malformed source observations are vetoes. Their read time cannot supply health.
+        end = window[1] if window and fetched and window[1] <= fetched else fetched
+        return end or dt.datetime.max.replace(tzinfo=dt.timezone.utc), fetched or now, index
+    selected = max(enumerate(candidates), key=order)[1]
+    fetched = instant(selected.get("at"))
+    window = source_window(selected)
+    rows = selected.get("result")
+    if (scope_of(selected).get("mitigation_mode") == "manual"
+            or selected["template"].get("adapter") != adapter or window != wanted or not fetched
+            or not wanted[1] <= fetched <= now or (now - wanted[1]).total_seconds() > MAX_AGE
+            or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)):
+        return None
+    row = rows[0]
+    if row.get("read_complete") is not True or type(row.get("source_gap_count")) is not int or row["source_gap_count"] != 0:
+        return None
+    return selected
+
+
+def zero_counters(receipt, *fields):
+    if not receipt or len(receipt.get("result") or []) != 1:
+        return False
+    row = receipt["result"][0]
+    return bool(fields) and all(type(row.get(field)) is int and row[field] == 0 for field in fields)
+
+
+def deploy_history_clear(assessment):
+    observed = companion(assessment, "rollout-deploy-history", "github-deploy-history")
+    return zero_counters(observed, "other_deploy_count", "other_code_change_count")
+
+
+def provider_history_clear(assessment):
+    observed = companion(assessment, "rollout-provider-history", "provider-status-history")
+    if not zero_counters(observed, "provider_incident_count", "provider_maintenance_count"):
+        return False
+    providers = observed["template"].get("providers")
+    if not isinstance(providers, list) or not providers:
+        return False
+    hosts = []
+    for provider in providers:
+        if not isinstance(provider, dict) or provider.get("host") not in ("status.supabase.com", "www.cloudflarestatus.com"):
+            return False
+        components = provider.get("components")
+        if (not isinstance(components, list) or not 1 <= len(components) <= 100
+                or not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value) for value in components)
+                or len(set(components)) != len(components)):
+            return False
+        hosts.append(provider["host"])
+    if len(set(hosts)) != len(hosts):
+        return False
+    row = observed["result"][0]
+    return all(type(row.get(key)) is int and row[key] == len(providers)
+               for key in ("providers_checked", "providers_expected"))
+
+
+def required_companions_clear(assessment):
+    required = (assessment.get("template") or {}).get("requires_companions", [])
+    if (not isinstance(required, list) or not all(isinstance(role, str) for role in required)
+            or len(set(required)) != len(required)):
+        return False
+    predicates = {"rollout-deploy-history": deploy_history_clear,
+                  "rollout-provider-history": provider_history_clear}
+    # Unknown coverage, diagnostic counters and a generic read_complete flag grant no health proof.
+    return all(role in predicates and predicates[role](assessment) for role in required)
+
+
+def assessments_for_source(trigger):
+    """Re-evaluate latest required primary verdicts after a companion arrives, without an orch turn."""
+    import data_broker
+    role = (trigger.get("template") or {}).get("role")
+    if role not in SOURCE_TRIGGERS:
+        return [trigger]
+    candidates = []
+    for row in signed_rows(EVIDENCE):
+        template = row.get("template") or {}
+        if not isinstance(template, dict):
+            continue
+        required = template.get("requires_companions")
+        if (isinstance(template, dict) and template.get("role") not in SOURCE_TRIGGERS
+                and isinstance(required, list) and role in required and same_rollout(row, trigger)
+                and data_broker.verify_result_receipt(row) and newest(row)):
+            candidates.append(row)
+    return candidates
 
 
 def owned_merge(receipt, cwd, gh, path=MERGES):
@@ -473,16 +591,19 @@ def verified(receipt, now=None):
     return (receipt.get("t") == "data-broker-result" and data_broker.verify_result_receipt(receipt)
             and at is not None and window is not None and exposed is not None
             and exposed <= window[0] < window[1] <= at <= now
-            and 0 <= (now - window[1]).total_seconds() <= MAX_AGE and newest(receipt))
+            and 0 <= (now - window[1]).total_seconds() <= MAX_AGE and newest(receipt)
+            and not manual_held(receipt) and required_companions_clear(receipt))
 
 
 def action(receipt):
+    if manual_held(receipt):
+        return "none"
     if assess(receipt) not in ("hard", "srm"):
         return "none"
     rows = receipt.get("result") or []
     qualifying = [row for row in rows if isinstance(row, dict)
                   and assess(dict(receipt, result=[row])) in ("hard", "srm")
-                  and mitigation_checks(row)]
+                  and mitigation_checks(row, receipt)]
     if not qualifying:
         return "none"  # An SRM diagnosis alone does not prove attribution or complete telemetry.
     scope = scope_of(receipt)
@@ -505,13 +626,14 @@ def action(receipt):
     return "switch-off"
 
 
-def mitigation_checks(row):
+def mitigation_checks(row, receipt=None):
     """These values must come from the approved source query, never watcher/literal status flags."""
     checkpoint = row.get("checkpoint")
     source = checkpoint if isinstance(checkpoint, dict) else row
     traffic = "traffic_test_reasons_execute" if isinstance(checkpoint, dict) else "test_traffic_excluded"
-    return all(source.get(key) is value for key, value in ((traffic, True),
+    return (all(source.get(key) is value for key, value in ((traffic, True),
         ("telemetry_complete", True), ("provider_outage", False), ("other_deploy", False)))
+        and (receipt is None or required_companions_clear(receipt)))
 
 
 def zero_time(receipt):
@@ -591,17 +713,21 @@ def complete_landed_delta(cwd, original):
         return False
 
 
-def github(cwd):
+def github(cwd, capability="github.write"):
     import connector_registry as cr
-    routes, _, _ = cr.resolve("github.write", cwd)
+    if capability not in ("github.read", "github.write"):
+        raise ValueError("unsupported GitHub capability")
+    routes, _, _ = cr.resolve(capability, cwd)
     blocked = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR"}
     base = {k: v for k, v in os.environ.items() if k not in blocked}
     base["GH_HOST"] = "github.com"
     for candidate in routes:
-        if candidate.get("blocker") or candidate.get("readOnly") is True:
+        if candidate.get("blocker") or capability == "github.write" and candidate.get("readOnly") is True:
             continue
         provider, route_id = candidate["provider"], candidate["route"]
-        _, raw, _ = cr.locate(provider, route_id, cwd)
+        root, raw, project = cr.locate(provider, route_id, cwd)
+        if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
+            continue
         cli = raw.get("cli") or {}
         profile = cli.get("profile")
         if cli.get("name") != "gh" or not profile:
@@ -613,6 +739,8 @@ def github(cwd):
             cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: named GitHub login unavailable")
             continue
         env = dict(base, GH_TOKEN=token.stdout.strip())
+        if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
+            continue
         identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=15)
         try:
             login = json.loads(identity.stdout).get("login") if identity.returncode == 0 else None
@@ -621,7 +749,12 @@ def github(cwd):
         if not login or login.lower() != profile.lower():
             cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: GitHub identity mismatch")
             continue
-        def run(args, env=env, provider=provider, route_id=route_id):
+        def run(args, env=env, provider=provider, route_id=route_id, root=root, raw=raw, project=project):
+            if capability == "github.read" and (len(args) != 2 or args[0] != "api"
+                    or not isinstance(args[1], str) or not args[1].startswith("repos/")):
+                raise RuntimeError("the read route accepts only one fixed GET endpoint")
+            if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
+                raise RuntimeError("GitHub route is in its connector quiet window")
             got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
             cr.record(provider, route_id, "fail" if got.returncode else "ok", cwd,
                       reason="guarded rollback: scoped GitHub operation " + ("failed" if got.returncode else "succeeded"))
@@ -632,8 +765,9 @@ def github(cwd):
             except ValueError:
                 return got.stdout.strip()
         run.environment = env
+        run.route = {"provider": provider, "route": route_id}
         return run
-    raise RuntimeError("no verified write-capable GitHub route")
+    raise RuntimeError("no verified " + capability + " route")
 
 
 @contextlib.contextmanager
@@ -670,22 +804,47 @@ def dispatch_result(receipt, cwd):
         return "guarded rollback: not a rollout observation"
     import data_broker
     trusted = data_broker.verify_result_receipt(receipt)
+    if trusted and scope_of(receipt).get("mitigation_mode") != "manual":
+        try:
+            targets = assessments_for_source(receipt)
+        except Exception:
+            return "guarded rollback: source receipt could not resolve a current assessment"
+    else:
+        targets = [receipt]
+    if not targets:
+        return "guarded rollback: source receipt recorded; no current assessment requires it"
+    outcomes = []
+    for target in targets:
+        try:
+            result = dispatch_checked(target, cwd)
+        except Exception as exc:
+            result = "guarded rollback: blocked by " + type(exc).__name__ + "; inspect the task's source evidence"
+        outcomes.append(result)
+        if trusted:
+            record_outcome(target, receipt, result)
+    return "; ".join(dict.fromkeys(outcomes))
+
+
+def record_outcome(receipt, trigger, result):
+    """The source callback records its primary assessment and replies to its original worker."""
+    import data_broker
     try:
-        result = dispatch_checked(receipt, cwd)
-    except Exception as exc:
-        result = "guarded rollback: blocked by " + type(exc).__name__ + "; inspect the task's source evidence"
-    if trusted and assess(receipt) in ("hard", "srm"):
+        diagnosed = assess(receipt)
+    except (TypeError, ValueError, OverflowError):
+        diagnosed = "none"
+    if diagnosed in ("hard", "srm"):
         seen = [r for r in signed_rows(ACTIONS) if r.get("t") == "guarded-rollback-outcome"
-                and r.get("receipt_sig") == receipt.get("sig") and r.get("summary") == result]
+                and r.get("receipt_sig") == receipt.get("sig") and r.get("trigger_sig") == trigger.get("sig")
+                and r.get("summary") == result]
         if not seen:
             append_receipt(ACTIONS, dict(t="guarded-rollback-outcome", scope=scope_of(receipt),
-                at=dt.datetime.now(dt.timezone.utc).isoformat(), receipt_sig=receipt.get("sig"), summary=result))
+                at=dt.datetime.now(dt.timezone.utc).isoformat(), receipt_sig=receipt.get("sig"),
+                trigger_sig=trigger.get("sig"), summary=result))
             import worker_liveness
             terminal = receipt.get("terminal")
             target = worker_liveness.hc_json(["get", terminal]) if terminal else {}
             if target.get("created_ms") == receipt.get("terminal_birth") and target.get("created_ms") is not None:
                 data_broker.reply(receipt.get("task", "guarded-rollout"), terminal, result)
-    return result
 
 
 def dispatch_checked(receipt, cwd):
@@ -693,6 +852,8 @@ def dispatch_checked(receipt, cwd):
     scope = scope_of(receipt)
     if not scope.get("original_pr"):
         return "guarded rollback: not a rollout observation"
+    if manual_held(receipt):
+        return "guarded rollback: manual operator hold; report the evidence to the task owner"
     if not verified(receipt):
         return "guarded rollback: refused invalid or stale home receipt"
     if not repository_matches(cwd, scope.get("repo")):
@@ -844,9 +1005,13 @@ def queue_revert(receipt, cwd, gh):
                                   check=True, capture_output=True, text=True, timeout=5).stdout.strip()
             if not exact_inverse(tree, sha, base, candidate):
                 raise RuntimeError("candidate is not the complete exact reverse tree")
+            if not verified(receipt):
+                raise RuntimeError("source evidence changed before publishing the revert")
             subprocess.run(["git", "-C", str(tree), "push", "origin", "HEAD:" + branch],
                            check=True, capture_output=True, text=True, timeout=30)
             body = "Guarded rollback of #" + original + ". Confirmed " + assess(receipt) + "; signed home evidence retained."
+            if not verified(receipt):
+                raise RuntimeError("source evidence changed before creating the revert PR")
             gh(["pr", "create", "--repo", repo, "--base", default, "--head", branch,
                 "--title", "Revert " + str(original_pr.get("title") or ("#" + original)), "--body", body])
         except Exception:

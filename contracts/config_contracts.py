@@ -1915,6 +1915,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A confirmed rollout failure is mitigated while Simon sleeps without granting unrelated writes or losing newer work.",
         "purpose": "Verifies signed home measurements and native deployment ownership, clamps the named switch and queues an exact revert at its existing ship bar.",
         "criteria": [
+            "A signed manual mitigation scope always blocks automatic writes; required companion roles must match their owning adapters, latest exact-window source evidence and supported coverage predicates. Diagnostics and unknown coverage never clear a requirement.",
             "HARD errors and SRM are computed from source-bound aggregates and immutable template thresholds; soft, equal-control, incomplete, stale and confounded results never mitigate.",
             "Native successful merge execution plus GitHub MERGED proves ownership; deployed-only proof pins the workflow, completed run and original merge SHA, never an agent-written assertion.",
             "Switch-off uses only the named provisioned zero-value adapter with strict single-row bounds and no redirects; an uncleared zero or explicit absent switch permits an exact inverse revert.",

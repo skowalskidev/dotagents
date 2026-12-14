@@ -1596,6 +1596,11 @@ DO bind its home-owned `rollout_scope` to `repo`, `original_pr`, `original_merge
 that scope, `exposed_at`, the immutable query/template digest, aggregate rows and thresholds. The runtime validates
 the signature and the source window (after exposure, ending at most 1 hour ago), then computes HARD/SRM itself. A watcher-written
 `confirmed` boolean, PR body, branch name or copied approval is never proof or authority.
+DO retain `rollout_scope.mitigation_mode=manual` while the operator hold or any source-validation gap
+is open. This hold always prevents switch-off and revert authorization, even with complete metrics.
+A signed manual observation latches that veto for the same immutable rollout across later callbacks
+and checkpoints. A later `auto` marker cannot release it. Use a new validated rollout scope; an
+in-place release requires a native operator-proof path, which this runtime does not provide.
 
 DO retain native execution proof with `decision_ledger.py hook` PostToolUse or
 `guarded_rollback.py capture --file <native hook payload>`: the runtime re-reads the actual successful
@@ -1635,6 +1640,35 @@ DO use the newest relevant assessment for each template in the same rollout. Ran
 end, then fetch time: re-reading an old failing window cannot revive it after a newer healthy window.
 A newer malformed assessment is a conservative veto. Switch-state and offset-log detail templates
 are observations, not complete health verdicts; they do not cancel the qualifying assessment alone.
+
+DO declare additional source checks in the home primary template's `requires_companions` list.
+The runtime joins signed broker receipts by immutable rollout scope and the exact source window,
+ending at most 1 hour ago. The latest role verdict wins; a newer failed, partial or malformed read
+vetoes older clear evidence. A signature or returned `read_complete` alone is insufficient: the
+home template role and owning adapter must match a supported source predicate. Every mitigation
+write rechecks the primary verdict and its required companions, including before publishing a revert.
+
+DO use `rollout-deploy-history` only with `github-deploy-history`: require the home reader's complete
+timeline, zero source gaps, zero other deployments and zero other code changes. Use
+`rollout-provider-history` only with `provider-status-history`: require complete named-provider
+incident and maintenance history, zero source gaps and zero overlapping incident/maintenance counts.
+Its immutable `providers` inventory names unique allowed hosts and nonempty component/region IDs;
+the observed expected/checked counts must equal that inventory. A green current status cannot clear
+a historical window. Source readers remain bounded GETs through their verified read route, with
+quiet-window and deadline checks; the shared GitHub runner refuses mutation arguments on a read route.
+
+DO keep `rollout-telemetry-diagnostic`, `rollout-config-diagnostic` and `rollout-audit-diagnostic`
+diagnostic only. They cannot satisfy required `rollout-telemetry-coverage`, `rollout-config-coverage`
+or `rollout-audit-capture`; those unknown coverage predicates fail closed. Best-effort client events,
+HTTP 204 ingestion responses, untagged aggregate gateway requests and positive log volume do not
+establish arm request denominators, durable delivery, audit-warning capture or environment coverage.
+Unknown provider region/components remain a source gap. The actual watch stays manual until these
+sources and affected-path attribution exist and are validated; product instrumentation is separate work.
+
+DO feed every signed scoped source receipt, including incomplete reads, back to `dispatch_result`.
+A later companion re-evaluates the newest required primary assessment directly, so it needs no
+orchestrator turn. A healthy primary supersedes older harm from the same metric template. Keep
+different metric assessments separate; healthy assignment counts do not erase an attributed error spike.
 
 DO set `switch` to an approved connector adapter, never arbitrary shell or SQL. The supplied
 `supabase-flag` adapter uses `provider`, `route`, `table`, `key`, `value`, `field` and `zero_value`

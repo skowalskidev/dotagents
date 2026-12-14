@@ -49,6 +49,17 @@ def receipt(row=None):
 
 
 class Assessment(unittest.TestCase):
+    def test_manual_operator_hold_prevents_any_automatic_mutation(self):
+        data=receipt()
+        data["scope"]["mitigation_mode"]="manual"
+        self.assertEqual(gr.action(data),"none")
+        with patch.object(gr,"verified",return_value=True),patch.object(gr,"github") as github, \
+             patch.object(gr,"zero_switch") as zero,patch.object(gr,"queue_revert") as revert:
+            self.assertIn("manual operator hold",gr.dispatch_checked(data,"/fixture"))
+            github.assert_not_called()
+            zero.assert_not_called()
+            revert.assert_not_called()
+
     def test_confirmed_hard_reverts(self):
         self.assertEqual(gr.action(receipt()), "revert")
 
@@ -348,6 +359,175 @@ class NativeOwnership(unittest.TestCase):
             self.assertFalse(gr.owned_merge(data, "/fixture", lambda args: original))
 
 
+class CompanionSources(unittest.TestCase):
+    def setUp(self):
+        self.primary=receipt()
+        self.role="rollout-deploy-history"
+        self.adapter="github-deploy-history"
+        self.rows=[]
+        self.addCleanup(patch.stopall)
+        patch.object(gr,"signed_rows",side_effect=lambda path: self.rows).start()
+
+    def sign(self,row):
+        row["result_sha256"]=data_broker.digest(row["result"])
+        row["template_sha256"]=data_broker.digest(row["template"])
+        row["sig"]=gr.dl._sig(row)
+        return row
+
+    def source(self,role=None,adapter=None,**changes):
+        row=copy.deepcopy(self.primary)
+        role,adapter=role or self.role,adapter or self.adapter
+        row["template"]=dict(id=role,role=role,adapter=adapter,providers=[
+            dict(host="status.supabase.com",components=["fixture-region"]),
+            dict(host="www.cloudflarestatus.com",components=["fixture-workers"])])
+        row["template_id"]=role
+        row["result"]=[dict(window_start=self.primary["result"][0]["window_start"],window_end=self.primary["result"][0]["window_end"],
+            read_complete=True,source_gap_count=0,other_deploy_count=0,other_code_change_count=0,
+            provider_incident_count=0,provider_maintenance_count=0,providers_checked=2,providers_expected=2,**changes)]
+        return self.sign(row)
+
+    def test_complete_same_rollout_window_and_source_role_join(self):
+        self.rows=[self.source()]
+        self.assertTrue(gr.deploy_history_clear(self.primary))
+        self.rows=[self.source("rollout-provider-history","provider-status-history")]
+        self.assertTrue(gr.provider_history_clear(self.primary))
+
+    def test_missing_signature_role_adapter_or_window_refuses(self):
+        original=self.source()
+        self.assertIsNone(gr.companion(self.primary,self.role,self.adapter))
+        for change in ("signature","role","adapter","window"):
+            row=copy.deepcopy(original)
+            if change=="signature": row["sig"]="forged"
+            elif change=="role": row["template"]["role"]="arbitrary-worker-status"
+            elif change=="adapter": row["template"]["adapter"]="supabase-sql"
+            else: row["result"][0]["window_start"]=(gr.instant(row["result"][0]["window_start"])-dt.timedelta(minutes=1)).isoformat()
+            if change!="signature": self.sign(row)
+            self.rows=[row]
+            self.assertIsNone(gr.companion(self.primary,self.role,self.adapter),change)
+
+    def test_different_immutable_rollout_never_joins(self):
+        for key,value in (("repo","other/repo"),("original_pr","999"),("original_merge_sha",B),("session_id","other-session"),
+                          ("exposed_at","2026-01-01T00:00:00Z"),("switch",dict(adapter="other"))):
+            row=self.source()
+            row["scope"][key]=value
+            self.rows=[self.sign(row)]
+            self.assertFalse(gr.deploy_history_clear(self.primary),key)
+
+    def test_latest_failed_or_incomplete_read_vetoes_older_clear(self):
+        good=self.source()
+        for key,value in (("read_complete",False),("source_gap_count",1),("other_deploy_count",1),("other_code_change_count",1)):
+            bad=copy.deepcopy(good)
+            bad["at"]=(gr.instant(good["at"])+dt.timedelta(microseconds=1)).isoformat()
+            bad["result"][0][key]=value
+            self.rows=[good,self.sign(bad)]
+            self.assertFalse(gr.deploy_history_clear(self.primary),key)
+
+    def test_malformed_latest_result_is_a_veto(self):
+        good=self.source()
+        bad=copy.deepcopy(good)
+        bad["at"]=(gr.instant(good["at"])+dt.timedelta(microseconds=1)).isoformat()
+        bad["result"]=[dict(read_complete=False,source_gap_count=1)]
+        self.rows=[good,self.sign(bad)]
+        self.assertFalse(gr.deploy_history_clear(self.primary))
+
+    def test_stale_source_window_and_future_receipt_refuse(self):
+        row=self.source()
+        now=dt.datetime.now(dt.timezone.utc)
+        row["at"]=(now+dt.timedelta(hours=1)).isoformat()
+        self.rows=[self.sign(row)]
+        self.assertFalse(gr.deploy_history_clear(self.primary))
+        self.primary["result"][0].update(window_start=(now-dt.timedelta(hours=3)).isoformat(),window_end=(now-dt.timedelta(hours=2)).isoformat())
+        self.rows=[self.source()]
+        self.assertFalse(gr.deploy_history_clear(self.primary))
+
+    def test_provider_counts_and_immutable_provider_set_must_be_complete(self):
+        good=self.source("rollout-provider-history","provider-status-history")
+        for key,value in (("providers_checked",1),("providers_expected",1),("provider_incident_count",1),("provider_maintenance_count",1),
+                          ("provider_incident_count",False),("source_gap_count",False)):
+            bad=copy.deepcopy(good)
+            bad["result"][0][key]=value
+            self.rows=[self.sign(bad)]
+            self.assertFalse(gr.provider_history_clear(self.primary),key)
+        bad=copy.deepcopy(good)
+        bad["template"]["providers"]=[bad["template"]["providers"][0]]*2
+        self.rows=[self.sign(bad)]
+        self.assertFalse(gr.provider_history_clear(self.primary))
+
+    def complete_policy(self):
+        self.primary["template"]["requires_companions"]=["rollout-deploy-history","rollout-provider-history"]
+        self.sign(self.primary)
+        self.rows=[self.primary,self.source(),self.source("rollout-provider-history","provider-status-history")]
+
+    def test_policy_requires_both_source_owners_and_rechecks_newest_failure(self):
+        self.complete_policy()
+        self.assertEqual(gr.action(self.primary),"revert")
+        self.assertTrue(gr.verified(self.primary))
+        latest=copy.deepcopy(self.rows[-1])
+        latest["at"]=(gr.instant(latest["at"])+dt.timedelta(microseconds=1)).isoformat()
+        latest["result"][0].update(read_complete=False,source_gap_count=1)
+        self.rows.append(self.sign(latest))
+        self.assertEqual(gr.action(self.primary),"none")
+        self.assertFalse(gr.verified(self.primary))
+
+    def test_diagnostic_or_unknown_coverage_never_satisfies_policy(self):
+        self.complete_policy()
+        for role in ("rollout-telemetry-coverage","rollout-config-coverage","rollout-audit-capture"):
+            self.primary["template"]["requires_companions"]=["rollout-deploy-history","rollout-provider-history",role]
+            self.sign(self.primary)
+            self.rows.append(self.source(role,"supabase-sql"))
+            self.rows.append(self.source(role.replace("coverage","diagnostic").replace("capture","diagnostic"),"supabase-sql"))
+            self.assertEqual(gr.action(self.primary),"none",role)
+            self.assertFalse(gr.verified(self.primary),role)
+
+    def test_companion_arrival_redispatches_primary_without_orchestrator(self):
+        self.complete_policy()
+        trigger=self.rows[-1]
+        with patch.object(gr,"dispatch_checked",return_value="revert queued") as dispatch,patch.object(gr,"record_outcome"):
+            self.assertEqual(gr.dispatch_result(trigger,"/fixture"),"revert queued")
+            dispatch.assert_called_once_with(self.primary,"/fixture")
+
+    def test_companion_does_not_revive_superseded_harm(self):
+        self.complete_policy()
+        healthy=copy.deepcopy(self.primary)
+        healthy["result"][0]["new_errors"]=0
+        healthy["at"]=(gr.instant(healthy["at"])+dt.timedelta(microseconds=1)).isoformat()
+        self.rows.append(self.sign(healthy))
+        with patch.object(gr,"dispatch_checked",return_value="no action") as dispatch,patch.object(gr,"record_outcome"):
+            gr.dispatch_result(self.rows[2],"/fixture")
+            dispatch.assert_called_once_with(healthy,"/fixture")
+
+    def test_manual_source_cannot_redispatch_an_automatic_action(self):
+        self.complete_policy()
+        trigger=copy.deepcopy(self.rows[-1])
+        trigger["scope"]["mitigation_mode"]="manual"
+        self.sign(trigger)
+        with patch.object(gr,"github") as github,patch.object(gr,"zero_switch") as zero,patch.object(gr,"queue_revert") as revert:
+            self.assertIn("manual operator hold",gr.dispatch_result(trigger,"/fixture"))
+            github.assert_not_called()
+            zero.assert_not_called()
+            revert.assert_not_called()
+
+    def test_manual_source_latches_across_later_auto_callbacks_and_direct_retry(self):
+        self.complete_policy()
+        manual=copy.deepcopy(self.rows[-1])
+        manual["scope"]["mitigation_mode"]="manual"
+        self.rows.append(self.sign(manual))
+        later=copy.deepcopy(self.rows[1])
+        later["at"]=(gr.instant(later["at"])+dt.timedelta(microseconds=1)).isoformat()
+        self.rows.append(self.sign(later))
+        self.assertFalse(gr.verified(self.primary))
+        self.assertEqual(gr.action(self.primary),"none")
+        with patch.object(gr,"github") as github,patch.object(gr,"zero_switch") as zero,patch.object(gr,"queue_revert") as revert:
+            self.assertIn("manual operator hold",gr.dispatch_result(later,"/fixture"))
+            self.assertIn("manual operator hold",gr.dispatch_checked(self.primary,"/fixture"))
+            github.assert_not_called()
+            zero.assert_not_called()
+            revert.assert_not_called()
+        new_rollout=copy.deepcopy(self.primary)
+        new_rollout["scope"]["original_merge_sha"]=B
+        self.assertFalse(gr.manual_held(new_rollout))
+
+
 class ActualMergeGuard(unittest.TestCase):
     def setUp(self):
         self.data = receipt()
@@ -445,6 +625,15 @@ class ActualMergeGuard(unittest.TestCase):
         self.data["result"] = [dict(metric_kind="soft", confirmed=True)]
         self.assertFalse(self.call()[0])
 
+    def test_signed_manual_source_blocks_direct_merge_guard(self):
+        manual=copy.deepcopy(self.data)
+        manual["scope"]["mitigation_mode"]="manual"
+        manual["result_sha256"]=data_broker.digest(manual["result"])
+        manual["template_sha256"]=data_broker.digest(manual["template"])
+        manual["sig"]=gr.dl._sig(manual)
+        gr.signed_rows.return_value=[self.native,manual]
+        self.assertFalse(self.call()[0])
+
     def test_equal_control_does_not_queue(self):
         self.data["result"][0]["control_errors"] = 40
         self.assertFalse(self.call()[0])
@@ -518,6 +707,33 @@ class InverseProof(unittest.TestCase):
 
 
 class ScopedWrites(unittest.TestCase):
+    def test_github_quiet_window_precedes_token_and_identity(self):
+        import connector_registry as cr
+        with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
+             patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),None)), \
+             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=True), \
+             patch.object(gr.subprocess,"run") as execute:
+            with self.assertRaises(RuntimeError): gr.github("/fixture",capability="github.read")
+            execute.assert_not_called()
+
+    def test_read_capability_never_executes_a_mutation(self):
+        import connector_registry as cr
+        def run(args,**kwargs):
+            if args[1:3]==["auth","token"]:
+                return subprocess.CompletedProcess(args,0,"fixture-private-value\n","")
+            return subprocess.CompletedProcess(args,0,'{"login":"session-account"}',"")
+        with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session",readOnly=True)],None,None)) as resolve, \
+             patch.object(cr,"locate",return_value=(None,dict(cli=dict(name="gh",profile="session-account")),None)), \
+             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=False), \
+             patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=run) as execute:
+            selected=gr.github("/fixture",capability="github.read")
+            self.assertEqual(selected.route,dict(provider="github",route="session"))
+            resolve.assert_called_once_with("github.read","/fixture")
+            for args in (["pr","merge","10"],["api","repos/acme/app/actions/runs","-f","event=push"],["api","-XPOST"]):
+                with self.assertRaises(RuntimeError): selected(args)
+            self.assertEqual(execute.call_count,2)
+            self.assertEqual(selected(["api","repos/acme/app/actions/runs?per_page=100"]),dict(login="session-account"))
+
     def test_named_github_login_excludes_ambient_token(self):
         import connector_registry as cr
         calls=[]
@@ -532,6 +748,7 @@ class ScopedWrites(unittest.TestCase):
         with patch.dict(os.environ,{"GH_TOKEN":"wrong-ambient","GH_CONFIG_DIR":"/wrong"}), \
              patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
              patch.object(cr,"locate",return_value=(None,dict(cli=dict(name="gh",profile="session-account")),None)), \
+             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=False), \
              patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=run):
             selected=gr.github("/fixture")
             self.assertEqual(selected.environment["GH_TOKEN"],"fixture-private-value")
