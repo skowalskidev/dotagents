@@ -714,10 +714,20 @@ def budget_reason(machine, load):
     return None
 
 
+def cpu_backlog_reason(machine, load):
+    """A sustained Linux queue above capacity stops adding jobs even on a full-budget worker."""
+    if ((machine.get('audit') or {}).get('os') == 'linux'
+            and load.get('load_per_core', 0) >= OVERLOAD_FACTOR
+            and load.get('load5_per_core', 0) >= 1.0):
+        return 'sustained load backlog %.2f/%.2f per vCPU (overloaded); queue new work' % (
+            load['load_per_core'], load['load5_per_core'])
+    return None
+
+
 def busy_reason(machine, load):
     """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
     only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
-    budget = budget_reason(machine, load)
+    budget = budget_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
@@ -788,6 +798,8 @@ def overload_reason(machine, load):
     line and its measured idle CPU is under OVERLOAD_IDLE_PERCENT (unmeasured never counts: macOS inflates load). A new job there only waits behind the others (Little's law), so it queues
     for the next free machine instead (2026-12-03: the server at 1.98 load per core kept taking work while the Mac
     thrashed). A machine at 100% CPU with its queue near its cores still fills: "fine for both to be maxed out"."""
+    if cpu_backlog_reason(machine, load):
+        return cpu_backlog_reason(machine, load)
     if full_cpu_budget(machine):
         return budget_reason(machine, load)  # raw load is demand, not a provider CPU allowance
     line = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0) * OVERLOAD_FACTOR
@@ -801,7 +813,7 @@ def worker_full_reason(machine, load):
     """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
     worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
     t = thresholds()
-    budget = budget_reason(machine, load)
+    budget = budget_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
@@ -1074,7 +1086,7 @@ def place(machines, loads, task, count=1, held=()):
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load, machine) or budget_reason(machine, load):
+            if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)

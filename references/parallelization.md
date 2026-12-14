@@ -205,6 +205,10 @@ state. TEST: every message names one change and one action, and none is a status
 
 ## Place tasks across machines
 
+DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
+Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
+and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
+
 `bin/machine_allocator.py` decides which machine takes each task, then the task runs in its own named
 Herdr space there (§ Herdr spaces). Run it unasked before starting any task, a hyperspeed part, or a
 split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev-server-hygiene.md`

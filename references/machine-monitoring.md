@@ -9,7 +9,10 @@ Resolve a provider connector before any provider comparison; monitoring machines
 ## Status and history
 
 DO run `python3 ~/.agents/bin/machine_status.py`; `--json` exposes safe metadata, `--cached` reads
-saved results, `--no-save` disables local persistence. CPU is a raw short sample, load is 1/5/15-minute,
+saved results, `--no-save` disables local persistence. Linux headline CPU is the latest fresh sysstat
+10-minute interval, or a sample lasting at least 5 seconds after startup settles. Print its source,
+window and timestamp; retain the 0.5-second instant sample with that label. A stale/missing average
+never becomes a zero. Load is 1/5/15-minute with the vCPU count beside it,
 RAM used is total minus Linux MemAvailable or macOS free+inactive+speculative pages, and sizes are GiB.
 RSS totals overlap shared memory; they are process attribution, not physical RAM accounting.
 The table shows agent/build/container RSS, agent count, idle >=2h candidates, uptime, last observed OOM,
@@ -121,3 +124,16 @@ do. [systemd resource control](https://www.freedesktop.org/software/systemd/man/
 uses MemoryHigh for throttling and MemoryMax as the final bound. Existing dedicated-box caps and per-job
 scopes remain in place; memory headroom and pressure pause new work before those final limits. No finite
 admission policy guarantees that an arbitrary unmanaged process can never be killed.
+
+DO use `host_platform.linux_cpu_average` for both the headline and allocator input. The allocator's
+existing conservative smoothing consumes that average, not probe startup noise. A Linux queue at
+or above 1.5 load per vCPU for one minute and 1.0 for five minutes refuses another launch,
+including on full-budget workers; productive 100% CPU with a queue near its cores still runs.
+TEST: `host_platform.test.py`, `machine_status.test.py` and allocator FullCpuBudget replay a 38%
+10-minute average versus a synthetic 98.7% short-sample contrast, load 15.8/8.9/5.3 on four vCPUs, and the settled fallback.
+Provider charts must be compared at the same timestamp; a delayed panel cannot corroborate now.
+
+Corroboration on 2026-12-14: the supplied 60-second CPU average was 98.7% busy while the latest
+sysstat ten-minute value was 38% (the preceding values were 65, 12, 30, 19, 47 and 36%). These are
+different windows, not contradictory readings. The provider's day chart lagged about 45 minutes;
+its historical agreement did not corroborate the current instant. Keep that distinction in reports.

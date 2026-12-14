@@ -20,7 +20,8 @@ Cost: file and PATH lookups only, no subprocess, no network.
   host_platform.py --load-json   load(): 1-minute load per core, available RAM, CPU steal, agent count
 
 hardware() and load() are what bin/machine_allocator.py reads on each machine, locally or over ssh.
-load() samples /proc/stat for 0.5 s on Linux and iostat for 2 s on macOS: CPU idle now, swap paging rate
+load() labels the 0.5-second Linux sample instant; headline and placement use the latest fresh sysstat
+interval or a settled >=5-second fallback. macOS uses iostat for 2 s: CPU idle now, swap paging rate
 (swap_io_mib_s, both OSes), Linux PSI and swap in use. Load average is reported but lags; idle, PSI and paging
 react at once. AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them in tests.
 """
@@ -249,8 +250,8 @@ def swap_rate_mib_s(before, after, seconds):
     return round((after[0] - before[0]) * after[1] / 1048576.0 / seconds, 1)
 
 
-def _linux_cpu(interval=0.5):
-    """(steal %, idle %, swap MiB/s) over one interval of /proc/stat: idle counts idle + iowait (fields 4, 5)."""
+def _linux_cpu(interval=0.5, *, include_iowait=True):
+    """(steal %, idle %, swap MiB/s); admission includes iowait in idle, headline matches sar %idle."""
     import time
     try:
         pages = swap_pages()
@@ -264,7 +265,31 @@ def _linux_cpu(interval=0.5):
     total = sum(delta)
     if total <= 0 or len(delta) <= 7:
         return 0.0, None, swap
-    return round(100.0 * delta[7] / total, 1), round(100.0 * (delta[3] + delta[4]) / total, 1), swap
+    return round(100.0 * delta[7] / total, 1), round(100.0 * (delta[3] + (delta[4] if include_iowait else 0)) / total, 1), swap
+
+
+def linux_cpu_average(history=None, now=None):
+    """Shared headline/admission CPU window: fresh sysstat interval, else settled >=5-second sample."""
+    import time
+    now = time.time() if now is None else now
+    if history is None:
+        from machine_status import native_history
+        history = native_history(now, None, cpu_only=True)
+    candidates = [r for r in history if r.get('cpu_percent') is not None and 0 <= r['cpu_percent'] <= 100
+                  and 540 <= r.get('at', 0) - r.get('start_at', r.get('at', 0)) <= 660
+                  and 0 <= now - r.get('at', 0) <= 1200]
+    if candidates:
+        row = max(candidates, key=lambda r: r['at'])
+        return dict(cpu_average_percent=row['cpu_percent'], cpu_average_idle_percent=100-row['cpu_percent'],
+                    cpu_average_steal_percent=row.get('steal_percent'), cpu_average_source='sysstat',
+                    cpu_average_busy_percent=row.get('cpu_busy_percent'),
+                    cpu_average_window_s=row['at']-row['start_at'], cpu_average_at=row['at'], cpu_history=history)
+    time.sleep(1)  # allow probe startup to settle before the measured fallback interval
+    steal, idle, _swap = _linux_cpu(interval=5.0, include_iowait=False)
+    return dict(cpu_average_percent=100-idle if idle is not None else None,
+                cpu_average_idle_percent=idle, cpu_average_steal_percent=steal,
+                cpu_average_source='settled sample' if idle is not None else 'unavailable',
+                cpu_average_window_s=5, cpu_average_at=time.time(), cpu_history=history)
 
 
 # Swap paging (pages in + out) at or over this many MiB/s is memory thrash: the one line bin/local-capacity.py
@@ -454,6 +479,9 @@ def load(cpu_history=False):
     avg = os.getloadavg()
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
     raw_idle = idle
+    average = linux_cpu_average() if linux else {}
+    if linux:
+        idle, steal = average['cpu_average_idle_percent'], average['cpu_average_steal_percent']
     idle = smoothed_idle(idle) if idle is not None else None
     memory = memory_capacity(info if linux else None)
     result = {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
@@ -465,12 +493,16 @@ def load(cpu_history=False):
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
             'agents': _agent_count(), 'cores': cores}
+    history = average.pop('cpu_history', None)
+    result.update(average)
+    result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None
     if cpu_history:
         import time
         from machine_status import native_history
         result['sampled_at'] = time.time()
-        result['cpu_busy_percent'] = max(0.0, 100.0 - raw_idle - (steal or 0)) if raw_idle is not None else None
-        result['cpu_history'] = native_history(result['sampled_at'], memory.get('ram_gib'), cpu_only=True)
+        result['cpu_busy_percent'] = (average.get('cpu_average_busy_percent') if linux else
+                                      (max(0.0, 100.0 - raw_idle - (steal or 0)) if raw_idle is not None else None))
+        result['cpu_history'] = history if history is not None else native_history(result['sampled_at'], memory.get('ram_gib'), cpu_only=True)
     return result
 
 
