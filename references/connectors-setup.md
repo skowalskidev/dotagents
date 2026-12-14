@@ -516,20 +516,24 @@ a tool, never `cat`/`echo` it into the transcript, a message, or a commit.
 mode, move it to the file its connector's `secret.path` names, and mint a fresh one from
 `auth.steps` because the old one was exposed. Do not propose importing it into a vault.
 
-**Test a copied secret, then store it.** DO give Simon one command whenever a step has him copy a
-token or key from the terminal or clipboard into a secret store: read the clipboard into a shell
-variable with whitespace stripped, print only its length and its fixed non-secret prefix, test it
-with one cheap authenticated call using that variable, and pipe it into the store only if the test
-succeeds. e.g. a CI subscription token:
-`T="$(pbpaste | tr -d '[:space:]')"; echo "${#T} ${T:0:13}"; CLAUDE_CODE_OAUTH_TOKEN="$T" claude -p "Reply with ok" && printf %s "$T" | gh secret set NAME --repo OWNER/REPO; unset T`.
-A multi-line secret (PEM key, JSON) passes the same test, then goes in from its file:
-`gh secret set NAME --repo OWNER/REPO < <file>`.
-DON'T hand him an interactive paste or an untested pipe: wrapped terminal lines add line breaks, and
-stripping them glues any other clipboard text onto the token, so the stored secret fails auth on every run.
+**Use one hidden-input command for a local secret.** DO give Simon the helper with both absolute
+paths filled from the verified install and the route's actual `secret.path`, its key name and public prefix:
+`python3 /absolute/config/bin/set_secret.py /absolute/secret-home.env KEY prefix`.
+It works from any current directory, uses Python's standard hidden terminal prompt, validates a
+single-line prefixed token, replaces/appends its key, removes duplicate key lines, and writes atomically
+at mode 600. Its only success output is `saved (N chars)`. No clipboard read, value argument, exported
+shell variable or value log; input without hidden terminal support stops before reading.
+Use the actual file rather than an env symlink; tracked or unignored repository targets are refused.
+The helper accepts bare token characters (letters, numbers, `._~+/:=@%,-`); use the provider's documented
+file-import route for multiline PEM or JSON. Never strip wrapped lines into a guessed token.
+For a GitHub secret, use the existing `gh secret set NAME` interactive prompt, with the authorized
+repo/environment pinned, instead of another wrapper ([GitHub CLI](https://cli.github.com/manual/gh_secret_set)).
+The hidden local prompt uses [Python getpass](https://docs.python.org/3/library/getpass.html).
 DO confirm with the first real run that consumes it before reporting the step done; read the error
 text, since a failing action can hide it.
-TEST: a secret handoff with no test-then-store step fails; so does a step reported done with no
-real run behind it.
+TEST: `python3 bin/set_secret.test.py` types a synthetic value through a real terminal without echo,
+checks prefix rejection, replacement/append and mode 600; no real credential is used. A step reported
+done without its consuming route passing still fails.
 
 **Personal files stay OUT of team repos.** Personal dev-tooling config is META around a project:
 teammates don't need it and the project must not depend on it (SRP). `~/.agents` holds connector

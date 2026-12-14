@@ -171,6 +171,17 @@ CONTRACTS: dict[str, dict] = {
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
     },
+    "bin/set_secret.py": {
+        "mission": "Simon enters a local token once without exposing its value or writing the wrong file from his current directory.",
+        "purpose": "Hidden terminal entry into an absolute local env file with prefix validation and length-only confirmation.",
+        "criteria": [
+            "Require an absolute actual file in an existing directory; refuse symlinks, the config repository, tracked files and unignored repository targets before prompting.",
+            "Use getpass with echo-fallback warnings treated as errors; never read a clipboard or accept the value as an argument. Validate the public prefix and single-line bare-token shape before writing.",
+            "Replace or append the exact variable, remove duplicate variable lines, preserve other lines and export prefixes, and use atomic_file at mode 600 under a private per-target lock.",
+            "Print only saved (N chars) on success; errors contain no value, no exported variable survives, and failure preserves the old file.",
+            "bin/set_secret.test.py verifies native hidden terminal input, wrong-cwd safety, prefix rejection, replacement/append, private mode and error paths using synthetic values only.",
+        ],
+    },
     "bin/atomic_file.py": {
         "mission": "No session or hook crashes, or loses a state file, because another session wrote the same file at the same moment.",
         "purpose": "The one atomic-replace writer for shared state files: a mkstemp temp beside the target, fsync, chmod, os.replace, and the temp removed on any error.",
@@ -1166,7 +1177,7 @@ CONTRACTS: dict[str, dict] = {
             "Documents profile roots (connectorRoots.<profile>, index boundary = the profile name) and cloudProjects exactly as bin/connector_registry.py resolves them and hooks/work-resource-guard.sh denies them.",
             "Documents ignoreProjectInstructions as a real boolean on selected registry project files, default false.",
             "Keeps one tested log query per production connector kind, re-tested at first need; after 2 failed log reads a session switches to the provider's own record of the event.",
-            "A copied secret is read into a variable, whitespace-stripped, shown only as length and fixed prefix, passes one authenticated call, then is stored; never an interactive paste or untested pipe.",
+            "Local prefixed-token entry uses bin/set_secret.py with an absolute target, hidden input, prefix validation, atomic mode-600 replacement/append and length-only output. No clipboard read or value argument. GitHub secrets use their native interactive prompt; a real consuming run verifies completion.",
             "Documents hybrid secrets: a vault-pointer route beside the local one, exact Vault names, both stores tried in resolve order, values read only through run, names discovered only, and no model-API key behind a pointer.",
             "A live registry root changes reader-first: the engine change is active on main, then a copy passes the live engine's validate before it replaces the live files.",
             "Documents the two lookup layers (a common root for account-free tooling, then the boundary roots and project files, then the repo's own repoFiles) with primary sources, and the Docker MCP Toolkit gateway route with its OAuth-shared-across-profiles boundary limit.",
