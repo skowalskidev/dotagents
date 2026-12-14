@@ -10,6 +10,9 @@ human login asks require session resolver output and completed outcomes. Ordinar
 Consolidation closes superseded PRs as soon as the pushed replacement opens, keeps their branches,
 and transfers existing merge orders and holds. Closed PRs leave the standing-order report.
 
+Existing-stack phone previews run in the orchestrator turn with one bounded helper, using private
+Tailscale Serve routes and a Next-only restart. Scoped teardown restores the local API URL.
+
 PR status requests cover all authored open PRs in the repository, requested reviews and session pushes.
 One paginated inventory supplies each row; the final answer is checked for missing or repeated PRs.
 

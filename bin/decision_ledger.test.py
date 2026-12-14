@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -574,6 +575,7 @@ def supersession(dl):
                        GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
             return real_run(['git', *args], cwd=root, env=env, text=True, capture_output=True, check=True).stdout.strip()
         git('init', '-q')
+        git('remote', 'add', 'origin', 'https://github.com/org/repo.git')
         git('commit', '--allow-empty', '-F', str(msg))
         base = git('rev-parse', 'HEAD')
         git('checkout', '-b', 'first')
@@ -605,7 +607,7 @@ def supersession(dl):
             dl.append(root, dict(t='decision', id=i, action='merge', target=n, session='native',
                                  condition='when_ready', quote='merge #' + n))
         order('a', '101'); order('b', '102')
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             result = dl.supersede_prs(root, ['101', '102'], '201')
             again = dl.supersede_prs(root, ['101', '102'], '201')
@@ -623,11 +625,13 @@ def supersession(dl):
         dl.mark_prompted(root, dl.ready(root), now_s=100)
         check('Standing merge orders' not in dl.prompt_text(root, dl.ready(root), now_s=101, open_numbers=set()),
               'Standing merge orders drops closed PRs even from a stale ready snapshot')
+        check(not dl.live_orders(root,[dict(id='class:stale',pr='101',standard_change=True)],open_numbers=set()),
+              'current class-pickup report retained a closed PR from a stale page')
         (root / dl.STORE).write_text('')
         data, closed = rows(), []
         order('a', '101'); order('b', '102')
         dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         state = dl.replay(root)
@@ -642,7 +646,7 @@ def supersession(dl):
             if cmd[:4] == ['gh', 'pr', 'close', '102']:
                 return subprocess.CompletedProcess(cmd, 1, '', 'failed')
             return run(cmd, **kwargs)
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
                 patch.object(dl.subprocess, 'run', side_effect=partial):
             try:
                 dl.supersede_prs(root, ['101', '102'], '201')
@@ -658,17 +662,20 @@ def supersession(dl):
         order('a', '101')
         dl.append(root, dict(t='cancel', id='a', reason='closed'))
         dl.append(root, dict(t='decision', id='global', action='hold', target='', supersedes=['all'], quote='hold all'))
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         check(dl.replay(root)['a']['pr'] == '201' and dl.replay(root)['a']['status'] == 'superseded',
               'a global hold remains effective for an order retired before that hold arrived')
-        for flaw in ('author', 'body', 'ancestry'):
+        for flaw in ('repo', 'author', 'body', 'ancestry', 'route', 'checkout'):
             data, closed = rows(), []
+            if flaw == 'repo': data['102']['url'] = 'https://github.com/other/repo/pull/102'
             if flaw == 'author': data['201']['author'] = {'login': 'someone-else'}
             if flaw == 'body': data['201']['body'] = 'Same topic only'
             if flaw == 'ancestry': data['201']['headRefOid'] = base
-            with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+            if flaw == 'route': git('remote', 'set-url', 'origin', 'https://github.com/other/repo.git')
+            if flaw == 'checkout': git('checkout', '--detach', base)
+            with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
                     patch.object(dl.subprocess, 'run', side_effect=run):
                 try:
                     dl.supersede_prs(root, ['101', '102'], '201')
@@ -676,12 +683,260 @@ def supersession(dl):
                 except ValueError:
                     pass
             check(not closed, 'supersession closed a PR before validating ' + flaw)
+            git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git')
+            git('checkout', 'combined')
         (root / dl.STORE).write_text('')
         data, closed = rows(), []
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         check(not dl.replay(root), 'a Supersedes marker minted a merge order without a signed native source')
+        pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
+                 for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
+        response = subprocess.CompletedProcess([],0,json.dumps(pages),'')
+        with patch.object(dl.subprocess,'run',return_value=response) as fetched:
+            inventory = dl.open_prs(root)
+        check(len(inventory)==125 and '--paginate' in fetched.call_args.args[0],
+              'consolidation/standing inventory dropped open PRs beyond the first GraphQL page')
+
+def standing_cases(dl):
+    import human_record
+    import monitoring_only
+    root = TMP/'standing'
+    root.mkdir()
+    (root/'evidence').touch()
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    subprocess.run(['git','-C',str(root),'-c','user.name=Fixture','-c','user.email=test@example.invalid',
+                    'commit','-q','--allow-empty','-m','fixture'],check=True)
+    sibling=TMP/'standing-sibling'
+    subprocess.run(['git','-C',str(root),'worktree','add','-q','--detach',str(sibling)],check=True)
+    quote = 'remember that all sre bot fixes are automerge'
+    check(not dl.policy_rows({'message':'For example:\nAlways merge all SRE fixes.'}), 'example became a standing order')
+    checks = {
+        "i dont want to be asked to paste scripts in": "policy",
+        "I don’t want to be asked to merge all SRE fixes": "policy",
+        "I don't want to be asked to paste scripts this time": None,
+        "I don't want to be asked to paste scripts in?": None,
+        'The worker said "I do not want to be asked to paste scripts in"': None,
+        quote:'merge', 'Never let any SRE bot fixes be merged automatically':'hold',
+        'Do not automatically approve or merge all SRE bot fixes':'hold',
+        'Always ask me before you merge all SRE fixes':'hold',
+        'Hold all SRE bot fixes':'hold', 'Always review SRE bot fixes before merge':'policy',
+        'Merge all three SRE bot fixes from this incident':None,
+        'Merge all SRE bot fixes for this release only':None,
+        'Merge the release when every check passes':None,
+        'Always merge changes in ops/tool/**.':'merge',
+        'How do I cancel all standing orders?':None, 'Do not cancel all standing orders':None,
+        'Always merge changes in ops/tool/** except private files':None,
+    }
+    for text, expected in checks.items():
+        policy = dl.standing_policy(text)
+        check((policy or {}).get('action')==expected, f"standing parse: {text}: {policy}")
+    for text, category in (
+        ('remember never ask me to run commands', 'human hand-back'),
+        ('remember that remotes first', 'machine placement'),
+        ('remember that setup learnings go into config', 'setup learnings'),
+        ('remember secrets via a paste-prompt script', 'secret hand-off'),
+    ):
+        row = dl.standing_policy(text)
+        check(row and row['action']=='policy' and row['scope']['class']==category,'remembered policy lost: '+text)
+    for verb in ('build','fix','check','finish'):
+        case = f'remember to {verb} the export'
+        check(not dl.standing_clause(case),'finite reminder captured as a standing policy: '+case)
+    for statement in ('Always merge SRE bot fixes. Only for this incident.', 'Always merge this PR after CI.'):
+        check(not dl.policy_rows({'message':statement}) and not dl.standing_clause(statement),
+              'finite restriction became permanent: '+statement)
+    restricted = dl.policy_rows({'message':'Always merge SRE bot fixes. Ask me before merging them.'})
+    check(not any(r.get('action')=='merge' for r in restricted),'approval qualifier was lost')
+    for qualifier in ('After Dana approves.', 'Once Dana approves.', 'When Dana approves.',
+                      'If Dana approves.', 'Before deployment.'):
+        message = 'Always merge SRE bot fixes.\n' + qualifier
+        rows = dl.policy_rows({'message':message})
+        check(len(rows)==1 and rows[0].get('action')=='hold' and qualifier in rows[0]['quote'],
+              'conditional continuation lost: '+qualifier)
+    for message in ('What do you think of this wording?\n"Merge #401"',
+                    'Could you hold #401?', '> Hold #401', '~~~text\nhold #401\n~~~'):
+        check(not dl.directive_clauses(message), 'example or question treated as instruction: '+message)
+        check(not dl.numbered_vetoes(dict(message=message,event_id='test'),PROJECT), 'spurious numbered veto')
+    check(dl.directive_clauses('What about this?\n"Merge #401"\nHold #402.')==['Hold #402.'],
+          'real directive following quoted example lost')
+    scoped = dl.policy_rows({'message':'Always merge SRE bot fixes.\nExcept ops/tool/private/**.'})
+    check(scoped[0]['scope'].get('exclude')==['ops/tool/private/**'],'multiline exclusion was lost')
+    upper,lower=(dl.policy_rows({'message':f'Never merge changes in ops/{path}/**'})[0] for path in ('Private','private'))
+    check(upper['id']!=lower['id'],'case-sensitive path policies collided')
+    docs = dl.standing_policy('Always merge only SRE bot fixes in ops/tool/docs/**.')
+    check(docs['scope'].get('paths')==['ops/tool/docs/**'], 'explicit path restriction widened')
+    exclusions = dl.standing_policy('Always merge changes in ops/tool/** except ops/tool/private/**.')
+    check(exclusions['scope'].get('exclude')==['ops/tool/private/**'], 'path exclusion became an inclusion')
+    check(not dl.policy_rows(dict(message="cancel all standing orders. password=example-test-value")),
+          'sensitive control was copied into standing events')
+    check([r['action'] for r in dl.policy_rows(dict(message='Always use remotes first. Merge #42.'))]==['policy'],
+          'mixed finite work swallowed a policy')
+    head = 'a'*40
+    def pr(*paths,number=101,**kwargs):
+        return dict(number=number, headRefOid=head, author={'login':'app/fixture'}, headRefName='bot/fix',
+                    isCrossRepository=False, url=f'https://github.com/o/r/pull/{number}',
+                    files=[dict(path=p,changeType='MODIFIED') for p in paths],changedFiles=len(paths),**kwargs)
+    def match(data):
+        return dl.class_order_for(root,str(data['number']),data,repo='o/r',head=head)
+
+    def source(text,day):
+        return dict(message=text,event_id='native-'+str(day),session='s1',
+                    transcript=str(root/'evidence'),ts=f'2026-12-{day:02d}T01:00:00Z')
+    payload = dict(session_id='s1',transcript_path=str(root/'evidence'),prompt=quote)
+    # A slow history scan yields after several forward pages and checks the current tail.
+    calls = []
+    clock = [0.0]
+    def page(path,session,root,terminal,cursor,tail=False):
+        offset = cursor.get('offset',0)
+        calls.append((offset,tail))
+        clock[0] += .1
+        return [],{'offset':offset+4,'size':100}
+    with patch.object(human_record,'standing_page',side_effect=page), patch.object(dl.time,'monotonic',side_effect=lambda:clock[0]):
+        dl.capture_standing(root,payload)
+        check(calls==[(0,False),(4,False),(8,False),(12,True)], 'bounded backfill did not advance or check tail')
+        calls.clear()
+        dl.capture_standing(root,payload)
+        check(calls[0]==(12,False),'forward cursor skipped history after scanning the tail')
+    # Rotating class discovery never changes the ordinary finite candidate limit.
+    result=subprocess.CompletedProcess([],0,'[]','')
+    with patch.object(dl,'_policy_pr_page',side_effect=AssertionError('class page used for finite work')), \
+         patch.object(dl.subprocess,'run',return_value=result) as fetch:
+        dl.open_prs(root)
+        check('100' in fetch.call_args.args[0], 'finite discovery lost its normal candidate set')
+    result=subprocess.CompletedProcess([],0,json.dumps({'data':{'repository':{
+        'p501':{'state':'OPEN'},'p502':{'state':'MERGED'},'p503':{'state':'CLOSED'}}}}),'')
+    with patch.object(dl,'_HOOK_DEADLINE',time.monotonic()+1), \
+         patch.object(monitoring_only,'origin_slug',return_value='o/r'), \
+         patch.object(dl.subprocess,'run',return_value=result) as fetch:
+        states=dl._retirement_states(root,['501','502','503'])
+        check(states.get('502')=='MERGED' and fetch.call_count==1 and fetch.call_args.kwargs['timeout']<=1,
+              'missing finite PRs spent individual remote timeouts')
+    proof_path = root/'evidence'
+    proof_path.write_bytes(b'fixture\n')
+    stat=proof_path.stat()
+    receipt={'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
+    entry=dict(session='s1',transcript=str(proof_path),source_offset=0,source_length=4)
+    def checkpoint():
+        receipt['sig']=dl._sig(receipt)
+        dl.source_cursor(root,'s1').write_text(json.dumps(receipt))
+    checkpoint()
+    check(not dl.source_complete(root,entry),'incomplete cursor supplied complete source proof')
+    receipt['offset']=8
+    checkpoint()
+    check(dl.source_complete(root,entry),'completed forward scan was discarded')
+    with proof_path.open('ab') as h:
+        h.write(b'{"promptSource":"typed"}\n')
+    check(not dl.source_complete(root,entry),'later native frame silently bypassed reconciliation')
+    events=[source(quote,1),source('Always show shell commands first. Never ask me to run shell commands.',2)]
+    spec={'paths':['ops/tool/**'],'botPrs':{'author':'app/fixture','branchPrefix':'bot/'}}
+    with patch.object(human_record,'standing_page',side_effect=lambda *a,**kw:(events,{})), \
+         patch.object(human_record,'verify_standing_event',side_effect=lambda e,r,**k: any(
+             e['event_id']==v['event_id'] and e['message']==v['message'] for v in events)), \
+         patch.object(dl,'source_complete',return_value=True), \
+         patch.object(monitoring_only,'origin_slug',return_value='o/r'), \
+         patch.object(monitoring_only,'spec_for',return_value=(spec,'')):
+        dl.capture_standing(root,payload)
+        first=(root/dl.STORE).read_bytes()
+        dl.capture_standing(root,payload)
+        check(first==(root/dl.STORE).read_bytes(), 'duplicate native backfill')
+        rows=dl.active_standing(root)
+        check(len(rows)==3,'independent working policies in same category were combined')
+        current=pr('ops/tool/agent.py')
+        check((match(current) or {}).get('action')=='merge','registered class missing')
+        for changed in ({'author':{'login':'human'}}, {'headRefName':'work/fix'}, {'isCrossRepository': True},
+                        {'isCrossRepository': None}, {'author': None}):
+            check(not match(dict(current, **changed)), 'non-bot PR selected by SRE order: '+str(changed))
+        check(match(dict(current, author={'__typename':'Bot','login':'fixture'})), 'GraphQL bot identity missed')
+        check(not dl.decision_for(root,'101',[],current,bind_ok=False),'class leaked to ordinary merge authorization')
+        check(not match(pr('ops/tool/agent.py','app/customer.py')),'two-file mixed PR inherited class authority')
+        check(not match(dict(current, changedFiles=2)),'truncated inventory qualified')
+        check(not match(dict(current,url='https://github.com/o/other/pull/101')),'wrong repo qualified')
+        check(not match(dict(current,headRefOid='b'*40)),'moved head qualified')
+        check(not match(dict(current,files=[dict(path='ops/tool/agent.py',changeType='RENAMED')])), 'rename qualified')
+        with patch.object(dl, 'replay', wraps=dl.replay) as replays, \
+             patch.object(monitoring_only,'spec_for',return_value=(spec,'')) as specs:
+            found = dl.ready(root, prs=[pr('ops/tool/a.py',number=n) for n in range(200,230)])
+            check(len(found)==30 and replays.call_count==1 and specs.call_count==1,
+                  'discovery repeated replay or project validation per PR')
+        with patch.object(dl,'class_page',return_value=([],{'cursor':'next'},{})), \
+             patch.object(dl,'ready',return_value=found), \
+             patch.object(dl._guard(),'class_owner_problems',return_value=({'200':'foreign'},'')) as ownership:
+            actionable,checkpoint=dl.pickup_orders(root,{'session_id':'s1'})
+            check(len(actionable)==29 and all(x['pr']!='200' for x in actionable)
+                  and ownership.call_count==1 and checkpoint,'foreign owner was instructed or inventory repeated')
+            ownership.return_value=({},'unavailable')
+            check(dl.pickup_orders(root,{})==([],None),'unknown ownership announced work or consumed the page')
+        for d in found:
+            dl.append(root,dict(t='standing-surfaced',id=d['id'],pr=d['pr'],head=d['head']))
+        check(not dl.ready(root,prs=[pr('ops/tool/a.py',number=200)]),'unchanged matching head appeared twice')
+        pages = []
+        def graphql(cmd,**kwargs):
+            cursor = next((v for v in cmd if v.startswith('cursor=')),None)
+            pages.append(cursor)
+            info = {'endCursor':'next-page','hasNextPage':cursor is None}
+            row = {**pr('ops/tool/m.py',number=800+len(pages)), 'files':{'nodes':current['files']}}
+            data = {'repository':{'pullRequests':{'pageInfo':info,'nodes':[row]}}}
+            return subprocess.CompletedProcess(cmd,0,json.dumps({'data':data}),'')
+        with patch.object(dl.subprocess,'run',side_effect=graphql):
+            first,cursor = dl._policy_pr_page(root,'o/r')
+            check(not (root/'.context/standing-discovery.json').exists(),'cursor advanced before processing')
+            dl.finish_class_page(root,cursor)
+            second,_ = dl._policy_pr_page(root,'o/r')
+            check(pages==[None,'cursor=next-page'] and first[0]['number']!=second[0]['number'],
+                  'PR discovery failed to advance one bounded page per hook')
+        with patch.object(human_record,'verify_standing_event',return_value=False):
+            check(len(dl.active_standing(root))==3 and not match(current),'source loss hid grant or authorized merge')
+        with patch.object(monitoring_only,'spec_for',return_value=(None,'')):
+            check(not match(current),'unregistered class qualified')
+        events.append(source('Never merge changes in ops/tool/private/**.',5))
+        dl.capture_standing(root,payload)
+        check((match(pr('ops/tool/private/secret.py')) or {}).get('action')=='hold','narrow hold lost to broad grant')
+        check((match(current) or {}).get('action')=='merge','narrow hold covered unrelated bot change')
+        with patch.object(human_record,'verify_standing_event',return_value=False):
+            check((match(pr('ops/tool/private/secret.py')) or {}).get('action')=='hold','proof loss erased hold')
+        check(not match(pr('app/customer.py')),'complete unrelated app inventory inherited a narrow hold')
+        with patch.object(dl,'source_complete',return_value=False):
+            check((match(current) or {}).get('action')!='merge','partial native scan granted authority')
+        events.append(source('Always merge only SRE bot fixes in ops/tool/docs/**.',6))
+        dl.capture_standing(root,payload)
+        check((match(current) or {}).get('action')=='hold','typed narrowing left independent fallback open')
+        check((match(pr('ops/tool/docs/readme.md')) or {}).get('action')=='merge','typed narrowed scope lost')
+        bounded = {'t':'decision','id':'legacy-class','session':'s1','target':'101','target_text':'',
+                   'action':'merge','quote':quote,'condition':'now'}
+        dl.append(root,bounded)
+        check(not dl.decision_for(root,'101',[quote],bind_ok=False) and not dl.order_quote(root,'legacy-class')
+              and not any(r['id']=='legacy-class' for r in dl.ready(root,'s1')),
+              'already-bound class quote became a finite order')
+        sibling_event=source('Hold #101',8)
+        events.append(sibling_event)
+        for veto in dl.numbered_vetoes(sibling_event,sibling):
+            dl.append(sibling,{**sibling_event,**veto})
+        check((match(current) or {}).get('kind')=='native-veto','numbered veto in sibling was invisible')
+        cancellation=source('cancel all standing orders',7)
+        for directive in dl.policy_rows(cancellation):
+            dl.append(sibling,{**cancellation,**directive})
+        events.append(cancellation)
+        check((match(pr('ops/tool/docs/readme.md',number=103)) or {}).get('action')=='hold',
+              'cancel-all in sibling failed to veto scoped grant from original checkout')
+        check(not dl.active_standing(root),'dashboard missed a sibling cancellation')
+        batch_event=source('Hold #201 and #202',10)
+        events.append(batch_event)
+        dl.capture_standing(root,payload)
+        vetoes=[d['pr'] for d in dl.replay(root).values() if d.get('kind')=='native-veto']
+        check({'201','202'}<=set(vetoes),'numbered holds depended on model extraction')
+        events.append(source('cancel all standing orders',7))
+        dl.capture_standing(root,payload)
+        events.append(source('Always put tests first.',4))
+        dl.capture_standing(root,payload)
+        check(not dl.active_standing(root),'late backfill revived cancelled standing orders')
+        check((match(current) or {}).get('action')=='hold','cancelled class silently reverted to independent merge allowance')
+        events.append(source('Always use remotes first. Merge #42.',9))
+        dl.capture_standing(root,payload)
+        with patch.object(dl,'_extract', return_value=({'decisions':[]},False)):
+            dl.record(root,dict(payload,prompt=events[-1]['message']),[],captured=True)
+        check(any(r.get('pr')=='42' for r in dl.replay(root).values()), 'standing policy swallowed finite PR')
+    check(not any(r['verified'] for r in dl.active_standing(root)), 'writable fixture supplied native proof')
 
 
 def deferred_intake_cases(dl):
@@ -989,6 +1244,7 @@ def main() -> int:
                "prompt": "merge #1830"})
     check(any(d["pr"] == "1830" and d.get("kind") == "explicit" for d in dl.replay(PROJECT).values()),
           "his own 'merge #1830' after the paste was not logged")
+    standing_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
 

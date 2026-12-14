@@ -60,6 +60,97 @@ PASTED = re.compile(r"<(pasted_content|hc)\b[^>]*>[\s\S]*?(?:</\1\b[^>]*>|\Z)"
 SEND_APPROVAL = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|go|great|perfect|looks good|lgtm)\W+)*"
                            r"(?:send|post|ship)(?:\s+(?:it|that|this|the draft|as is|now))*\W*$", re.I)
 URL_ONLY = re.compile(r"^(<?https?://\S+>?|<https?://[^>]+>|\[[^\]]*\]\(\S+\))$")
+BACK_REFERENCE = re.compile(r"\b(?:from earlier|above|my earlier message|my last message|as before)\b", re.I)
+
+
+SHELL_START = re.compile(r"^(?:[!$]\s*|(?:sudo|ssh|scp|sftp|curl|wget|tailscale|python[0-9.]*|node|npm|pnpm|yarn|bun|brew|apt(?:-get)?|systemctl|launchctl|git|gh|hc|bash|zsh|sh|export|env|cd|chmod|chown|mkdir|rm|cp|mv|kill|printf)\b|(?:[A-Z_][A-Z0-9_]*=|[./~]\S*/))", re.I)
+
+
+def action_needed_problems(text: str) -> list[str]:
+    """A human action is complete here and asks for input, never a pasted shell command."""
+    seen, active, found, fence, action_fence = False, False, [], "", False
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if line.startswith('>'):
+            continue
+        if fence:
+            if _closes(line, fence):
+                fence = ""
+            elif action_fence and SHELL_START.search(line):
+                found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
+            continue
+        mark = FENCE.match(line)
+        if mark:
+            fence = mark.group(1)
+            action_fence = active
+            label = line[len(fence):].strip()
+            if active and (re.match(r'^(?:sh|bash|zsh|shell|console|terminal)\b', label) or SHELL_START.search(label)):
+                found.append(f"Action needed line {i} hands over a command block; run it in a named Herdr terminal and ask only for human input")
+            continue
+        plain = line.lstrip('#* ').rstrip('*')
+        if re.match(r'^Action needed\b', plain, re.I):
+            seen = active = True
+        elif seen and re.match(r'^(?:Your call|Questions)\b', plain, re.I):
+            active = True
+        elif active and (line.startswith('#') or re.match(r'^(?:Status|Done|Results|Evidence|Notes)\b', plain, re.I)):
+            active = False
+        step = seen and bool(re.match(r'^\d+[.)]\s', plain))
+        if active or step:
+            match = BACK_REFERENCE.search(line)
+            if match:
+                found.append(f"Action needed line {i} refers back ({match.group(0)}); repeat the exact terminal, link, reply words and facts here")
+            if any(SHELL_START.search(code.strip()) for code in re.findall(r'`([^`]+)`', line)):
+                found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
+    return found
+
+def markdown_table_problems(text: str) -> list[str]:
+    """Render-safe Markdown tables, outside literal fenced examples, with original line numbers."""
+    found, fence, previous, was_row = [], '', '', False
+    for i, line in enumerate(text.splitlines(), 1):
+        mark = FENCE.match(line.strip())
+        if fence:
+            if _closes(line.strip(), fence):
+                fence = ''
+            previous, was_row = '', False
+            continue
+        row = bool(re.match(r'^\s*\|', line))
+        if row:
+            if re.match(r'^\s+\|', line):
+                found.append(f'line {i}: table row is indented; start at column 0 outside the list')
+        elif was_row and re.match(r'^\s+\S', line):
+            found.append(f'line {i}: indented continuation is glued to the table; separate it at column 0')
+        if mark:
+            fence = mark.group(1)
+        previous, was_row = line, row
+    return found
+
+
+def markdown_table_count(text: str) -> int:
+    """Table-intent blocks (header + delimiter) outside fenced examples, plus explicit HTML tables."""
+    lines = human_lines(text)
+    total = len(re.findall(r'<table\b', '\n'.join(lines), re.I))
+    for before, delimiter in zip(lines, lines[1:]):
+        cells = delimiter.strip().strip('|').split('|')
+        if '|' in before and '|' in delimiter and len(cells) >= 2 and all(
+                re.fullmatch(r'\s*:?-+:?\s*', c) for c in cells):
+            total += 1
+    return total
+
+
+def rendered_table_problems(text: str, body_html: str) -> list[str]:
+    """PR-table verdict comes from GitHub's GFM HTML, never blank-line style."""
+    from html.parser import HTMLParser
+    class Tables(HTMLParser):
+        count = 0
+        def handle_starttag(self, tag, attrs):
+            if tag.lower() == 'table':
+                self.count += 1
+    parser = Tables()
+    parser.feed(body_html or '')
+    expected = markdown_table_count(text)
+    return ([f'Markdown tables: {expected} intended tables, GitHub rendered {parser.count}; inspect the missing table']
+            if parser.count < expected else [])
+
 
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "
        "words, a figure in its own bullet rather than in parentheses; at most 5 lines in all. e.g.\n"
@@ -117,7 +208,7 @@ def line_words(line: str) -> int:
 
 def problems(text: str) -> list[str]:
     lines = counted_lines(text)
-    found = []
+    found = action_needed_problems(text) + markdown_table_problems(text)
     n_words = sum(len(ln.split()) for ln in lines)
     if len(lines) > MAX_LINES or n_words > MAX_WORDS:
         found.append(f"{len(lines)} lines and {n_words} words, over the cap of {MAX_LINES} lines "
@@ -144,14 +235,41 @@ def send_approval(text: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] != "check":
-        print("usage: outbound_message.py check <file|->", file=sys.stderr)
+    if argv and argv[0] == 'check-pr-markdown':
+        import argparse, json, subprocess
+        parser = argparse.ArgumentParser(description='Validate a PR draft against GitHub GFM rendering')
+        parser.add_argument('file', type=Path)
+        parser.add_argument('--context', required=True, help='OWNER/REPO from the resolved project')
+        args = parser.parse_args(argv[1:])
+        if not re.fullmatch(r'[\w.-]+/[\w.-]+', args.context):
+            parser.error('--context must be OWNER/REPO')
+        text = args.file.read_text()
+        try:
+            result = subprocess.run(['gh', 'api', 'markdown', '--input', '-'],
+                                    input=json.dumps(dict(text=text, mode='gfm', context=args.context)),
+                                    capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            print('GitHub renderer unavailable; PR table rendering remains unverified')
+            return 2
+        if result.returncode:
+            print('GitHub renderer failed; PR table rendering remains unverified')
+            return 2
+        found = rendered_table_problems(text, result.stdout)
+        print('; '.join(found) if found else 'ok: GitHub rendered every intended table')
+        return 1 if found else 0
+
+    if len(argv) != 2 or argv[0] not in ("check", "check-action", "check-markdown"):
+        print("usage: outbound_message.py check|check-action|check-markdown <file|->", file=sys.stderr)
         return 2
     text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text()
-    found = problems(text)
+    found = (markdown_table_problems(text) if argv[0] == 'check-markdown' else
+             action_needed_problems(text) + markdown_table_problems(text) if argv[0] == 'check-action' else problems(text))
     if not found:
         print("ok")
         return 0
+    if argv[0] != 'check':
+        print('format: ' + '; '.join(found))
+        return 1
     print("over: " + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
     return 1
 

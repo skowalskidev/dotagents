@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression tests for completion, concurrent updates and portable evidence."""
 import copy
+import base64
 from contextlib import contextmanager
 import importlib.util
 import json
@@ -29,6 +30,9 @@ try:
     HAVE_PLAYWRIGHT = True
 except ImportError:
     HAVE_PLAYWRIGHT = False
+    if os.environ.get('AGENT_REQUIRE_BROWSER_TESTS') == '1':
+        raise SystemExit('SETUP: Python Playwright is required for dashboard browser coverage; '
+                         'run remote-box-userspace.sh or uv run --with playwright python3 bin/workflow-dashboard.test.py')
 
 
 @contextmanager
@@ -603,6 +607,39 @@ class DashboardTests(unittest.TestCase):
             p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
             with self.assertRaisesRegex(ValueError, 'inside'): d.render(p)
 
+    def test_standing_orders_regenerate_from_ledger_and_stay_outside_tasks(self):
+        import decision_ledger as dl
+        import human_record
+        with workspace_fixture() as tmp, unittest.mock.patch.object(human_record,'verify_standing_event',return_value=True), \
+                unittest.mock.patch.dict(os.environ,{'DECISION_LEDGER_HOME':str(Path(tmp)/'keys')}):
+            root=Path(tmp);(root/'.context').mkdir()
+            quote='always use remotes first'
+            event=dict(message=quote,event_id='fixture',session='fixture',ts='2026-12-14T01:00:00Z',transcript='fixture')
+            entry, = dl.policy_rows(event)
+            dl.append(root,{**event,**entry})
+            p=root/'.context'/'test-plan.md'
+            p.write_text('# Work\n\n## Tasks\n\n- Merge #101 once.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
+            d.export_dashboard(p)
+            text=p.read_text();self.assertLess(text.index('## Standing orders'),text.index('## Tasks'))
+            standing=text.split('## Standing orders',1)[1].split('## Tasks',1)[0]
+            self.assertIn(quote,standing);self.assertNotIn('#101',standing)
+            p.write_text(text.replace(quote,'agent-forged policy'))
+            d.export_dashboard(p)
+            self.assertIn(quote,p.read_text());self.assertNotIn('agent-forged policy',p.read_text())
+            self.assertIn('Standing orders',[r['label'] for r in d.public_spec(p)['record']['sections']])
+            record = d.public_spec(p)['record']['sections']
+            self.assertFalse(any('dashboard-state' in r['text'] or '<!-- generated' in r['text'] for r in record))
+            self.assertNotIn('### ', next(r['text'] for r in record if r['label']=='Standing orders'))
+
+            p.write_text('# Work\n\nIntro.\n\n## Objective\n\nFinish the review.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
+            with unittest.mock.patch.object(human_record,'verify_standing_event',return_value=False):
+                d.export_dashboard(p)
+            text=p.read_text()
+            self.assertLess(text.index('Intro.'),text.index('## Standing orders'))
+            self.assertLess(text.index('## Standing orders'),text.index('## Objective'))
+            self.assertIn('unverified source',text)
+            self.assertIn(quote,text)
+
     def test_session_record_derives_sources_decisions_artifacts_and_remaining(self):
         with workspace_fixture() as tmp:
             base = Path(tmp)
@@ -630,7 +667,7 @@ class DashboardTests(unittest.TestCase):
             public = d.public_spec(p)
             record = public['record']
             self.assertEqual([entry['label'] for entry in record['sections']],
-                             ['User journey', 'System journey', 'Tasks', 'Decisions', 'Risks',
+                             ['Standing orders','User journey', 'System journey', 'Tasks', 'Decisions', 'Risks',
                               'Sources', 'Execution notes', 'Out of scope', 'Changelog'])
             self.assertEqual(record['artifacts'][0]['label'], 'Approved mockup')
             self.assertEqual(record['remaining'][0]['next'], 'Implement the approved target.')
@@ -1268,18 +1305,18 @@ class DashboardTests(unittest.TestCase):
         with workspace_fixture() as tmp:
             base = Path(tmp)
             png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
-            state = fixture()
+            state = passed()
             first = state['sections'][0]
-            first.update(id='one', title='One', status='done')
-            first['criteria'][0].update(passed=True, evidence='done')
+            first.update(id='one', title='One')
             second = copy.deepcopy(first)
             second.update(id='two', title='Two', status='todo')
             second['criteria'][0].update(passed=False, evidence='')
-            third = copy.deepcopy(first)
+            second['judge'] = {'verdict': 'pending'}
+            third = copy.deepcopy(second)
             third.update(id='three', title='Three', status='review')
-            third['criteria'][0].update(passed=False, evidence='')
-            third['target'] = {'kind': 'image', 'label': 'Proposal', 'data': 'data:image/png;base64,' + png}
-            third['current'] = {'kind': 'image', 'label': 'Current capture', 'data': 'data:image/png;base64,' + png}
+            (base / 'proposal.png').write_bytes(base64.b64decode(png))
+            third['target'] = {'kind': 'image', 'label': 'Proposal', 'path': 'proposal.png', 'source': 'Fixture'}
+            third['current'] = {'kind': 'image', 'label': 'Current capture', 'path': 'proposal.png', 'source': 'Fixture'}
             state['sections'] = [first, second, third]
             plan = base / 'task-plan.md'
             plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')

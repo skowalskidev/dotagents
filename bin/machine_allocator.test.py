@@ -51,6 +51,80 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
     return {'boundary': boundary, 'kind': kind, 'size': size, 'agent': agent}
 
 
+class SSHTransport(unittest.TestCase):
+    def test_bad_metadata_only_refuses_its_own_machine_and_hold(self):
+        bad = dict(LINUX, name='bad', ssh_options={'UserKnownHostsFile':'/missing/trust-file'})
+        good = dict(LINUX, name='good', ssh='good')
+        load = dict(IDLE_LINUX, cores=4, ram_gib=16)
+        with mock.patch.object(alloc, '_fixture', return_value=(None, False)), \
+             mock.patch.object(alloc, 'audit_stale', return_value=False), \
+             mock.patch.object(alloc.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(load), '')) as run:
+            loads, changed = alloc.live_loads({'machines':[bad,good]})
+            self.assertIsNone(loads['bad'])
+            self.assertEqual(loads['good'], load)
+            self.assertEqual(changed, [])
+            self.assertEqual(run.call_count, 1)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('AGENT_ALLOCATOR_PROBE_FIXTURE', None)
+                self.assertFalse(alloc.push_hold(bad, {'priority':'normal'}, run=run))
+                self.assertTrue(alloc.push_hold(good, {'priority':'normal'}, run=run))
+            self.assertEqual(run.call_count, 2)
+
+    def test_ambiguous_string_routes_are_rejected_without_changing_explicit_rows(self):
+        one = dict(LINUX, name='shared', ssh='user@one.invalid')
+        two = dict(LINUX, name='two', ssh='shared')
+        with mock.patch.object(alloc, 'read_registry', return_value={'machines':[one,two]}):
+            with self.assertRaisesRegex(ValueError, 'ambiguous'): alloc.ssh_argv('shared')
+            self.assertEqual(alloc.ssh_argv(one)[-1], 'user@one.invalid')
+            self.assertEqual(alloc.ssh_argv(two)[-1], 'shared')
+
+    def test_stable_route_retains_strict_host_identity_and_no_interactive_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            known = Path(directory) / 'known-hosts'
+            known.write_text('fixture trusted public key\n')
+            known.chmod(0o600)
+            box = dict(LINUX, ssh='worker@example.ts.net', ssh_options={
+                'HostKeyAlias': 'worker', 'UserKnownHostsFile': str(known)})
+            argv = alloc.ssh_argv(box, timeout=8)
+            self.assertEqual(argv[-1], 'worker@example.ts.net')
+            for option in ('BatchMode=yes', 'ConnectTimeout=8', 'StrictHostKeyChecking=yes',
+                           'HostKeyAlias=worker', 'UserKnownHostsFile='+str(known)):
+                self.assertIn(option, argv)
+            with mock.patch.object(alloc, 'read_registry', return_value={'machines': [box]}):
+                for alias in ('box', 'worker@example.ts.net'):
+                    self.assertEqual(alloc.ssh_argv(alias, timeout=8), argv)
+            with mock.patch.object(alloc.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '{}', '')) as call:
+                self.assertEqual(alloc._remote(box, '--load-json'), {})
+                self.assertEqual(call.call_args.args[0][:-1], alloc.ssh_argv(box))
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('AGENT_ALLOCATOR_PROBE_FIXTURE', None)
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+                self.assertTrue(alloc.push_hold(box, {'priority': 'normal'}, run=run))
+                self.assertEqual(run.call_args.args[0][:-1], alloc.ssh_argv(box))
+
+    def test_registry_cannot_inject_commands_or_weaken_host_key_policy(self):
+        for options in ({'ProxyCommand':'sh -c bad'}, {'StrictHostKeyChecking':'no'},
+                        {'BatchMode':'no'}, {'UserKnownHostsFile':'/dev/null'},
+                        {'HostKeyAlias':'worker\nProxyCommand=bad'}, {'Port':'22 -oProxyCommand=bad'},
+                        ['-o', 'StrictHostKeyChecking=no']):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                alloc.ssh_argv(dict(LINUX, ssh_options=options))
+        for target in ('-oProxyCommand=bad', 'worker;bad', 'worker bad', 'worker\nbad'):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                alloc.ssh_argv(dict(LINUX, ssh=target))
+
+    def test_private_trust_file_must_exist_and_be_owned_without_shared_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            known = Path(directory) / 'known-hosts'
+            box = dict(LINUX, ssh_options={'UserKnownHostsFile': str(known)})
+            with self.assertRaises(ValueError): alloc.ssh_argv(box)
+            known.write_text('fixture trusted public key\n')
+            known.chmod(0o666)
+            with self.assertRaises(ValueError): alloc.ssh_argv(box)
+            known.chmod(0o600)
+            self.assertIn('UserKnownHostsFile='+str(known), alloc.ssh_argv(box))
+
+
 class HardFilters(unittest.TestCase):
     def test_full_fixed_swap_refuses_even_an_idle_dedicated_box(self):
         load = dict(IDLE_LINUX, swap_total_gib=8.0, swap_free_gib=33 / 1024)
@@ -553,6 +627,15 @@ class FullCpuBudget(unittest.TestCase):
     HEALTHY = dict(IDLE_LINUX, load_per_core=3.0, load15_per_core=3.44, cpu_idle_percent=0,
                    psi_memory_some10=0, swap_io_mib_s=0, steal_percent=2.5)
 
+    def test_tonight_four_vcpu_backlog_refuses_more_even_with_a_cool_average(self):
+        load = dict(self.HEALTHY, load_per_core=15.8/4, load5_per_core=8.9/4,
+                    load15_per_core=5.3/4, cpu_idle_percent=62, cpu_average_percent=38,
+                    cpu_instant_percent=98.7, agents=1)
+        result = alloc.place([self.BOX], {'box':load}, task())
+        self.assertEqual(result['placements'],[])
+        self.assertIn('sustained load backlog',result['busy']['box'])
+        self.assertIsNone(alloc.cpu_backlog_reason(self.BOX, dict(load,load5_per_core=.5)))
+
     def test_full_budget_admits_load_that_the_old_partial_budget_refused(self):
         before = dict(self.BOX, cpu_budget=0.5)
         self.assertIn('provider CPU budget', alloc.budget_reason(before, self.HEALTHY))
@@ -858,6 +941,35 @@ class PriorityPlacement(unittest.TestCase):
 
 
 class FillFreeCapacity(unittest.TestCase):
+    def test_fill_starts_existing_migration_path_only_for_real_pressure(self):
+        import subscription_switch
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        load = dict(IDLE_MAC,swap_io_mib_s=13.3,agents=12,mem_available_gib=5.5,ram_gib=24)
+        data = dict(machines=[MAC,LINUX])
+        loads = dict(mac=load,box=dict(IDLE_LINUX))
+        with tempfile.TemporaryDirectory() as raw,ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ,AGENT_HOME=raw,AGENT_MACHINE_REGISTRY=str(Path(raw)/'machines.json')))
+            for key in ('AGENT_ALLOCATOR_PROBE_FIXTURE','AGENT_HOST_LOAD_FIXTURE'):
+                stack.enter_context(mock.patch.dict(os.environ,{key:''}))
+            for name,value in [('read_registry',data),('live_loads',(loads,[])),('read_parked',[]),
+                               ('fill_decision',([],{},{})),('live_reroute',[]),('run_hold_sync',[]),
+                               ('log_rows',None),('_write_rows',None),('apply_reservations',None)]:
+                stack.enter_context(mock.patch.object(alloc,name,return_value=value))
+            start=stack.enter_context(mock.patch.object(subscription_switch,'start_rebalance',return_value=123))
+            stack.enter_context(mock.patch.object(subscription_switch,'pending_rebalance',return_value=False))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True)),0)
+            start.assert_called_once()
+            start.reset_mock()
+            with mock.patch.dict(os.environ,AGENT_ALLOCATOR_PROBE_FIXTURE='replay-only'),contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
+            start.assert_not_called()
+            loads['mac']=dict(load,swap_io_mib_s=0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
+            start.assert_not_called()
+
     """2026-12-09: the 4-core box sat at 67% idle, 0.36 per core for hours while five paused heavy workers waited on a
     manual "resume heavy" the orchestrator forgot (Simon: "ensure the remote server is not wasting time if it's got
     free capacity ... don't overoptimise")."""

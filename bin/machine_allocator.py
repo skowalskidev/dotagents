@@ -81,6 +81,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -344,12 +345,51 @@ def _fixture(machine, key):
     return entry.get(key), True
 
 
+def ssh_argv(machine, timeout=6):
+    """Build strict OpenSSH argv from private registry metadata, never a shell fragment.
+
+    A string destination resolves its registry row so every caller shares the same trusted route.
+    Options are deliberately limited to host-key identity, a private known-hosts file, identity and port.
+    """
+    if isinstance(machine, str):
+        target = machine
+        matches = [m for m in read_registry().get('machines', [])
+                   if target in (m.get('name'), m.get('herdr'), m.get('ssh'))]
+        if len(matches) > 1:
+            raise ValueError('ambiguous registry SSH route')
+        machine = matches[0] if matches else {'ssh': target}
+        machine = dict(machine, ssh=machine.get('ssh') or target)
+    target = machine.get('ssh')
+    if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
+        raise ValueError('invalid registry SSH destination')
+    options = machine.get('ssh_options', {})
+    if not isinstance(options, dict):
+        raise ValueError('ssh_options must be an object of supported OpenSSH settings')
+    argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=%d' % timeout,
+            '-o', 'StrictHostKeyChecking=yes']
+    for key, value in options.items():
+        if key not in ('HostKeyAlias', 'UserKnownHostsFile', 'IdentityFile', 'Port') or not isinstance(value, str):
+            raise ValueError('unsupported registry SSH option: %s' % key)
+        if key == 'HostKeyAlias':
+            valid = bool(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.:-]*', value))
+        elif key == 'Port':
+            valid = value.isdecimal() and 1 <= int(value) <= 65535
+        else:
+            path = Path(value)
+            valid = (path.is_absolute() and bool(re.fullmatch(r'/[A-Za-z0-9_./-]+', value))
+                     and path.is_file() and path.stat().st_uid == os.getuid()
+                     and not path.stat().st_mode & 0o022)
+        if not valid:
+            raise ValueError('invalid registry SSH option: %s' % key)
+        argv += ['-o', key + '=' + value]
+    return argv + [target]
+
+
 def _remote(machine, flag):
     try:
-        out = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'],
-                              'python3 ~/.agents/bin/host_platform.py ' + flag],
+        out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
                              capture_output=True, text=True, timeout=20, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
@@ -714,10 +754,20 @@ def budget_reason(machine, load):
     return None
 
 
+def cpu_backlog_reason(machine, load):
+    """A sustained Linux queue above capacity stops adding jobs even on a full-budget worker."""
+    if ((machine.get('audit') or {}).get('os') == 'linux'
+            and load.get('load_per_core', 0) >= OVERLOAD_FACTOR
+            and load.get('load5_per_core', 0) >= 1.0):
+        return 'sustained load backlog %.2f/%.2f per vCPU (overloaded); queue new work' % (
+            load['load_per_core'], load['load5_per_core'])
+    return None
+
+
 def busy_reason(machine, load):
     """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
     only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
-    budget = budget_reason(machine, load)
+    budget = budget_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
@@ -788,6 +838,8 @@ def overload_reason(machine, load):
     line and its measured idle CPU is under OVERLOAD_IDLE_PERCENT (unmeasured never counts: macOS inflates load). A new job there only waits behind the others (Little's law), so it queues
     for the next free machine instead (2026-12-03: the server at 1.98 load per core kept taking work while the Mac
     thrashed). A machine at 100% CPU with its queue near its cores still fills: "fine for both to be maxed out"."""
+    if cpu_backlog_reason(machine, load):
+        return cpu_backlog_reason(machine, load)
     if full_cpu_budget(machine):
         return budget_reason(machine, load)  # raw load is demand, not a provider CPU allowance
     line = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0) * OVERLOAD_FACTOR
@@ -801,7 +853,7 @@ def worker_full_reason(machine, load):
     """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
     worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
     t = thresholds()
-    budget = budget_reason(machine, load)
+    budget = budget_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
@@ -1074,7 +1126,7 @@ def place(machines, loads, task, count=1, held=()):
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load, machine) or budget_reason(machine, load):
+            if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
@@ -1501,10 +1553,10 @@ def push_hold(machine, plan, run=subprocess.run):
               # mktemp, never a fixed name: two sessions holding one box would share a temp (bin/atomic_file.py)
               'mkdir -p ~/.local/state/agents && t=$(mktemp %s.XXXXXX) && cat > "$t" && mv "$t" %s' % (target, target))
     try:
-        out = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', machine['ssh'], script],
+        out = run(ssh_argv(machine) + [script],
                   input='' if plan is None else json.dumps(plan), capture_output=True, text=True, timeout=20,
                   check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return out.returncode == 0
 
@@ -2203,9 +2255,22 @@ def cmd_fill(args):
             for p in picks:
                 if p['state'] == 'paused':  # a queued pick is charged by its own `place`
                     reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
+    rebalance = None
+    import subscription_switch
+    if (not args.dry_run and not os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE')
+            and not os.environ.get('AGENT_HOST_LOAD_FIXTURE')
+            and (subscription_switch.pending_rebalance() or
+                 (any(m.get('local') and (m.get('audit') or {}).get('os') == 'macos'
+                    and thrash_reason(loads.get(m['name']) or {}, m) for m in data['machines'])
+                  and any(not m.get('local') and m.get('state') == 'ready' and loads.get(m['name'])
+                    and not busy_reason(m, loads[m['name']]) for m in data['machines'])))):
+        rebalance = subscription_switch.start_rebalance()
     if args.json:
-        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines}, indent=2))
+        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines,
+                          'rebalance_pid': rebalance}, indent=2))
     else:
+        if rebalance:
+            print('rebalance: checkpoint/relaunch event pid %s; state/quota/migrations.jsonl owns its outcome' % rebalance)
         for line in hold_lines:
             print(line)
         for r in reroutes:
@@ -2224,7 +2289,7 @@ def cmd_fill(args):
             if why == 'free, nothing parked for it':
                 print('pull %s: idle capacity; park the next queued item of the plan, a teammate queue or the '
                       'backlog (park --state queued) so the next fill places it' % name)
-    return 0 if picks or reroutes else 1
+    return 0 if picks or reroutes or rebalance else 1
 
 
 def reroute_line(r):
@@ -2428,7 +2493,7 @@ def main(argv=None):
     p.add_argument('--name', required=True)
     p.add_argument('--dedicated', choices=('on', 'off'))
     p.add_argument('--cpu-budget', type=float, help='update the existing CPU share (0 < share <= 1); Linux workers '
-                   'at 1 use measured steal >10% and memory/swap backoff, without changing setup or memory limits')
+                   'at 1 use measured steal >10%% and memory/swap backoff, without changing setup or memory limits')
     p.add_argument('--cpu-credit-policy', help='JSON local estimator assumptions: baseline, burst_hours, reserve; '
                    'not a provider credit balance; requires a full-budget Linux worker')
     p.set_defaults(fn=cmd_profile)

@@ -39,6 +39,9 @@ import datetime as dt
 import fcntl
 import hmac
 import json
+import mmap
+import pwd
+import re
 import os
 import socket
 import subprocess
@@ -192,6 +195,182 @@ def is_brief(text: str, terminal: str | None = None) -> bool:
         if any(flat in a or a in flat for a in _launch_args(address)):
             return True
     return False
+
+
+_TYPED_SOURCE = re.compile(rb'"promptSource"\s*:\s*"typed"')
+_SENSITIVE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY|\bBearer\s+\S+|"
+    r"\b(?:password|passwd|secret|token|api[_ -]?key)\s*[:=]\s*\S+|"
+    r"\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[A-Za-z0-9_-]{10,}", re.I)
+_MAX_EVENT = 1 << 20
+
+
+def _standing_path(path, session, root):
+    """Only the native Claude interactive session layout has the typed origin fields used here."""
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    project = Path(root).resolve(strict=True)
+    if not isinstance(session, str) or str(uuid.UUID(session)) != session:
+        raise ValueError("invalid session")
+    import boundaries
+    homes = {home / ".claude"}
+    identity = boundaries.identity(home / ".agents" / "identity.local.json")
+    for profile in boundaries.profiles(identity).values():
+        value = profile["logins"].get("claude")
+        if isinstance(value, str):
+            candidate = home / value[2:] if value.startswith("~/") else Path(value)
+            # A declaration cannot designate a fixture in a repo, tmpdir or agent state.
+            if candidate.parent == home and re.fullmatch(r"\.claude-[a-zA-Z0-9_-]+",candidate.name):
+                homes.add(candidate)
+    expected = Path(path)
+    if (expected.parent.parent not in {h / "projects" for h in homes}
+            or expected.name != session + ".jsonl" or expected.resolve(strict=True) != expected
+            or not expected.is_file()):
+        raise ValueError("unexpected transcript path")
+    return expected, project
+
+
+def _repo_identity(directory, cache):
+    if directory not in cache:
+        git = subprocess.run(["/usr/bin/git", "-C", str(directory), "rev-parse", "--path-format=absolute",
+                              "--git-common-dir"], capture_output=True, text=True, timeout=2,
+                             env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
+                                  "GIT_CONFIG_GLOBAL": os.devnull})
+        cache[directory] = Path(git.stdout.strip()).resolve(strict=True) if git.returncode == 0 else None
+    return cache[directory]
+
+
+def _standing_frame(raw, path, session, project, offset, cache):
+    row = json.loads(raw)
+    if not isinstance(row, dict) or row.get("type") != "user" or row.get("origin") != {"kind": "human"}:
+        return None
+    if (row.get("promptSource") != "typed" or row.get("turnOrigin") != "human"
+            or row.get("isSidechain") is not False or row.get("isMeta") or row.get("via")
+            or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)):
+        return None
+    cwd = Path(row["cwd"])
+    if not cwd.is_absolute() or path.parent.name != re.sub(r"[^A-Za-z0-9]", "-", str(cwd)):
+        return None
+    if cwd != project:
+        source_repo = _repo_identity(cwd, cache)
+        if not source_repo or source_repo != _repo_identity(project, cache):
+            return None
+    msg = row.get("message")
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return None
+    content = msg.get("content")
+    if not isinstance(content, str) or _SENSITIVE.search(content):
+        return None
+    text = dl.typed_only(content)
+    event_id = row.get("uuid")
+    stamp = row.get("timestamp")
+    if not text or not isinstance(event_id, str) or str(uuid.UUID(event_id)) != event_id:
+        return None
+    at = _at(stamp.replace("Z","+00:00")) if isinstance(stamp,str) else None
+    if at is None or at.tzinfo is None:
+        return None
+    return dict(event_id=event_id, ts=stamp, message=text, session=session, project=str(cwd),
+                transcript=str(path), source_offset=offset, source_length=len(raw))
+
+
+def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, tail=False):
+    """Read a bounded byte window. The cursor is a lookup hint, never native source proof."""
+    rows = []
+    repos = {}
+    cursor = cursor if isinstance(cursor,dict) else {}
+    try:
+        path, project = _standing_path(path, session, root)
+        with path.open("rb") as f:
+            stat = os.fstat(f.fileno())
+            identity = [stat.st_dev,stat.st_ino]
+            if cursor.get("identity") != identity or not 0 <= int(cursor.get("offset",0)) <= stat.st_size:
+                cursor = {}
+            start = int(cursor.get("offset",0))
+            prior = cursor.get("prior")
+            if not (isinstance(prior,list) and len(prior)==2 and all(type(v) is int for v in prior)):
+                prior = None
+            if not stat.st_size:
+                return rows, {}
+            with mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
+                if tail:
+                    start = max(start,len(data)-limit)
+                stop = min(len(data), start + limit)
+                # Look behind the window for a marker crossing its edge. Offset-keyed
+                # journal deduplication also covers overlap after an interrupted write.
+                left = max(0,start-64)
+                next_offset = stop
+                for hit in _TYPED_SOURCE.finditer(data,left,stop):
+                    if hit.end() <= start:
+                        continue
+                    low = max(0,hit.start()-_MAX_EVENT)
+                    frame = data.rfind(b"\n",low,hit.start())+1
+                    if frame == 0 and low:
+                        continue
+                    end = data.find(b"\n",hit.end(),min(len(data),frame+_MAX_EVENT))
+                    if end < 0:
+                        if len(data)-frame < _MAX_EVENT:
+                            next_offset = min(next_offset,hit.start())
+                        continue
+                    try:
+                        event = _standing_frame(data[frame:end+1],path,session,project,frame,repos)
+                    except (TypeError,ValueError):
+                        continue
+                    if not event:
+                        continue
+                    if prior is None:
+                        prior = [frame,end+1-frame]
+                        rows.append(dict(event, first_frame=True, eligible_for_grant=False))
+                        continue
+                    if frame <= prior[0] or terminal and is_brief(event["message"],terminal):
+                        continue
+                    event["prior_offset"],event["prior_length"] = prior
+                    rows.append(dict(event, first_frame=False, eligible_for_grant=True))
+                return rows, dict(identity=identity,offset=next_offset,prior=prior,size=len(data))
+    except (OSError,TypeError,ValueError,RuntimeError,subprocess.TimeoutExpired):
+        return rows, {}
+
+
+def standing_events(path, session, root, terminal=""):
+    """Compatibility reader for an entire transcript; hooks use one bounded page at a time."""
+    rows, cursor = [], {}
+    while True:
+        events, next_cursor = standing_page(path,session,root,terminal,cursor)
+        rows.extend(events)
+        if not next_cursor or next_cursor.get("offset")==cursor.get("offset") or next_cursor["offset"]>=next_cursor["size"]:
+            return rows
+        cursor = next_cursor
+
+
+def verify_standing_event(entry, root, *, allow_first=False):
+    """Re-read a complete newline-delimited source frame. Journal fields and offsets are untrusted."""
+    if not isinstance(entry, dict) or entry.get("via"):
+        return False
+    try:
+        path, project = _standing_path(entry["transcript"], entry["session"], root)
+        repos = {}
+        def frame_at(f, offset, length):
+            if type(offset) is not int or type(length) is not int or offset < 0 or not 0 < length <= _MAX_EVENT:
+                return None
+            f.seek(max(0, offset - 1))
+            if offset and f.read(1) != b"\n":
+                return None
+            raw = f.readline(length + 1)
+            if len(raw) != length or not raw.endswith(b"\n"):
+                return None
+            return _standing_frame(raw, path, entry["session"], project, offset, repos)
+
+        with path.open("rb") as f:
+            event = frame_at(f, entry["source_offset"], entry["source_length"])
+            if entry.get("first_frame") is True:
+                return bool(allow_first and entry.get("eligible_for_grant") is False
+                            and event and all(entry.get(k) == v for k, v in event.items()))
+            if entry.get("eligible_for_grant", True) is not True:
+                return False
+            prior = frame_at(f, entry["prior_offset"], entry["prior_length"])
+        return bool(event and prior and prior["event_id"] != event["event_id"]
+                    and prior["source_offset"] < event["source_offset"]
+                    and all(entry.get(k) == v for k, v in event.items()))
+    except (KeyError, OSError, OverflowError, TypeError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return False
 
 
 def typed_in(entry: dict) -> bool:
@@ -366,11 +545,12 @@ def sync() -> list:
         if m.get("local") or not m.get("ssh"):
             continue
         try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", m["ssh"],
-                                "python3 ~/.agents/bin/human_record.py receive"], input=lines.encode(),
+            import machine_allocator
+            r = subprocess.run(machine_allocator.ssh_argv(m, timeout=10) +
+                               ["python3 ~/.agents/bin/human_record.py receive"], input=lines.encode(),
                                capture_output=True, timeout=30)
             out.append(f"{m['name']}: {'synced' if r.returncode == 0 else 'failed'}")
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             out.append(f"{m['name']}: failed")
     return out
 
