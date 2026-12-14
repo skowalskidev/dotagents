@@ -139,6 +139,18 @@ class Progress(unittest.TestCase):
         snap.rows.append(dict(snap.rows[0],id='h2',item='new approval'))
         self.assertIn('h2',ob.continuation_gate(snap,'Unchanged.'))
 
+    def test_native_unobserved_continuation_cannot_rearm_delivered_worker_guidance(self):
+        snap=self.human_snapshot();snap.turn_id='first'
+        snap.rows[0].update(owner='t9',next='waiting on a worker',reason='ETA 00:01',since=1)
+        term=dict(address='remote/t9',agent='codex',state='live',status='idle',turn=1)
+        snap.terms=[term];snap.worker_status=lambda _:dict(verdict='STALLED');snap.busy=lambda _:False
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        for n in range(3):
+            snap.terms=None;snap.stop_hook_active=True
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+            snap.turn_id='next'+str(n);snap.stop_hook_active=False;snap.terms=[term]
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+
 
 
     def test_worker_reconcile_status_is_not_a_new_obligation(self):
@@ -148,8 +160,11 @@ class Progress(unittest.TestCase):
         text=('## 2026-12-14T00:00:00Z · ask · session s1\n\n```text\nFix browser capture before setup completes\n```\n'+
               text.replace('t12g browser update','Fix browser capture before setup completes'))
         rows,_=ob.collect(self.root,text,'s1',include_old=True,complete=True,facts={})
+        self.assertEqual(rows,[])  # A recorded verdict already accounts for this typed ask.
+        pending=text.split('## 2026-12-14T00:01:00Z')[0]
+        rows,_=ob.collect(self.root,pending,'s1',include_old=True,complete=True,facts={})
         self.assertEqual(len(rows),1)
-        self.assertEqual((rows[0]['source'],rows[0]['owner']),('ask','t12g'))
+        self.assertEqual(rows[0]['source'],'ask')
 
 
 
@@ -495,7 +510,7 @@ class Progress(unittest.TestCase):
         snap.turn_id='two'
         self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
 
-    def test_event_listener_proof_changes_are_observed(self):
+    def test_identical_missing_listener_guidance_is_not_reprinted(self):
         snap=self.human_snapshot();snap.turn_id='one'
         snap.rows[0].update(owner='t1',status='waiting',wake={'kind':'gh-event','expires':999,'pid':77,'identity':'live'},next='finish work')
         with patch.object(ob,'_listener_identity',return_value=None):
@@ -505,7 +520,7 @@ class Progress(unittest.TestCase):
             self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
         with patch.object(ob,'_listener_identity',return_value=None):
             snap.turn_id='three'
-            self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
 
     def test_first_active_seed_includes_missing_wake_condition(self):
         snap=self.human_snapshot();snap.turn_id='one';snap.stop_hook_active=True
