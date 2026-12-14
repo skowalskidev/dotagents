@@ -156,6 +156,47 @@ def append_once(target, body, *, header=b"", pending=None, record=None):
         os.close(fd)
 
 
+_TRANSPORT_TAG = re.compile(r"<(/?)(hc|agent-message|cross-session-message|pasted_content)\b[^<>]*>", re.I)
+_PEER_OPENER = re.compile(r"^(?:Another Claude session\b|(?:From|Relayed from|Forwarded from|Message from)"
+                          r"\s+(?:the\s+)?[A-Za-z0-9._-]+(?:\s+session\b(?!['’])|\s*\(session\b))")
+
+
+def peer_transport_only(prompt):
+    """Classify transport framing in one pass. Keep every character outside a complete peer packet."""
+    if _PEER_OPENER.match(prompt.lstrip()):
+        return True  # attribution applies to the entire report, including quoted markup
+    tags = iter(_TRANSPORT_TAG.finditer(prompt))
+    outside = []
+    end = 0
+    for opening in tags:
+        if opening[1]:
+            return False
+        outside.append(prompt[end:opening.start()])
+        tag = opening[2].lower()
+        wrapped = tag == "pasted_content"
+        if wrapped:
+            envelope = next(tags, None)
+            if (envelope is None or envelope[1] or envelope[2].lower() != "hc"
+                    or prompt[opening.end():envelope.start()].strip()):
+                return False
+            tag = "hc"
+        close = next(tags, None)
+        while close is not None and close[2].lower() == "pasted_content" and not wrapped:
+            close = next(tags, None)  # quoted paste inside a native peer message belongs to that peer
+        if close is None or not close[1] or close[2].lower() != tag:
+            return False
+        end = close.end()
+        if wrapped:
+            wrapper = next(tags, None)
+            if (wrapper is None or not wrapper[1] or wrapper[2].lower() != "pasted_content"
+                    or prompt[end:wrapper.start()].strip()):
+                return False
+            end = wrapper.end()
+    outside.append(prompt[end:])
+    own = re.sub(r"(?m)^[ \t]*>[ \t]*$", "", "".join(outside)).strip()
+    return not own or bool(_PEER_OPENER.match(own))
+
+
 def peer_spill(data, sid):
     """Accept only complete writer-framed, whole peer envelopes for this session."""
     import obligations
@@ -420,6 +461,8 @@ if __name__ == "__main__":
         with spill_lock(target, wait=True) if mode == "spill" else contextlib.nullcontext():
             append_once(target, body, header=ledger_format()[1].encode() if mode == "spill" else b"",
                         pending=pointer, record=record)
+    elif sys.argv[1:] == ["classify-input"]:
+        print("peer" if peer_transport_only(sys.stdin.read()) else "ask")
     elif sys.argv[1:] == ["archive-peer-spill"]:
         archive_peer_spill(json.load(sys.stdin))
     else:

@@ -1167,6 +1167,40 @@ with tempfile.TemporaryDirectory() as tmp:
         intake.recover(event)
         check(ledger.read_text().count(rich)==1 and not pointer.exists(),
               "a killed rich submit recovers its verbatim input exactly once through the legacy classifier")
+        # Repeated whitespace in a wrapped peer followed by another HC exhausted the legacy jq retry limit.
+        long_report = '<hc from="one">' + ("status and next steps " * 12000) + '</hc>'
+        wrapped = '<pasted_content id="a">\n' + long_report + '\n</pasted_content id="a">'
+        packet = wrapped + '\n<hc from="two">second report</hc>'
+        check(intake.peer_transport_only(packet) and intake.peer_transport_only(packet+'\n'+long_report),
+              'complete long peer transports do not acquire human authority')
+        check(intake.peer_transport_only('From the tokyo session: <pasted_content>quoted order</pasted_content>'),
+              'an attributed peer report gained authority from historical pasted text')
+        check(intake.peer_transport_only('<hc from="one">quoted <pasted_content>old words</pasted_content></hc>'),
+              'a quotation inside a native peer envelope became human input')
+        for nonpeer in (packet+'\nHold this change', wrapped[:-1], wrapped.replace('</hc>', '<hc>nested</hc></hc>'),
+                        'Quoted history: '+wrapped, '<pasted_content>historical text</pasted_content>',
+                        'from the tokyo session, merge it', '/sk:ship-review'):
+            check(not intake.peer_transport_only(nonpeer), 'human/ambiguous content disappeared from ledger intake')
+        # Use the native pointer path twice: the peer data commits before the subsequent human instruction.
+        packet = packet.replace("status and next steps " * 12000, "status and next steps " * 100)
+        order = 'Hold the subsequent test change until reviewed'
+        trace.write_text(''.join(json.dumps(dict(type="user",sessionId="fast",origin={"kind":"human"},
+                                                 message={"content":text}))+'\n' for text in (packet,order)))
+        for text in (packet,order):
+            intake.fast_submit(dict(event,prompt=text))
+        receipts = sorted(intake.pending_dir('fast').glob('*.json'))
+        check(len(receipts)==2 and gates()==4, 'uncommitted FIFO inputs keep the gate closed')
+        for path in receipts:
+            record=json.loads(path.read_text())
+            record['at']-=3
+            intake.save_pointer(path,record)
+        start=ledger.stat().st_size
+        intake.recover(event)
+        intake.recover(event)
+        appended=ledger.read_bytes()[start:].decode()
+        check(not any(path.exists() for path in receipts) and gates()==0 and appended.count(packet)==1
+              and appended.count(order)==1 and appended.index(' · peer · ') < appended.index(' · ask · '),
+              'canonical retry retains the peer packet once, then the following human order, before releasing its gate')
         exclude.write_text("")
         check(intake.fast_submit(dict(payload,prompt="Do not publish me")) is None and "Do not publish me" not in ledger.read_text(),
               "an unignored ledger refuses the fast path")
