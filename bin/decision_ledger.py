@@ -2314,12 +2314,23 @@ def main(argv: list) -> int:
         print(__doc__)
         return 2
     if argv[0] in ("hook","refresh"):
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            return 0
+        if payload.get("hook_event_name") == "PostToolUse":
+            # Native executions establish rollout ownership, including workers. This writes only
+            # the rollout receipt store, never the supervisor's plan or decision ledger.
+            try:
+                import guarded_rollback
+                guarded_rollback.capture_merges(payload)
+            except Exception:
+                pass  # A missing receipt declines rollback authority, never the native tool event.
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
             global _HOOK_READS, _HOOK_DEADLINE
             _HOOK_READS = {}
-            payload = json.loads(sys.stdin.read() or "{}")
             event = payload.get("hook_event_name")
             if event not in ("UserPromptSubmit","SessionStart","PostToolUse"):
                 return 0

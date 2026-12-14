@@ -3581,6 +3581,95 @@ def class_merge_decision(payload, command, words, where, slug, number):
     return ok, cause or "the registered monitoring-only bar has not passed"
 
 
+def guarded_rollback_hold(payload, where, slug, number, pr, record):
+    """Read the owning session and current native vetoes for both sides of a rollback."""
+    import guarded_rollback as gr
+    import decision_ledger
+    scope = gr.scope_of(record)
+    original = str(scope.get("original_pr"))
+    root = policy_checkout(where, slug)
+    if root is None:
+        return "the repository's policy checkout is unknown"
+    state = decision_ledger.policy_states(root, slug)
+    original_sources = [r for r in gr.signed_rows(gr.MERGES)
+                        if r.get("session_id") == (scope.get("session_id") or record.get("session_id"))
+                        and (str(r.get("pr")) == original or r.get("head") == scope.get("original_merge_sha"))
+                        and str(r.get("repo", "")).lower() == slug.lower()]
+    sources = [payload] + [dict(transcript_path=r["transcript"], session_id=r["session_id"]) for r in original_sources]
+    for source in sources:
+        for target in (number, original):
+            control = policy_native_control(source, root, slug, target, state, pr=pr)
+            if control and not control[1]:
+                return "a native hold supersedes guarded rollback"
+    return ""
+
+
+def guarded_rollback_merge(payload, command, words, where, slug, number, receipt=None):
+    """Standing rollback scope, proved by native ownership and signed home measurements.
+
+    None means no applicable watch. False is a failed rollback bar, never a request for another
+    merge word. This exception lets a watcher act without giving ordinary delegated work a merge.
+    """
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+    import guarded_rollback as gr
+    candidates = [receipt] if receipt is not None else [r for r in gr.signed_rows(gr.EVIDENCE)
+        if r.get("t") == "data-broker-result" and str(gr.scope_of(r).get("repo") or "").lower() == slug.lower()]
+    if not candidates:
+        return None
+    number_, repo, head, shape_error = monitoring_shape(command)
+    if shape_error or number_ != number or repo.lower() != slug.lower():
+        return None if receipt is None else (False, shape_error or "rollback command scope differs")
+    pr = monitoring_pr(number, slug)
+    branch = str(pr.get("headRefName") or "")
+    match = re.fullmatch(r"guarded-revert/(\d+)-([0-9a-f]{12})", branch)
+    if not match:
+        return None if receipt is None else (False, "not the bound guarded revert branch")
+    matching = [r for r in candidates if isinstance(r, dict)
+                and str(gr.scope_of(r).get("repo") or "").lower() == slug.lower()
+                and str(gr.scope_of(r).get("original_pr") or "") == match[1]
+                and str(gr.scope_of(r).get("original_merge_sha") or "").startswith(match[2])]
+    if not matching:
+        return None if receipt is None else (False, "no matching signed watch evidence")
+    record = matching[-1]
+    if not gr.verified(record) or gr.action(record) != "revert":
+        return False, "watch evidence is stale, incomplete, soft, shared, or still requires switch-off"
+    gh = lambda args: _gh_json(args, where, "")
+    if not gr.owned_merge(record, where, gh):
+        return False, "the original PR is not proved merged by the owning native session"
+    scope = gr.scope_of(record)
+    held = guarded_rollback_hold(payload, where, slug, number, pr, record)
+    if held:
+        return False, held
+    if pinned_head(words) != pr.get("headRefOid") or head != pr.get("headRefOid"):
+        return False, "the revert head moved after verification"
+    not_ready = monitoring_not_ready(pr, [], monitoring_default_branch(slug))
+    if not_ready:
+        return False, not_ready
+    me = _own_login(where)
+    if not me or str((pr.get("author") or {}).get("login") or "").lower() != me.lower() or pr.get("isCrossRepository") is not False:
+        return False, "the revert is not the session's same-repository PR"
+    raw = gh(["api", f"repos/{slug}/pulls/{number}"])
+    if any(HOLD_LABEL_RE.search(str(label.get("name") or "")) for label in raw.get("labels") or [] if isinstance(label, dict)):
+        return False, "the revert carries a hold label"
+    base = (raw.get("base") or {}).get("sha") if isinstance(raw, dict) else ""
+    if not gr.exact_inverse(where, scope["original_merge_sha"], base, head):
+        return False, "the revert is not the exact inverse of the original change on the current base"
+    ok, gates = _session_gates(payload)
+    local = [g for g in gates if g[0] == branch and g[1] == head]
+    committed = _head_committed_at(slug, head)
+    if not (ok and local and local[-1][2] == "PASS" and local[-1][3] in TIER_RANK
+            and committed and local[-1][5] >= committed):
+        spec, _ = _monitoring_module().spec_for(slug)
+        allowed, cause = _remote_gate({"gateOwners": (spec or {}).get("gateOwners") or []},
+                                      slug, branch, head, gates, "hotfix", waiver_ok=False)
+        if not allowed:
+            return False, cause or "the revert lacks a current-head landing-gate PASS"
+    method = monitoring_merge_method(slug, str(pr.get("baseRefName") or ""), command)
+    if method:
+        return False, method
+    return True, ""
+
+
 def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     texts = [w.text for w in margs]
     flags = {t.split("=", 1)[0] for t in texts}
@@ -3600,6 +3689,16 @@ def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
                 "another repository. Name it with -R github.com/<owner>/<name> instead.")
     hosted = re.search(r"github\.com/([^/\s]+/[^/\s]+?)(?:/pull/\d+|\.git)?/?$", selector if "/pull/" in selector else repo)
     slug = hosted.group(1) if hosted else (repo if re.fullmatch(r"[\w.-]+/[\w.-]+", repo or "") else "")
+    try:
+        rollback = guarded_rollback_merge(payload, str((payload.get("tool_input") or {}).get("command", "")).strip(),
+                                         words, where, slug or _monitoring_module().origin_slug(where), number)
+        if rollback is not None:
+            allowed, cause = rollback
+            return "" if allowed else f"Blocked `gh pr merge {number}`: guarded rollback: {cause}."
+    except (OutOfTime, subprocess.TimeoutExpired):
+        return f"Blocked `gh pr merge {number}`: guarded rollback verification timed out."
+    except Exception as exc:
+        return f"Blocked `gh pr merge {number}`: guarded rollback verification failed ({type(exc).__name__})."
     try:
         class_result = class_merge_decision(payload, str((payload.get("tool_input") or {}).get("command", "")).strip(),
                                             words, where, slug or _monitoring_module().origin_slug(where), number)

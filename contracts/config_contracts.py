@@ -1907,6 +1907,17 @@ CONTRACTS: dict[str, dict] = {
             "leave Herdr's stock toast and bundled sounds intact for every agent, with no role-based notification filter.",
         ],
     },
+    "bin/guarded_rollback.py": {
+        "mission": "A confirmed rollout failure is mitigated while Simon sleeps without granting unrelated writes or losing newer work.",
+        "purpose": "Verifies signed home measurements and native deployment ownership, clamps the named switch and queues an exact revert at its existing ship bar.",
+        "criteria": [
+            "HARD errors and SRM are computed from source-bound aggregates and immutable template thresholds; soft, equal-control, incomplete, stale and confounded results never mitigate.",
+            "Native successful merge execution plus GitHub MERGED proves ownership; deployed-only proof pins the workflow, completed run and original merge SHA, never an agent-written assertion.",
+            "Switch-off uses only the named provisioned zero-value adapter with strict single-row bounds and no redirects; an uncleared zero or explicit absent switch permits an exact inverse revert.",
+            "Every revert retains native holds, current-head CI and landing-gate PASS, same-repository ownership, an exact reverse tree and the normal queue; one bounded subscription verifier finishes pending checks.",
+            "Keep bin/guarded_rollback.test.py passing with no service writes or model calls in fixtures.",
+        ],
+    },
     "bin/data_broker.py": {
         "mission": "A remote worker gets the production reads it needs from the home machine while holding no "
                    "credential itself.",
@@ -3232,6 +3243,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon is never slowed by a false block, and no PR merges into a remote default branch, nor does a push land on one, unless his own words, a monitoring-only PR's bar, a monitoring bot's own fix PR at its ship gate, a PR on his own listed tooling repo at its bar, or a stated merge of the session's own PR at its bar authorize it.",
         "purpose": "PreToolUse Bash: guards a PR merge or enqueue into the default branch and a direct default-branch push; everything else runs.",
         "criteria": [
+            "Allow only source-proved guarded rollback through guarded_rollback_merge; the exception never turns ordinary delegated work or an agent-written marker into merge authority.",
             "A merge word used as the modifier of a noun about the order (\"don't need merge word\", \"merge order\", \"merge approval\") is no hold on merging, while \"don't merge it\", \"hold off\" and \"pause merge queue\" still hold (hooks/git-commit-guard.test.py 'those don't need merge word').",
             "Reads Simon's typed messages from the session's transcript index (bin/transcript_index.py), parsing only bytes appended since the last read, and a gate owner's ledger at most once per run, never from a copy on disk: on a 150 MB transcript it decides a merge in under 5 s, cold and warm, an order typed first in the session still counts and a hold appended at the end still stops it (hooks/git-commit-guard.test.py long-transcript).",
             "A reply to the assistant's merge ask orders exactly the PRs it asked for: the referent is every `merge #N` in hand-backs since Simon's previous typed message (a status-only hand-back keeps it), so 'merge both', 'merge them' and 'I told you to merge the 2 PRs' pass, a bare 'yes' passes only right after the ask, and a PR asked about before his previous message is not covered; an order answering such an ask is not overruled by the Haiku judge (hooks/git-commit-guard.test.py merge-referent).",

@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("guarded-rollback-keeps-native-proof", "Automatic rollback requires source-bound HARD/SRM evidence, native deployment ownership, exact reverse trees and the unchanged pinned merge bar."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks."),
@@ -4053,6 +4054,20 @@ def check_pr_landing_gate_refuses_missing_rows() -> None:
     loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
     check("note design" in loops and "## Design match (head <sha>)" in loops and "Verdict: PASS" in loops,
           "workflow-loops.md design-source section lost the recorded boards or the enforced PASS loop")
+
+
+def check_guarded_rollback_keeps_native_proof() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/guarded_rollback.test.py")])
+    check(result.returncode == 0, "guarded rollback fixtures failed:\n" + result.stdout[-1500:] + result.stderr[-1500:])
+    deploy = read("references/git-pr-deploy.md")
+    check("### Guarded rollback authority" in deploy and "bin/guarded_rollback.py" in deploy,
+          "Guarded rollback lost its owning protocol")
+    hook = read("hooks/git-commit-guard.py")
+    check("def guarded_rollback_merge" in hook and "gr.exact_inverse" in hook and "gr.owned_merge" in hook,
+          "Merge guard lost source ownership or exact-revert proof")
+    ledger = read("bin/decision_ledger.py")
+    check("guarded_rollback.capture_merges(payload)" in ledger,
+          "Native merge/deploy execution receipts are no longer captured")
 
 
 def check_merge_word_runs_deploy_tldr() -> None:

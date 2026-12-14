@@ -1488,3 +1488,59 @@ TEST: every switch-on hand-back names, per new endpoint or action, its status-co
 window and the feature's record count; a "live" or "done" with neither fails (the fix for a switched-on
 feature whose new server action answered 403 to every call for about 20 minutes, found only when Simon
 asked whether it was all done).
+
+
+### Guarded rollback authority
+
+DO run `bin/guarded_rollback.py` from the home-side watcher after its signed broker observation.
+Simon's standing rollback order covers a confirmed HARD break or SRM on a PR the owning session
+merged or deployed. It grants the named switch-off, then an exact revert when no switch exists or
+the broken path still runs at zero; it grants no write on a soft, incomplete or shared signal.
+The broker remains read-only. The separate rollback executor holds this narrowly scoped write path.
+
+DO bind its home-owned `rollout_scope` to `repo`, `original_pr`, `original_merge_sha`, the owning
+`session_id`, and `switch` (an explicit null records no switch). The signed broker result retains
+that scope, the immutable query/template digest, aggregate rows and thresholds. The runtime validates
+the signature and a measurement age of at most 1 hour, then computes HARD/SRM itself. A watcher-written
+`confirmed` boolean, PR body, branch name or copied approval is never proof or authority.
+
+DO retain native execution proof with `decision_ledger.py hook` PostToolUse or
+`guarded_rollback.py capture --file <native hook payload>`: the runtime re-reads the actual successful
+native tool event, checks GitHub reports the original PR MERGED at the bound SHA, and checks every
+later native hold. A merge command that only queued is insufficient until GitHub reports MERGED.
+For a deployed-only PR, retain the native GitHub workflow dispatch with an immutable `--ref <sha>`
+and `deployment_run_id` in the signed scope; GitHub must show that exact workflow completed
+successfully at the original merge SHA. Other deployment mechanisms require equivalent immutable
+native proof before this automatic path can act; an agent claim does not substitute for it.
+
+DO measure HARD errors with `new_errors/new_requests`, `control_errors/control_requests` and
+`baseline_errors/baseline_requests`; require both rate excesses and the error count floor recorded
+in the home template's `thresholds.min_rate_excess` and `thresholds.min_errors`. For SRM, retain
+`new_assignments`, `control_assignments`, `expected_new_fraction` and `srm_alpha` (at most 0.01),
+with both expected counts at least 5; the runtime recomputes the allocation test. Every row asserts
+`test_traffic_excluded`, `telemetry_complete`, `provider_outage` and `other_deploy` from its source.
+Missing fields, a mismatched threshold or a confounder prevent automatic mitigation. Other HARD
+metrics retain the evidence review in § Guarded rollout until their source-bound evaluator exists.
+
+DO set `switch` to an approved connector adapter, never arbitrary shell or SQL. The supplied
+`supabase-flag` adapter uses `provider`, `route`, `table`, `key`, `value`, `field` and `zero_value`
+(only 0 or false), on the resolved project's Supabase host. It checks one matching row, uses
+`handling=strict,max-affected=1`, refuses redirects and respects the route's read-only, on-demand,
+credential and quiet-window gates. An unavailable write route or unsupported adapter reports its
+blocker; it never copies a key to a server or guesses a different write. After zero, a fresh signed
+observation needs `switch_state=zero` and `still_broken=true` before a revert is eligible.
+
+DO create the revert in its own named worktree and verify its tree is exactly the original change
+applied backwards to the current default branch, preserving newer unrelated work. A conflict or
+extra change fails that proof and preserves the worktree for recovery. Open the revert PR and run
+its actual ship tier, current-head landing gate and required CI. If they are not ready, dispatch one
+named subscription verifier for that exact head; it owns the remaining checks, merge and recovery.
+DO queue it immediately when those gates pass, using the normal pinned merge command. The merge
+guard accepts that evidence for a delegated watcher with no new merge word; no --admin, auto-merge,
+waiver or ordinary delegated merge gains permission. Retain the morning summary and recovery event.
+
+Practice: [GitHub merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+and [PostgREST maximum affected rows](https://docs.postgrest.org/en/stable/references/api/preferences.html#max-affected).
+TEST: `bin/guarded_rollback.test.py` proves confirmed HARD reaches the pinned queue call; soft and
+equal-control signals do nothing; changed heads, holds, fake ownership, extra revert changes and a
+missing exact-head gate decline. Fixtures touch no production service.
