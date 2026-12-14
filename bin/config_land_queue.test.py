@@ -466,6 +466,28 @@ def test_wait_reports_this_attempt_only(tmp):
           "wait: the CLI returns wait's exit code")
 
 
+def test_documented_enqueue_places_global_root_before_command(tmp):
+    import contextlib
+    import io
+    config=make_repo(tmp)
+    with patch.object(q,'enqueue',return_value=('config-update/fixture',1,1,0)) as enqueue, \
+            contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        check(q.main(['--root',str(config),'enqueue','--reviewed',HASH])==0,'documented enqueue rejected the global root order')
+        enqueue.assert_called_once()
+        enqueue.reset_mock()
+        try:
+            q.main(['enqueue','--root',str(config),'--reviewed',HASH])
+            check(False,'the old invalid enqueue syntax no longer reproduces its parser failure')
+        except SystemExit as exc:
+            check(exc.code==2,'old root-after-enqueue control did not fail parsing')
+        enqueue.assert_not_called()
+    root=HERE.parent
+    for path in ('skills/sk/skills/agent-config-sync/SKILL.md','hooks/config-status.sh'):
+        text=(root/path).read_text()
+        check('config_land_queue.py --root' in text and 'config_land_queue.py enqueue --root' not in text,
+              path+' still teaches an enqueue syntax that argparse rejects')
+
+
 if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
@@ -473,7 +495,8 @@ if __name__ == "__main__":
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
-                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only):
+                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only,
+                 test_documented_enqueue_places_global_root_before_command):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)

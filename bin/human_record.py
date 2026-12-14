@@ -197,7 +197,8 @@ def is_brief(text: str, terminal: str | None = None) -> bool:
     return False
 
 
-_TYPED_SOURCE = re.compile(rb'"promptSource"\s*:\s*"typed"')
+STANDING_SCHEMA = 2
+_TYPED_SOURCE = re.compile(rb'"promptSource"\s*:\s*"typed"|"type"\s*:\s*"queued_command"')
 _SENSITIVE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY|\bBearer\s+\S+|"
     r"\b(?:password|passwd|secret|token|api[_ -]?key)\s*[:=]\s*\S+|"
@@ -239,13 +240,48 @@ def _repo_identity(directory, cache):
     return cache[directory]
 
 
+def source_tail_pending(raw):
+    """A complete, explicitly nonhuman queue envelope does not invalidate a reconciled cursor."""
+    for line in raw.splitlines(keepends=True):
+        if not _TYPED_SOURCE.search(line):
+            continue
+        if not line.endswith(b"\n"):
+            return True
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            return True
+        a = row.get("attachment") if isinstance(row,dict) else None
+        origin = a.get("origin") if isinstance(a,dict) else None
+        if (isinstance(origin,dict) and origin.get("kind") and origin["kind"] != "human"
+                and row.get("type") == "attachment" and a.get("type") == "queued_command"
+                and a.get("humanTurn") is not True):
+            continue
+        return True
+    return False
+
+
 def _standing_frame(raw, path, session, project, offset, cache):
     row = json.loads(raw)
-    if not isinstance(row, dict) or row.get("type") != "user" or row.get("origin") != {"kind": "human"}:
+    if (not isinstance(row, dict) or row.get("isSidechain") is not False or row.get("isMeta")
+            or row.get("via") or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)):
         return None
-    if (row.get("promptSource") != "typed" or row.get("turnOrigin") != "human"
-            or row.get("isSidechain") is not False or row.get("isMeta") or row.get("via")
-            or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)):
+    if row.get("type") == "attachment":
+        a = row.get("attachment")
+        if (not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("origin") != {"kind":"human"}
+                or a.get("commandMode") != "prompt" or a.get("humanTurn") is not True or a.get("isMeta")
+                or a.get("via") or a.get("timestamp") != row.get("timestamp")
+                or row.get("origin") not in (None, {"kind":"human"}) or row.get("turnOrigin") not in (None, "human")
+                or row.get("promptSource") not in (None, "queued")):
+            return None
+        content = a.get("prompt")
+    elif (row.get("type") == "user" and row.get("origin") == {"kind":"human"}
+          and row.get("promptSource") == "typed" and row.get("turnOrigin") == "human"):
+        msg = row.get("message")
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            return None
+        content = msg.get("content")
+    else:
         return None
     cwd = Path(row["cwd"])
     if not cwd.is_absolute() or path.parent.name != re.sub(r"[^A-Za-z0-9]", "-", str(cwd)):
@@ -254,10 +290,6 @@ def _standing_frame(raw, path, session, project, offset, cache):
         source_repo = _repo_identity(cwd, cache)
         if not source_repo or source_repo != _repo_identity(project, cache):
             return None
-    msg = row.get("message")
-    if not isinstance(msg, dict) or msg.get("role") != "user":
-        return None
-    content = msg.get("content")
     if not isinstance(content, str) or _SENSITIVE.search(content):
         return None
     text = dl.typed_only(content)
@@ -282,7 +314,8 @@ def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, 
         with path.open("rb") as f:
             stat = os.fstat(f.fileno())
             identity = [stat.st_dev,stat.st_ino]
-            if cursor.get("identity") != identity or not 0 <= int(cursor.get("offset",0)) <= stat.st_size:
+            if (cursor.get("schema") != STANDING_SCHEMA or cursor.get("identity") != identity
+                    or not 0 <= int(cursor.get("offset",0)) <= stat.st_size):
                 cursor = {}
             start = int(cursor.get("offset",0))
             prior = cursor.get("prior")
@@ -324,7 +357,7 @@ def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, 
                         continue
                     event["prior_offset"],event["prior_length"] = prior
                     rows.append(dict(event, first_frame=False, eligible_for_grant=True))
-                return rows, dict(identity=identity,offset=next_offset,prior=prior,size=len(data))
+                return rows, dict(schema=STANDING_SCHEMA,identity=identity,offset=next_offset,prior=prior,size=len(data))
     except (OSError,TypeError,ValueError,RuntimeError,subprocess.TimeoutExpired):
         return rows, {}
 

@@ -527,31 +527,57 @@ def suite_host():
 
 
 def remote_suite(root, host, extra, timeout):
-    """Run the suite for root's HEAD on host: a git bundle of the commits the host lacks goes over ssh into
-    ~/.agents there, a detached worktree runs it, then both are removed. None when the host cannot be used."""
+    """Run the pinned head remotely: reuse its existing object, otherwise transfer a checked bundle."""
     try:
         import machine_allocator
+        target = git(root, 'rev-parse', 'HEAD')
+        if not re.fullmatch(r'[0-9a-f]{40}',target):
+            raise ValueError('suite head is not a full commit')
+        probe = ('git -C ~/.agents rev-parse HEAD 2>/dev/null; '
+                 f'if git -C ~/.agents cat-file -e {target}^{{commit}} 2>/dev/null; '
+                 'then printf "target-present\\n"; fi')
         theirs = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) +
-                                ["git -C ~/.agents rev-parse HEAD"], capture_output=True, text=True, timeout=20)
-        base = theirs.stdout.strip() if theirs.returncode == 0 else ""
+                                [probe], capture_output=True, text=True, timeout=20)
+        lines = theirs.stdout.splitlines() if theirs.returncode == 0 else []
+        base = next((line for line in lines if re.fullmatch(r'[0-9a-f]{40}',line)), '')
         if theirs.returncode == 255:
+            note(f'remote suite on {host}: SSH unavailable')
             return None
-        have = base and subprocess.run(["git", "-C", root, "cat-file", "-e", f"{base}^{{commit}}"],
-                                       capture_output=True).returncode == 0
-        bundle = subprocess.run(["git", "-C", root, "bundle", "create", "-", f"{base}..HEAD" if have else "HEAD"],
-                                capture_output=True, timeout=120).stdout
+        present = 'target-present' in lines or base == target
+        bundle = b''
+        if not present:
+            have = base and subprocess.run(["git", "-C", root, "cat-file", "-e", f"{base}^{{commit}}"],
+                                           capture_output=True).returncode == 0
+            command = ["git", "-C", root, "bundle", "create", "-", f"{base}..HEAD" if have else "HEAD"]
+            try:
+                made = subprocess.run(command,capture_output=True,timeout=120)
+            except (OSError,subprocess.SubprocessError):
+                made = subprocess.CompletedProcess(command,1,b'',b'')
+            if made.returncode:
+                result = subprocess.CompletedProcess(made.args, made.returncode, '',
+                    'local git bundle preparation failed; remote suite was not started and no local full suite was substituted\n')
+                result.preparation_failure = True
+                note(f'remote suite on {host}: local bundle preparation failed (exit {made.returncode})')
+                return result
+            bundle = made.stdout
+        note(f'remote suite on {host}: {"reuse existing head, no transfer" if present else "transfer bundle"} {target[:12]}')
         args = " ".join(shlex.quote(a) for a in extra)
-        script = ("set -u; b=$(mktemp); cat > \"$b\"; cd ~/.agents && git fetch -q \"$b\" HEAD:refs/land/suite "
-                  "&& w=$(mktemp -d) && git worktree add -q --detach \"$w\" refs/land/suite "
+        transfer = '' if present else 'b=$(mktemp) && cat > "$b" && git fetch -q --no-write-fetch-head "$b" HEAD && '
+        script = ('set -u; b=; w=; cd ~/.agents || exit 1; '
+                  'cleanup() { rc=$?; trap - EXIT; [ -z "$w" ] || { git worktree remove --force "$w" 2>/dev/null || rmdir "$w"; }; '
+                  '[ -z "$b" ] || rm -f "$b"; exit "$rc"; }; trap cleanup EXIT; '
+                  + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '
                   f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
-                  "git worktree remove --force \"$w\" 2>/dev/null; git update-ref -d refs/land/suite; rm -f \"$b\"; exit $rc")
+                  'exit "$rc"')
         r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
                            capture_output=True, timeout=timeout)
         if r.returncode == 255:
+            note(f'remote suite on {host}: SSH execution failed')
             return None
         out, err = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
         return subprocess.CompletedProcess(["ssh", host], r.returncode, out, err)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        note(f'remote suite on {host}: unavailable ({type(exc).__name__})')
         return None
 
 
@@ -601,6 +627,7 @@ def _suite_under_lock(root, extra, timeout):
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
     host = suite_host()
     if not host:
+        note('suite path: local (no remote suite host selected)')
         return local_suite(root, *extra, timeout=timeout)
     early = host_gaps(root)
     pool = early_run = None
@@ -611,10 +638,14 @@ def _suite_under_lock(root, extra, timeout):
     try:
         remote = remote_suite(root, host, extra, timeout)
         if remote is None:
+            note(f'suite path: local fallback; remote {host} unavailable')
             return local_suite(root, *extra, timeout=timeout)
+        if getattr(remote,'preparation_failure',False):
+            return remote
         skipped = SKIP_LINE.findall(remote.stdout)
         failed = failed_criteria(remote, root)
         if remote.returncode and not failed:
+            note(f'suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict')
             return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
         here = list(dict.fromkeys(skipped + failed))
         record_host_gaps(root, here, PASS_LINE.findall(remote.stdout))

@@ -546,6 +546,25 @@ branch and breaks a branch that keeps going (GitHub and GitLab both document thi
 more to a squashed branch. TEST: after a squash merge the hand-back names the leftover branch and its
 gate result.
 
+### Superseding PRs
+
+**DO close every superseded PR immediately after the consolidated replacement is pushed and opened,**
+before a hand-back or Simon's test. Keep the original branches for recovery. Put `Supersedes: #A, #B`
+in the replacement body, then run `python3 ~/.agents/bin/decision_ledger.py supersede --root <repo>
+--from <A> --from <B> --to <N>` (repeat `--from` for every original).
+The shared command scopes GitHub reads and closes to this checkout's Git origin, verifies the
+replacement is this checkout's pushed HEAD, checks same-author/repo records and that each original's
+head is an ancestor of that replacement. It closes each with `Superseded by #N`, verifies CLOSED, then
+transfers signed merge orders and holds to the replacement. It retains quotes and native provenance,
+keeps held orders held and retracted orders retracted, and requires the replacement's own current
+ship gate and CI before any merge. A body marker creates no merge order. No branch is deleted.
+If a close fails, preserve the branches and name that original as blocked; verified closed inputs'
+orders still move, with holds retained. Rerun after fixing the failure.
+TEST: every original is CLOSED, no live merge order or original-bound hold still targets one, the
+replacement stays draft, and `Standing merge orders` lists only currently open PRs.
+`bin/decision_ledger.test.py` proves closure, transfer, retained holds, exact-head ancestry, rejected
+unrelated replacements and the closed-PR report filter. A bare branch waits for a replacement PR.
+
 ### Simon's merge order stands until the PR merges
 
 Simon, 2026-12-08: "fix the config because I've already told you to merge ... look through all of the times
@@ -836,9 +855,11 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   landing (2026-12-03); scheduling it only when the queue is empty keeps landings from waiting behind it.
 - **One suite at a time, off the Mac:** every pre-land and post-merge suite takes `agent-config-suite.lock`
   in the shared Git directory, and runs on a registered remote Linux machine (`AGENT_LAND_SUITE_HOST`, default
-  the first in the machine registry; `local` runs here). The commit goes over as a git bundle into a temporary
-  worktree there; the criteria that host skips or fails run here and decide (the Mac is the reference environment: the
-  server's Ruby and fonts differ); an unreachable host falls back to local.
+  the first in the machine registry; `local` runs here). Probe the pinned target commit first: when it
+  already exists remotely, use a detached worktree at that sha with no transfer. Otherwise a checked
+  Git bundle transfers missing objects for a temporary worktree there; the criteria that host skips or fails run here and decide (the Mac is the reference environment: the
+  server's Ruby and fonts differ); an unreachable host falls back to local. A source packaging error
+  stops verification without substituting a local full suite. Log the path that ran.
   Evidence (2026-12-03): six or seven suites at once on the Mac, at load 235 and 12.8 of 14 GB swap, made
   timing tests fail, and a post-merge run reverted a correct landing.
 - **A landing goes first:** the lander holding the landing lock re-checks a moved main ahead of every queued

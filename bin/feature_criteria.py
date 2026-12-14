@@ -26,9 +26,9 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True, stderr=subprocess.DEVNULL).strip()
 
 
-def read_json(path):
+def read_json(path, limit=1024 * 1024):
     path = Path(path)
-    if path.stat().st_size > 1024 * 1024:
+    if limit is not None and path.stat().st_size > limit:
         raise ValueError('feature data exceeds 1 MiB')
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
@@ -51,7 +51,9 @@ def common(root):
 def state(root):
     path = common(root) / 'agent-feature-criteria.json'
     if path.exists():
-        data = read_json(path)
+        # The writer accumulates many individually bounded feature notes. The repository's
+        # complete history must not inherit a single note's size limit.
+        data = read_json(path, limit=None)
         if data.get('repo') != identity(root) or data.get('version') != 1:
             raise ValueError('feature registry identity/schema mismatch')
         return data
@@ -158,6 +160,7 @@ def baseline(root, branch=None):
 
 
 def check(root, proof=None, branch=None, head=None, required=False):
+    root = Path(git(root, 'rev-parse', '--show-toplevel'))
     branch = branch or git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')
     expected = baseline(root, branch)
     if not expected:

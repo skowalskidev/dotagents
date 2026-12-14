@@ -360,6 +360,81 @@ def test_suites_run_on_a_remote_linux_machine_unless_local():
             os.environ["AGENT_LAND_SUITE_HOST"] = old
 
 
+def test_remote_reuses_present_head_and_transfers_only_missing_objects():
+    """The supplied same-head repro: an empty 17-byte bundle cannot fetch HEAD; reuse the object instead."""
+    from unittest.mock import patch
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as raw:
+        tmp=Path(raw)
+        repo=Repo(raw)
+        remote_home=tmp/'remote-home'
+        remote_home.mkdir()
+        remote=remote_home/'.agents'
+        git(tmp,'clone','--quiet',str(repo.config),str(remote))
+        target=git(repo.config,'rev-parse','HEAD')
+        real_run=subprocess.run
+        before=real_run(['git','-C',str(repo.config),'bundle','create','-',target+'..'+target],capture_output=True)
+        check(before.returncode==128 and len(before.stdout)==17,'same-head control did not reproduce the supplied empty bundle')
+        broken=tmp/'empty.bundle'
+        broken.write_bytes(before.stdout)
+        fetched=real_run(['git','-C',str(remote),'fetch',str(broken),'HEAD:refs/land/suite'],capture_output=True)
+        check(fetched.returncode==128,'the empty-bundle control unexpectedly fetched HEAD')
+        shim=tmp/'fixture-ssh'
+        shim.write_text('#!'+sys.executable+'\nimport os,sys\n'
+                        'os.execvpe("/bin/bash",["bash","-c",sys.argv[-1]],dict(os.environ,HOME=os.environ["FIXTURE_REMOTE_HOME"]))\n')
+        shim.chmod(0o755)
+        bundles=[]
+        fail_bundle={'yes':False}
+        def tracked(command,*args,**kwargs):
+            if command[:5]==['git','-C',str(repo.config),'bundle','create']:
+                bundles.append(command)
+                if fail_bundle['yes']:
+                    return subprocess.CompletedProcess(command,128,b'# v2 git bundle\n',b'fixture preparation failure')
+            return real_run(command,*args,**kwargs)
+        notes=[]
+        with patch.dict(os.environ,FIXTURE_REMOTE_HOME=str(remote_home),STUB_SUITE_CALLS=str(tmp/'calls'),STUB_SUITE_PASS_ROWS='1'), \
+                patch.object(machine_allocator,'ssh_argv',return_value=[str(shim)]), \
+                patch.object(mod.subprocess,'run',side_effect=tracked),patch.object(mod,'note',side_effect=notes.append), \
+                patch.object(mod,'suite_host',return_value='fixture'),patch.object(mod,'host_gaps',return_value=[]), \
+                patch.object(mod,'local_suite',side_effect=AssertionError('unexpected local full suite')):
+            result=mod._suite_under_lock(str(repo.config),['--only','stub-criterion'],30)
+            check(result.returncode==0 and not bundles,'same-head suite bundled or fell back instead of running remotely')
+            check(any('reuse existing head, no transfer' in n for n in notes),'same-head path was not logged')
+            check(calls_of(tmp/'calls')==['--only stub-criterion'],'same-head remote did not actually run the suite')
+            # A remote may be ahead of this head and still already contain its object.
+            git(remote,'switch','-q','-c','future')
+            (remote/'future.txt').write_text('future')
+            git(remote,'add','future.txt')
+            git(remote,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture future')
+            ahead=git(remote,'rev-parse','HEAD')
+            result=mod._suite_under_lock(str(repo.config),[],30)
+            check(result.returncode==0 and not bundles,'an already-present non-HEAD object was transferred')
+            check(git(remote,'rev-parse','HEAD')==ahead,'remote reuse changed the live checkout head')
+            # A genuinely missing source commit still transfers and runs at the pinned head.
+            (repo.config/'new.txt').write_text('new')
+            git(repo.config,'add','new.txt')
+            git(repo.config,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture new')
+            result=mod._suite_under_lock(str(repo.config),[],30)
+            check(result.returncode==0 and len(bundles)==1,'missing objects did not use the checked bundle path')
+            check(any('transfer bundle' in n for n in notes),'bundle transfer path was not logged')
+            check(git(remote,'rev-parse','HEAD')==ahead,'bundle suite changed the remote checkout head')
+            check(len(git(remote,'worktree','list','--porcelain').split('worktree '))-1==1,
+                  'remote suite left an owned worktree behind')
+            (repo.config/'later.txt').write_text('later')
+            git(repo.config,'add','later.txt')
+            git(repo.config,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture later')
+            fail_bundle['yes']=True
+            result=mod._suite_under_lock(str(repo.config),[],30)
+            check(result.returncode!=0 and getattr(result,'preparation_failure',False),
+                  'a source bundle failure silently became a local full-suite fallback')
+        # Actual SSH unavailability retains the explicit, logged local fallback.
+        with patch.object(mod,'suite_host',return_value='fixture'),patch.object(mod,'host_gaps',return_value=[]), \
+                patch.object(mod,'remote_suite',return_value=None),patch.object(mod,'note',side_effect=notes.append), \
+                patch.object(mod,'local_suite',return_value=subprocess.CompletedProcess([],0,'PASS  local\n','')) as local:
+            mod._suite_under_lock(str(repo.config),[],30)
+        check(local.call_count==1 and any('local fallback' in n for n in notes),'real remote failure lost its logged fallback')
+
+
 def test_the_post_merge_run_starts_from_the_main_checkout():
     """The detached run outlives the lander, whose worktree is removed after the landing: it runs from the
     main checkout, so it still finds the repo (2026-12-02: three runs started from removed worktrees crashed
@@ -1028,7 +1103,7 @@ def test_a_yielding_process_holds_no_lock():
 
 
 def main():
-    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,

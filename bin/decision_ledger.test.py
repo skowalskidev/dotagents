@@ -562,6 +562,143 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     os.environ["PATH"] = old_path
 
 
+def supersession(dl):
+    """Real local ancestry, fake GitHub writes, signed native decisions; no live PR changes."""
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(prefix='supersession-') as tmp:
+        root = Path(tmp)
+        real_run = subprocess.run
+        msg = root / 'commit.txt'
+        msg.write_text('test: fixture\n')
+        def git(*args):
+            env = dict(os.environ, GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                       GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+            return real_run(['git', *args], cwd=root, env=env, text=True, capture_output=True, check=True).stdout.strip()
+        git('init', '-q')
+        git('remote', 'add', 'origin', 'https://github.com/org/repo.git')
+        git('commit', '--allow-empty', '-F', str(msg))
+        base = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'first')
+        (root / 'first').write_text('first')
+        git('add', 'first'); git('commit', '-F', str(msg))
+        a = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'second', base)
+        (root / 'second').write_text('second')
+        git('add', 'second'); git('commit', '-F', str(msg))
+        b = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'combined', a)
+        git('merge', '--no-ff', b, '-F', str(msg))
+        head = git('rev-parse', 'HEAD')
+        def rows():
+            def pr(n, sha):
+                return dict(number=n, state='OPEN', author={'login': 'owner'}, title='Change',
+                            url=f'https://github.com/org/repo/pull/{n}', headRefOid=sha, body='')
+            data = {'101': pr(101, a), '102': pr(102, b), '201': pr(201, head)}
+            data['201']['body'] = 'Supersedes: #101, #102'
+            return data
+        data, closed = rows(), []
+        def run(cmd, **kwargs):
+            if cmd[:3] == ['gh', 'pr', 'close']:
+                closed.append(cmd)
+                data[cmd[3]]['state'] = 'CLOSED'
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            return real_run(cmd, **kwargs)
+        def order(i, n):
+            dl.append(root, dict(t='decision', id=i, action='merge', target=n, session='native',
+                                 condition='when_ready', quote='merge #' + n))
+        order('a', '101'); order('b', '102')
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            result = dl.supersede_prs(root, ['101', '102'], '201')
+            again = dl.supersede_prs(root, ['101', '102'], '201')
+        state = dl.replay(root)
+        check(result['closed'] == ['101', '102'] and len(closed) == 2 and not again['orders_moved'],
+              'supersession closes each original once and reruns idempotently')
+        check(all(state[i]['pr'] == '201' and state[i]['status'] == 'pending' for i in ('a', 'b')),
+              'both signed merge orders transfer to the combined PR')
+        check(all('--delete-branch' not in cmd and 'Superseded by #201' in cmd[-1] for cmd in closed)
+              and git('branch', '--list', 'first', 'second').count('\n') == 1,
+              'supersession comments link the replacement and keep original branches')
+        check(dl.decision_for(root, '101', ['merge #101'], bind_ok=False) is None and
+              dl.decision_for(root, '201', ['merge #101', 'merge #102'], bind_ok=False),
+              'the existing native order binds only to its replacement, not the closed original')
+        dl.mark_prompted(root, dl.ready(root), now_s=100)
+        check('Standing merge orders' not in dl.prompt_text(root, dl.ready(root), now_s=101, open_numbers=set()),
+              'Standing merge orders drops closed PRs even from a stale ready snapshot')
+        check(not dl.live_orders(root,[dict(id='class:stale',pr='101',standard_change=True)],open_numbers=set()),
+              'current class-pickup report retained a closed PR from a stale page')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('a', '101'); order('b', '102')
+        dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101', '102'], '201')
+        state = dl.replay(root)
+        check(state['hold-b']['pr'] == '201' and state['hold-b']['quote'] == 'hold #102'
+              and all(state[i]['status'] == 'superseded' and state[i]['pr'] == '201' for i in ('a', 'b')),
+              'supersession transfers the hold and keeps every combined order held')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('a', '101'); order('b', '102')
+        dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
+        def partial(cmd, **kwargs):
+            if cmd[:4] == ['gh', 'pr', 'close', '102']:
+                return subprocess.CompletedProcess(cmd, 1, '', 'failed')
+            return run(cmd, **kwargs)
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=partial):
+            try:
+                dl.supersede_prs(root, ['101', '102'], '201')
+                check(False, 'a failed close was called complete')
+            except RuntimeError:
+                pass
+        state = dl.replay(root)
+        check(data['101']['state'] == 'CLOSED' and data['102']['state'] == 'OPEN' and state['a']['pr'] == '201'
+              and state['a']['status'] == 'superseded' and state['hold-b']['pr'] == '201',
+              'a partial close transfers the closed input and retains the remaining input hold')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('a', '101')
+        dl.append(root, dict(t='cancel', id='a', reason='closed'))
+        dl.append(root, dict(t='decision', id='global', action='hold', target='', supersedes=['all'], quote='hold all'))
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101', '102'], '201')
+        check(dl.replay(root)['a']['pr'] == '201' and dl.replay(root)['a']['status'] == 'superseded',
+              'a global hold remains effective for an order retired before that hold arrived')
+        for flaw in ('repo', 'author', 'body', 'ancestry', 'route', 'checkout'):
+            data, closed = rows(), []
+            if flaw == 'repo': data['102']['url'] = 'https://github.com/other/repo/pull/102'
+            if flaw == 'author': data['201']['author'] = {'login': 'someone-else'}
+            if flaw == 'body': data['201']['body'] = 'Same topic only'
+            if flaw == 'ancestry': data['201']['headRefOid'] = base
+            if flaw == 'route': git('remote', 'set-url', 'origin', 'https://github.com/other/repo.git')
+            if flaw == 'checkout': git('checkout', '--detach', base)
+            with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+                    patch.object(dl.subprocess, 'run', side_effect=run):
+                try:
+                    dl.supersede_prs(root, ['101', '102'], '201')
+                    check(False, 'supersession accepted invalid ' + flaw)
+                except ValueError:
+                    pass
+            check(not closed, 'supersession closed a PR before validating ' + flaw)
+            git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git')
+            git('checkout', 'combined')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101', '102'], '201')
+        check(not dl.replay(root), 'a Supersedes marker minted a merge order without a signed native source')
+        pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
+                 for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
+        response = subprocess.CompletedProcess([],0,json.dumps(pages),'')
+        with patch.object(dl.subprocess,'run',return_value=response) as fetched:
+            inventory = dl.open_prs(root)
+        check(len(inventory)==125 and '--paginate' in fetched.call_args.args[0],
+              'consolidation/standing inventory dropped open PRs beyond the first GraphQL page')
+
 def standing_cases(dl):
     import human_record
     import monitoring_only
@@ -678,7 +815,7 @@ def standing_cases(dl):
     proof_path = root/'evidence'
     proof_path.write_bytes(b'fixture\n')
     stat=proof_path.stat()
-    receipt={'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
+    receipt={'schema':human_record.STANDING_SCHEMA,'identity':[stat.st_dev,stat.st_ino],'transcript':str(proof_path),'size':8,'offset':4}
     entry=dict(session='s1',transcript=str(proof_path),source_offset=0,source_length=4)
     def checkpoint():
         receipt['sig']=dl._sig(receipt)
@@ -989,6 +1126,13 @@ def main() -> int:
     if pending:
         token = dl.forward(PROJECT, pending[0]["id"], "o/r")
         dl.receive(dict(token))
+        legacy = dict(token, id="scoped-relay", pr="2257", quote="merge those SRE bot fixes")
+        legacy["sig"] = dl._relay_sig(legacy)
+        dl.receive(legacy)
+        check(dl.relayed_for("2257","o/r") is None and not dl.order_quote(PROJECT,"scoped-relay"),
+              "a signed class-only relay became a finite grant or evidence waiver")
+        check(not g.logged_merge("2257", [], {"url":"https://github.com/o/r/pull/2257"}, str(PROJECT))[0],
+              "a class-only relay reached the real logged-merge path")
         infoR = dict(infoB, url=f"https://github.com/o/r/pull/{B}")
         check(dl.relayed_for(B, "o/r") is not None, "a received relay for B was not found")
         check(dl.relayed_for(B, "other/repo") is None, "a relay for another repo matched")
@@ -1154,6 +1298,9 @@ def main() -> int:
     check(not any(d["pr"] == "4242" and d["status"] == "pending" for d in dl.replay(PROJECT).values()),
           "a merged PR's order is still pending (announced on every prompt)")
     gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
+
+    supersession(dl)
+
 
     deferred_intake_cases(dl)
     finish_line(env, dl)
