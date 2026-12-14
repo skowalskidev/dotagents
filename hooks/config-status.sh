@@ -67,7 +67,7 @@ Land each LANDABLE one below now, at this turn boundary, oldest first and one at
 
 LANDABLE (finished: last commit over 10 min old, clean worktree, no lander or process working in it):
 ${landable}
-Land each: \`/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff\`, read it, then \`python3 ~/.agents/bin/config_land_queue.py enqueue --root <worktree> --reviewed <sha256>\` and move on: the one marshal lands it."
+Land each: \`/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff\`, read it, then \`python3 ~/.agents/bin/config_land_queue.py --root <worktree> enqueue --reviewed <sha256>\` and move on: the one marshal lands it."
   waiting="$(python3 "$REPO/bin/config_land_queue.py" --root "$REPO" waiting --minutes 60 2>/dev/null)"
   [ -n "$waiting" ] && msg="${msg}
 

@@ -7,7 +7,7 @@ After: the mainstream merge-queue shape (GitHub merge queue, bors/homu, Zuul gat
 owner of the queue takes each entry, derived priority first, FIFO within a priority, runs the land
 check, records the result and keeps going until the queue is empty, so an agent hands off in one command and its session can end.
 
-  enqueue --root <worktree> --reviewed <sha256>
+  --root <worktree> enqueue --reviewed <sha256>
             the reviewed `config-land-check.py --diff` hash of a clean config-update/* worktree. Writes one entry
             (branch, worktree, head, hash, finished and enqueued times) to <git-common-dir>/agent-config-land-queue/,
             marks the branch `queued` in bin/config_branches.py (so the owner's Stop gate lets it go) and starts
