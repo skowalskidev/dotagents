@@ -337,6 +337,11 @@ def on_result(root: Path, sid: str, said: str, turn_start: float | None = None) 
 
 
 def on_prompt(root: Path, payload: dict) -> str:
+    return capture_prompt(root, payload) + report(root, load(root), now(), payload.get("session_id"), restarted=False)
+
+
+def capture_prompt(root: Path, payload: dict) -> str:
+    """Persist this exact firing before advisory passes can coalesce inputs."""
     tasks = load(root)
     if not tasks:
         return ""
@@ -358,7 +363,7 @@ def on_prompt(root: Path, payload: dict) -> str:
     result_notice = ("Scheduled task fired: " + ", ".join(fired) +
                      ". After its check returns, post `Task <id> result: PASS|FAIL|DONE|OBSERVED <finding> | evidence: <source>`. "
                      "A starting or waiting note is not a result.\n") if fired else ""
-    return result_notice + report(root, tasks, at, payload.get("session_id"), restarted=False)
+    return result_notice
 
 
 def on_start(root: Path, payload: dict) -> str:
@@ -413,7 +418,7 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     cmd = argv[0]
-    if cmd == "hook":
+    if cmd in ("hook", "prompt-context"):
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
@@ -421,7 +426,9 @@ def main(argv: list[str]) -> int:
             root = root_of(payload.get("cwd"))
             event, tool = payload.get("hook_event_name"), payload.get("tool_name")
             out = ""
-            if event == "PostToolUse" and tool == "CronCreate":
+            if cmd == 'prompt-context':
+                out = report(root, load(root), now(), payload.get('session_id'), restarted=False)
+            elif event == "PostToolUse" and tool == "CronCreate":
                 on_create(root, payload)
             elif event == "PostToolUse" and tool == "CronDelete":
                 on_delete(root, payload)

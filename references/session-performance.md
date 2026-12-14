@@ -8,6 +8,22 @@ continues an unfinished learning from its living plan. TEST: no Stop block or nu
 on a work turn; a finished session with nothing for Simon records the learning unasked, and one
 holding an item for him ends on that item with no learning note.
 
+## Prompt intake latency
+
+Measure from native hook entry through return to the host. The complete UserPromptSubmit path
+must return in under two seconds, including executable startup, lock contention, and cold
+transcript indexes. Inspect distributions per handler and for the combined host dispatch.
+
+One shell entry runs the prompt dispatcher. The catalog in `contracts/prompt_hooks.json` names
+each producer and its intake mode. Capture native intent, typed decisions, obligations and scheduled
+firings locally before returning. Recover interrupted intake using native event pointers. Deliver context completed
+by the previous one-shot worker. Network queries, model calls, full transcript backfills and
+blocking lock waits belong outside the foreground budget. Keep native permission gates on their
+original events. A pending or abandoned refresh cannot authorize a merge.
+
+Run `python3 bin/prompt_hook.test.py` for the isolated latency fixture. Timing comparisons must
+identify synthetic handlers, host load and whether the measured path included interpreter startup.
+
 ## End-of-session learning
 
 Check learning coverage with `intent-ledger.sh learning-count` before archiving.
