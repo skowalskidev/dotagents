@@ -51,6 +51,117 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
     return {'boundary': boundary, 'kind': kind, 'size': size, 'agent': agent}
 
 
+class MeasuredCpuPlacement(unittest.TestCase):
+    @staticmethod
+    def fleet():
+        import copy
+        fleet=[copy.deepcopy(MAC),copy.deepcopy(LINUX),machine('slow-laptop','linux',LINUX_CAPS,4,7,'shared',[WORK_CLAUDE])]
+        models={}
+        for m,model,physical,score in zip(fleet,('Apple M2','AMD EPYC 9355P','Intel Core i7-7500U'),(8,4,2),(2634,2629,1219)):
+            m['audit']['hardware'].update(cpu_model=model,physical_cores=physical,max_mhz=3500)
+            models[alloc.cpu_model_key(model)]=dict(suite='geekbench6',single_core_score=score,
+                source_url='https://browser.geekbench.com/v6/cpu/123',max_mhz=3500)
+            m['_cpu_models']=models
+        fleet[2]['dedicated']=True
+        return fleet
+
+    @staticmethod
+    def loads():
+        return {'mac':dict(IDLE_MAC,cpu_idle_percent=50,swap_io_mib_s=0),
+                'box':dict(IDLE_LINUX,cpu_idle_percent=60,swap_io_mib_s=0),
+                'slow-laptop':dict(IDLE_LINUX,mem_available_gib=5,cpu_idle_percent=99,swap_io_mib_s=0)}
+
+    def test_priority_replays_old_laptop_beside_faster_boxes_with_headroom(self):
+        for priority in ('high','live'):
+            self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority=priority))['placements'][0]['name'],'mac')
+            loads=self.loads();loads['mac'].update(load_per_core=1.2,cpu_idle_percent=1)
+            self.assertEqual(alloc.place(self.fleet(),loads,dict(task(),priority=priority))['placements'][0]['name'],'box')
+
+    def test_background_fills_slow_laptop_and_normal_uses_capacity(self):
+        self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority='low'))['placements'][0]['name'],'slow-laptop')
+        self.assertEqual(alloc.place(self.fleet(),self.loads(),task())['placements'][0]['name'],'box')
+        slow=self.fleet()[2]
+        self.assertEqual(alloc.cpu_speed(slow)['capacity'],2*1219/1000)  # two physical cores, not four threads
+
+    def test_hard_guards_and_urgent_cpu_room_still_bind(self):
+        for profile in ({'dedicated':True},{'cpu_budget':1,'role':'worker'}):
+            fleet=self.fleet()[:2];fleet[1].update(profile)
+            fleet[1]['_cpu_models']['amd epyc 9355p']['single_core_score']=3000
+            loads=self.loads();loads['box'].update(cpu_idle_percent=0,load_per_core=1,load5_per_core=1)
+            self.assertEqual(alloc.place(fleet,loads,dict(task(),priority='high'))['placements'][0]['name'],'mac')
+        loads=self.loads();loads['mac']['swap_io_mib_s']=20;loads['box']['mem_available_gib']=.2
+        self.assertEqual(alloc.place(self.fleet(),loads,dict(task(),priority='high'))['placements'][0]['name'],'slow-laptop')
+        self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(kind='ios'),priority='high'))['placements'][0]['name'],'mac')
+        fleet=self.fleet();fleet[0]['runs']=['personal'];fleet[1]['runs']=['personal']
+        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'slow-laptop')
+
+    def test_high_big_task_keeps_strong_rule_before_single_core_speed(self):
+        fleet=self.fleet();fleet[2]['_cpu_models']['intel core i7-7500u']['single_core_score']=3000
+        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(size='big'),priority='high'))['placements'][0]['name'],'mac')
+
+    def test_version_mixing_is_rejected_and_clock_fallback_is_labelled(self):
+        fleet=self.fleet();slow=fleet[2]
+        row=slow['_cpu_models']['intel core i7-7500u'];row['suite']='geekbench7'
+        self.assertTrue(alloc.cpu_speed(slow)['estimated'])
+        self.assertIn('clock',alloc.cpu_speed(slow)['method'])
+        row['suite']='geekbench6';row['source_url']='https://browser.geekbench.com/v7/cpu/123'
+        self.assertFalse(alloc.valid_cpu_score(row))
+        slow['audit']['hardware']['max_mhz']=None
+        self.assertIsNone(alloc.cpu_speed(slow))
+
+    def test_default_audit_is_hardware_only_and_override_requires_suspect_evidence(self):
+        import copy
+        m=self.fleet()[1]
+        with mock.patch.object(alloc,'probe_audit',return_value=copy.deepcopy(m['audit'])) as probe:
+            self.assertTrue(alloc.audit(m));probe.assert_called_once_with(m)
+        m['speed_override']=dict(method='python-cpu-duty-v1',cpu_fraction=.5,reason='placements run slower',
+            cpu_model='AMD EPYC 9355P',measured_at=alloc.now())
+        self.assertEqual(alloc.cpu_speed(m)['single'],2629/2000)
+        m['speed_override']['reason']=''
+        self.assertEqual(alloc.cpu_speed(m)['single'],2629/1000)
+        m['speed_override'].update(reason='slow',measured_at='2000-01-01T00:00:00Z')
+        self.assertEqual(alloc.cpu_speed(m)['single'],2629/1000)
+
+    def test_unpinned_queue_prioritizes_fastest_window_then_slow_background(self):
+        fleet=self.fleet();loads=self.loads()
+        for load in loads.values(): load.update(cpu_idle_percent=95,load_per_core=.02,mem_available_gib=None)
+        rows=[dict(label='bulk',state='queued',priority='low',at=1,machine=None),dict(label='P1',state='queued',priority='high',at=2,machine=None)]
+        window={m['name']:dict(free_since=1000,last=1100) for m in fleet}
+        picks,_,_=alloc.fill_decision(fleet,loads,rows,[],window,1130)
+        self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','mac'),('bulk','slow-laptop')])
+
+    def test_registry_cache_is_one_per_model_and_status_shows_score(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ,AGENT_MACHINE_REGISTRY=str(Path(raw)/'machines.json')):
+            fleet=self.fleet();data=dict(machines=fleet,cpu_models=fleet[0]['_cpu_models'])
+            alloc.write_registry(data)
+            stored=json.loads(Path(raw,'machines.json').read_text())
+            self.assertNotIn('_cpu_models',stored['machines'][0])
+            read=alloc.read_registry();self.assertIs(read['machines'][0]['_cpu_models'],read['machines'][1]['_cpu_models'])
+            with mock.patch.object(alloc,'read_registry',return_value=read),mock.patch.object(alloc,'sync_herdr_names',return_value=[]), \
+                    mock.patch.object(alloc,'live_loads',return_value=(self.loads(),[])),mock.patch.object(alloc,'log_rows'),mock.patch.object(alloc,'read_parked',return_value=[]):
+                output=io.StringIO()
+                with contextlib.redirect_stdout(output): alloc.cmd_status(SimpleNamespace(json=True))
+                self.assertEqual(json.loads(output.getvalue())[2]['cpu_speed']['physical_cores'],2)
+
+
+    def test_clock_never_masquerades_as_gb6_without_a_conversion_reference(self):
+        fleet=self.fleet()
+        for row in fleet[0]['_cpu_models'].values(): row.pop('max_mhz')
+        fleet[2]['_cpu_models'].pop('intel core i7-7500u')
+        self.assertIsNone(alloc.cpu_speed(fleet[2]))
+        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'mac')
+
+    def test_fully_busy_fleet_uses_remaining_headroom_before_speed(self):
+        fleet=self.fleet()
+        fleet[2].pop('dedicated')
+        loads=self.loads()
+        for name,idle in (('mac',3),('box',4),('slow-laptop',1)):
+            loads[name].update(cpu_idle_percent=idle,load_per_core=.5)
+        for level in ('high','low'):
+            self.assertEqual(alloc.place(fleet,loads,dict(task(),priority=level))['placements'][0]['name'],'box')
+
+
 class SSHTransport(unittest.TestCase):
     def test_bad_metadata_only_refuses_its_own_machine_and_hold(self):
         bad = dict(LINUX, name='bad', ssh_options={'UserKnownHostsFile':'/missing/trust-file'})

@@ -181,7 +181,7 @@ def summary(data=None):
 
 
 AGENT_NAMES = ('claude', 'codex')
-AUDIT_VERSION = 2  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
+AUDIT_VERSION = 3  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
 
 
 def _meminfo():
@@ -202,6 +202,75 @@ def _gib(value):
     return None if value is None else round(value / 2 ** 30, 1)
 
 
+def cpu_hardware(runner=None):
+    """Read topology/model/clock from the OS, without a benchmark or an install.
+
+    Clock alone misleads across generations: i7-7500U and EPYC 9355P have similar GHz but
+    different instructions per cycle. Published same-version per-core scores own that comparison.
+    In a VM, topology is the guest's allocated cores, never the host model's advertised core count.
+    """
+    runner = runner or subprocess.run
+    def read(command):
+        try:
+            out=runner(command,capture_output=True,text=True,timeout=5)
+            return out.stdout.strip() if out.returncode == 0 else ''
+        except (OSError,subprocess.TimeoutExpired):
+            return ''
+    def number(value):
+        try:
+            value=float(value)
+            return value if value > 0 else None
+        except (ValueError,TypeError):
+            return None
+    if platform.system() == 'Darwin':
+        model=read(['sysctl','-n','machdep.cpu.brand_string'])
+        physical=number(read(['sysctl','-n','hw.physicalcpu']))
+        logical=number(read(['sysctl','-n','hw.logicalcpu']))
+        clock=number(read(['sysctl','-n','hw.cpufrequency_max']))
+        return dict(cpu_model=model or None,physical_cores=int(physical) if physical else None,
+                    logical_cores=int(logical) if logical else os.cpu_count(),
+                    max_mhz=clock/1e6 if clock else None)
+    try:
+        rows=json.loads(read(['lscpu','-J'])).get('lscpu',[])
+    except ValueError:
+        rows=[]
+    flat={}
+    def visit(rows):
+        for row in rows:
+            flat[row.get('field','').rstrip(':')]=row.get('data')
+            visit(row.get('children',[]))
+    visit(rows)
+    cores=number(flat.get('Core(s) per socket'))
+    sockets=number(flat.get('Socket(s)'))
+    logical=number(flat.get('CPU(s)')) or os.cpu_count() or 1
+    physical=min(int(cores*sockets),int(logical)) if cores and sockets else None
+    return dict(cpu_model=flat.get('Model name'),physical_cores=physical,logical_cores=int(logical),
+                max_mhz=number(flat.get('CPU max MHz')))
+
+
+def cpu_observation():
+    """Two-second existing-Python probe, opt-in only for a suspect remote's effective CPU share.
+
+    CPU-time/wall-time discounts the published score in the SAME units; raw loop rates are recorded
+    but never relabelled as Geekbench scores. Each child has a hard 2 s workload deadline.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    script = """import time,json
+start=time.perf_counter(); cpu=time.process_time(); count=0
+while time.perf_counter()-start < 2:
+    sum(x*x % 97 for x in range(1000)); count+=1
+elapsed=time.perf_counter()-start
+print(json.dumps({'fraction':min(1,(time.process_time()-cpu)/elapsed),'iterations_s':count/elapsed}))
+"""
+    def worker(_):
+        out=subprocess.run([sys.executable,'-c',script],capture_output=True,text=True,timeout=6,check=True)
+        return json.loads(out.stdout)
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        rows=list(pool.map(worker,range(os.cpu_count() or 1)))
+    return dict(method='python-cpu-duty-v1',cpu_fraction=sum(row['fraction'] for row in rows)/len(rows),
+                iterations_s=sum(row['iterations_s'] for row in rows))
+
+
 def hardware():
     """Static capacity: what the machine can hold. Refreshed when it changes, never per task."""
     fixture = os.environ.get('AGENT_HOST_HARDWARE_FIXTURE')
@@ -217,7 +286,7 @@ def hardware():
     elif platform.system() == 'Darwin' and platform.machine() == 'arm64':
         gpu = 'apple'
     return {'cores': os.cpu_count() or 1, 'ram_gib': _gib(ram),
-            'disk_free_gib': _gib(shutil.disk_usage(str(Path.home())).free), 'gpu': gpu}
+            'disk_free_gib': _gib(shutil.disk_usage(str(Path.home())).free), 'gpu': gpu, **cpu_hardware()}
 
 
 def _cpu_times():
@@ -524,12 +593,25 @@ def load(cpu_history=False):
 
 
 def main(argv):
+    if argv == ['--cpu-observation-json']:
+        print(json.dumps(cpu_observation()))
+        return 0
     if argv[:1] == ['--json']:
         print(json.dumps(probe(), sort_keys=True))
         return 0
-    if argv[:1] == ['--audit-json']:
-        print(json.dumps(dict(probe(), hardware=hardware(), inventory=inventory(), audit_version=AUDIT_VERSION),
-                         sort_keys=True))
+    if argv[:1] in (['--audit-json'], ['--audit-suspect-json']):
+        result=dict(probe(),hardware=hardware(),inventory=inventory(),audit_version=AUDIT_VERSION)
+        if argv[0] == '--audit-suspect-json':
+            # Admission remains machine-local; no benchmark runs on the default audit path.
+            try:
+                out=subprocess.run([sys.executable,str(Path(__file__).with_name('local-capacity.py')),'run',
+                    '--owner','suspect-cpu-audit','--resource','compute','--wait-min','0','--',
+                    sys.executable,str(Path(__file__)),'--cpu-observation-json'],
+                    capture_output=True,text=True,timeout=15)
+                result['cpu_observation']=json.loads(out.stdout) if out.returncode == 0 else {'error':'capacity deferred'}
+            except (OSError,ValueError,subprocess.TimeoutExpired):
+                result['cpu_observation']={'error':'probe unavailable or timed out'}
+        print(json.dumps(result,sort_keys=True))
         return 0
     if argv[:1] in (['--load-json'], ['--load-json-cpu-history']):
         print(json.dumps(load(cpu_history=argv[0] == '--load-json-cpu-history'), sort_keys=True))
