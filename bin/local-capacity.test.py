@@ -3681,5 +3681,37 @@ class HeavyHoldTests(unittest.TestCase):
             self.assertIn("capacity held", err.getvalue())
 
 
+class FullBudgetAdmission(unittest.TestCase):
+    def test_profile_requests_history_only_for_the_configured_linux_worker(self):
+        import machine_allocator
+        machine = {'local': True, 'role': 'worker', 'cpu_budget': 1.0, 'audit': {'os': 'linux'},
+                   'cpu_credit_policy': {'baseline': .6, 'burst_hours': 3, 'reserve': .3}}
+        with mock.patch.object(machine_allocator, 'read_registry', return_value={'machines': [machine]}), \
+             mock.patch.object(gate.host_platform, 'load', return_value={'steal_percent': 2}) as probe:
+            self.assertEqual(gate.full_budget_profile()[0], machine)
+            probe.assert_called_once_with(cpu_history=True)
+        with mock.patch.object(machine_allocator, 'read_registry', return_value={'machines': [dict(machine, cpu_budget=.5)]}), \
+             mock.patch.object(gate.host_platform, 'load') as probe:
+            self.assertEqual(gate.full_budget_profile(), (None, None))
+            probe.assert_not_called()
+
+    def test_full_budget_local_steps_use_the_same_measured_health_guard(self):
+        import machine_allocator
+        machine = {'local': True, 'role': 'worker', 'cpu_budget': 1.0, 'audit': {'os': 'linux'}}
+        healthy = {'steal_percent': 2, 'mem_available_gib': 8, 'swap_io_mib_s': 0, 'load_per_core': 3,
+                   'load15_per_core': 4, 'cpu_idle_percent': 0}
+        with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
+             mock.patch.object(gate, 'full_budget_profile', return_value=(machine, healthy)):
+            line, reason = gate.host_reading(sample=(0, 16, 4, 0))
+            self.assertIsNone(reason)
+            self.assertIn('full CPU budget', line)
+        for change, expected in (({'steal_percent': 11}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),
+                                 ({'mem_available_gib': 2}, 'available RAM'), ({'swap_io_mib_s': 20}, 'swap paging')):
+            with self.subTest(change=change), mock.patch.object(gate, 'PRESSURE_FIXTURE', None), \
+                 mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
+                 mock.patch.object(gate, 'full_budget_profile', return_value=(machine, dict(healthy, **change))):
+                self.assertIn(expected, gate.host_reading(priority_allowance=True, sample=(90, 0, 4, 0))[1])
+
+
 if __name__ == "__main__":
     unittest.main()

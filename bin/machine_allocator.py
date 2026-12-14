@@ -48,7 +48,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   hold-wait [--priority P] [--what W] [--max-min 60]
                               local-capacity.py run calls it before each heavy step: wait with a wait beacon while
                               the hold applies; exit 0 to go, 75 after --max-min
-  profile --name N --dedicated on|off   a dedicated agent/build box: heavy slots min(cores, RAM / 2.5 GiB), no CPU-idle gate
+  profile --name N [--dedicated on|off] [--cpu-budget SHARE]   update an existing machine without resetting readiness
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
@@ -57,7 +57,8 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    login of the task's agent whose boundary equals the task's: billing never crosses).
 2. Busy (a `dedicated` machine skips the CPU lines: memory, steal and its budget only): load per core at or over BUSY_LOAD_PER_CORE[os], CPU steal over BUSY_STEAL_PERCENT, or
    available RAM under SLOT_RAM_GIB. A busy machine takes no new task. A machine with a provider CPU budget
-   (`cpu_budget`) takes nothing once its 15-minute load per core reaches the budget (budget_reason).
+   (`cpu_budget` below 1) takes nothing once its 15-minute load per core reaches the budget. A Linux worker with
+   budget 1 uses full CPU capacity and backs off on measured steal over 10% or memory/swap pressure.
 3. Score = the smaller of the CPU free share (1 - load_per_core / busy line) and the RAM free share
    (available / total, CPU only on macOS) (Kubernetes LeastAllocated: the least relatively loaded
    machine wins), ties to the stronger machine. Each placement adds its expected
@@ -98,12 +99,14 @@ SLOT_RAM_GIB = 4
 # macOS counts I/O-blocked threads in its load average (bin/local-capacity.py LOAD_PER_CORE = 1.5);
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
-BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund the VPS"
+BUSY_STEAL_PERCENT = 15  # unchanged conservative default for machines without a full CPU budget
+FULL_BUDGET_STEAL_PERCENT = 10  # explicitly requested backoff for a Linux worker allowed its full vCPUs
 # A local sustained CPU budget: `cpu_budget` is the allowed share of the machine's vCPUs (0..1).
 # Hostinger's CPU-use-limit article documents adaptive limits, without a fixed sustainable entitlement:
 # https://www.hostinger.com/support/6899741-what-is-the-cpu-use-limit-for-vps-at-hostinger/ (2026-12-14).
-# The same value sets the user's systemd CPUQuota. The allocator stops at its 15-minute load/core budget or
-# steal guard; steal may also be shared-host contention, so it does not by itself prove a provider throttle.
+# The same value sets the user's systemd CPUQuota. Below 1 the existing load/core budget still applies;
+# at 1 a Linux worker uses measured steal and memory/swap backoff instead of a guessed load entitlement.
+# Steal may also be shared-host contention, so it does not by itself prove a provider throttle.
 CPU_BUDGET_SLICE = 'user-%d.slice'
 # A DEDICATED machine (`dedicated: true` on its registry entry) is an agent/build box nobody works at: it runs flat
 # out the way CI runners and build farms do, sized by CPU AND memory. Gradle defaults workers to the CPU count
@@ -423,8 +426,8 @@ def probe_load(machine):
     if fixed:
         return value
     if machine.get('local'):
-        return host_platform.load()
-    return _remote(machine, '--load-json')
+        return host_platform.load(cpu_history=True) if machine.get('cpu_credit_policy') else host_platform.load()
+    return _remote(machine, '--load-json-cpu-history' if machine.get('cpu_credit_policy') else '--load-json')
 
 
 def audit_stale(machine, now_ts=None):
@@ -611,18 +614,103 @@ def needs_filter(machine, task, machines, loads=None):
     return None, brokered
 
 
+def full_cpu_budget(machine):
+    """An explicitly full-budget Linux worker. Other hosts and partial budgets retain their existing limits."""
+    return (machine.get('cpu_budget') == 1.0 and (machine.get('audit') or {}).get('os') == 'linux'
+            and machine.get('role') != 'orchestrator' and (not machine.get('local') or machine.get('role') == 'worker'))
+
+
+def cpu_credit_summary(rows, sampled_at, policy):
+    """Conservative LOCAL estimate from measured sysstat intervals, never a provider balance.
+    Start at zero; gaps reset the lower bound. A full balance drains in burst_hours at 100% actual CPU.
+    The one-hour average ends at the latest completed sysstat interval (at most 15 minutes old)."""
+    import math
+    baseline, burst_hours, reserve = policy['baseline'], policy['burst_hours'], policy['reserve']
+    capacity = (1.0 - baseline) * burst_hours * 3600  # 0.4 x 3 h = 72 CPU-minutes
+    valid = []
+    for row in rows or ():
+        start, end, busy, steal = (row.get(k) for k in ('start_at', 'at', 'cpu_busy_percent', 'steal_percent'))
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (start, end, busy, steal)):
+            continue
+        if 0 < end - start <= 900 and 0 <= busy <= 100 and 0 <= steal <= 100 and end <= sampled_at:
+            valid.append((start, end, busy / 100.0, steal))
+    valid.sort()
+    if not valid or sampled_at - valid[-1][1] > 900:
+        return {'unknown': 'recent measured CPU history unavailable'}
+    balance, last = 0.0, None
+    # Duplicate snapshots do not earn credits twice; overlapping intervals fail closed below.
+    unique = list(dict.fromkeys(valid))
+    for start, end, busy, steal in unique:
+        if last is None or abs(start - last) > 1:
+            balance = 0.0
+        balance = max(0.0, min(capacity, balance + (baseline - busy) * (end - start)))
+        last = end
+    end = unique[-1][1]
+
+    def average(seconds, field):
+        start, cursor, weighted = end - seconds, end, 0.0
+        for a, b, busy, steal in reversed(unique):
+            if b <= start:
+                break
+            if abs(b - cursor) > 1:
+                return None
+            left = max(start, a)
+            weighted += (b - left) * (busy if field == 'busy' else steal)
+            cursor = left
+            if cursor <= start:
+                return weighted / seconds
+        return None
+
+    busy_hour, steal_ten = average(3600, 'busy'), average(600, 'steal')
+    if busy_hour is None or steal_ten is None:
+        return {'unknown': 'continuous one-hour CPU and ten-minute steal history unavailable'}
+    return {'busy_hour': busy_hour, 'steal_ten_percent': steal_ten, 'credit_fraction': balance / capacity,
+            'credit_capacity_cpu_minutes': round(capacity / 60, 8), 'history_at': end, 'reserve': reserve}
+
+
 def budget_reason(machine, load):
-    """Why a machine with a provider CPU budget (`cpu_budget`) takes no new work, or None: the 15-minute load per
-    core at or over our sustained scheduling budget, or steal over BUSY_STEAL_PERCENT (provider throttling or
-    shared-host contention). A hard no like thrash: new work goes elsewhere or waits."""
+    """A partial CPU budget keeps its load line; a full Linux-worker budget uses measured health only.
+    Missing steal or memory evidence fails closed in full-budget mode. Steal is contention, not proof of throttling."""
     budget = machine.get('cpu_budget')
     if not budget:
         return None
+    if full_cpu_budget(machine):
+        import math
+        steal = load.get('steal_percent')
+        if not isinstance(steal, (int, float)) or not math.isfinite(steal) or not 0 <= steal <= 100:
+            return 'full CPU budget: CPU steal sample unavailable; wait for a measured sample'
+        policy = machine.get('cpu_credit_policy')
+        if policy:
+            try:
+                summary = cpu_credit_summary(load.get('cpu_history'), load.get('sampled_at', 0), policy)
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                return 'local CPU policy: invalid CPU history or estimator settings; wait for valid evidence'
+            if summary.get('unknown'):
+                return 'local CPU policy: ' + summary['unknown']
+            if summary['steal_ten_percent'] > FULL_BUDGET_STEAL_PERCENT:
+                return 'CPU steal %.1f%% over %d%% for ten minutes; local CPU policy backs off' % (
+                    summary['steal_ten_percent'], FULL_BUDGET_STEAL_PERCENT)
+            memory = thrash_reason(load, machine)
+            if load.get('mem_available_gib') is None or load.get('swap_io_mib_s') is None:
+                return 'full CPU budget: memory/swap sample unavailable; wait for a measured sample'
+            if memory:
+                return memory
+            if summary['busy_hour'] > policy['baseline'] and summary['credit_fraction'] <= policy['reserve'] + 1e-9:
+                return 'local CPU policy: one-hour busy %.1f%% over %.0f%%; OUR credit estimate %.1f%% at/below %.0f%% reserve' % (
+                    summary['busy_hour'] * 100, policy['baseline'] * 100, summary['credit_fraction'] * 100,
+                    policy['reserve'] * 100)
+            return None
+        if steal > FULL_BUDGET_STEAL_PERCENT:
+            return 'CPU steal %.1f%% over %d%%; full CPU budget backs off' % (steal, FULL_BUDGET_STEAL_PERCENT)
+        if load.get('mem_available_gib') is None or load.get('swap_io_mib_s') is None:
+            return 'full CPU budget: memory/swap sample unavailable; wait for a measured sample'
+        return thrash_reason(load, machine)
     fifteen = load.get('load15_per_core')
     if fifteen is not None and fifteen >= budget:
         return 'provider CPU budget: 15-min load %.2f per core at or over %.2f' % (fifteen, budget)
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
-        return 'provider CPU throttle: steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
+        return 'CPU steal %.0f%% over %d%% (provider limit or shared-host contention)' % (
+            load['steal_percent'], BUSY_STEAL_PERCENT)
     return None
 
 
@@ -632,6 +720,8 @@ def busy_reason(machine, load):
     budget = budget_reason(machine, load)
     if budget:
         return budget
+    if full_cpu_budget(machine):
+        return None  # budget_reason already checked measured steal, memory and swap
     if is_dedicated(machine):  # CPU at 100% is the point of a dedicated box; steal and memory still stop it
         if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
             return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
@@ -698,6 +788,8 @@ def overload_reason(machine, load):
     line and its measured idle CPU is under OVERLOAD_IDLE_PERCENT (unmeasured never counts: macOS inflates load). A new job there only waits behind the others (Little's law), so it queues
     for the next free machine instead (2026-12-03: the server at 1.98 load per core kept taking work while the Mac
     thrashed). A machine at 100% CPU with its queue near its cores still fills: "fine for both to be maxed out"."""
+    if full_cpu_budget(machine):
+        return budget_reason(machine, load)  # raw load is demand, not a provider CPU allowance
     line = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0) * OVERLOAD_FACTOR
     idle = load.get('cpu_idle_percent')
     if load.get('load_per_core', 0) >= line and idle is not None and idle < OVERLOAD_IDLE_PERCENT:
@@ -712,10 +804,12 @@ def worker_full_reason(machine, load):
     budget = budget_reason(machine, load)
     if budget:
         return budget
+    if full_cpu_budget(machine):
+        return None  # a short steal spike is not sustained contention; budget_reason owns this profile
     if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
         return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
     used = _cpu_used_share(machine, load)
-    if not is_dedicated(machine) and used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
+    if not (is_dedicated(machine) or full_cpu_budget(machine)) and used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
         return 'worker full: CPU %.0f%% used, at or over %d%%' % (100 * used, 100 - t['worker_full_idle_percent'])
     return thrash_reason(load, machine)
 
@@ -1249,6 +1343,8 @@ def cap_reason(machine, load):
 def release_rule(machine, load):
     """The load line under which a held step on the machine releases ITSELF, read with os.getloadavg there: the
     15-minute average per core under the budget for a budget cap, else the 1-minute average under the busy line."""
+    if full_cpu_budget(machine):
+        return {'metric': 'health'}  # only a fresh healthy probe/hold-sync releases measured-health backoff
     if budget_reason(machine, load):
         return {'metric': 'load15', 'per_core': machine['cpu_budget']}
     return {'metric': 'load1', 'per_core': BUSY_LOAD_PER_CORE.get((machine.get('audit') or {}).get('os'), 1.0)}
@@ -1323,7 +1419,7 @@ def hold_reason(hold, level, now_ts, loadavg, cores):
     if LEVEL_ORDER.get(level, 1) <= LEVEL_ORDER[hold['floor']]:
         return None
     rule = hold.get('release') or {}
-    if rule and loadavg and cores:
+    if rule.get('metric') in ('load1', 'load15') and loadavg and cores:
         value = loadavg[2] if rule.get('metric') == 'load15' else loadavg[0]
         if value / cores < rule.get('per_core', 0):
             return None
@@ -1667,11 +1763,37 @@ def cmd_register(args):
 def cmd_profile(args):
     data = read_registry()
     machine = find(data, args.name)
+    if args.dedicated is None and args.cpu_budget is None and args.cpu_credit_policy is None:
+        raise SystemExit('profile needs --dedicated, --cpu-budget or --cpu-credit-policy')
     if args.dedicated == 'on':
         machine['dedicated'] = True
-    else:
+    elif args.dedicated == 'off':
         machine.pop('dedicated', None)
+    if args.cpu_budget is not None:
+        if not 0 < args.cpu_budget <= 1:
+            raise SystemExit('--cpu-budget must be greater than 0 and at most 1')
+        machine['cpu_budget'] = args.cpu_budget
+    if args.cpu_credit_policy is not None:
+        try:
+            policy = json.loads(args.cpu_credit_policy)
+            if (set(policy) != {'baseline', 'burst_hours', 'reserve'}
+                    or not all(type(v) in (int, float) for v in policy.values())
+                    or not 0 < policy['baseline'] < 1 or not 0 < policy['burst_hours'] <= 24
+                    or not 0 <= policy['reserve'] < 1):
+                raise ValueError('invalid policy')
+        except (ValueError, TypeError):
+            raise SystemExit('--cpu-credit-policy needs JSON baseline (0..1), burst_hours (0..24), reserve [0..1)')
+        if not full_cpu_budget(machine):
+            raise SystemExit('a local credit policy needs a Linux worker with --cpu-budget 1')
+        machine['cpu_credit_policy'] = policy
     write_registry(data)
+    if args.cpu_budget is not None:
+        print('%s: cpu_budget %.2f; CPUQuota %s; %s' % (args.name, machine['cpu_budget'],
+              cpu_slice_quota(machine), 'local one-hour CPU/credit policy; ten-minute steal >10% or memory/swap backoff'
+              if machine.get('cpu_credit_policy') else 'measured steal >10% or memory/swap backoff'
+              if full_cpu_budget(machine) else 'existing load and health limits'))
+    if args.dedicated is None:
+        return 0
     print('%s: %s' % (args.name, 'dedicated (heavy slots by cores and RAM, no CPU-idle gate)' if args.dedicated == 'on'
                       else 'conservative (CPU idle and load lines)'))
     if args.dedicated == 'on' and (machine.get('audit') or {}).get('hardware'):
@@ -2296,9 +2418,13 @@ def main(argv=None):
     p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: heavy slots min(cores, '
                    '(RAM - reserve) / 2.5 GiB), no CPU-idle gate (references/dev-server-hygiene.md § Machine-wide capacity)')
     p.set_defaults(fn=cmd_register)
-    p = sub.add_parser('profile', help="set a registered machine's dedicated profile on or off")
+    p = sub.add_parser('profile', help='update dedicated/CPU policy without resetting a registered machine')
     p.add_argument('--name', required=True)
-    p.add_argument('--dedicated', required=True, choices=('on', 'off'))
+    p.add_argument('--dedicated', choices=('on', 'off'))
+    p.add_argument('--cpu-budget', type=float, help='update the existing CPU share (0 < share <= 1); Linux workers '
+                   'at 1 use measured steal >10% and memory/swap backoff, without changing setup or memory limits')
+    p.add_argument('--cpu-credit-policy', help='JSON local estimator assumptions: baseline, burst_hours, reserve; '
+                   'not a provider credit balance; requires a full-budget Linux worker')
     p.set_defaults(fn=cmd_profile)
     p = sub.add_parser('cpu-slice', help="print, or with --apply set, this machine's user-slice CPUQuota from its cpu_budget")
     p.add_argument('--apply', action='store_true')

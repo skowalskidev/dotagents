@@ -60,6 +60,17 @@ class Status(unittest.TestCase):
         self.assertEqual(row['journal_errors'], 3)
         self.assertEqual([e.get('cause') for e in row['events']], ['virtual-interface-vanished', None, 'rejected-console-login'])
 
+    def test_cpu_history_separates_actual_busy_from_steal_and_iowait(self):
+        text = "00:00:00 CPU %user %nice %system %iowait %steal %idle\n00:10:00 all 40 0 10 5 15 30\n00:20:00 all 20 0 10 0 2 68"
+        rows = m.sar_rows(text, dt.date(2026, 12, 14), 16)
+        self.assertEqual(rows[0]['cpu_percent'], 70)
+        self.assertEqual(rows[0]['cpu_busy_percent'], 50)
+        self.assertEqual(rows[0]['steal_percent'], 15)
+        self.assertEqual(rows[0]['at'] - rows[0]['start_at'], 600)
+        self.assertEqual(rows[1]['start_at'], rows[0]['at'])
+        unknown = m.sar_rows("00:00:00 CPU %idle\n00:10:00 all 20", dt.date(2026, 12, 14), 16)
+        self.assertNotIn('cpu_busy_percent', unknown[0])
+
     def test_status_uses_raw_readers_without_allocator_cache_writes(self):
         with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
                 patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:

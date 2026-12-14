@@ -515,7 +515,7 @@ class ProviderCpuBudget(unittest.TestCase):
         mac = dict(self.MAC_ROOM, cpu_idle_percent=2)
         result = alloc.place([MAC, self.BOX], {'mac': mac, 'box': box}, task())
         self.assertEqual(result['placements'][0]['name'], 'mac')
-        self.assertIn('provider CPU throttle', result['busy']['box'])
+        self.assertIn('CPU steal', result['busy']['box'])
 
     def test_no_budget_keeps_the_max_out_default(self):
         box = dict(IDLE_LINUX, cpu_idle_percent=40, psi_memory_some10=0.0, load15_per_core=0.9)
@@ -546,6 +546,141 @@ class ProviderCpuBudget(unittest.TestCase):
 
     def test_the_load_probe_reports_the_15_minute_average(self):
         self.assertIn('load15_per_core', alloc.host_platform.load())
+
+
+class FullCpuBudget(unittest.TestCase):
+    BOX = dict(LINUX, cpu_budget=1.0, role='worker')
+    HEALTHY = dict(IDLE_LINUX, load_per_core=3.0, load15_per_core=3.44, cpu_idle_percent=0,
+                   psi_memory_some10=0, swap_io_mib_s=0, steal_percent=2.5)
+
+    def test_full_budget_admits_load_that_the_old_partial_budget_refused(self):
+        before = dict(self.BOX, cpu_budget=0.5)
+        self.assertIn('provider CPU budget', alloc.budget_reason(before, self.HEALTHY))
+        self.assertEqual(alloc.place([before], {'box': self.HEALTHY}, task())['placements'], [])
+        after = alloc.place([self.BOX, MAC], {'box': self.HEALTHY, 'mac': BUSY_MAC}, task())
+        self.assertEqual([p['name'] for p in after['placements']], ['box'])
+        self.assertIsNone(alloc.busy_reason(self.BOX, self.HEALTHY))
+        self.assertIsNone(alloc.worker_full_reason(self.BOX, self.HEALTHY))
+        self.assertIsNone(alloc.overload_reason(self.BOX, self.HEALTHY))
+        self.assertEqual(alloc.cpu_slice_quota(self.BOX), '400%')
+
+    def test_full_budget_backs_off_above_ten_percent_steal_and_recovers(self):
+        for steal in (10.01, 15, 60):
+            with self.subTest(steal=steal):
+                load = dict(self.HEALTHY, steal_percent=steal)
+                result = alloc.place([self.BOX], {'box': load}, task())
+                self.assertEqual(result['placements'], [])
+                self.assertIn('CPU steal', result['busy']['box'])
+        self.assertIsNone(alloc.budget_reason(self.BOX, dict(self.HEALTHY, steal_percent=10)))
+        self.assertEqual(alloc.place([self.BOX], {'box': self.HEALTHY}, task())['placements'][0]['name'], 'box')
+
+    def test_unknown_cpu_or_memory_samples_never_admit(self):
+        for change in ({'steal_percent': None}, {'steal_percent': float('nan')}, {'steal_percent': -1},
+                       {'mem_available_gib': None}, {'swap_io_mib_s': None}):
+            with self.subTest(change=change):
+                result = alloc.place([self.BOX], {'box': dict(self.HEALTHY, **change)}, task())
+                self.assertEqual(result['placements'], [])
+                self.assertIn('sample unavailable', result['busy']['box'])
+
+    def test_memory_swap_setup_and_boundary_guards_still_apply(self):
+        for change in ({'mem_available_gib': 3}, {'swap_io_mib_s': 20}, {'psi_memory_some10': 30},
+                       {'swap_total_gib': 8, 'swap_free_gib': 0}):
+            with self.subTest(change=change):
+                self.assertEqual(alloc.place([self.BOX], {'box': dict(self.HEALTHY, **change)}, task())['placements'], [])
+        self.assertEqual(alloc.place([dict(self.BOX, state='setup')], {'box': self.HEALTHY}, task())['placements'], [])
+        self.assertEqual(alloc.place([self.BOX], {'box': self.HEALTHY}, task(boundary='personal'))['placements'], [])
+        self.assertEqual(alloc.slots(self.BOX['audit']['hardware'], self.BOX), alloc.slots(LINUX['audit']['hardware'], LINUX))
+
+    def test_other_machines_keep_their_thresholds_and_native_mac_behavior(self):
+        load = dict(self.HEALTHY, load_per_core=0.4, load15_per_core=0.4, cpu_idle_percent=40, steal_percent=12)
+        self.assertIsNone(alloc.busy_reason(dict(LINUX, cpu_budget=0.5), load))
+        self.assertFalse(alloc.full_cpu_budget(MAC))
+        dedicated = dict(LINUX, dedicated=True)
+        self.assertIsNone(alloc.busy_reason(dedicated, load))
+        hot = dict(IDLE_MAC, load_per_core=3, cpu_idle_percent=0)
+        self.assertEqual(alloc.place([MAC], {'mac': hot}, dict(task(kind='ios'), stage='native'))['placements'][0]['name'], 'mac')
+
+    def test_health_hold_does_not_release_only_because_raw_load_fell(self):
+        load = dict(self.HEALTHY, steal_percent=12)
+        workers = [{'worker': 't1', 'machine': 'box', 'priority': 'high'},
+                   {'worker': 't2', 'machine': 'box', 'priority': 'normal'}]
+        hold = alloc.hold_plan([self.BOX], {'box': load}, workers, [], [], 1000)[0]['box']
+        self.assertEqual(hold['release'], {'metric': 'health'})
+        self.assertIn('held', alloc.hold_reason(hold, 'normal', 1010, (0, 0, 0), 4))
+        self.assertIsNone(alloc.hold_plan([self.BOX], {'box': self.HEALTHY}, workers, [], [], 1010)[0]['box'])
+
+    def history(self, busy, steal=2, hours=6):
+        return [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': busy, 'steal_percent': steal}
+                for t in range(600, hours * 3600 + 1, 600)]
+
+    POLICY = {'baseline': 0.6, 'burst_hours': 3, 'reserve': 0.3}
+
+    def test_local_credit_math_and_hour_window_use_actual_cpu_not_load(self):
+        # Quiet observed history earns credits from zero; 180 minutes at 100% drains 72 CPU-minutes.
+        rows = self.history(0)
+        full = alloc.cpu_credit_summary(rows, 21600, self.POLICY)
+        self.assertAlmostEqual(full['credit_capacity_cpu_minutes'], 72)
+        self.assertEqual(full['credit_fraction'], 1)
+        rows += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
+                 for t in range(22200, 32400 + 1, 600)]
+        drained = alloc.cpu_credit_summary(rows, 32400, self.POLICY)
+        self.assertAlmostEqual(drained['credit_fraction'], 0)
+        self.assertEqual(drained['busy_hour'], 1)
+        # The user-selected baseline admits even with no proven credits, while load/core is 3.0.
+        machine = dict(self.BOX, cpu_credit_policy=self.POLICY)
+        load = dict(self.HEALTHY, cpu_history=self.history(60, hours=1), sampled_at=3600, steal_percent=25)
+        self.assertIsNone(alloc.budget_reason(machine, load))  # a brief 25% sample is not sustained contention
+        self.assertEqual(alloc.place([machine], {'box': load}, task())['placements'][0]['name'], 'box')
+
+    def test_above_baseline_bursts_need_proven_balance_over_reserve(self):
+        machine = dict(self.BOX, cpu_credit_policy=self.POLICY)
+        empty = dict(self.HEALTHY, cpu_history=self.history(100, hours=1), sampled_at=3600)
+        self.assertIn('OUR credit estimate', alloc.budget_reason(machine, empty))
+        charged = self.history(0)
+        charged += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
+                    for t in range(22200, 25200 + 1, 600)]
+        self.assertIsNone(alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=charged, sampled_at=25200)))
+        summary = alloc.cpu_credit_summary(charged, 25200, self.POLICY)
+        self.assertAlmostEqual(summary['credit_fraction'], 2 / 3)
+        self.assertEqual(summary['busy_hour'], 1)
+        at_reserve = self.history(0)
+        at_reserve += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
+                       for t in range(22200, 28800 + 1, 600)]
+        at_reserve.append({'start_at': 28800, 'at': 29160, 'cpu_busy_percent': 100, 'steal_percent': 2})
+        self.assertIn('reserve', alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=at_reserve, sampled_at=29160)))
+
+    def test_sustained_steal_gap_staleness_and_reboot_never_claim_idle(self):
+        machine = dict(self.BOX, cpu_credit_policy=self.POLICY)
+        for rows, at, text in ((self.history(40, steal=11), 21600, 'ten minutes'),
+                               (self.history(40, hours=1)[:-1], 3600 + 901, 'unavailable'),
+                               (self.history(40, hours=1)[1:], 3600, 'unavailable'),
+                               (self.history(40, hours=1)[::2], 3600, 'unavailable'),
+                               ([], 3600, 'unavailable')):
+            with self.subTest(text=text, at=at):
+                self.assertIn(text, alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=rows, sampled_at=at)))
+        # A gap resets the estimate to zero rather than assuming the unobserved period was idle.
+        rows = self.history(0)
+        rows += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
+                 for t in range(23400, 26400 + 1, 600)]
+        self.assertEqual(alloc.cpu_credit_summary(rows, 26400, self.POLICY)['credit_fraction'], 0)
+
+    def test_profile_cpu_update_preserves_setup_and_other_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = Path(tmp) / 'machines.json'
+            original = {'machines': [dict(self.BOX, cpu_budget=0.5), dict(MAC), dict(LINUX, name='physical', dedicated=True)]}
+            reg.write_text(json.dumps(original))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(reg))
+            run = subprocess.run([sys.executable, str(SOURCE), 'profile', '--name', 'box', '--cpu-budget', '1'],
+                                 capture_output=True, text=True, env=env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            updated = json.loads(reg.read_text())
+            self.assertEqual(updated['machines'][0], dict(original['machines'][0], cpu_budget=1.0))
+            self.assertEqual(updated['machines'][1:], original['machines'][1:])
+            for value in ('0', '1.01', 'nan'):
+                run = subprocess.run([sys.executable, str(SOURCE), 'profile', '--name', 'box', '--cpu-budget', value],
+                                     capture_output=True, text=True, env=env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(json.loads(reg.read_text()), updated)
 
 
 class Learning(unittest.TestCase):
