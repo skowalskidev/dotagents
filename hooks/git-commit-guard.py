@@ -2128,19 +2128,27 @@ def _vetoes(rec) -> bool:
 
 def _owner_records(hc: str, owner: dict, branch: str = "") -> tuple:
     """(records, cause): every gate record in a gateOwners machine's ledger (_gate_records), read with
-    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole. With a branch
-    the main ledger has no record for, the records of that branch's own worktree ledger on the machine are added
-    (_worktree_ledger): a worker gates in its worktree, never in the main checkout (2026-12-10: #2104's deep gate
+    `hc file read --on <machine> <ledgerPath>`; records None and a cause when it cannot be read whole.
+    For the branch's registered checkout, read its own intent ledger and separate worker ship evidence
+    (_worktree_ledger). Keep newer worker vetoes even when the main ledger has an older PASS (#2104's deep gate
     sat in the worker's worktree ledger and the guard said "no gate record at the pinned head")."""
     machine, path = owner["machine"], owner["ledgerPath"]
     records, cause = _ledger_records(hc, machine, path)
-    if records is None or not branch or any(r[0] == branch for r in records):
+    if records is None or not branch:
         return records, cause
     other = _worktree_ledger(hc, machine, path, branch)
     if other and other != path:
         more, _ = _ledger_records(hc, machine, other)
         if more:
             records = sorted(records + more, key=lambda r: r[5])  # newest last across both ledgers, by stamp
+    if other:
+        proof_path = other[:-len(LEDGER_SUFFIX)] + '/.context/worker-ship-evidence.md'
+        proof, _ = _ledger_records(hc, machine, proof_path)
+        if proof:
+            # Workers attest machine checks; only the existing parent/native-order path can waive them.
+            if any(r[2] == 'N/A' or WAIVER_MARK in (r[4] or '') for r in proof):
+                return None, f'worker ship evidence on {machine} contains a waiver; only the parent records waivers'
+            records = sorted(records + proof,key=lambda r:r[5])
     return records, cause
 
 

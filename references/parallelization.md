@@ -68,10 +68,13 @@ flags are not forwarded.
 DO launch every headless worker through `codex-launch.py -p` (or `codex -p`), `claude-launch.py -p`
 or the superspeed dispatcher; each sets `AGENT_DELEGATED_WORKER=1`. A bare `claude -p` or
 `codex exec` gets no marker, so prefix it with `AGENT_DELEGATED_WORKER=1`. The marker makes
-`hooks/task-intake.sh` skip plan initialization and send only a boundary notice, silences
+`hooks/task-intake.sh` skip plan initialization and send only a boundary notice, silences ask recording in
 `hooks/intent-ledger.sh`, and names the role in the Codex startup context. The worker then follows
 the exception in `rules/living-plan.md`: it creates, edits, updates and reconciles no plan,
-dashboard-state block or intent ledger, and returns its result for the supervisor to record.
+dashboard-state block or intent ledger, and returns its result for the supervisor to record. Ship
+stage receipts and exact-head gates use only the worker's ignored `.context/worker-ship-evidence.md`
+via the existing hook; `references/git-pr-deploy.md` owns the producer/remote-reader contract.
+This evidence contains no asks or plan, and grants no waiver or merge approval.
 Security and trust checks still run. `AGENT_INTAKE_GATE=off` and `AGENT_INTENT_LEDGER=off`
 remain manual kill switches, not the worker marker.
 TEST: a marked worker's intake output carries no `PLAN_PATH` and its workspace gains no `.context`
@@ -204,6 +207,10 @@ report store for learnings (`references/session-performance.md`), its plan's PR 
 state. TEST: every message names one change and one action, and none is a status poll.
 
 ## Place tasks across machines
+
+DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
+Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
+and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
 
 `bin/machine_allocator.py` decides which machine takes each task, then the task runs in its own named
 Herdr space there (§ Herdr spaces). Run it unasked before starting any task, a hyperspeed part, or a

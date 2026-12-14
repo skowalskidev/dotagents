@@ -252,7 +252,7 @@ def transcript(name: str, turn: list) -> Path:
 
 def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=None, sub_path: str = "",
         gates=(), land: bool = False, remote=(), remote_machine: str = "gate-box", transcript_file=None,
-        remote_worktree=None) -> str:
+        remote_worktree=None, remote_worker_proof=None) -> str:
     """The deny reason, or "" when the guard allows."""
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), "session_id": session}
     if turn is not None:
@@ -270,22 +270,22 @@ def run(command: str, cwd: Path = FEATURE, turn=None, session: str = "s", env=No
         ledger.unlink()
     # remote: (stamp, gate line) records in the gate owner's ledger, or a raw string written as is.
     shutil.rmtree(REMOTE, ignore_errors=True)
-    if remote:
+    if remote or remote_worker_proof:
         far = REMOTE / remote_machine / REMOTE_LEDGER.lstrip("/")
         far.parent.mkdir(parents=True)
-        far.write_text(remote if isinstance(remote, str) else "".join(
+        far.write_text(remote if isinstance(remote, str) else '# Supervisor record\n' + "".join(
             f"\n## {stamp} · session r1 · gate\n\ngate: {g}\n" for stamp, g in remote))
     # remote_worktree: (worktree path, branch, records): a worker's own worktree on the gate owner, listed by a fake
     # `git worktree list --porcelain` of the ledger's checkout, with its own ledger.
-    if remote_worktree:
-        tree, branch, records = remote_worktree
+    if remote_worktree or remote_worker_proof:
+        tree, branch, records = remote_worktree or remote_worker_proof
         root = REMOTE / remote_machine / REMOTE_LEDGER[:-len("/.context/intent-ledger.md")].lstrip("/")
         root.mkdir(parents=True, exist_ok=True)
         (root / ".worktree-list").write_text(f"worktree {REMOTE_LEDGER[:-len('/.context/intent-ledger.md')]}\n"
                                              f"branch refs/heads/main\n\nworktree {tree}\nbranch refs/heads/{branch}\n")
-        own = REMOTE / remote_machine / tree.lstrip("/") / ".context" / "intent-ledger.md"
+        own = REMOTE / remote_machine / tree.lstrip("/") / ".context" / ('worker-ship-evidence.md' if remote_worker_proof else 'intent-ledger.md')
         own.parent.mkdir(parents=True, exist_ok=True)
-        own.write_text("".join(f"\n## {stamp} · session r9 · gate\n\ngate: {g}\n" for stamp, g in records))
+        own.write_text(records if isinstance(records,str) else "".join(f"\n## {stamp} · session r9 · gate\n\ngate: {g}\n" for stamp, g in records))
     e = {k: v for k, v in os.environ.items() if k not in (
         "AGENT_ALLOW_MAIN_COMMIT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "AGENT_DELEGATED_WORKER",
         "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE", "GH_REPO", "GH_HOST")}
@@ -686,6 +686,36 @@ CASES = [
      True, "Say 'merge #408'"),
     # ---- the same gate recorded by the configured remote gate owner (botPrs.gateOwners), read by the guard itself
     # (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
+    ("REMOTE #2072 pattern: delegated finish-line exact-head ship proof reaches the parent merge guard", dict(
+        command=BOT406,cwd=BOTREPO,turn=[('open','look at the dashboard')],
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {C40} PASS standard All stages ran')])),False,''),
+    ("REMOTE worker proof on the previous head never satisfies the new head", dict(
+        command=BOT406,cwd=BOTREPO,turn=[('open','look at the dashboard')],
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {D40} PASS standard All stages ran')])),True,'full head'),
+    ("REMOTE worker proof cannot lower the branch tier", dict(
+        command=BOT406,cwd=BOTREPO,turn=[('open','look at the dashboard')],
+        remote=[('2026-03-01T10:00:00Z',f'bot/fix-x {D40} PASS deep old gate')],
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {C40} PASS light All stages ran')])),True,'below deep'),
+    ("REMOTE newer worker BLOCKED vetoes an older supervisor PASS", dict(
+        command=BOT406,cwd=BOTREPO,turn=[('open','look at the dashboard')],
+        remote=[('2026-03-01T10:45:00Z',f'bot/fix-x {C40} PASS standard old gate')],
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {C40} BLOCKED standard regression found')])),True,'BLOCKED'),
+    ("REMOTE worker proof cannot mint a human waiver", dict(
+        command=BOT406,cwd=BOTREPO,turn=[('open','look at the dashboard')],
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {C40} N/A light waived by Simon: merge it')])),True,'parent records waivers'),
+    ("REMOTE worker proof never supplies a teammate PR's missing merge order", dict(
+        command=BOT406.replace('406','407'),cwd=BOTREPO,turn=[('open','look at the dashboard')],
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {C40} PASS standard All stages ran')])),True,"Say 'merge #407'"),
+    ("REMOTE delegated merger still hands an exact-head worker PASS to the parent", dict(
+        command=BOT406,cwd=BOTREPO,turn=[('open','look at the dashboard')],env={'AGENT_DELEGATED_WORKER':'1'},
+        remote_worker_proof=('/srv/wt/fix-x','bot/fix-x',[
+            ('2026-03-01T11:00:00Z',f'bot/fix-x {C40} PASS standard All stages ran')])),True,'delegated'),
     ("REMOTE bot fix at the gate owner's PASS on the exact head merges with no merge word", dict(
         command=BOT406, cwd=BOTREPO, turn=[("open", "look at the dashboard")],
         remote=[("2026-03-01T11:00:00Z", f"bot/fix-x {C40} PASS standard ship gate")]), False, ""),
