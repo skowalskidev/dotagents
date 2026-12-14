@@ -4789,22 +4789,34 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
         # real CLIs or a service: stable user links must work from the unit's own explicit PATH.
         pinned = startup_home / 'pinned-node/bin'
         pinned.mkdir(parents=True)
-        for name in ('node','npm','npx'):
+        for name in ('node','npm','npx','bun','bunx'):
             native = pinned / name
-            native.write_text('#!/bin/sh\nexit 0\n'); native.chmod(0o755)
-            (startup_home / '.local/bin' / name).symlink_to(native)
+            reply = ('$ROOT_CHECK_NODE_EXEC' if name=='node' else '$ROOT_CHECK_NPM_PREFIX')
+            native.write_text('#!/bin/sh\nprintf "%s\\n" "'+reply+'"\n' if name in ('node','npm') else '#!/bin/sh\nexit 0\n')
+            native.chmod(0o755)
+        # Execute the actual bootstrap link recipe using only fixture CLIs, then prove links point
+        # at the selected installation rather than a different/mutable default alias.
+        userspace = read('dotfiles/remote-box-userspace.sh')
+        links = userspace.split('node_exec=',1)[1].split('# Deno',1)[0]
+        bun_link = 'npm_bin='+userspace.split('npm_bin=',1)[1].split('npx -y playwright',1)[0]
+        linked = run(['/bin/sh','-c','set -e\nnode_exec='+links+'\n'+bun_link],env={
+            'HOME':str(startup_home),'PATH':str(pinned)+os.pathsep+os.defpath,
+            'ROOT_CHECK_NODE_EXEC':str(pinned/'node'),'ROOT_CHECK_NPM_PREFIX':str(pinned.parent)})
+        check(linked.returncode==0 and all((startup_home/'.local/bin'/name).resolve()==(pinned/name).resolve()
+              for name in ('node','npm','npx','bun','bunx')),
+              'Bootstrap links must retain the selected installation for node/npm/npx and expose global Bun: '+linked.stderr)
         for folder,name in (('.cargo/bin','cargo'),('.deno/bin','deno')):
             native = startup_home / folder / name
             native.parent.mkdir(parents=True,exist_ok=True)
             native.write_text('#!/bin/sh\nexit 0\n'); native.chmod(0o755)
-        lookup = 'set -e; for b in node npm npx hc deno cargo; do command -v "$b"; done'
+        lookup = 'set -e; for b in node npm npx bun bunx hc deno cargo; do command -v "$b"; done'
         minimal = run(['/bin/sh','-c',lookup],env={'HOME':str(startup_home),'PATH':str(temp/'empty-system-path')})
         check(minimal.returncode != 0, 'Minimal boot environment control unexpectedly found user runtimes')
         path_match = re.search(r'^Environment="PATH=([^"\n]+)"$',unit,re.M)
         unit_path = path_match.group(1).replace('%h',str(startup_home)) if path_match else ''
         boot = run(['/bin/sh','-c',lookup],env={'HOME':str(startup_home),'PATH':unit_path})
         wanted_paths = [str(startup_home/folder/name) for folder,name in (
-            ('.local/bin','node'),('.local/bin','npm'),('.local/bin','npx'),('.local/bin','hc'),
+            ('.local/bin','node'),('.local/bin','npm'),('.local/bin','npx'),('.local/bin','bun'),('.local/bin','bunx'),('.local/bin','hc'),
             ('.deno/bin','deno'),('.cargo/bin','cargo'))]
         check(bool(path_match) and boot.returncode == 0 and boot.stdout.splitlines() == wanted_paths
               and 'fnm/aliases/default' not in unit_path,
@@ -4862,9 +4874,9 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     fnm_at = user.find("fnm env --shell bash)\"'")
     usr_at = user.find("export PATH=\"/usr/local/bin:$PATH\"")
     check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
-    check("aliases/default/bin/" in user
-          and "for b in node npm npx" in user,
-          "remote-box-userspace.sh must link node, npm and npx into ~/.local/bin from fnm's default alias.")
+    check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
+          and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
+          'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
     check("Non-login PATH" in ref and "for b in node npm npx codex claude" in ref,
           "§ 7 must verify node, npm, npx, codex and claude on the non-login PATH.")
     login = read("dotfiles/remote-box-login.sh")

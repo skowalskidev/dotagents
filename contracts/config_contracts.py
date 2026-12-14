@@ -3897,6 +3897,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "No-sudo installs for a remote agent box: Node and Deno from a repo's pins, Codex, Claude Code, Bun, Playwright Chromium, the .bashrc PATH block, and for a repo with an Android app the JDK, Android SDK and an agent emulator.",
         "criteria": [
             "Installs missing rg with upstream SHA256 verification and uv without sudo, then caches Python Playwright at the installed Node Playwright version; existing user-space tools remain sufficient.",
+            "Non-login and boot PATH uses node/npm/npx links to the resolved installed repo pin plus global bun/bunx in the user bin directory; changing fnm's default cannot redirect those pinned runtime links.",
             "The PATH block sits above the interactive guard and its last line puts /usr/local/bin first again after fnm env, so a bare codex runs the config launcher.",
             "Deno is sha256-checked against the release's checksum file; idempotent on rerun.",
             "With android/gradlew in the repo (or REMOTE_BOX_ANDROID=1) it installs a sha256-checked Temurin JDK at the app's jvmToolchain, sha1-checked cmdline-tools, the emulator and an x86_64 image at compileSdk, and creates the AVD agent.",

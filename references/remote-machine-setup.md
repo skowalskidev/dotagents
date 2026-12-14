@@ -527,10 +527,12 @@ TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C 
 - **DO read each runtime's version from the repo** (`.nvmrc`, `.node-version`, `.dvmrc`,
   `.tool-versions`, `package.json` `engines`) and install that version: Node through `fnm`, Deno
   through its installer with the pinned version.
-- **DO link `node`, `npm` and `npx` into `~/.local/bin` from fnm's default alias**
-  (`~/.local/share/fnm/aliases/default/bin/<name>`; `remote-box-userspace.sh` does it). fnm puts Node on
-  `PATH` only through `fnm env` in a shell's startup files, which Herdr terminals and `hc exec` never read,
-  so helpers there hit `npm: command not found` and fell back to `bash -lc` (asus, 2026-12-11). Verify
+- **DO link `node`, `npm` and `npx` into `~/.local/bin` from the selected repo pin's installed bin**
+  (`process.execPath` resolves its native location; `remote-box-userspace.sh` does it). Do not point
+  these links at the mutable fnm default alias. Link the existing global `bun` and `bunx` executables
+  from `$(npm prefix -g)/bin` into `~/.local/bin` for the same minimal boot PATH. A boot user manager
+  and native child commands can run without fnm's shell initialization, so helpers hit
+  `npm: command not found` despite a working login shell. Verify
   with a non-login shell, one name at a time (dash's `command -v` reports only its first argument):
   `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'` prints five paths.
 - **DO put every `PATH` line in `~/.bashrc` ABOVE its interactive guard** (`case $- in *i*) ;; *)

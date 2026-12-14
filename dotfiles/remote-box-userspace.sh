@@ -35,9 +35,11 @@ fi
 eval "$(fnm env --shell bash)"
 node_pin="$(pin .nvmrc)"; node_pin="${node_pin:-lts-latest}"
 fnm install "$node_pin" && fnm default "$node_pin" && fnm use "$node_pin" >/dev/null
-# node, npm and npx on the non-login PATH that hc terminals and `hc exec` get: links to fnm's default
-# alias, so they follow `fnm default` and need no `bash -lc`.
-for b in node npm npx; do ln -sf "$HOME/.local/share/fnm/aliases/default/bin/$b" "$HOME/.local/bin/$b"; done
+# Keep non-login/boot commands on this installed repo pin, even if fnm's default later changes.
+node_exec="$(node -p process.execPath)"
+[ -x "$node_exec" ] || { echo 'remote-box-userspace: selected Node executable is missing' >&2; exit 1; }
+node_bin="${node_exec%/*}"
+for b in node npm npx; do ln -sf "$node_bin/$b" "$HOME/.local/bin/$b"; done
 
 # Deno from the pin, sha256 checked against the release's own checksum file
 deno_pin="$(pin .dvmrc)"
@@ -51,6 +53,8 @@ fi
 
 # Codex, Playwright and Bun (gstack needs Bun; npm avoids the curl|bash installer)
 npm install -g @openai/codex@latest playwright@latest bun@latest >/dev/null
+npm_bin="$(npm prefix -g)/bin"
+for b in bun bunx; do ln -sf "$npm_bin/$b" "$HOME/.local/bin/$b"; done
 npx -y playwright install chromium >/dev/null
 
 # Python browser tests need the binding as well as Chromium. uv owns the isolated environment;
