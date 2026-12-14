@@ -304,6 +304,41 @@ skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to c
 UTC" with no task appears in next-input context; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
 closed only by a verdict, a blocker pausing its SLA.
 
+### Standing orders
+
+DO classify a finite instruction naming one PR or thing with an end state as a task. Close it when
+merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
+standing order; it ends only on Simon's later hold or cancel, never when one task completes.
+
+`bin/decision_ledger.py` records each policy's typed clause, event time, scope and source in
+`.context/decisions.jsonl`. A mixed message can create both a policy and a finite task. A later
+matching hold or cancellation takes precedence even if the older grant is discovered afterwards.
+Retain per-PR holds while a class policy could cover that PR.
+
+DO regenerate `## Standing orders` near the top of the plan, ahead of Tasks or the first ordinary
+section. **Standard changes** lists merge policies, **Working policies** lists communication and
+operating instructions, and **Holds** lists class holds. The source journal and its history survive
+transcript cleanup. Display a policy with unavailable native proof as unverified. Preserve its hold.
+A grant requires verification against the complete native typed event in the same project.
+
+For each present or future PR, apply the typed scope and exclusions within the project's registered
+`monitoringOnly` class. Verify repository identity, the pinned current head, complete changed-file
+facts, base-side moves, required checks, CI, merge method, owner and applicable deployment permissions.
+Require an actual gate PASS on that head. The class can waive the screenshot and comparison-video
+evidence rows only. A whole-gate N/A supplies no PASS. Once those checks pass, carry out the merge
+without asking again. Each new head gets a fresh classification.
+
+Practice: [Atlassian change types](https://www.atlassian.com/itsm/change-management/types) separates
+pre-authorized standard changes from normal changes. [GitHub auto-merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request)
+is per PR; [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+enforce repository requirements. Our standing policy selects the authorized change class; it changes
+neither GitHub settings nor those requirements.
+
+TEST: native policy capture survives restarts and transcript-cache retention; two successive bot-only
+PRs inherit one order, a mixed PR does not, a completed PR leaves the policy active, and a typed hold
+ends it. Dashboard regeneration replaces a hand edit and leaves finite tasks separate. KPI: zero
+repeated orders (ask coverage).
+
 ### Heartbeat
 
 DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
@@ -787,6 +822,37 @@ forked skill (`context: fork`) edits outside the session's checkpoints, and noth
 checkpointed. For those, commit the good state or branch before starting.
 
 ## Fix the class of failure (moved from `rules/process.md`)
+
+Register each reported symptom at intake in the existing obligation store. Run `obligations.py
+symptom "<exact report>" --surface "<the affected session, chat or production path>" --live-log
+<its append-only event log or transcript> --owner <live-check owner> --required <N> --session <sid>`.
+Choose N in advance (default 3). Direct first-person error reports are captured on prompt submit;
+the same exact report and session bind that record. Use a log of the affected surface that records
+the exercised user journey and its outcome. A fixture, test transcript, replay, or agent's own
+summary is ineligible. For a visual symptom attach a live observation from the reporter or a
+surface capture to that stream. Keep the item open if the surface is unavailable.
+
+State the causal chain (trigger, mechanism, user-visible result) and cite the corroborating logs
+or data. After activation, `diagnose <id> --cause "<chain>" --evidence-file <log> --line <n>`
+sets the live baseline. For each distinct subsequent opportunity on that surface, record `observe
+<id> gone --offset <start byte> --quote "<observed outcome>"`. Record a return of the symptom with
+`observe <id> recurred`, including after closure. Use observations in event order. A quiet log
+without a real opportunity to reproduce the symptom proves nothing. A deployed fix with fewer
+than N consecutive successes stays **landed, unverified**. Name the owner and next observation.
+A premature completion claim leaves the item open. Its owner, surface and count appear as quiet
+context on the next prompt or session start. The same finding appears again only when it changes.
+Reassign the live-check owner with the same report, session, surface and live log. An owner change
+preserves the diagnosis, required count and observed progress. A fresh report resets the streak
+and advances the baseline past existing surface records. If the log is unavailable or rotated,
+establish a fresh diagnosis baseline. Simon can cancel a named verification by typing “cancel
+verification for <symptom ID or exact report>”. The native input identifies the cancellation, which
+retires the item independently of verified recovery.
+The final report names the symptom ID, causal chain, supporting records and live results. This
+completion check grants no production permissions.
+
+The PagerDuty case in the [Google SRE Workbook](https://sre.google/workbook/incident-response/)
+verified recovery with each affected service owner before closure. [Atlassian’s ITIL incident
+workflow](https://www.atlassian.com/incident-management/itsm) checks the outcome with the reporter.
 
 When Simon reports wrong output (a bad render, a wrong answer, a broken page), his example is evidence
 of a general failure mode, not the scope of the fix. **Don't patch the instance.** Name the rule that

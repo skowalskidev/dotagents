@@ -280,6 +280,9 @@ def test_merge_and_push_words() -> None:
     class _Scan:
         repo_env = False
 
+    # Exercise the real same-repository policy inventory before the judged per-PR answer.
+    subprocess.run(["git", "init", "-q", str(TMP)], check=True)
+    subprocess.run(["git", "-C", str(TMP), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
     g.monitoring_merge = lambda *a, **k: (False, "", False)
     g._monitoring_module = lambda: _Mon
     g.typed_messages = lambda _p: ([("yep, send it", {"1551"}, 1)], 1)

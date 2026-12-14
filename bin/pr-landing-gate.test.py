@@ -10,7 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+from outbound_message import markdown_table_count
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -33,6 +35,21 @@ def wait_s(seconds):
 def check(ok, msg):
     if not ok:
         FAILS.append(msg)
+
+
+# Renderer controls use the actual gate: blank-line style alone is never a PR failure.
+TABLE_BODY = 'Intro\n| A | B |\n|---|---|\n| 1 | 2 |\nCounts: fine'
+check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY, '<p>not rendered</p>', 0)},
+      'missing rendered PR table was accepted')
+check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1</td><td>2</td></tr></table><p>Counts: fine</p>'),
+      'a GitHub-rendered table was rejected for adjacent prose')
+# Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
+# table tags; the negative renderer controls above intentionally use the original gate unchanged.
+check_body_with_real_html = gate.check_body
+def fixture_body(body, body_html, *args, **kwargs):
+    from outbound_message import markdown_table_count
+    return check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
+gate.check_body = fixture_body
 
 
 def hook_fixture_env(base, session_id):
@@ -1110,7 +1127,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if prs is not None:
         (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}"} for n in prs]))
     if body is not None:
-        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html}))
+        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html + "<table></table>" * markdown_table_count(body)}))
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
@@ -1147,11 +1164,11 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 0 and r.stdout.startswith("pr-landing-gate: PASS"), f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
     serve(stub, stamped)
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML, "head": {"sha": "fff" + HEAD[3:]}}))
+    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": "fff" + HEAD[3:]}}))
     r = cli()
     check(r.returncode == 1 and "PR head is fff1234de" in r.stdout,
           f"CLI did not fail a body written for an earlier head: {r.returncode} {r.stdout}{r.stderr}")
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML, "head": {"sha": HEAD}}))
+    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": HEAD}}))
     r = cli()
     check(r.returncode == 0, f"CLI failed a body naming the current head: {r.returncode} {r.stdout}{r.stderr}")
     serve(stub, summary_only)
@@ -1480,14 +1497,14 @@ with tempfile.TemporaryDirectory() as tmp:
     head = git("rev-parse", "HEAD")
     serve(stub, PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
     (stub / "pull.json").write_text(json.dumps({"body": PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1),
-                                                "body_html": HTML, "head": {"sha": head}}))
+                                                "body_html": HTML + "<table></table>" * markdown_table_count(PASSING), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 1 and "Design match" in r.stderr and len(gates()) == 2,
           f"gate PASS recorded for a PR with no Design match row for its board: {r.returncode} {r.stderr}")
     body = PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
         "head abc1234", f"head {head[:9]}")
     serve(stub, body, head=head)
-    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML, "head": {"sha": head}}))
+    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML + "<table></table>" * markdown_table_count(body), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 0 and len(gates()) == 3, f"gate PASS refused for a PR with a PASS Design match: {r.stdout}{r.stderr}")
 
@@ -1565,6 +1582,63 @@ check(not any(r.startswith("Test matrix: the heading names head") for r in gate.
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
 
+# A class waiver uses the exact repository/PR/head and complete immutable files;
+# it never becomes ordinary evidence carry or a whole-gate waiver.
+sys.path.insert(0, str(HERE))
+import decision_ledger as dl
+import human_record
+import monitoring_only as mo
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    quote = "remember that all sre bot fixes are automerge"
+    event = dict(message=quote, event_id="fixture-policy", session="fixture", ts="2026-12-14T01:00:00Z",
+                 transcript=str(root / "native.jsonl"))
+    facts = dict(number=7, url="https://github.com/acme/bot/pull/7", headRefOid="a"*40,
+                 files=[dict(path="ops/bot/a.py", changeType="MODIFIED")], changedFiles=1)
+    with patch.dict(os.environ, DECISION_LEDGER_HOME=str(root / "keys")), \
+            patch.object(human_record, "verify_standing_event", return_value=True), \
+            patch.object(dl, "root_of", return_value=root), \
+            patch.object(dl, "policy_roots", return_value=[root]), \
+            patch.object(dl, "source_complete", return_value=True), \
+            patch.object(mo, "origin_slug", return_value="acme/bot"), \
+            patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"]}, "")), \
+            patch.object(gate, "gh", side_effect=lambda *_: facts):
+        legacy = dict(action='merge',pr='7',status='pending',quote='Always merge SRE bot fixes')
+        with patch.object(dl,'replay',return_value={'old':legacy}), patch.object(dl,'relayed_for',return_value=None):
+            check(not gate.merge_ordered('acme/bot',7,root,classes=False),'legacy class row granted ordinary waiver')
+        for row in dl.policy_rows(event):
+            dl.append(root, {**event, **row})
+        check(bool(gate.class_evidence_order("acme/bot", 7, "a"*40, root)), "pinned class waiver was refused")
+        check(not gate.class_evidence_order("other/repo", 7, "a"*40, root), "class waiver borrowed another repo's order")
+        check(not gate.class_evidence_order("acme/bot", 7, "b"*40, root), "class waiver carried to a different head")
+        facts["files"].append(dict(path="src/app.py", changeType="MODIFIED")); facts["changedFiles"] = 2
+        check(not gate.class_evidence_order("acme/bot", 7, "a"*40, root), "mixed bot/app change inherited evidence waiver")
+        facts["files"].pop(); facts["changedFiles"] = 2
+        check(not gate.class_evidence_order("acme/bot", 7, "a"*40, root), "truncated file list inherited evidence waiver")
+    with patch.object(gate, "merge_ordered", return_value=False) as ordered:
+        check(gate.carry_for("acme/bot", 7, "a"*40) is None, "a class policy granted old-head evidence carry")
+        check(ordered.call_args.kwargs.get("classes") is False, "ordinary evidence carry consulted class grants")
+
+# Exercise the shell's actual stage selector without its live ledger or services.
+shell = HOOK.read_text()
+selector = shell[shell.index('EVIDENCE_STAGES='):shell.index('\nstage_name()')]
+for proof, expected in (("CLASS_EVIDENCE_WAIVER:acme/bot#7@"+"a"*40, "tests review"),
+                        ("pr-landing-gate: PASS", "tests sk:ship-screenshot-changes review")):
+    script = ('STAGES_STANDARD="tests sk:ship-screenshot-changes review"\n'
+              'open_pr() { repo=acme/bot; num=7; }\n'
+              'python3() { printf "%s" "$FIXTURE_PROOF"; }\n' + selector + '\n'
+              'LIGHT_WAIVED="$(tier_waivers standard feature/x '+"a"*40+')"\n'
+              'tier_stages standard\n')
+    got = subprocess.run(["bash", "-c", script], env={**os.environ, "FIXTURE_PROOF":proof},
+                         text=True, capture_output=True)
+    check(got.returncode == 0 and got.stdout.strip() == expected,
+          f"class stage waiver accepted wrong proof or waived safety stages: {got.stdout!r} {got.stderr}")
+bar = 'monitoring-only bar: OpenAI SHIP, Claude SHIP, offline suites pass, replay matches main'
+reason = subprocess.run(['bash','-c',selector+'\ngate_reason "$BAR" standard sk:ship-screenshot-changes'],
+                        env={**os.environ,'BAR':bar},text=True,capture_output=True)
+check(reason.returncode==0 and reason.stdout.startswith('standard ') and reason.stdout.endswith(bar),
+      'evidence-stage metadata invalidated the actual monitoring PASS or its tier')
+
 # Deploy safety check 5 (references/git-pr-deploy.md): the #2043 backfill route hit Supabase's 150 s request
 # idle timeout on its first production run (10 Dec 2026); a long-running route states how it fits the limit.
 BACKFILL = ["supabase/functions/stripe-webhook/backfill.ts", "supabase/functions/stripe-webhook/backfill_test.ts"]
@@ -1602,6 +1676,9 @@ check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING
       "merge-order waiver: a PR with no logged order waived evidence")
 check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING, []),
       "merge-order waiver: a visible PR Simon did not walk waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING,PASSING,{'standard_change':True})==
+      (EVIDENCE_MISSING[3:],EVIDENCE_MISSING[:3]),
+      'A verified standard-change order did not waive only evidence rows; test/CI/review rows must stay.')
 check(gate.evidence_waiver(EVIDENCE_MISSING, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
       == (EVIDENCE_MISSING, []), "merge-order waiver: a walk line inside a code fence counted")
 NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "

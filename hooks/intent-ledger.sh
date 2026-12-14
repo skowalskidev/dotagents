@@ -125,7 +125,18 @@ CRED_RE='(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]
 # that it is your words verbatim would be a forgery the reconciliation later judges against, and the
 # supervisor owns this ledger.
 [ "${AGENT_INTENT_LEDGER:-on}" = "off" ] && exit 0
-[ "${AGENT_DELEGATED_WORKER:-}" = "1" ] && exit 0
+WORKER_PROOF=0
+if [ "${AGENT_DELEGATED_WORKER:-}" = "1" ]; then
+  # Workers own ship evidence, never the supervisor's asks, plan or intent ledger.
+  case "$MODE" in
+    skill|receipt|stages|gate|gates) WORKER_PROOF=1 ;;
+    note) case "${2:-}" in design|gatelist) WORKER_PROOF=1 ;; *) exit 0 ;; esac ;;
+    *) exit 0 ;;
+  esac
+  REL=".context/worker-ship-evidence.md"
+  STATE="$CFG_ROOT/state/worker-ship-proof"
+  umask 077
+fi
 # A session the a by-hand resume continues gets a fixed machine
 # prompt. Recording it as an ask would forge Simon's words; the watchdog writes its own `note plan`
 # line instead, and every other mode keeps working for the resumed session.
@@ -247,13 +258,19 @@ ledger_snapshot() {
 resolve() {
   cwd="$(jf '.cwd')"
   [ -n "$cwd" ] || cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
+  if [ "$WORKER_PROOF" = 1 ]; then
+    case "$MODE" in
+      skill|gates) [ -z "${PROOF_CHECKOUT:-}" ] || cwd="$PROOF_CHECKOUT" ;;
+      *) cwd="${PROOF_CHECKOUT:-$PWD}" ;;
+    esac
+  fi
   [ -d "$cwd" ] || return 1
 
   # One session, one ledger, keyed by session id and anchored where the session started: a shell
   # that moved anywhere, a nested worktree included, still reads and writes that root's ledger.
   # bin/session-root.sh owns the rule; task-intake.sh and workflow-dashboard.py ask it too.
   root=""
-  if [ "$SID" != "unknown" ] && [ -x "$CFG_ROOT/bin/session-root.sh" ]; then
+  if [ "$WORKER_PROOF" = 0 ] && [ "$SID" != "unknown" ] && [ -x "$CFG_ROOT/bin/session-root.sh" ]; then
     root="$("$CFG_ROOT/bin/session-root.sh" "$SID" "$cwd" 2>/dev/null)"
   fi
   [ -n "$root" ] && [ -d "$root" ] || root="$cwd"
@@ -267,7 +284,7 @@ resolve() {
   # and this case must be caught by path. Redirect rather than disable: config work deserves a
   # reconciliation too, it just cannot live in the tracked tree.
   cfg="$(cd -P "$CFG_ROOT" 2>/dev/null && pwd -P)"
-  case "$root/" in "$cfg"/*)
+  case "$WORKER_PROOF:$root/" in "0:$cfg"/*)
     slug="$(printf '%s' "$root" | tr -cs '[:alnum:]' '-' | sed 's/^-*//; s/-*$//')"
     mkdir -p "$STATE" 2>/dev/null || return 1
     LEDGER="$STATE/$slug.md"
@@ -300,6 +317,12 @@ committed. Nothing was written. Fix, then restart the session:
 
 header_if_new() {
   [ -s "$1" ] && return 0
+  if [ "$WORKER_PROOF" = 1 ]; then
+    printf '%s\n' '# Worker ship evidence' '' \
+      'Stage receipts, design/gate-list results and exact-head gate verdicts only.' \
+      'The supervisor retains all asks, plans, approvals and the intent ledger.' '' >> "$1"
+    return 0
+  fi
   printf '%s\n' \
 '# Intent ledger
 
@@ -677,8 +700,8 @@ STAGES_HOTFIX="sk:ship-resolve-pr-comments sk:ship-pr"
 # "waived by Simon: <quote> [order <id>]"`); every other stage still needs its receipt for that waiver.
 EVIDENCE_STAGES="sk:ship-screenshot-changes"
 
-# LIGHT_WAIVED: the light or hotfix stages `gate` and `stages` found the open PR standing in for
-# (tier_waivers); empty everywhere else, so the stage report lists the full requirement.
+# LIGHT_WAIVED: evidence stages covered by an open PR or a verified class policy.
+# Class policies never waive the whole gate: all remaining receipts produce a real PASS.
 LIGHT_WAIVED=""
 waive() { # waive LIST — LIST without the stages in LIGHT_WAIVED
   local s out=""
@@ -688,17 +711,38 @@ waive() { # waive LIST — LIST without the stages in LIGHT_WAIVED
 tier_stages() {
   case "$1" in
     light) waive "$STAGES_LIGHT" ;; hotfix) waive "$STAGES_HOTFIX" ;;
-    standard) echo "$STAGES_STANDARD" ;; deep) echo "$STAGES_DEEP" ;;
+    standard) waive "$STAGES_STANDARD" ;; deep) waive "$STAGES_DEEP" ;;
   esac
 }
-# tier_waivers TIER BRANCH — the stages of TIER's list that BRANCH's open PR stands in for; light and
-# hotfix only, every other tier none.
+# tier_waivers TIER BRANCH HEAD — evidence-only substitutions on this exact PR head.
 tier_waivers() {
-  local s w out="" list
-  case "$1" in light) list="$STAGES_LIGHT" ;; hotfix) list="$STAGES_HOTFIX" ;; *) return 0 ;; esac
+  local s w out="" list proof
+  case "$1" in
+    standard|deep)
+      [ "${#3}" -eq 40 ] || return 0
+      open_pr "$2" || return 0
+      [ -n "$repo" ] && [ -n "$num" ] || return 0
+      proof="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" \
+        --class-evidence-waiver --head "$3" 2>/dev/null)" || return 0
+      [ "$proof" = "CLASS_EVIDENCE_WAIVER:$repo#$num@$3" ] && printf '%s' "$EVIDENCE_STAGES"
+      return 0 ;;
+    light) list="$STAGES_LIGHT" ;; hotfix) list="$STAGES_HOTFIX" ;; *) return 0 ;;
+  esac
   w="$(light_waivers "$2")"
   for s in $w; do case " $list " in *" $s "*) out="${out:+$out }$s" ;; esac; done
   printf '%s' "$out"
+}
+
+gate_reason() { # reason, tier, waived stages; preserve the final monitoring-bar attestation
+  local text="$1" tier="$2" waived="$3"
+  if [ -n "$waived" ]; then
+    case "$text" in
+      *"monitoring-only bar:"*) text="stood in for by the open PR: $waived; $text" ;;
+      *) text="$text; stood in for by the open PR: $waived" ;;
+    esac
+  fi
+  [ -n "$tier" ] && text="$tier${text:+ $text}"
+  printf '%s' "$text"
 }
 
 stage_name() { # stage_name NAME — print the canonical stage skill for a Skill name or typed command, or fail
@@ -1407,10 +1451,11 @@ skill)
   # PostToolUse for Skill: runs only after the skill loaded. On Codex, bin/agent_runtime.py sends this
   # same event for a shell read of the skill's SKILL.md (bin/skill_event.py), so both hosts receipt alike. A ship stage skill earns a receipt for
   # the HEAD of the checkout the work runs in (work_checkout); every other skill records nothing.
-  # The receipt still goes to the session's ledger. Silent either way.
+  # Receipts go to the session ledger or the separate worker ship evidence. Silent either way.
   [ "$(jf '.tool_name')" = "Skill" ] || exit 0
   st="$(stage_name "$(jf '.tool_input.skill')")" || exit 0
-  rec="$(receipt_record "$st" "$(work_checkout)")" || exit 0
+  PROOF_CHECKOUT="$(work_checkout)"
+  rec="$(receipt_record "$st" "$PROOF_CHECKOUT")" || exit 0
   resolve || exit 0
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || exit 0
   header_if_new "$LEDGER"
@@ -1424,6 +1469,7 @@ receipt)
   # stage; the receipt records that checkout's HEAD, which the gate then matches.
   st="$(stage_name "${2:-}")" || { echo "receipt: usage: receipt <stage skill, e.g. sk:ship-review> [dir]" >&2; exit 2; }
   rdir="${3:-$PWD}"
+  PROOF_CHECKOUT="$rdir"
   rec="$(receipt_record "$st" "$rdir")" || { echo "receipt: $rdir is not a git checkout with a commit" >&2; exit 2; }
   resolve || { echo "receipt: no ledger for this session (see the session's ledger notice)" >&2; exit 2; }
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "receipt: could not lock the ledger" >&2; exit 2; }
@@ -1447,7 +1493,7 @@ stages)
   if [ -z "$sbr" ] && sha_match "$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" "$sha"; then
     sbr="$(git symbolic-ref -q --short HEAD 2>/dev/null)"
   fi
-  [ -n "$sbr" ] && LIGHT_WAIVED="$(tier_waivers "$tier" "$sbr")"
+  [ -n "$sbr" ] && LIGHT_WAIVED="$(tier_waivers "$tier" "$sbr" "$sha")"
   st="$(stage_status "$tier" "$sha" "$sbr")"
   miss="$(printf '%s\n' "$st" | sed -n 1p)"; from="$(printf '%s\n' "$st" | sed -n 2p)"
   [ -n "$LIGHT_WAIVED" ] && echo "Stood in for by the open PR: $LIGHT_WAIVED"
@@ -1469,6 +1515,10 @@ gate)
   case "$tier" in hotfix|light|standard|deep) reason="${*:6}" ;; *) tier=""; reason="${*:5}" ;; esac
   usage="gate: usage: gate <branch> <sha|HEAD> <PASS|BLOCKED|N/A> [hotfix|light|standard|deep] [reason]"
   case "$status" in PASS|BLOCKED|N/A) ;; *) echo "$usage" >&2; exit 2 ;; esac
+  if [ "$WORKER_PROOF" = 1 ] && [ "$status" = N/A ]; then
+    echo "gate: a delegated worker records PASS or BLOCKED evidence; the parent owns waivers and merge approval" >&2
+    exit 2
+  fi
   if [ -z "$branch" ] || [ -z "$ref" ]; then echo "$usage" >&2; exit 2; fi
   # One record is one line: a line break in the branch or reason would append a second, forged gate line.
   case "$branch$reason" in *$'\n'*|*$'\r'*)
@@ -1526,6 +1576,9 @@ in \"skipped: <stages>\", not \"Not run:\"." >&2; exit 2 ;;
   # HEAD names this folder's checkout; a gate run from another repo's folder would record that repo's head
   # for the branch. Read the branch's own ref instead, or refuse when this repo has no such branch.
   here="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  if [ "$WORKER_PROOF" = 1 ] && [ "$here" != "$branch" ]; then
+    echo "gate: record worker ship evidence from that branch's own checkout" >&2; exit 2
+  fi
   if [ "$ref" = HEAD ] && [ -n "$here" ] && [ "$here" != "$branch" ]; then
     ref="$(git rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null)" || {
       echo "gate: HEAD here is $here, not $branch. Pass $branch's head sha, or run from its checkout" >&2; exit 2; }
@@ -1579,7 +1632,7 @@ Quote his own words verbatim, add [order <id>] for a logged merge order, or run 
   # Stage receipts on this exact head back the stage statement, so neither a PASS nor "All stages ran"
   # rests on reason text alone. A receipt on an older head never counts.
   if [ -n "$tier" ] && [ "$status" != N/A ]; then
-    LIGHT_WAIVED="$(tier_waivers "$tier" "$branch")"
+    LIGHT_WAIVED="$(tier_waivers "$tier" "$branch" "$sha")"
     miss="$(missing_stages "$tier" "$sha" "$branch")"
     fix="Run each stage skill (the Skill tool, e.g. Skill sk:ship-review; on Codex, read its SKILL.md) while the session's working \
 directory (a subagent: the directory its last Bash cd'd into) is the checkout at ${sha:0:7}; each run \
@@ -1610,8 +1663,7 @@ Use \"Not run: $miss\"." >&2; exit 2
       fi
     fi
   fi
-  [ -n "$tier" ] && reason="$tier${reason:+ $reason}"
-  [ -n "$LIGHT_WAIVED" ] && reason="$reason; stood in for by the open PR: $LIGHT_WAIVED"
+  reason="$(gate_reason "$reason" "$tier" "$LIGHT_WAIVED")"
   if [ "$status" = PASS ]; then design_check || exit 1; landing_check "$branch" "$sha" || exit 1; fi
   [ -n "$NO_CI_REASON" ] && reason="$reason; $NO_CI_REASON"
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }

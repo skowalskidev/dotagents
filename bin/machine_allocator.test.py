@@ -627,6 +627,15 @@ class FullCpuBudget(unittest.TestCase):
     HEALTHY = dict(IDLE_LINUX, load_per_core=3.0, load15_per_core=3.44, cpu_idle_percent=0,
                    psi_memory_some10=0, swap_io_mib_s=0, steal_percent=2.5)
 
+    def test_tonight_four_vcpu_backlog_refuses_more_even_with_a_cool_average(self):
+        load = dict(self.HEALTHY, load_per_core=15.8/4, load5_per_core=8.9/4,
+                    load15_per_core=5.3/4, cpu_idle_percent=62, cpu_average_percent=38,
+                    cpu_instant_percent=98.7, agents=1)
+        result = alloc.place([self.BOX], {'box':load}, task())
+        self.assertEqual(result['placements'],[])
+        self.assertIn('sustained load backlog',result['busy']['box'])
+        self.assertIsNone(alloc.cpu_backlog_reason(self.BOX, dict(load,load5_per_core=.5)))
+
     def test_full_budget_admits_load_that_the_old_partial_budget_refused(self):
         before = dict(self.BOX, cpu_budget=0.5)
         self.assertIn('provider CPU budget', alloc.budget_reason(before, self.HEALTHY))
@@ -932,6 +941,35 @@ class PriorityPlacement(unittest.TestCase):
 
 
 class FillFreeCapacity(unittest.TestCase):
+    def test_fill_starts_existing_migration_path_only_for_real_pressure(self):
+        import subscription_switch
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        load = dict(IDLE_MAC,swap_io_mib_s=13.3,agents=12,mem_available_gib=5.5,ram_gib=24)
+        data = dict(machines=[MAC,LINUX])
+        loads = dict(mac=load,box=dict(IDLE_LINUX))
+        with tempfile.TemporaryDirectory() as raw,ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ,AGENT_HOME=raw,AGENT_MACHINE_REGISTRY=str(Path(raw)/'machines.json')))
+            for key in ('AGENT_ALLOCATOR_PROBE_FIXTURE','AGENT_HOST_LOAD_FIXTURE'):
+                stack.enter_context(mock.patch.dict(os.environ,{key:''}))
+            for name,value in [('read_registry',data),('live_loads',(loads,[])),('read_parked',[]),
+                               ('fill_decision',([],{},{})),('live_reroute',[]),('run_hold_sync',[]),
+                               ('log_rows',None),('_write_rows',None),('apply_reservations',None)]:
+                stack.enter_context(mock.patch.object(alloc,name,return_value=value))
+            start=stack.enter_context(mock.patch.object(subscription_switch,'start_rebalance',return_value=123))
+            stack.enter_context(mock.patch.object(subscription_switch,'pending_rebalance',return_value=False))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True)),0)
+            start.assert_called_once()
+            start.reset_mock()
+            with mock.patch.dict(os.environ,AGENT_ALLOCATOR_PROBE_FIXTURE='replay-only'),contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
+            start.assert_not_called()
+            loads['mac']=dict(load,swap_io_mib_s=0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
+            start.assert_not_called()
+
     """2026-12-09: the 4-core box sat at 67% idle, 0.36 per core for hours while five paused heavy workers waited on a
     manual "resume heavy" the orchestrator forgot (Simon: "ensure the remote server is not wasting time if it's got
     free capacity ... don't overoptimise")."""
