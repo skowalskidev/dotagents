@@ -70,18 +70,25 @@ def wake_armed(root, sid, tasks=None):
                and t.get('recurring') and state(t, now())[0] in ('pending', 'overdue') for t in tasks)
 
 
+def linked_task(row, task):
+    """Resolve a saved task field or the named task in a recorded scheduling note."""
+    ids = {str(value) for value in (task.get('id'), task.get('job_id')) if value}
+    if row.get('id') == 'task-' + str(task.get('id')) or row.get('task_id') in ids:
+        return True
+    return any(match[1] in ids for field in ('reason', 'next')
+               for match in re.finditer(r'\bscheduled:\s*task\s+([\w-]+)\b', row.get(field) or '', re.I))
+
+
 def task_covers(row, sid, task, at=None):
     """A future same-session job covers its item only while native CronList proves it exists."""
-    linked = row.get('id') == 'task-' + str(task.get('id')) or bool(
-        row.get('task_id') and row['task_id'] in (task.get('id'), task.get('job_id')))
-    if not linked:
+    if not linked_task(row, task):
         return False
     try:
         kind, due = state(task, at or now())
         executable = bool(kind == 'pending' and due and state(task, due)[0] not in ('closed', 'expired'))
     except (KeyError, TypeError, ValueError):
         return False
-    return bool(linked and task.get('status') == 'pending' and task.get('session') == sid
+    return bool(task.get('status') == 'pending' and task.get('session') == sid
                 and task.get('armed_session') == sid and task.get('listed_session') == sid
                 and task.get('job_id') and executable
                 and not (task.get('last_fired') and not task.get('result')))

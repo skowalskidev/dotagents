@@ -56,5 +56,27 @@ if not any('resolve github.' in row for row in rc.skill_misses(transcript(
     FAILS.append('an unmatched browser-first GitHub login ask with no resolve passed the Stop route')
 if rc.skill_misses(transcript(text('No action needed. Authenticated GitHub media fetch succeeded.'))):
     FAILS.append('an authenticated media success triggered a login gate')
+import subprocess
+with tempfile.TemporaryDirectory() as root:
+    path=transcript(edit)
+    later=Path(root)/"routing.jsonl"
+    frames=[{"type":"user","uuid":"one","message":{"content":"/sk:agent-config-update"}},
+            {"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}},
+            {"type":"user","uuid":"two","message":{"content":"How is it going?"}}]
+    later.write_text("".join(json.dumps(frame)+"\n" for frame in frames))
+    if not any("agent-config-update" in row for row in rc.skill_misses(later,"How is it going?")):
+        FAILS.append("the just-appended prompt displaced the preceding request's routing miss")
+    def hook(event):
+        payload=dict(hook_event_name=event,session_id="routing-fixture",cwd=root,transcript_path=path)
+        env={**os.environ,"AGENT_DELEGATED_WORKER":"0","CLAUDE_PROJECT_DIR":root,"AGENT_QUIET_CONTEXT_STATE":root+"/digest"}
+        return subprocess.run([sys.executable,rc.__file__,"hook"],input=json.dumps(payload),text=True,
+                              capture_output=True,check=True,env=env).stdout
+    if hook("Stop"):
+        FAILS.append("routing bookkeeping produced Stop output")
+    first=hook("UserPromptSubmit")
+    if not first or "config edited" not in json.loads(first)["hookSpecificOutput"]["additionalContext"]:
+        FAILS.append("route miss was not delivered as additionalContext")
+    if hook("UserPromptSubmit"):
+        FAILS.append("unchanged routing digest was repeated")
 print("\n".join("FAIL " + f for f in FAILS) or "routing_check: PASS")
 sys.exit(1 if FAILS else 0)

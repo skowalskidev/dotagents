@@ -838,6 +838,16 @@ def adapted_payloads(payload):
     return [result]
 
 
+def stop_diagnostic(payload, finding):
+    """Adapter failures are local guidance, never another reason to refuse Stop."""
+    try:
+        import obligations
+        obligations.queue_context(obligations._root(payload.get('cwd')), str(payload.get('session_id') or ''),
+                                  'native-adapter', [finding])
+    except (OSError, ValueError, ImportError):
+        pass
+
+
 def hook(event, payload):
     cwd = Path(payload.get('cwd') or os.getcwd())
     manifest_path, _, boundary = project(cwd)
@@ -851,6 +861,9 @@ def hook(event, payload):
         if event == 'PreToolUse':
             return {'hookSpecificOutput': {'hookEventName': event, 'permissionDecision': 'deny',
                                            'permissionDecisionReason': message}}, 0
+        if event == 'Stop':
+            stop_diagnostic(payload, message)
+            return {}, 0
         return {'continue': False, 'stopReason': message}, 0
     contexts = [context(cwd)] if event == 'SessionStart' else []
     rules = read_json(ROOT / 'settings.json').get('hooks', {}).get(event, [])
@@ -878,11 +891,20 @@ def hook(event, payload):
                 if 'session-connectors.sh' in command or (event == 'SessionEnd' and
                         'retro-trigger-log.sh' in command):
                     continue
-                completed = subprocess.run(command, shell=True, executable='/bin/bash',
-                    input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,
-                    timeout=min(handler.get('timeout', 30), 1) if event in ('SessionEnd', 'Interrupt')
-                    else handler.get('timeout', 30))
+                try:
+                    completed = subprocess.run(command, shell=True, executable='/bin/bash',
+                        input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,
+                        timeout=min(handler.get('timeout', 30), 1) if event in ('SessionEnd', 'Interrupt')
+                        else handler.get('timeout', 30))
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    if event != 'Stop':
+                        raise
+                    stop_diagnostic(payload, 'Stop hook deferred: ' + type(exc).__name__)
+                    continue
                 if completed.returncode:
+                    if event == 'Stop':
+                        stop_diagnostic(payload, 'Stop hook deferred after local handler failure')
+                        continue
                     return {'continue': False, 'stopReason': 'Shared hook blocked or failed: ' + command}, 2
                 if not completed.stdout.strip():
                     continue

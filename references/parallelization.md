@@ -757,13 +757,11 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   stop are the quota rules (`quota_hold`: every subscription past its floor or soft stop,
   `references/usage-limits.md`) and a step only Simon can do, named with `report --status blocked --on`.
   A worker at `done` or idle whose PR still has open work is `STALLED`: the Herdr child-finished note
-  (UserPromptSubmit) and the Stop hook nudge it once per 30 minutes to continue or arm a background wait
+  and the next-input context nudge it once per 30 minutes to continue or arm a background wait
   on CI or review. No cron: the events are the clock.
 - **DO relay every READY or BLOCKED worker report to Simon in the very next reply**: its PR or link, and
-  what he does next. `obligations.py hook` (Stop) blocks once when the reply names none of the report's
-  PR, link or sender.
-- **DO run `work_queue.py check --apply` at every turn boundary** (the Stop hook runs it in a session that
-  uses the queue). A worker slot idle `IDLE_MIN` (10) minutes or more while an item fits its machine is a
+  what he does next. The next-input digest identifies unrelayed findings.
+- **DO run `work_queue.py check --apply` when the queue needs work**. Next-input context reports local findings. A worker slot idle `IDLE_MIN` (10) minutes or more while an item fits its machine is a
   finding, and `--apply` hands that item out in the same call; a handed-out row with no worker after 10
   minutes and a wait with no named step are findings too.
 - **DO treat a queue that runs empty as a refill, never the end.** With nothing queued or running,
@@ -782,7 +780,7 @@ NUMBER: zero READY or BLOCKED reports unrelayed past the reply after they arrive
 10 minutes beside a fitting item. TEST (`bin/work_queue.test.py`, `bin/obligations.test.py`): a worker
 finishing on the server with a high and a normal item queued launches the high one at once and leaves the
 normal one queued; a Mac-only walk is skipped on the server and taken by the Mac; an unrelayed `#1923
-READY` blocks the Stop once (the fix for workers at 'done' for hours with items left, a walk link relayed
+READY` appears in next-input context (the fix for workers at 'done' for hours with items left, a walk link relayed
 40 minutes late and a timing verdict relayed 2 hours late, 2026-12-10).
 
 ### Machine roles: one orchestrator, the rest workers
@@ -1731,7 +1729,7 @@ command), finish the work, run its checks, commit, then continue the plan. A wor
 job is still running is named with that job and its ETA, never as a bare "still running".
 **DON'T tell Simon a worker is running from the dispatch, the notification text or memory.**
 NUMBER: quiet threshold 20 min (`--quiet-min`); a takeover starts in the turn that saw the evidence.
-`worker_liveness.py hook` on Stop blocks once per newly stalled worker of the session (last entry under
+`worker_liveness.py hook` reports each newly stalled worker on the next input of the session (last entry under
 24 h old).
 TEST: no message calls a worker running when its transcript shows no hand-back and no entry for 20
 minutes; every stalled worker's checkout ends committed or handed on by the orchestrator (the fix for an

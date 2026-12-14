@@ -26,9 +26,7 @@
 #
 # SHIP GATE (backs rules/process.md "Prove every point of the ask was built")
 # A `git push` of a non-default branch from a repo other than ~/.agents is recorded in session state
-# (PostToolUse). Stop blocks once per set of open pushes until `gate` records the harness result for
-# the pushed head. The written rule is primary; this is the mechanical backstop for a push that
-# skipped it.
+# (PostToolUse). Ungated pushed heads are reported once in the intake context.
 #
 # STAGE RECEIPTS (the harness's "every stage ran as its own skill on this head", made mechanical)
 # Each invocation of a ship stage skill (Skill tool, a typed /sk:<stage> prompt, or a Codex read of
@@ -103,9 +101,8 @@
 #         gates                   PreToolUse helper — print "<heading time> <gate line>" for each gate THIS session recorded (stdin
 #                                 payload: session_id, cwd). Read-only; silent when none; exit 3 when
 #                                 no ledger resolves.
-#         stop                   Stop — require reconciliation after the newest recorded input, block
-#                                 an archive line while this session has asks no learning note covers,
-#                                 then a gate record for every pushed branch head
+#         context                print changed ledger findings as native additionalContext
+#         stop                   compatibility no-op
 
 set -uo pipefail
 
@@ -609,20 +606,6 @@ learning_go() {
   case "$rc" in 0) echo 1 ;; 1) echo 0 ;; *) learning_state | cut -f3 ;; esac
 }
 
-# status_only — true when every ask since the newest reconcile is a status question or an acknowledgement
-# with no new work (the Haiku step's status-only kind). Only short ask-only stretches are asked (no plan,
-# pivot or peer entry, at most 4 asks of at most 400 characters); anything else, or no verdict, is false,
-# so the reconciliation block keeps its old behaviour.
-status_only() {
-  local data
-  [ -f "$JUDGE_PY" ] || return 1
-  data="$(python3 -c "$LEDGER_ASKS_PY" reconcile "$LEDGER" 2>/dev/null)" || return 1
-  printf '%s' "$data" | python3 -c 'import json,sys
-d=json.load(sys.stdin); m=d["messages"]
-sys.exit(0 if m and not d["other"] and len(m) <= 4 and all(len(x) <= 400 for x in m) else 1)' 2>/dev/null || return 1
-  printf '%s' "$data" | python3 "$JUDGE_PY" ask status-only >/dev/null 2>&1
-}
-
 asks_since_reconcile() { # this session's asks after the newest reconcile note, outside prompt fences
   [ -f "$LEDGER" ] || { echo 0; return; }
   awk -v sid="$SID" "$FENCE_AWK"'
@@ -678,7 +661,7 @@ gate_pairs() { # branch and sha of every recorded gate, outside prompt fences
 }
 
 # The stage skills each tier requires on the recorded head: the ONE home of this list. The gate, the
-# Stop message, `stages` and the receipt recorder read it; skills/sk/skills/ship-full-detailed-workflow
+# gate context, `stages` and the receipt recorder read it; skills/sk/skills/ship-full-detailed-workflow
 # runs the stages and references/testing-strategy.md § Size the checks to the change sizes them.
 # Conditional legs (/security-review, test-eyeball, test-copilot) are not required stages.
 STAGES_LIGHT="sk:ship-resolve-pr-comments sk:ship-screenshot-changes sk:ship-pr"
@@ -695,7 +678,7 @@ STAGES_HOTFIX="sk:ship-resolve-pr-comments sk:ship-pr"
 EVIDENCE_STAGES="sk:ship-screenshot-changes"
 
 # LIGHT_WAIVED: the light or hotfix stages `gate` and `stages` found the open PR standing in for
-# (tier_waivers); empty everywhere else, so the Stop message lists each whole list.
+# (tier_waivers); empty everywhere else, so the stage report lists the full requirement.
 LIGHT_WAIVED=""
 waive() { # waive LIST — LIST without the stages in LIGHT_WAIVED
   local s out=""
@@ -955,7 +938,7 @@ work_checkout() {
 # fix for a removed temp worktree's head d334b6f blocking Stop while its descendant 0fb737289, pushed
 # from another checkout, already held gate PASS). Otherwise origin's tip, read with ls-remote from
 # that checkout (or the session root when the checkout is gone and holds the commit), names the head.
-# The offline checks run first and ls-remote stops after LS_REMOTE_BUDGET seconds, inside Stop's 5 s.
+# The offline checks run first and ls-remote stops after LS_REMOTE_BUDGET seconds, and intake context reads local facts only.
 LS_REMOTE_BUDGET="${LS_REMOTE_BUDGET:-3}"
 
 # repo_dir DIR SHA — print a checkout that holds SHA: DIR while it exists, else the session root.
@@ -1029,6 +1012,20 @@ GATES
   done
 }
 
+ledger_context() {
+  local delta event
+  delta="$({
+    runtime_open "$LEDGER"
+    unmet_asks "$LEDGER"
+    LS_REMOTE_BUDGET=0 open_pushes | while IFS="$(printf '\t')" read -r dir branch sha; do
+      printf 'Ship gate pending for %s at %s (%s)\n' "$branch" "$sha" "$dir"
+    done
+  } | python3 "$CFG_ROOT/bin/obligations.py" context --root "$root" --session "$SID" --producer intent-ledger)"
+  [ -n "$delta" ] || return 0
+  event="$(jf '.hook_event_name')"
+  jq -cn --arg e "${event:-UserPromptSubmit}" --arg d "$delta" '{hookSpecificOutput:{hookEventName:$e,additionalContext:$d}}'
+}
+
 run_mode() {
 case "$MODE" in
 
@@ -1048,7 +1045,7 @@ submit)
   # Harness-injected prompts are not Simon's asks: a background-task completion arrives as a
   # UserPromptSubmit whose entire body is a <task-notification> block, and some prompts are only a
   # <system-reminder> banner (e.g. a worktree notice). Recording either as an "ask" would emit a
-  # GAUNTLET UPDATE and re-arm the Stop reconciliation check for something Simon never said. Strip
+  # GAUNTLET UPDATE and record a human ask for something Simon never said. Strip
   # both block kinds (non-greedy, spanning newlines — jq's dotall flag is "m", not "s") and trim; if
   # nothing is left, this prompt is 100% harness output, so skip it silently before `resolve` even
   # runs, so no ledger is created for a skipped prompt. A real ask sitting behind a reminder banner
@@ -1071,11 +1068,21 @@ submit)
   # Simon's own lowercase "from the tokyo session, merge it" stays his ask.
   kind=ask
   own="$(printf '%s' "$stripped" | jq -Rrs '
-    if test("\\A\\s*<pasted_content\\b[^>]*>\\s*<hc\\b[^>]*>(?:(?!</?hc\\b)[\\s\\S])*</hc>\\s*</pasted_content>\\s*\\z"; "i") then "" else . end
+    if test("\\A\\s*<pasted_content\\b[^>]*>\\s*<hc\\b[^>]*>(?:(?!</?hc\\b)[\\s\\S])*</hc>\\s*</pasted_content\\b[^>]*>\\s*\\z"; "i") then "" else . end
     | gsub("<(agent-message|cross-session-message|hc)\\b[^>]*>.*?</(agent-message|cross-session-message|hc)>"; ""; "mgi")
     | gsub("^\\s+|\\s+$"; "")
+    | gsub("(?m)^\\s*>\\s*$"; "")
     | if test("\\A(Another Claude session\\b|(From|Relayed from|Forwarded from|Message from)\\s+(the\\s+)?[A-Za-z0-9._-]+(\\s+session\\b(?![\u0027\u2019])|\\s*\\(session\\b))")
       then "" else gsub("Another Claude session sent a message:"; ""; "g") | gsub("^\\s+|\\s+$"; "") end' 2>/dev/null)" || { mark_unrecorded; exit 0; }
+  # A copied terminal conversation is evidence. Preserve the paste as peer data and use only
+  # the verified user commentary for the new ask; a whole single pasted HC remains transport.
+  history=""
+  if [[ "$prompt" == *"<pasted_content"* && ( "$prompt" == *"❯ "* || "$prompt" == *"› "* ||
+         "$prompt" == *"You said:"* || "$prompt" == *"ChatGPT said:"* ) ]] &&
+     comment="$(printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/obligations.py" chat-comment)"; then
+    own="$comment"
+    if [ -n "$own" ]; then history="$prompt"; prompt="$own"; fi
+  fi
   [ -n "$own" ] || kind=peer
 
   # A real prompt that cannot be recorded (the ledger does not resolve) is marked like a failed append,
@@ -1096,6 +1103,12 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
   fi
 
   header_if_new "$target"
+  if [ -n "$history" ]; then
+    history="$(printf '%s' "$history" | sed -E "s/$CRED_RE/[REDACTED CREDENTIAL]/g")"
+    history_fence="$(fence_for "$history")"
+    printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID" \
+      "$history_fence" "$history" "$history_fence" >> "$target" || { mark_unrecorded; exit 0; }
+  fi
   fence="$(fence_for "$prompt")"
   {
     printf '\n## %s · %s · session %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$SID"
@@ -1134,12 +1147,11 @@ never with Edit or Write.
   plan      the approach as approved, its delta from those sources, and what ratified it.
   pivot     each redirection, written when it lands, not reconstructed at the end.
   reconcile at hand-back on substantive work: one verdict per clause of each ask, tagged with its source.
-Mechanics: ~/.agents/references/planning-and-tracking.md. The Stop hook checks for reconciliation
-after the newest recorded input. After a push to a non-default branch, run /sk:ship-full-detailed-workflow
+Mechanics: ~/.agents/references/planning-and-tracking.md. New findings appear with the next prompt. After a push to a non-default branch, run /sk:ship-full-detailed-workflow
 on it and record the result with
   ~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
 (a standard or deep PASS holds \"All stages ran\"; a BLOCKED holds it or \"Not run: <stage>, <stage>\")
-or Stop blocks once for the missing gate. A PASS names its tier and needs a receipt on that head for
+to clear the pending gate. A PASS names its tier and needs a receipt on that head for
 every stage the tier requires; each run of a stage skill (Skill tool, or on Codex a read of its SKILL.md) records one for the HEAD of the checkout
 the work runs in (a subagent's: the one its last Bash cd'd into).
   ~/.agents/hooks/intent-ledger.sh stages <tier> HEAD   lists the stages still missing there."
@@ -1152,14 +1164,7 @@ Chrome when it needs Simon's login; also every link inside a file this message p
 open as a blocker in your first reply):" \
       '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $l)}}'
   fi
-  # Obligations (bin/obligations.py): an open ask clause whose trigger fired (a landing, a READY, a merge)
-  # or that names no owner is shown on every prompt until a reconcile marks it done. Bounded: on a
-  # saturated machine this scan pushed the hook past its limit, and the harness then discards every
-  # notice this run printed. A skipped scan shows again on the next prompt.
-  due="$(bounded 1.5 python3 "$HOME/.agents/bin/obligations.py" due "$LEDGER" 2>/dev/null)"
-  if [ -n "$due" ]; then
-    jq -cn --arg d "$due" --arg c "OBLIGATIONS DUE (act on each before replying; mark it done in a reconcile, or add its owner): a trigger fired or the ask has no owner. Simon's past asks must not wait for him to repeat them."       '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $d)}}'
-  fi
+  ledger_context
   jq -cn --arg c "GAUNTLET UPDATE: read the new ask in $target and the existing living plan. Apply \
 references/workflow-loops.md section Continuous request reconciliation before continuing: capture \
 every added requirement, preserve unfinished items and the return point, then refresh the dashboard. \
@@ -1274,13 +1279,11 @@ note)
     c_asks="$(count '· ask · session')";  [ -n "$c_asks" ] || c_asks=0
     c_src="$(count '· sources$')";        [ -n "$c_src" ] || c_src=0
     c_piv="$(count '· pivot$')";          [ -n "$c_piv" ] || c_piv=0
-    forced=false; [ -e "$STATE/$SID.stopblock" ] && forced=true
     rline="$(jq -n -c \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       --arg repo "$(basename "$(dirname "$(dirname "$LEDGER")")")" \
       --argjson asks "$c_asks" --argjson sources "$c_src" --argjson pivots "$c_piv" \
-      --argjson forced "$forced" \
-      '{ts:$ts,repo:$repo,asks:$asks,sources:$sources,pivots:$pivots,stop_forced:$forced}' 2>/dev/null)"
+      '{ts:$ts,repo:$repo,asks:$asks,sources:$sources,pivots:$pivots}' 2>/dev/null)"
     # One home: the local log, read across runs by /sk:agent-config-self-development-research.
     if [ -n "$rline" ]; then
       mkdir -p "$LOGDIR" 2>/dev/null && printf '%s\n' "$rline" >> "$LOGDIR/intent-reconcile.jsonl" 2>/dev/null || true
@@ -1601,235 +1604,13 @@ Use \"Not run: $miss\"." >&2; exit 2
   ;;
 
 stop)
-  # Loop safety, three independent guards. A Stop hook that re-blocks the finish it just caused is an
-  # unbreakable session, which is the failure task-intake.sh documents for a different hook.
-  #   1. stop_hook_active — the payload's own "you are already continuing because of a stop hook".
-  #      The reconciliation block never fires on it; the runtime and learning gates may, each
-  #      single-use per ledger snapshot, so one snapshot sees at most one block of each kind.
-  #   2. markers for the exact ledger snapshot, so unchanged work cannot re-block.
-  #   3. a reason that names the exact command satisfying it, so there is always a way out.
-  active="$(jf '.stop_hook_active')"
-  mkdir -p "$STATE" 2>/dev/null || exit 0
+  exit 0
+  ;;
+
+context)
   resolve || exit 0
   [ -f "$LEDGER" ] || exit 0
-
-  # The reconciliation, runtime and end-of-session learning checks. Run in a subshell so every exit 0 inside it
-  # only ends this check and the ship gate below still runs after it.
-  stop_ledger() {
-  # Parse only actual entry headings, never a fake reconcile header inside a quoted prompt.
-  # A reconciliation predating a later ask/plan/pivot cannot close that newer work.
-  pending="$(awk '
-    {
-      line=$0; sub(/^ */, "", line)
-      if (line ~ /^(```|~~~)/) {
-        mark=substr(line,1,1)
-        match(line, "^" mark "+"); width=RLENGTH
-        tail=substr(line,width+1)
-        if (!fence) { fence=width; delimiter=mark; next }
-        if (mark == delimiter && width >= fence && tail ~ /^[[:space:]]*$/) { fence=0; next }
-      }
-    }
-    !fence && /^## [0-9][0-9][0-9][0-9]-.* · (ask · session .+|plan|pivot)$/ { pending=1 }
-    !fence && /^## [0-9][0-9][0-9][0-9]-.* · reconcile$/ { pending=0 }
-    END { print pending+0 }
-  ' "$LEDGER")"
-  # Unreconciled work comes first: the turn is mid-task, so only the reconciliation below can block.
-  if [ "$pending" != 1 ]; then
-    # Routing (bin/routing_check.py): a config edit made without /sk:agent-config-update blocks once per snapshot.
-    rmiss="$(python3 "$HOME/.agents/bin/routing_check.py" "$(jf '.transcript_path')" 2>/dev/null)"
-    if [ -n "$rmiss" ]; then
-      rsnap2="$(ledger_snapshot)"
-      if [ "$(cat "$STATE/$SID.routinggate" 2>/dev/null)" != "$rsnap2" ]; then
-        printf '%s\n' "$rsnap2" > "$STATE/$SID.routinggate" 2>/dev/null || exit 0
-        jq -cn --arg r "$rmiss" '{decision:"block",reason:($r + "\nInvoke the skill now and redo the change through it. This fires at most once per ledger snapshot.")}'
-        exit 0
-      fi
-    fi
-    # bin/obligations.py hook owns Stop admission for every open item. Its bounded snapshot
-    # reconciles facts, checks each owner or wake, and also runs on stop_hook_active.
-    # Runtime asks (references/planning-and-tracking.md § Runtime asks): a
-    # deployed system's clause is met only by a production run after its deploy. While the newest
-    # reconcile still lists one as `runtime: open`, block once per ledger snapshot, also on a
-    # stop_hook_active continuation (its own marker bounds it), so hand-back waits on the next run.
-    ropen="$(runtime_open "$LEDGER")"
-    if [ -n "$ropen" ]; then
-      rsnap="$(ledger_snapshot)"
-      if [ "$(cat "$STATE/$SID.runtimegate" 2>/dev/null)" != "$rsnap" ]; then
-        printf '%s\n' "$rsnap" > "$STATE/$SID.runtimegate" 2>/dev/null || exit 0
-        jq -cn --arg l "$ropen" --arg r "The newest reconciliation in $LEDGER lists runtime clauses still open:" \
-          --arg t "A deployed system's runtime clause is met only by a production run that started after its \
-deploy (references/planning-and-tracking.md, Runtime asks). Before finishing: wait \
-event-driven for the next deploy or scheduled run (gh run watch <id>, or a run_in_background wait with a \
-timeout; never a cron or a tight poll), read its output against each open clause, fix and deploy what \
-failed, then append a reconcile whose line for each clause reads runtime: observed <evidence link> or \
-runtime: blocked <Simon-only reason>. Stop early only for the same failure in 2 consecutive runs, a \
-Simon-only decision, or a flake, naming the clause, runs and next step; no archive line while one is open. \
-This fires at most once per ledger snapshot." \
-          '{decision:"block",reason:($r + "\n" + $l + "\n" + $t)}'
-        exit 0
-      fi
-    fi
-    # Ask coverage (KPIS.md): the archive line waits while the newest reconcile still lists an ask as
-    # open, not met or partly met, so the session keeps working until each one is met, blocked on a
-    # Simon-only reason, or dropped by his own words (the fix for asks found missing after hand-back).
-    case "$(jf '.last_assistant_message')" in *"You can archive this session"*)
-      unmet="$(unmet_asks "$LEDGER")"
-      if [ -n "$unmet" ]; then
-        usnap="$(ledger_snapshot)"
-        if [ "$(cat "$STATE/$SID.unmetgate" 2>/dev/null)" != "$usnap" ]; then
-          printf '%s\n' "$usnap" > "$STATE/$SID.unmetgate" 2>/dev/null || exit 0
-          jq -cn --arg l "$unmet" --arg r "The newest reconciliation in $LEDGER still lists asks that are not done:" \
-            --arg t "Keep working until each is met with evidence (KPIS.md ask coverage), then append a reconcile whose \
-line for it reads done; only a Simon-only blocker (blocked: <reason>) or his own drop decision may stay. No archive line \
-before then. This fires at most once per ledger snapshot." '{decision:"block",reason:($r + "\n" + $l + "\n" + $t)}'
-          exit 0
-        fi
-      fi ;;
-    esac
-    # End-of-session learning gate (rules/communication.md Close the session). The archive line waits
-    # until a learning note covers every ask this session sent: Simon says go or skip, the session
-    # learns (or records the skip), and only then archives. Work turns are never blocked for it, and
-    # it fires once per ledger snapshot, so it cannot loop.
-    last="$(jf '.last_assistant_message')"
-    case "$last" in *"You can archive this session"*) ;; *) exit 0 ;; esac
-    lstate="$(learning_state)"
-    n="$(printf '%s' "$lstate" | cut -f2)"
-    [ "${n:-0}" -gt 0 ] 2>/dev/null || exit 0
-    lsnap="$(ledger_snapshot)"
-    [ "$(cat "$STATE/$SID.learngate" 2>/dev/null)" = "$lsnap" ] && exit 0
-    printf '%s\n' "$lsnap" > "$STATE/$SID.learngate" 2>/dev/null || exit 0
-    if [ "$(printf '%s' "$lstate" | cut -f4)" = 1 ]; then
-      jq -cn --arg r "Simon's go for the end-of-session config learning stands for this session: run \
-references/session-performance.md section End-of-session learning over his $n newer messages now, without \
-asking him again, record ~/.agents/hooks/intent-ledger.sh note learning <scratch.md> holding \
-\"session learning: done\", then give the archive line. This fires at most once per ledger snapshot." \
-        '{decision:"block",reason:$r}'
-      exit 0
-    fi
-    if [ "$(reconcile_clear)" = 1 ]; then
-      jq -cn --arg r "The archive line waits for the end-of-session config learning: $n of Simon's \
-messages in this session have no learning note. The newest reconcile holds nothing open, so run \
-references/session-performance.md section End-of-session learning now, unasked, record \
-~/.agents/hooks/intent-ledger.sh note learning <scratch.md> holding \"session learning: done (auto)\" and \
-the line \"needs Simon: none\", give the archive line, then close this session's Herdr space \
-(references/parallelization.md section Herdr spaces). This fires at most once per ledger snapshot." \
-        '{decision:"block",reason:$r}'
-      exit 0
-    fi
-    jq -cn --arg r "The archive line waits: $n of Simon's messages in this session have no learning note, \
-and the newest reconcile holds an open or blocked verdict (or an ask came after it). Drop the archive \
-line, end on what needs Simon with line 1 \"Action needed: <it>\", and run no learning until it clears; \
-a reconcile with nothing open then lets the learning run unasked. This fires at most once per ledger snapshot." \
-      '{decision:"block",reason:$r}'
-    exit 0
-  fi
-  [ "$active" = "true" ] && exit 0
-  # A turn that ends only to wait on background work is paused, not done (the Stop payload's
-  # background_tasks, Claude Code hooks reference): reconcile at the real hand-back, never on every wait
-  # (KPIS.md: Stop blocks per request; 61% of session time was such waits, 2026-11-27 audit).
-  [ "$(printf '%s' "$INPUT" | jq -r '(.background_tasks // []) | length' 2>/dev/null)" -gt 0 ] 2>/dev/null && exit 0
-  snapshot="$(ledger_snapshot)"
-  [ "$(cat "$STATE/$SID.stopblock" 2>/dev/null)" = "$snapshot" ] && exit 0
-  printf '%s\n' "$snapshot" > "$STATE/$SID.stopblock" 2>/dev/null || exit 0
-  # A stretch of pure status questions or thanks adds nothing to reconcile: the Haiku step says so and the
-  # turn ends unblocked. Any new work, a plan or pivot entry, or no verdict keeps the block below.
-  status_only && exit 0
-  jq -cn --arg r "This worktree has recorded input newer than its last reconciliation. Before \
-finishing: read the living gauntlet plan and only the entries since the newest reconcile in $LEDGER \
-(never the whole file: tail -n +\$(grep -n ' · reconcile\$' $LEDGER | tail -1 | cut -d: -f1) $LEDGER), \
-account for every request and remaining item, continue ready authorized work, and append the current outcomes with
-  ~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>
-Config learning waits for the session's end; route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). \
-Record evidence for completed work and the next action for every real blocker or pause (not hypothetical checks; see rules/communication.md Close the session). An unapproved \
-proposal remains recorded, not permission to implement. Open the final message by answering each question \
-and point of the prompt that started this work, in its order, before any status (rules/communication.md \
-Answer first). When the session opened, pushed, reviewed or merged a PR, the final message's last block is \
-the PR status block (references/tldr-report-formats.md § PR status block: each PR linked once under Merged, \
-Approved, merging, Needs your ok, In progress or Deferred / blocked). When nothing is left for Simon, run \
-the end-of-session learning unasked (rules/communication.md Close the session), then the archive line only \
-once a learning note covers this session's messages; with CI running, a session PR awaiting Simon's merge or a \
-promised smoke or reply open, end with the PR status block and no archive line. When this turn began from a background \
-notification or this hook and brings no new outcome, decision or ask, write nothing or one line naming \
-the new fact: rules/communication.md forbids re-printing an unchanged block. This fires at most once per ledger snapshot." \
-    '{decision:"block",reason:$r}'
-  exit 0
-  }
-  out="$(stop_ledger)"
-  if [ -n "$out" ]; then printf '%s\n' "$out"; exit 0; fi
-
-  # Merged-branch gate: a session working in its own linked worktree hands back with its branch
-  # already merged into the default branch, yet the ref lingers until the reaper's 24 h idle gate
-  # (the fix for a rename session that left claude/rename-* behind after landing every commit). Once
-  # per branch tip; the reason names the exact commands, so there is always a way out.
-  wt_top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"
-  if [ -n "$wt_top" ] && [ "$(git -C "$wt_top" rev-parse --git-dir 2>/dev/null)" != "$(git -C "$wt_top" rev-parse --git-common-dir 2>/dev/null)" ]; then
-    mb="$(git -C "$wt_top" symbolic-ref --quiet --short HEAD 2>/dev/null)"
-    mdef="$(git -C "$wt_top" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"
-    mtip="$(git -C "$wt_top" rev-parse HEAD 2>/dev/null)"
-    if [ -n "$mb" ] && [ -n "$mdef" ] && [ "$mb" != "${mdef#origin/}" ] \
-       && [ -z "$(git -C "$wt_top" status --porcelain 2>/dev/null)" ] \
-       && git -C "$wt_top" merge-base --is-ancestor "$mtip" "$mdef" 2>/dev/null \
-       && [ "$(cat "$STATE/$SID.mergedbranch" 2>/dev/null)" != "$mb@$mtip" ]; then
-      printf '%s\n' "$mb@$mtip" > "$STATE/$SID.mergedbranch" 2>/dev/null
-      mmain="$(git -C "$wt_top" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
-      jq -cn --arg r "This session's branch $mb is fully merged into $mdef but still exists. Close it before hand-back \
-(rules/process.md, close every branch and workspace this task created): \
-git -C \"$wt_top\" checkout --detach && git -C \"$mmain\" branch -d $mb  (the worktree itself is removed when Simon \
-archives the session; bin/session-reaper.py sweeps it after). Also delete any tag, remote or remote branch this \
-session made that has served its purpose. This fires at most once per branch tip." '{decision:"block",reason:$r}'
-      exit 0
-    fi
-  fi
-
-  # Ship gate: every pushed branch head needs a gate record. It runs even on a stop_hook_active
-  # continuation (a reconciliation block must not hide it) and is bounded by a marker on the exact
-  # set of open pushes, so only a new push or a newer head re-opens it.
-  # A turn that ends only to wait on background work is paused, not handed back: the gate fires at the real
-  # hand-back, never on each intermediate draft-PR head (the fix for 108 blocks, 2026-11 audit).
-  # A long-lived dev server or watcher never ends, so it must not exempt the hand-back: only a job that is
-  # not a server or watcher counts (its command, description or summary names serve, watch, dev, tail -f...).
-  [ "$(printf '%s' "$INPUT" | jq -r '[(.background_tasks // [])[] | select(((.command // .description // .summary // "") | tostring | test("(^|[ /:])(serve|server|watch|dev|start|preview)([ :]|$)|--watch|tail -f|http\\.server|vite|nodemon|uvicorn|webpack-dev|storybook|expo start|metro"; "i")) | not)] | length' 2>/dev/null)" -gt 0 ] 2>/dev/null && exit 0
-  open="$(open_pushes)"
-  [ -n "$open" ] || exit 0
-  gsnap="$(printf '%s' "$open" | cksum)"
-  [ "$(cat "$STATE/$SID.shipgate" 2>/dev/null)" = "$gsnap" ] && exit 0
-  printf '%s\n' "$gsnap" > "$STATE/$SID.shipgate" 2>/dev/null || exit 0
-  # Each head's missing stages come from its receipts, per tier, so the agent invokes exactly those.
-  list="$(printf '%s\n' "$open" | while IFS="$(printf '\t')" read -r oroot obranch osha; do
-    printf '  %s (%s) at %s\n' "$obranch" "$oroot" "${osha:0:7}"
-    CARRY_DIR="$oroot"; carry="$(carriable_heads "$osha" "$obranch")"
-    for t in hotfix light standard deep; do
-      st="$(stage_status "$t" "$osha" "$obranch" "$carry")"
-      m="$(printf '%s\n' "$st" | sed -n 1p)"; f="$(printf '%s\n' "$st" | sed -n 2p)"
-      if [ -n "$m" ]; then printf '    %s: Not run: %s\n' "$t" "$m"
-      elif [ -n "$f" ]; then printf '    %s: All stages ran (carried from %s: a Light-sized follow-up delta; run only its own checks)\n' "$t" "$f"
-      else printf '    %s: All stages ran\n' "$t"; fi
-    done
-  done)"
-  msg="This session pushed these branches and recorded no ship-gate result for the pushed head:
-$list
-Before finishing, run /sk:ship-full-detailed-workflow on each at its tier (references/testing-strategy.md, \
-Size the checks to the change; rules/process.md, Prove every point of the ask was built): invoke each \
-stage listed under that tier above (the Skill tool; on Codex, read its SKILL.md), from the checkout at that head (each run records \
-its receipt; a receipt on an older head does not count). When that branch's checkout is not this \
-session's cwd, record each stage you ran for it with \
-\`~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout dir>\` (it records that dir's HEAD). Then record the gate:
-  ~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]
-BLOCKED, N/A and a hotfix, light or standard PASS need a reason: the exact blocker, why the harness does not \
-apply to this push, or the tier's trigger and skipped stages. A standard or deep BLOCKED \
-reason holds \"All stages ran\" or \"Not run: <stage>, <stage>\" naming each stage not invoked as its own \
-skill on that head; a standard or deep PASS holds \"All stages ran\" and is refused with any \"Not run:\" list. \
-A PASS names its tier and is refused while any stage that tier requires has no receipt on the head. \
-Run every stage the tier requires first, on the newest head, unprompted, even when an external blocker makes it BLOCKED. A gate \
-recorded for an older head does not count once a newer head is pushed; only each branch's latest head is listed. A light or standard tier reading \"carried from\" \
-needs only the follow-up delta's own checks (its affected tests, one screenshot if it is visible, the PR body's head) before \
-the gate (references/testing-strategy.md, Follow-up pushes). On a light head with an open PR, \`gate\` and \`stages light <sha> <branch>\` \
-drop sk:ship-screenshot-changes (the landing gate checks the PR's Screenshots section) and, when the PR has no review or \
-comment, sk:ship-resolve-pr-comments; a hotfix head drops the latter the same way. When Simon waived the checks for this PR, record \
-gate <branch> <sha> N/A <tier> \"waived by Simon: <his words verbatim>\"; it covers the branch's later heads. \
-This fires at most once per set of open pushes."
-  jq -cn --arg r "$msg" '{decision:"block",reason:$r}'
-  exit 0
+  ledger_context
   ;;
 
 latest-ask)

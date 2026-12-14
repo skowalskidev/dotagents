@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
         entry("assistant", "2026-12-09T11:58:00Z", [{"type": "tool_use", "name": "SubagentHandback",
                                                       "input": {"message": "report"}}])])
     env = {**os.environ, "WORKER_LIVENESS_PROJECTS": str(projects), "WORKER_LIVENESS_STATE": str(state),
-           "WORKER_LIVENESS_NOW": NOW}
+           "WORKER_LIVENESS_NOW": NOW, "HOME": str(base / "home")}
 
     def run(*args, stdin=None):
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env,
@@ -106,30 +106,41 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("check", "--session", "no-such-session")
     check(r.returncode == 2, f"a session with no workers did not exit 2: {r.returncode}")
 
-    # Stop hook: blocks once per stall, then lets the stop through; a fresh entry re-arms it.
-    payload = json.dumps({"session_id": SESSION, "transcript_path": str(subs.parent) + ".jsonl"})
+    # Prompt guidance emits each stall once; a new worker entry updates the guidance.
+    payload = json.dumps({"session_id": SESSION, "cwd": str(repo), "hook_event_name":"UserPromptSubmit", "transcript_path": str(subs.parent) + ".jsonl"})
     for p in subs.glob("*.jsonl"):
         os.utime(p, None)  # recent on disk, so inside the hook's horizon
     r = run("hook", stdin=payload)
     decision = json.loads(r.stdout) if r.stdout.strip() else {}
-    check(decision.get("decision") == "block" and "agent-dead1" in decision.get("reason", "")
-          and "agent-run1" not in decision.get("reason", ""), f"the Stop hook did not block on the stall: {r.stdout}")
+    check("agent-dead1" in decision.get("hookSpecificOutput", {}).get("additionalContext", "")
+          and "agent-run1" not in decision.get("hookSpecificOutput", {}).get("additionalContext", ""), f"the prompt missed the stall: {r.stdout}")
     r = run("hook", stdin=payload)
-    check(r.stdout.strip() == "", f"the Stop hook blocked the same stall twice: {r.stdout}")
+    check(r.stdout.strip() == "", f"the prompt repeated the same stall: {r.stdout}")
     write_agent(subs, "dead1", [entry("assistant", "2026-12-09T11:00:00Z",
                                       [{"type": "text", "text": "Still waiting."}])])
     r = run("hook", stdin=payload)
-    check('"block"' in r.stdout, f"a new stall of the same worker did not block again: {r.stdout}")
+    check('"additionalContext"' in r.stdout, f"a changed stall did not update context: {r.stdout}")
     # A worker whose transcript has not changed in over a day never blocks a Stop.
     old = 1_000_000_000
     for p in subs.glob("*.jsonl"):
         os.utime(p, (old, old))
-    (state / f"{SESSION}.json").unlink()
+    check(run("hook", stdin=json.dumps(dict(json.loads(payload), hook_event_name="Stop"))).stdout.strip()=="", "Stop is silent for stalled workers")
     r = run("hook", stdin=payload)
     check(r.stdout.strip() == "", f"a day-old stall blocked a Stop: {r.stdout}")
     r = run("hook", stdin="not json")
     check(r.returncode == 0 and r.stdout.strip() == "", "a malformed payload broke the hook")
 
+from worker_liveness import inspect_terminal
+
+for address, line in (("t12g", "• Working (1h 55m)"), ("t12b", "• Compacting (4m 2s)")):
+    term = {"agent": "codex", "address": address, "state": "live", "status": "working"}
+    screen = line + "\n›\nMessages to be submitted after next tool call"
+    check(inspect_terminal(term, screen)["verdict"] == "RUNNING", address + " queued while active")
+    check(inspect_terminal(term, screen[len(line):])["verdict"] == "WEDGED", address + " queued at idle")
+
+check(inspect_terminal({"agent":"claude-code","state":"live","status":"working"},
+                       "❯\n⏵⏵ auto mode on · 1 shell · esc to interrupt")["verdict"] == "RUNNING",
+      "Claude auto-mode footer remains active with a background shell")
 for f in FAILS:
     print("FAIL", f)
 print("worker_liveness.test: " + ("PASS" if not FAILS else f"{len(FAILS)} failure(s)"))
