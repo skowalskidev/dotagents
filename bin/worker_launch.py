@@ -375,6 +375,7 @@ def remember_launch(args, provider, run):
     receipt = dict(name=args.name, address=address, created_ms=native.get('created_ms'),
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
                    on=args.on, provider=provider, brief=args.brief,
+                   needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
                    session=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                    recovery_root=getattr(args, 'recovery_root', args.name))
     path = receipt_path(address)

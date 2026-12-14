@@ -2203,9 +2203,22 @@ def cmd_fill(args):
             for p in picks:
                 if p['state'] == 'paused':  # a queued pick is charged by its own `place`
                     reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
+    rebalance = None
+    import subscription_switch
+    if (not args.dry_run and not os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE')
+            and not os.environ.get('AGENT_HOST_LOAD_FIXTURE')
+            and (subscription_switch.pending_rebalance() or
+                 (any(m.get('local') and (m.get('audit') or {}).get('os') == 'macos'
+                    and thrash_reason(loads.get(m['name']) or {}, m) for m in data['machines'])
+                  and any(not m.get('local') and m.get('state') == 'ready' and loads.get(m['name'])
+                    and not busy_reason(m, loads[m['name']]) for m in data['machines'])))):
+        rebalance = subscription_switch.start_rebalance()
     if args.json:
-        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines}, indent=2))
+        print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines,
+                          'rebalance_pid': rebalance}, indent=2))
     else:
+        if rebalance:
+            print('rebalance: checkpoint/relaunch event pid %s; state/quota/migrations.jsonl owns its outcome' % rebalance)
         for line in hold_lines:
             print(line)
         for r in reroutes:
@@ -2224,7 +2237,7 @@ def cmd_fill(args):
             if why == 'free, nothing parked for it':
                 print('pull %s: idle capacity; park the next queued item of the plan, a teammate queue or the '
                       'backlog (park --state queued) so the next fill places it' % name)
-    return 0 if picks or reroutes else 1
+    return 0 if picks or reroutes or rebalance else 1
 
 
 def reroute_line(r):

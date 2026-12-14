@@ -730,6 +730,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon and agents can inspect every machine from one terminal without opening a vendor dashboard or exposing credentials.",
         "purpose": "One read-only collector for native fleet metrics, sanitized log metadata, sysstat history and private local records.",
         "criteria": [
+            "Show native Herdr session count as the agent headline and raw executable matches separately as a lower bound; unknown Herdr stays unknown. Use native foreground PID ownership to attribute version-named Claude RSS, never a MainThread wildcard (machine_status.test.py).",
             "Probe the local Mac and every Herdr machine; unknown discovery or reads remain explicit unknowns, never zeros.",
             "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
             "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
@@ -1857,6 +1858,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A subscription switch moves every running agent on every machine, the orchestrator included, with no PR losing its owner.",
         "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",
         "criteria": [
+            "rebalance reuses migrate's shared lock and checkpoint/relaunch/pickup path for one movable project worker per event, keeps the provider, prepares one isolated remote worktree and private note, and checks pickup on the successor machine before closing the native-birth-matched source. No ack, failed prep/launch, no pickup or changed owner retains the original. Skip native/simulator/config/Mac-only-route or unproven receipts; normal allocator fill starts it only on measured Mac memory pressure and remote headroom (subscription_switch.test.py).",
             "Checkpoints every running agent of the other provider at once; skips the caller, finished agents and agents already on the target; moves the orchestrator only with --include-orchestrator, through agent_roles.py start.",
             "Relaunches one agent at a time on its own machine from its resume note, and closes the old terminal only after the successor creates <note>.picked-up; no ack or no pickup leaves the old agent running and is reported.",
             "Keeps per-agent progress in state/quota/migrations.jsonl so a re-run repeats nothing. bin/subscription_switch.test.py covers each case with a fake hc.",
@@ -3954,6 +3956,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
         "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
         "criteria": [
+            "Agent counts use local live native Herdr sessions, including version-named Claude executables. The existing raw executable-name fallback is a lower bound; never recognize arbitrary MainThread processes or numeric executable names as agents (host_platform.test.py).",
             "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux (stat, vmstat, pressure) and on macOS makes one `ps -axo comm=`, one iostat (mac_idle_percent, the one macOS idle reader local-capacity also uses) and two `vm_stat` calls; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
             "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, cpu_idle_percent, swap_io_mib_s, psi_cpu_some10, psi_memory_some10, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
             "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",

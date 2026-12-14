@@ -11,6 +11,12 @@ Resolve a provider connector before any provider comparison; monitoring machines
 DO run `python3 ~/.agents/bin/machine_status.py`; `--json` exposes safe metadata, `--cached` reads
 saved results, `--no-save` disables local persistence. CPU is a raw short sample, load is 1/5/15-minute,
 RAM used is total minus Linux MemAvailable or macOS free+inactive+speculative pages, and sizes are GiB.
+DO count local live native Herdr agent sessions for the headline and allocator. Keep the raw
+executable-name count labelled as a lower bound: version-named Claude binaries (for example
+`2.1.346`) cannot be found by matching `claude` alone. Attribute agent RSS only to native
+foreground PIDs; never classify every `MainThread` or version number as an agent. An unreadable
+Herdr listing is unknown in status; the allocator's pre-existing native-name fallback stays a
+lower bound when Herdr is unavailable. TEST: host_platform.test.py and machine_status.test.py.
 RSS totals overlap shared memory; they are process attribution, not physical RAM accounting.
 The table shows agent/build/container RSS, agent count, idle >=2h candidates, uptime, last observed OOM,
 inodes, zombies and failed units. JSON includes process PID/name/age/RSS/owner terminal, pressure,
