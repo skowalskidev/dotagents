@@ -31,6 +31,17 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "bin/herdr_update.py": {
+        "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
+        "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
+        "criteria": [
+            "Use Herdr's documented native update routes and stable manifests; preserve package ownership, custom mods and newer versions.",
+            "Defer mutations for busy or unknown local terminals; recheck before each part, never signal or restart worker terminals.",
+            "Serialize passes, debounce verified checks for 24 hours, and retry failures or deferrals on the next existing scheduler tick.",
+            "Persist bounded private version and outcome metadata; machine status and health expose failures, deferrals and verification older than three days.",
+            "Run bin/herdr_update.test.py offline; fixtures never update the launching host or install a new scheduler.",
+        ],
+    },
     "hooks/scenario-handoff-guard.py": {
         "mission": "Simon's walk turns stay open until their exact starting state and entry have fresh proof.",
         "purpose": "Adapt Stop messages to the shared scenario handoff validator, blocking missing or invalid proof.",
@@ -680,6 +691,7 @@ CONTRACTS: dict[str, dict] = {
             "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
             "Reviewed idle/zombie identities can silence repeats for at most 24 hours with evidence; changed identities, expired reviews, unknowns and other incidents remain visible. Reviews never authorize cleanup.",
             "AGENT_MACHINE_HEALTH=off disables triggers in offline fixtures; keep bin/machine_health.test.py passing without contacting machines.",
+            "Surface failed, deferred and stale Herdr update records without starting updates or clearing unresolved incidents.",
         ],
     },
     "skills/sk/skills/monitor-machines-health-periodic/SKILL.md": {
@@ -699,6 +711,7 @@ CONTRACTS: dict[str, dict] = {
             "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
             "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
             "Read existing sysstat history without installing a service; retain seven days of samples and thirty days of safe event metadata in private state.",
+            "Read Herdr update metadata without network or mutation; show installed/latest versions, failed or deferred status and verification older than three days.",
             "Keep bin/machine_status.test.py passing without reading live services or signalling any process.",
         ],
     },
@@ -2110,6 +2123,7 @@ CONTRACTS: dict[str, dict] = {
             "run is a no-op off the home machine (bin/config_home.py), while another run holds the lock, and on "
             "a launchd start within 20 h of a success while lag is within the SLO, or before the bookmark's "
             "notBefore (set by schedule-catch-up --not-before, cleared on success); a manual run ignores both gates.",
+            "A real launchd start calls herdr_update.scheduled before learning gates; manual and dry runs never update Herdr.",
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
@@ -4227,6 +4241,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "The hook returns at once and starts one detached run; the repo sweep runs at most hourly per repo under a lock, Docker at most every 6 h; a merge/close command, `kick` (decision_ledger.py on a followed PR reading MERGED or CLOSED, obligations.py event merged) and `tick` skip that debounce.",
             "Cleanup needs no session to end: `tick` sweeps every repo of the machine from the nightly LaunchAgent on macOS (bin/nightly_learning.py run, after the learning) and from the hourly systemd user timer on Linux (`install-timer`, installed by dotfiles/cloud-setup.sh; Simon asked for automatic cleanup on both machines, 2026-12-10); no other cron, daemon or LaunchAgent.",
+            "The existing Linux timer uses OnCalendar=hourly and Persistent=true; Timer ticks call herdr_update.scheduled, with no new service or worker interruption.",
             "The idle clock reads only real writes (the worktree root, its .git file, the git dir's HEAD, index and HEAD log), never the git dir's own mtime, which a read-only git status moves (bin/session-reaper.test.py: a merged PR's idle worktree is removed although a git status just ran in it).",
             "Ends a finished worker terminal (hc kill) only when its agent ended its turn over 2 h ago, its process-bound Claude or Codex transcript is on disk, no open obligation, live background task or capacity hold belongs to it, and each remaining worktree is clean and merged. Retain open PR resume points; allow explicitly done helpers or superseded sources with a live replacement; recheck status and status_ms immediately before kill; gracefully stop only child PIDs captured under that owner with unchanged birth metadata, never a reused PID or a name-matched process (bin/session-reaper-workers.test.py); closes a Herdr space only when its folder is gone and no agent in it is working or blocked; another machine's terminal is left to that machine's sweep.",
             "Each tick admits an orphan agent only through birth-bound launch evidence, an ended matching native owner, explicit final transcript completion and covered learning, with no adopter, open obligation, background task, capacity hold or dirty/unmerged work. Recheck native and process births before one SIGTERM attempt; unknown evidence, PID reuse and permission denial retain it (bin/session-reaper-workers.test.py).",

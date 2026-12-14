@@ -165,6 +165,50 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
 TEST: `hc machine ls` and `machine_allocator.py status` both list the machine under its `hostname -s`; `hc ls` shows the `<name>/t<N>` terminal with `parent` set to the launching agent, at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
 
+### Automatic Herdr updates
+
+DO run `python3 ~/.agents/bin/herdr_update.py inventory` on each machine after installing Herdr.
+DEFAULT: update installed native releases through `hc update` for core (the `hc` CLI is the same
+binary), and the [vendor app installer](https://releases.herdr.dev/app/install.sh) for a closed
+desktop app. Headless boxes install core only. Stock app mods ship with the app and refresh on its
+next start; personal mods stay with their source repo, per [Herdr mods](https://github.com/herdrdev/herdr-app/blob/master/docs/mods.md).
+DO preserve install ownership: a legacy `herdr` or non-native install raises a failure for migration,
+never overwrite a package manager's files. Inventory npm, pip, brew and cargo packages plus custom
+mods at setup; register an owner's documented update route before adding one to a machine.
+
+DO use the existing scheduler only: the nightly launchd job on macOS and `agents-session-reaper.timer`
+on Linux (§ 5). Both call `bin/herdr_update.py`; a successful release check lasts 24 hours, while a
+deferred or failed pass retries on the next tick. Latest stable comes from Herdr's `core/latest.json`
+and `app/latest.json`; no prerelease, downgrade or forced protocol-generation change. Busy or unknown
+local terminal state defers mutations; remote terminals do not hold this machine. An open desktop app
+defers its installer. No terminal is killed or explicitly restarted.
+
+DO verify `python3 ~/.agents/bin/herdr_update.py run --force` after setup. `--force` only bypasses the
+24-hour cadence. Expect `ok` with installed/latest versions equal, or `deferred` naming busy terminals.
+DO inspect `state/herdr-update/latest.json` and its bounded `history.jsonl` on that machine; machine
+status and health show failed, deferred and stale checks (no verification in 3 days).
+TEST: `python3 bin/herdr_update.test.py` proves busy/unknown holds, retries, version verification,
+no downgrades, scheduler wiring and health findings without touching the host.
+
+Update-method evidence, checked 2026-12-14:
+
+| Owner | Documented update | Choice |
+|---|---|---|
+| [Herdr core](https://github.com/herdrdev/herdr-core#install) | `hc update` | Use installed owner |
+| [Homebrew](https://docs.brew.sh/Manpage#upgrade-options-installed_formulainstalled_cask-) | `brew upgrade` | Keep manager ownership |
+| [rustup](https://rust-lang.github.io/rustup/basics.html) | `rustup update` | Keep manager ownership |
+| [npm](https://docs.npmjs.com/cli/v11/commands/npm-update/) | `npm update` | Keep manager ownership |
+| [pip](https://pip.pypa.io/en/stable/cli/pip_install/) | `pip install --upgrade` | Keep manager ownership |
+| [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html) | `OnCalendar`, `Persistent` | Existing Linux timer |
+| [Apple](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html) | launchd calendar job | Existing Mac job |
+
+All five tool-owner rows prescribe an owner-specific update command; they are not a popularity vote
+for interchangeable tools. The platform owners settle scheduling. Countercheck: Herdr's app already
+updates its own core, but headless boxes have no app. A package-managed installation would change its
+update route, not add a second installer. `hc update` preserves terminals, but this config adds the
+stricter idle gate Simon requested. Sources do not promise an atomic exclusion against a human
+starting a terminal during a download; the updater checks immediately before each mutation.
+
 ## CPU budget on a burstable VPS
 
 A shared-vCPU VPS runs on CPU credits: it is throttled, never stopped, once sustained use outruns them.
@@ -276,6 +320,9 @@ ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `g
   It needs `loginctl enable-linger <user>` to run with no one logged in. TEST: `systemctl --user
   list-timers agents-session-reaper.timer` shows a next run, and `~/.agents/state/session-reaper/log.jsonl`
   gains a `"Timer"` line within the hour.
+  This timer also runs the automatic Herdr update pass (§ Automatic Herdr updates). Re-run
+  `install-timer` after changing its template; `OnCalendar=hourly` makes `Persistent=true` catch up
+  missed runs. TEST: `systemctl --user cat agents-session-reaper.timer` includes both settings.
 - **DO set `git -C ~/.agents config core.fileMode false`.** Tools that chmod files make every file
   read as modified with zero content change, and `git pull --ff-only` then refuses.
 - **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the

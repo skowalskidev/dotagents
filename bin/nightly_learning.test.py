@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
+os.environ["AGENT_HERDR_UPDATE"] = "off"  # never inspect/update the launching host
 
 
 HERE = Path(__file__).resolve().parent

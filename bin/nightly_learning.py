@@ -872,6 +872,9 @@ def quota_soft_stop() -> str:
 
 
 def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, max_batches: int = MAX_BATCHES) -> int:
+    if trigger == "launchd" and not dry_run:
+        import herdr_update
+        print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
     if trigger == "launchd" and not dry_run and os.environ.get("AGENT_MACHINE_HEALTH") != "off":
         try:
             import machine_health

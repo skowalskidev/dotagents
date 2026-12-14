@@ -193,6 +193,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/machine_health.py` (+ `bin/machine_health.test.py`) | Two-hour checks at the existing orchestrator heartbeat, plus a forced check from the existing nightly job. Reuses the native status collector, records one incident obligation and optionally delegates cleanup to the existing reaper. No new LaunchAgent. |
 | `skills/sk/skills/monitor-machines-health-periodic/` | `/sk:monitor-machines-health-periodic`: inspect logs and pressure on every machine, triage incidents and repair recurring config defects through the existing update/sync flow. |
 | `bin/machine_status.py` (+ `bin/machine_status.test.py`) | Read-only status for the Mac and every Herdr machine, native CPU/RAM/swap/disk and process ownership metadata, sanitized OOM/error summaries, existing sysstat history and 24-hour terminal sparklines. Local records are private under `state/machine-health/`. No new package or service. |
+| `bin/herdr_update.py` (+ `bin/herdr_update.test.py`) | Daily stable Herdr updates through the installed vendor route, from the existing nightly job and Linux cleanup timer. Busy or unknown local workers defer changes; failed/deferred checks retry next tick. Private results in `state/herdr-update/`; machine status/health surface failures and checks older than 3 days. See `references/remote-machine-setup.md` § Automatic Herdr updates. Python standard library and the existing curl. |
 | `skills/sk/skills/monitor-machine-status/` | `/sk:monitor-machine-status`: on-demand fleet status table for Simon and agents; see `references/machine-monitoring.md`. |
 | `bin/health-pulse.py` (+ `bin/health-pulse.test.py`) | Daily production health pulse: runs every read-only probe a project's `monitor` block enables (Supabase capacity, logs and advisors, project SQL metrics, RevenueCat, Stripe CLI, Twilio, cross-source corroboration) and prints a digest ranked worst first; `--draft` derives a first-run block from the connectors. Snapshots go to the untracked `monitor/`. Python standard library; `references/production-monitoring.md` holds the method |
 | `bin/ci-gate-list.py` (+ `bin/ci-gate-list.test.py`) | Local CI gate list: prints every `run:` step of every GitHub Actions job triggered by `pull_request` or `merge_group`, with working directories, `if:` conditions and `CI-only?` marks for steps needing services or containers, then a `TOTAL` run-step count; `references/testing-strategy.md` points here. Python standard library plus the system `ruby` for YAML |
@@ -413,7 +414,10 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    Playwright: run them as `uv run --with playwright python3 bin/mockup-shell.test.py`.
    The SessionStart sync-reminder hook is already wired in `settings.json` (no separate install). There is
    **no sync daemon** — syncing runs at task completion or on demand via the `/sk:agent-config-sync` skill.
-   This config installs no LaunchAgent.
+   Keep the existing nightly job installed with `python3 ~/.agents/bin/nightly_learning.py install`
+   on macOS; it also runs Herdr maintenance. On Linux, `dotfiles/cloud-setup.sh` enables the existing
+   cleanup timer. Verify `python3 ~/.agents/bin/herdr_update.py run --force`: expect `ok` or a safe
+   `deferred` result while workers run. See `references/remote-machine-setup.md` § Automatic Herdr updates.
 5. **Install the third-party skill packs** (intentionally NOT tracked here — they're other people's
    repos, ~1.6 GB, and reinstallable):
    ```bash
@@ -538,6 +542,7 @@ background sync daemon** (deliberately, to avoid idle CPU; there is no scheduled
 - **`~/.agents/state/session-learning/`** — one JSON record per session the end-of-session learning covers; every cleanup path reads it. Machine-local, never committed.
 - **`~/.agents/state/ledger-archive/`** — monthly gzip archives of compacted intent-ledger entries, decisions, obligations and plan sections, one folder per repo, plus `typed/<project>/<session>.typed.jsonl.gz`, each idle session's typed messages (`bin/state_retention.py`). Machine-local, never committed; read with `zcat`.
 - **`~/.agents/state/session-reaper/`** — the reaper's debounce stamps, locks, simulator snapshots and `log.jsonl` (last 1000 runs). Machine-local.
+- **`~/.agents/state/herdr-update/`** — installed/latest Herdr versions, last outcome, verification time, lock and last 200 outcomes. Machine-local; no credential or new secret to recreate.
 - **`~/.agents/logs/isolate-runs.jsonl`** — one line per `bin/port-slot.sh` run, so the next run in a
   worktree is better aimed than the last. Machine-local, self-trimming to 200 lines, and excluded by the
   allowlist. Reading it is step 6 of `/sk:work-isolate-environment`.

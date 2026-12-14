@@ -50,6 +50,21 @@ def number(text):
         return None
 
 
+def herdr_update_status(now):
+    """Read only bounded release metadata; the collector never starts an update or queries releases."""
+    try:
+        path = Path.home() / ".agents/state/herdr-update/latest.json"
+        row = json.loads(path.read_text())
+        if not isinstance(row, dict) or not isinstance(row.get("parts", []), list):
+            raise ValueError("unreadable update metadata")
+        verified = float(row.get("verified_at") or 0)
+        return {"status": row["status"], "stale": not 0 <= now - verified <= 3 * DAY,
+                "reason": row.get("reason", ""),
+                "parts": [{k: p.get(k) for k in ("part", "version", "latest")} for p in row.get("parts", [])]}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {"status": "unknown", "stale": True, "reason": "no readable Herdr update record", "parts": []}
+
+
 def percent(used, total):
     return round(100 * used / total, 1) if used is not None and total else None
 
@@ -481,6 +496,7 @@ def snapshot(since):
                top_processes=sorted(procs, key=lambda p: -p["rss_mib"])[:20],
                logs=linux_logs(since) if linux else mac_logs(since), auth=auth_status(),
                history=native_history(now, total), herdr_available=herdr_available,
+               herdr_update=herdr_update_status(now),
                io_network=network_rate(counters, network_counters(), time.monotonic() - counter_at),
                storage_metadata=storage_metadata())
     return row
@@ -578,6 +594,12 @@ def render(rows, samples=None):
         out.append('  network RX/TX MiB/s=' + fmt(io.get('rx_mib_s'), digits=3) + '/' +
                    fmt(io.get('tx_mib_s'), digits=3) + ' I/O wait=' + fmt(io.get('iowait_percent'), '%') +
                    ' Docker/cache metadata: --json storage_metadata')
+        update = r.get('herdr_update', {})
+        versions = ', '.join(str(p.get('part')) + ' ' + str(p.get('version')) + '/' + str(p.get('latest'))
+                             for p in update.get('parts', []))
+        out.append('  Herdr update=' + str(update.get('status', 'unknown')) +
+                   (' STALE' if update.get('stale', True) else '') + ' ' + versions +
+                   ('; ' + update['reason'] if update.get('reason') else ''))
     return "\n".join(out)
 
 
