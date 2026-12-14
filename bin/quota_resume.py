@@ -15,7 +15,7 @@ SIGNALS (no polling, zero model calls):
     (code.claude.com/docs/en/hooks § StopFailure); `hook` checkpoints that session too.
 
 SOFT STOP at THRESHOLD percent (default 95, AGENT_QUOTA_SOFT_STOP_PCT) of either window, until its reset:
-  PostToolUse        once per session and window: finish the atomic step, commit and push WIP, run `checkpoint`,
+  PostToolUse        schedules a notice for the next tool result or prompt: finish the step, commit, run `checkpoint`,
                      end the turn.
   PreToolUse         denies new heavy work: Agent/Task launches and worker, `claude -p`, `codex exec`, `hc run`
                      and leased-build commands.
@@ -325,9 +325,10 @@ def runtime_of(explicit: str | None = None) -> str:
     return 'codex' if os.environ.get('AGENT_CODEX_BOUNDARY') is not None else 'claude'
 
 
-def soft_stop(runtime: str):
+def soft_stop(runtime: str, windows=None):
     """(window, pct, resets_at) of the fullest window at or over the threshold that has not reset, else None."""
-    windows = codex_windows() if runtime == 'codex' else claude_windows()
+    if windows is None:
+        windows = codex_windows() if runtime == 'codex' else claude_windows()
     hits = [(name, w['pct'], w['resets_at']) for name, w in windows.items()
             if w.get('pct', 0) >= threshold(runtime) and w.get('resets_at', 0) > now()]
     return max(hits, key=lambda h: h[2]) if hits else None
@@ -759,6 +760,45 @@ def unseen_report() -> str:
     return 'Quota resume (hand back one line per machine):\n' + '\n'.join(fresh[-1]['lines'])
 
 
+def current_notice(ready):
+    """Extract a deferred notice only while its original quota window remains active."""
+    if not ready:
+        return ''
+    try:
+        messages = json.loads(ready)['hookSpecificOutput']['additionalContext'].split('\n\n')
+        for message in reversed(messages):
+            expires, text = message.split('\n', 1)
+            if float(expires) > now():
+                return text
+        return ''
+    except (KeyError, TypeError, ValueError):
+        return ''
+
+
+def post_notice(payload):
+    """Deliver any pending notice; schedule work only when the cached meters need attention."""
+    from prompt_hook import deferred_context, take_ready
+    identity = {key: payload.get(key) for key in ('session_id', 'cwd', 'hook_event_name')}
+    runtime = runtime_of()
+    folder = state()
+    reading = read_json(folder / ('codex-reading.json' if runtime == 'codex' else 'reading.json'), {}) or {}
+    cutoff = now() - METER_MAX_AGE
+    try:
+        fresh = (folder / 'meters-read-at').stat().st_mtime > cutoff and reading.get('read_at', 0) > cutoff
+    except FileNotFoundError:
+        fresh = False
+    windows = reading.get('windows') or {}
+    if fresh and any(w.get('resets_at', 0) > now() for w in windows.values()):
+        hit = soft_stop(runtime, windows)
+        if not hit or notice_marker(payload.get('session_id') or '', hit[2]).exists():
+            return current_notice(take_ready('quota-post', identity))
+    return current_notice(deferred_context('quota-post', identity, [sys.executable, str(HERE), 'post-notice']))
+
+
+def notice_marker(session, reset):
+    return state() / 'noticed' / ('%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), reset))
+
+
 def cmd_hook(_args) -> int:
     try:
         payload = json.load(sys.stdin)
@@ -778,6 +818,11 @@ def cmd_hook(_args) -> int:
         if text:
             print(json.dumps(context(event, text)))
         return 0
+    if event == 'PostToolUse' and getattr(_args, 'cmd', None) != 'post-notice':
+        notice = post_notice(payload)
+        if notice:
+            print(json.dumps(context(event, notice)))
+        return 0
     if event in ('UserPromptSubmit', 'SessionStart', 'PostToolUse'):
         refresh_meters_in_background()
     if event in ('UserPromptSubmit', 'SessionStart'):
@@ -786,33 +831,41 @@ def cmd_hook(_args) -> int:
         if pending and is_orchestrator(payload):
             print(json.dumps(context(event, switch_text(pending['to']))))
             return 0
-    if event == 'PreToolUse' and payload.get('tool_name') == 'Bash':
-        command = (payload.get('tool_input') or {}).get('command') or ''
-        codex = [w['pct'] for w in codex_windows().values() if w.get('resets_at', 0) > now()]
-        if CODEX_RUN.search(command) and codex and max(codex) >= CREDIT_GUARD:
-            print(json.dumps(deny('Codex is at %d%% of its included limit; past it Codex draws paid credits '
-                                  '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
-            return 0
     runtime = runtime_of()
+    if event == 'PreToolUse':
+        tool = payload.get('tool_name')
+        command = (payload.get('tool_input') or {}).get('command') or ''
+        credit = tool == 'Bash' and CODEX_RUN.search(command)
+        heavy = tool in ('Agent', 'Task') or (tool == 'Bash' and HEAVY.search(command) and 'quota_resume.py' not in command)
+        if not (credit or heavy):
+            return 0
+        windows = None
+        if credit:
+            windows = codex_windows()
+            codex = [w['pct'] for w in windows.values() if w.get('resets_at', 0) > now()]
+            if codex and max(codex) >= CREDIT_GUARD:
+                print(json.dumps(deny('Codex is at %d%% of its included limit; past it Codex draws paid credits '
+                                      '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
+                return 0
+        if heavy:
+            hit = soft_stop(runtime, windows if runtime == 'codex' else None)
+            if hit:
+                print(json.dumps(deny(stop_text(hit) + ' Denied: this launches new heavy work.')))
+        return 0
     hit = soft_stop(runtime)
     if not hit:
         return 0
     session = payload.get('session_id') or ''
-    if event == 'PreToolUse':
-        tool = payload.get('tool_name') or ''
-        command = (payload.get('tool_input') or {}).get('command') or ''
-        if tool in ('Agent', 'Task') or (tool == 'Bash' and HEAVY.search(command) and 'quota_resume.py' not in command):
-            print(json.dumps(deny(stop_text(hit) + ' Denied: this launches new heavy work.')))
-        return 0
     if event == 'UserPromptSubmit':
         print(json.dumps(context(event, stop_text(hit))))
         return 0
     if event == 'PostToolUse' and not has_checkpoint(session, hit[2]):
-        marker = state() / 'noticed' / ('%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), hit[2]))
+        marker = notice_marker(session, hit[2])
         if not marker.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(str(int(now())))
-            print(json.dumps(context(event, stop_text(hit))))
+            notice = f'{hit[2]}\n{stop_text(hit)}'
+            print(json.dumps(context(event, notice)))
     return 0
 
 
@@ -844,6 +897,7 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest='cmd', required=True)
     sub.add_parser('statusline').set_defaults(fn=cmd_statusline)
     sub.add_parser('hook').set_defaults(fn=cmd_hook)
+    sub.add_parser('post-notice').set_defaults(fn=cmd_hook)
     p = sub.add_parser('checkpoint')
     p.add_argument('--next')
     p.add_argument('--session')
@@ -864,7 +918,7 @@ def main(argv=None) -> int:
     sub.add_parser('read').set_defaults(fn=cmd_read)
     sub.add_parser('report').set_defaults(fn=cmd_report)
     args = parser.parse_args(argv)
-    if args.cmd in ('hook', 'statusline'):
+    if args.cmd in ('hook', 'post-notice', 'statusline'):
         try:
             return args.fn(args)
         except Exception:  # noqa: BLE001 - a hook must never break the session

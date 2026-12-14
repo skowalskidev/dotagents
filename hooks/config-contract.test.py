@@ -104,6 +104,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("paced-steps-hand-off-on-done", "Paced steps end on Reply \"done\"; Claude captures the surface, logs and state itself and never asks what the human sees."),
     ("production-compatibility-includes-runtime-gates", "Production verification includes runtime eligibility, current legitimate cohorts and unknown evidence; age and green fixtures cannot clear compatibility gaps."),
     ("pr-feedback-covers-current-revisions", "PR feedback covers every surface and body revision; the landing gate returns late feedback to its single resolver before passing."),
+    ("consolidation-closes-originals-and-transfers-orders", "A pushed replacement closes originals immediately, keeps branches, carries signed orders and holds, and omits closed PRs from standing-order reports."),
     ("process-inspection-keeps-arguments-private", "Process guidance and orphan reports keep arguments private; cleanup retains uncertain agent workers and preserves framework gates."),
     ("connector-capability-before-auth", "Connector discovery and exact-action checks precede human-only auth gates; media verification can reuse authenticated API access without weakening browser playback proof."),
     ("automatic-config-repair-lifecycle", "Every task session receives scoped repair authority; startup reports unfinished work without committing, merging or discarding it."),
@@ -1406,6 +1407,14 @@ def check_refresh_merges_replay_stack_churn() -> None:
                 "skills/sk/skills/ship-check-merge-readiness/SKILL.md"):
         check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
 
+
+def check_consolidation_closes_originals_and_transfers_orders() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "decision_ledger.test.py")])
+    check(result.returncode == 0, "decision_ledger consolidation regressions failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    skill = read("skills/sk/skills/work-consolidate-supersede-branches-prs/SKILL.md")
+    check("immediately after the replacement is pushed" in skill and "decision_ledger.py supersede" in skill
+          and "Do not defer closure until Simon's" in skill, "Consolidation again defers supersession closure.")
+    check("### Superseding PRs" in read("references/git-pr-deploy.md"), "Consolidation lost its shared reference.")
 
 def check_pr_status_covers_all_authored_open_prs() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
