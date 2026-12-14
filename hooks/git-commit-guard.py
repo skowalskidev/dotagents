@@ -2074,7 +2074,7 @@ def worker_ship_gate_at_head(payload, spec, slug, branch, head):
     if not on_head:
         return f"no landing-gate PASS is on the exact worker head {head[:12]}"
     # A same-time veto wins; N/A never supplies a worker's required PASS.
-    newest = max(on_head, key=lambda row: (row[5], row[2] != "PASS"))
+    newest = max(on_head, key=lambda row: (row[5], row[2] != "PASS", TIER_RANK.get(row[3], -1)))
     status, tier = newest[2], newest[3] or ""
     if status != "PASS" or tier not in TIER_RANK:
         return f"the newest worker gate at {head[:12]} is {status} {tier}, not a tiered PASS"
