@@ -1,6 +1,8 @@
 """Durable plain-text prompt intake for the shared dispatcher. Rich prompts use intent-ledger.sh."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +16,8 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "hooks" / "intent-ledger.sh"
 REL = ".context/intent-ledger.md"
+MAX_PEER_SPILL_BYTES = 4 * 1024 * 1024
+REDACTION_NOTICE = "> A credential-shaped value was REDACTED from this record."
 
 
 @lru_cache(maxsize=1)
@@ -152,6 +156,105 @@ def append_once(target, body, *, header=b"", pending=None, record=None):
         os.close(fd)
 
 
+def peer_spill(data, sid):
+    """Accept only complete writer-framed, whole peer envelopes for this session."""
+    import obligations
+    header = ledger_format()[1]
+    if not data.startswith(header) or any(char in data for char in ("\0", "\x1e", "\x1f")):
+        return False
+    lines = iter(data[len(header):].split("\n"))
+    heading = re.compile(r"## \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ · peer · session " + re.escape(sid))
+    records = 0
+    for blank in lines:
+        if blank:
+            return False
+        title = next(lines, None)
+        if title is None:
+            return records > 0
+        if not heading.fullmatch(title) or next(lines, None) != "":
+            return False
+        fence = next(lines, "")
+        if fence == REDACTION_NOTICE:
+            if next(lines, None) != "":
+                return False
+            fence = next(lines, "")
+        if not re.fullmatch(r"`{3,}", fence):
+            return False
+        body = []
+        for line in lines:
+            if line == fence:
+                break
+            if fence in line:
+                return False
+            body.append(line)
+        else:
+            return False
+        text = "\n".join(body).strip()
+        envelope = obligations.report_prompt(text)
+        paste = obligations.PASTED.fullmatch(text)
+        if envelope != (paste[1].strip() if paste else text):
+            return False
+        match = obligations.BLOCK_RE.fullmatch(envelope)
+        if (not match or match[1].lower() == "task-notification" or not obligations.FROM_RE.search(match[2]) or
+                re.search(r"</?(?:hc|agent-message|cross-session-message|pasted_content)\b", match[3], re.I)):
+            return False
+        records += 1
+    return False
+
+
+@contextlib.contextmanager
+def spill_lock(path, *, wait):
+    """Kernel releases the shared directory lock even if a spill writer or archiver dies."""
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
+
+
+def archive_peer_spill(payload):
+    """Atomically retire a classified peer-only spill without changing ledger order."""
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_INTENT_LEDGER") == "off":
+        return
+    sid = payload.get("session_id") or ""
+    if sid == "unknown" or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
+        return
+    try:
+        where = location(payload, sid, Path.home() / ".agents/.intent-ledger")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    if not where:
+        return
+    root, target, redirected = where
+    spill = target.with_name(target.stem + "." + sid + ".md")
+    directory = target.parent / ".peer-archive"
+    lock = target.with_name(target.name + ".lock")
+    try:
+        with spill_lock(spill, wait=False):
+            if (not target.is_file() or target.is_symlink() or not spill.is_file() or spill.is_symlink()
+                    or spill.stat().st_nlink != 1 or directory.is_symlink() or any(pending_dir(sid).glob("*.json"))):
+                return
+            lock.mkdir()
+            try:
+                if spill.stat().st_size > MAX_PEER_SPILL_BYTES:
+                    return
+                with spill.open("rb") as source:
+                    data = source.read(MAX_PEER_SPILL_BYTES + 1)
+                if len(data) > MAX_PEER_SPILL_BYTES or not peer_spill(data.decode("utf-8"), sid):
+                    return
+                archive = directory / (hashlib.sha256(data).hexdigest() + "-" + uuid.uuid4().hex)
+                if not redirected and any(git(root, "check-ignore", "-q", "--", path.relative_to(root)).returncode
+                                          for path in (spill, archive)):
+                    return
+                directory.mkdir(mode=0o700, exist_ok=True)
+                spill.rename(archive)
+            finally:
+                lock.rmdir()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+
+
 def recover(payload):
     sid = payload.get("session_id") or ""
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
@@ -229,6 +332,8 @@ def fast_submit(payload, *, pending=None, record=None):
             lock.mkdir()
             held = True
         except FileExistsError:
+            if pending is not None:
+                return ""  # Native input remains durable until canonical recovery acquires the lock.
             held = False
             target = target.with_name(target.stem + "." + sid + ".md")
             if not redirected and git(root, "check-ignore", "-q", "--", str(target.relative_to(root))).returncode:
@@ -237,9 +342,10 @@ def fast_submit(payload, *, pending=None, record=None):
             clean, redactions = pattern.subn("[REDACTED CREDENTIAL]", prompt)
             fence = "`" * max(3, max((len(m[0]) + 1 for m in re.finditer(r"`+", clean)), default=3))
             stamp = datetime.fromtimestamp(record["at"] if record else time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            mark = "> A credential-shaped value was REDACTED from this record.\n\n" if redactions else ""
+            mark = REDACTION_NOTICE + "\n\n" if redactions else ""
             body = f"\n## {stamp} · ask · session {sid}\n\n{mark}{fence}\n{clean}\n{fence}\n"
-            append_once(target, body.encode(), header=header.encode(), pending=pending, record=record)
+            with contextlib.nullcontext() if held else spill_lock(target, wait=True):
+                append_once(target, body.encode(), header=header.encode(), pending=pending, record=record)
         finally:
             if held:
                 try:
@@ -273,14 +379,35 @@ def fast_submit(payload, *, pending=None, record=None):
 
 if __name__ == "__main__":
     import sys
-    if sys.argv[1:2] == ["write"]:
-        _, _, sid, name, target = sys.argv
-        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid) or not re.fullmatch(r"\d{20}-[a-f0-9]{32}\.json", name):
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_INTENT_LEDGER") == "off":
+        raise SystemExit(0)
+    if sys.argv[1:2] in (["write"], ["spill"]):
+        _, mode, sid, name, target = sys.argv
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
             raise SystemExit(2)
-        pointer = pending_dir(sid) / name
-        record = json.loads(pointer.read_text())
-        if record.get("sid") != sid or not record.get("legacy"):
-            raise SystemExit(2)
-        append_once(Path(target), sys.stdin.buffer.read(), pending=pointer, record=record)
+        pointer = record = None
+        if name or mode == "write":
+            if not re.fullmatch(r"\d{20}-[a-f0-9]{32}\.json", name):
+                raise SystemExit(2)
+            pointer = pending_dir(sid) / name
+            record = json.loads(pointer.read_text())
+            if record.get("sid") != sid or not record.get("legacy"):
+                raise SystemExit(2)
+        target = Path(target)
+        if mode == "spill":
+            where = location({}, sid, Path.home() / ".agents/.intent-ledger")
+            if not where:
+                raise SystemExit(2)
+            root, canonical, redirected = where
+            if (target != canonical.with_name(canonical.stem + "." + sid + ".md")
+                    or target.is_symlink() or (target.exists() and target.stat().st_nlink != 1)
+                    or (not redirected and git(root, "check-ignore", "-q", "--", target.relative_to(root)).returncode)):
+                raise SystemExit(2)
+        body = sys.stdin.buffer.read()
+        with spill_lock(target, wait=True) if mode == "spill" else contextlib.nullcontext():
+            append_once(target, body, header=ledger_format()[1].encode() if mode == "spill" else b"",
+                        pending=pointer, record=record)
+    elif sys.argv[1:] == ["archive-peer-spill"]:
+        archive_peer_spill(json.load(sys.stdin))
     else:
         recover(json.load(sys.stdin))

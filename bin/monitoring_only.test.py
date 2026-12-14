@@ -47,6 +47,16 @@ print(json.dumps(prs))
 
 
 class Globs(unittest.TestCase):
+    def test_registered_bot_author_formats(self):
+        spec = {"botPrs": {"author": "app/fixture", "branchPrefix": "bot/"}}
+        pr = {"headRefName": "bot/fix", "isCrossRepository": False}
+        for login in ("fixture", "fixture[bot]", "app/fixture"):
+            with self.subTest(login=login):
+                self.assertTrue(mo.registered_bot_pr({**pr, "author": {"__typename": "Bot", "login": login}}, spec))
+        for author in ({"login": "fixture"}, {"login": "app/fixture", "__typename": "User"},
+                       {"login": "teammate", "__typename": "User"}):
+            self.assertFalse(mo.registered_bot_pr({**pr, "author": author}, spec))
+
     def test_globs_keep_single_star_inside_a_segment(self):
         spec, error = mo.validate(PATHS)
         self.assertEqual(error, "")

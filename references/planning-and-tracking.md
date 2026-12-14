@@ -310,6 +310,16 @@ DO classify a finite instruction naming one PR or thing with an end state as a t
 merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
 standing order; it ends only on Simon's later hold or cancel, never when one task completes.
 
+A finite hold naming a PR applies to that PR. A pronoun can take its target from a single PR in the
+immediately preceding native human topic. When the topic supplies no PR number, the hold keeps its
+words and remains unbound. Open PR inventory cannot supply that number.
+
+To repair a legacy feature hold whose extractor picked the wrong PR, the parent runs
+`decision_ledger.py correct-hold-binding <decision-id> <native-transcript> <frame-byte-offset> <event-uuid> --root <project>`.
+The journal records the source locator. Replay checks the original native quote and topic before
+recomputing the binding and earlier order states. If that evidence becomes unavailable, the original
+veto applies. Later holds still apply, and any merge needs its own authorization.
+
 `bin/decision_ledger.py` records each policy's typed clause, event time, scope and source in
 `.context/decisions.jsonl`. A mixed message can create both a policy and a finite task. A later
 matching hold or cancellation takes precedence even if the older grant is discovered afterwards.
@@ -324,7 +334,7 @@ A grant requires verification against the complete native typed event in the sam
 For each present or future PR, apply the typed scope and exclusions within the project's registered
 `monitoringOnly` class. Verify repository identity, the pinned current head, complete changed-file
 facts, base-side moves, required checks, CI, merge method, owner and applicable deployment permissions.
-Require an actual gate PASS on that head. The class can waive the screenshot and comparison-video
+For a verified standing SRE bot order, require the registered App author, bot branch prefix, same-repository head, CLEAN status and successful named checks. These live checks authorize that bot-only change. Other monitoring classes require an actual gate PASS on that head. The class can waive the screenshot and comparison-video
 evidence rows only. A whole-gate N/A supplies no PASS. Once those checks pass, carry out the merge
 without asking again. Each new head gets a fresh classification.
 
