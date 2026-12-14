@@ -141,6 +141,8 @@ miss that answered 403 in production for about 20 minutes).
 
 DEFAULT for a Light change (§ Size the checks to the change), a Light-sized follow-up on work already
 delivered, a question or a status ask (`KPIS.md`: same coverage and quality, fewer turns).
+DO take `/sk:work-preview-on-phone`'s orchestrator quick path when the local stack is already up:
+one `bin/phone_preview.py` call in the same turn, under 2 minutes, no worker relay or whole-stack restart.
 1. Make the change in the current turn. No spine skill, no build or verify subagent, no plan document.
 2. Run once, on the final edit (§ Verify once, at convergence): the test file covering the changed
    code, its callers' tests when the changed code is shared (`git grep -l` its exports), and the

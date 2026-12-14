@@ -1948,6 +1948,15 @@ CONTRACTS: dict[str, dict] = {
             "A verify-online or best-most-popular-practice ask, typed with typos or reordered, raises the best-practice-check signal for /sk:meta-verify-best-most-popular-approaches-online even as a question or with no edit or shell call; a Skill run of it or a WebSearch or WebFetch call honours it, and look-at-the-logs or is-the-build-online asks never match (bin/skill_match.test.py test_e).",
         ],
     },
+    "bin/phone_preview.py": {
+        "mission": "Simon gets an existing local stack's phone URL in the orchestrator turn without waiting for another worker.",
+        "purpose": "Bounded Serve setup for web and API with a Next-only restart, endpoint verification and scoped recovery.",
+        "criteria": [
+            "Pick unused tailnet ports using Serve config and workspace port claims; never replace another route or use Funnel/reset. Verify loopback and workspace ownership before sharing.",
+            "Verify the Next dev parent, cwd, UID, process birth and development lock before signalling; exclude the API from its family. Restart only Next with the tailnet public API URL and restore its local URL on verification failure.",
+            "Curl-verify web and API, return measured setup time and the actual URL within a 110-second setup budget, record private state/log/PID and a scoped teardown command. Reuse a working share without restart (bin/phone_preview.test.py).",
+        ],
+    },
     "bin/obligations.py": {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
@@ -2844,6 +2853,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Serves a local dev port to the tailnet and clears the three blockers that each "
                    "render a page which looks fine and is not, in any repo.",
         "criteria": [
+            "An existing running stack takes the orchestrator quick path in the same turn, using bin/phone_preview.py with a target under two minutes, no worker relay and no whole-stack restart. testing-strategy.md Quick path routes this case here.",
             "Beats the phone's page cache with a normal tab and a ?v=<n> query for any multi-load walk; a private tab is for a one-load check, because it loses its storage when the app is switched away.",
             "Verifies the share and its teardown by fetching every printed hostname on every tailscale "
             "node, never by `tailscale serve status`, which can read empty while the share is live.",
