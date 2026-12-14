@@ -18,8 +18,8 @@ WHAT IT DOES (one engine, hook events, no daemon):
                     An explicit typed order naming a PR ("merge #1877 and #1735", "merge if ready <url>",
                     hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR,
                     with the head the PR had then; the Haiku step adds only what that rule cannot read.
-  Stop              binds descriptive decisions to PRs that now exist (kind decision-bind). The next prompt
-                    supplies their instructions as context. Stop also follows each queued
+  Prompt / start    binds descriptive decisions to PRs that now exist (kind decision-bind), supplies changed
+                    instructions as quiet context, and follows each queued
                     merge: MERGED marks it executed; a PR the merge queue ejected (open, no queue entry) puts
                     the order back to pending for the next prompt; CLOSED moves the order to the PR
                     GitHub reports replacing it (carry: same repo, author and title tickets, body "Replaces #N"),
@@ -129,7 +129,7 @@ def append(root: Path, entry: dict) -> None:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def replay(root: Path) -> dict:
+def replay(root: Path, *, lost_notices=None) -> dict:
     """id -> decision state after replaying every valid line: status pending|superseded|executed|cancelled,
     pr (the number it is bound to), surfaced (count)."""
     out: dict = {}
@@ -145,6 +145,8 @@ def replay(root: Path) -> dict:
         except Exception:
             continue
         t = e.get("t")
+        if t == "lost" and lost_notices is not None and e.get("session"):
+            lost_notices.append(e)
         if t == "decision" and e.get("action") in ACTIONS:
             d = {**e, "status": "pending", "pr": e["target"] if re.fullmatch(r"\d+", str(e.get("target", ""))) else "",
                  "surfaced": 0}
@@ -319,15 +321,15 @@ def _haiku(kind: str, data: dict) -> dict:
         return {}
 
 
-def open_prs(root: Path) -> list:
-    deadline = time.monotonic() + 6
+def open_prs(root: Path, deadline=None) -> list:
+    deadline = time.monotonic() + 6 if deadline is None else deadline
     # Read queue facts alongside the same open PR inventory, including entries armed elsewhere.
     q = ('query($o:String!,$r:String!){repository(owner:$o,name:$r){pullRequests(first:30,states:OPEN,'
          'orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title headRefName headRefOid state '
          'mergeQueueEntry{id} autoMergeRequest{enabledAt}}}}}')
     try:
         result = subprocess.run(["gh","api","graphql","-f","query="+q,"-F","o={owner}","-F","r={repo}"],
-                                cwd=root,capture_output=True,text=True,timeout=6,check=True)
+                                cwd=root,capture_output=True,text=True,timeout=max(0,deadline-time.monotonic()),check=True)
         rows = json.loads(result.stdout)["data"]["repository"]["pullRequests"]["nodes"]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         try:
@@ -722,11 +724,11 @@ def platform_queue_wait(pr_snapshot: dict, expected_head: str) -> bool:
                 or isinstance(auto,dict) and auto.get("enabledAt"))
 
 
-def observed_queue(root, candidates, session):
+def observed_queue(root, candidates, session, state=None):
     """Fold externally armed entries into matching pending orders using the existing inventory read."""
     snapshots = {p["number"]:p.get("queue",{}) for p in candidates}
     pending = []
-    for d in ready(root,session):
+    for d in ready(root,session,state):
         snapshot = snapshots.get(d["pr"])
         if platform_queue_wait(snapshot,d.get("head","")):
             append(root,{"t":"queued","id":d["id"],"pr":d["pr"],"head":d["head"]})
@@ -735,13 +737,14 @@ def observed_queue(root, candidates, session):
     return pending
 
 
-def queue_state(root: Path, number: str, since: str = "", expected_head: str = "") -> str:
+def queue_state(root: Path, number: str, since: str = "", expected_head: str = "", deadline=None) -> str:
     """MERGED, CLOSED, QUEUED (open with a merge-queue entry or auto-merge armed: a merge run on a BEHIND PR only
     arms it), NEVER (open, and its timeline shows no queue entry or auto-merge since `since`: the run was refused or
     failed), OPEN (open, not queued: ejected) or "" when unreadable."""
+    deadline = time.monotonic()+6 if deadline is None else deadline
     try:
         p = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,url,headRefOid"], cwd=root, capture_output=True,
-                           text=True, timeout=6)
+                           text=True, timeout=max(0,deadline-time.monotonic()))
         pr = json.loads(p.stdout) if p.returncode == 0 else {}
         if pr.get("state") != "OPEN":
             return str(pr.get("state") or "")
@@ -754,7 +757,7 @@ def queue_state(root: Path, number: str, since: str = "", expected_head: str = "
              '...on AddedToMergeQueueEvent{createdAt} ...on AutoMergeEnabledEvent{createdAt}}}}}}')
         p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}", "-F", f"o={got.group(1)}", "-F",
                             f"r={got.group(2)}", "-F", f"n={got.group(3)}"], cwd=root, capture_output=True, text=True,
-                           timeout=6)
+                           timeout=max(0,deadline-time.monotonic()))
         node = ((json.loads(p.stdout) if p.returncode == 0 else {}).get("data") or {}).get("repository") or {}
         node = node.get("pullRequest") or {}
         if node.get("state") != "OPEN":
@@ -768,11 +771,10 @@ def queue_state(root: Path, number: str, since: str = "", expected_head: str = "
         return ""
 
 
-def follow_queue(root: Path, session: str = "", candidates=()) -> list:
+def follow_queue(root: Path, session: str = "", candidates=(), deadline=None) -> list:
     """Follow every queued merge (this session's, when given): MERGED marks it executed, CLOSED carries it
     to its replacement (carry) or cancels it, and a
-    PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions so the Stop
-    hook asks for the re-queue. Simon's order stands across the ejection (hooks/git-commit-guard.py standing_order)."""
+    PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions for quiet next-prompt delivery. Simon's order stands across the ejection (hooks/git-commit-guard.py standing_order)."""
     ejected = []
     snapshots = {p["number"]:p.get("queue",{}) for p in candidates}
     for d in replay(root).values():
@@ -780,7 +782,9 @@ def follow_queue(root: Path, session: str = "", candidates=()) -> list:
             continue
         if platform_queue_wait(snapshots.get(d["pr"]),d.get("head","")):
             continue
-        state = queue_state(root, d["pr"], d.get("queued_at", ""), d.get("head",""))
+        if deadline is not None and time.monotonic()>=deadline:
+            break
+        state = queue_state(root, d["pr"], d.get("queued_at", ""), d.get("head",""),deadline)
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
         elif state == "CLOSED" and not carry(root, d):
@@ -864,12 +868,12 @@ def record(root: Path, payload: dict, prs: list | None = None) -> None:
 UNEXTRACTED_TRIES = 6  # hook events a timed-out extraction is retried on before it is surfaced as lost
 
 
-def _extract(data: dict) -> tuple:
+def _extract(data: dict, timeout=HAIKU_S) -> tuple:
     """(verdict, failed): the decision-extract verdict ({} when it has none), and whether the model step itself
     timed out or failed (ok None from a call that ran), as opposed to finding no decision or being switched off."""
     try:
         import haiku_judge
-        v = haiku_judge.judge("decision-extract", data, timeout=HAIKU_S)
+        v = haiku_judge.judge("decision-extract", data, timeout=timeout)
     except Exception:
         return {}, True
     if v.get("ok") is True and isinstance(v.get("data"), dict):
@@ -880,7 +884,7 @@ def _extract(data: dict) -> tuple:
 def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
     """Extract again every signed `unextracted` prompt (a timed-out decision-extract on a message holding a merge
     verb) that no later `extracted` or `lost` record closes; log its decisions exactly as record() would. After
-    UNEXTRACTED_TRIES failed tries it is marked lost and returned, so the Stop hook names it instead of dropping it.
+    UNEXTRACTED_TRIES failed tries it is marked lost for quiet delivery on the next prompt.
     Newest first, and no new try once `budget_s` has passed, so one hook stays inside its settings.json timeout."""
     try:
         lines = (root / STORE).read_text(encoding="utf-8").splitlines()
@@ -905,11 +909,12 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
         if time.monotonic() - started > budget_s:
             break
         data = e.get("data") or {}
-        got, failed = _extract(data)
+        got, failed = _extract(data, timeout=max(0,budget_s-(time.monotonic()-started)))
         if failed:
             append(root, {"t": "extract_try", "id": i})
             if tries.get(i, 0) + 1 >= UNEXTRACTED_TRIES:
-                append(root, {"t": "lost", "id": i})
+                append(root, {"t": "lost", "id": i, "session": e.get("session",""),
+                              "message":str(data.get("message") or "")[:200]})
                 lost.append(str(data.get("message") or "")[:200])
             continue
         _log_extracted(root, str(e.get("session") or ""), str(data.get("message") or ""), got,
@@ -966,11 +971,11 @@ def bind(root: Path, candidates: list) -> None:
                           "head": next(c.get("head","") for c in cands if c["number"]==pr)})
 
 
-def ready(root: Path, session: str = "") -> list:
+def ready(root: Path, session: str = "", state=None) -> list:
     """Pending bound merges to surface. Given a session, only those logged from that session's own prompts: the
     store is per project, and another session reading one as its own order is the failure this prevents
     (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
-    return [d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
+    return [d for d in (replay(root) if state is None else state).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
             and not orders_nothing(d.get("quote", "")) and not (session and d.get("session") and d["session"] != session)]
 
 
@@ -1126,34 +1131,33 @@ def main(argv: list) -> int:
             return 0
         try:
             payload = json.loads(sys.stdin.read() or "{}")
-            root = root_of(payload.get("cwd"))
             event = payload.get("hook_event_name")
-            if event == "UserPromptSubmit":
-                prs = open_prs(root)
-                record(root, payload, prs)
+            if event not in ("UserPromptSubmit","SessionStart","PostToolUse"):
+                return 0
+            root = root_of(payload.get("cwd"))
+            if event in ("UserPromptSubmit","SessionStart"):
+                deadline = time.monotonic()+6
+                prs = open_prs(root,deadline)
+                retry_unextracted(root,budget_s=max(0,deadline-time.monotonic()))
+                if event=="UserPromptSubmit":
+                    record(root, payload, prs)
                 retire(root, {p["number"] for p in prs})
                 carry_sweep(root)
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                mine = observed_queue(root,prs,str(payload.get("session_id") or ""))
-                out = prompt_text(root, mine)
+                from obligations import quiet_context
+                sid = str(payload.get("session_id") or "")
+                follow_queue(root,sid,prs,deadline)
+                lost = []
+                state = replay(root, lost_notices=lost)
+                mine = observed_queue(root, prs, sid, state)
+                rows = [(d["id"],surface_text([d])) for d in mine]
+                rows.extend((e["id"], "Review the original merge request. Extraction timed out: " + e["message"])
+                            for e in lost if e.get("session")==sid)
+                out = quiet_context(root,sid,"decisions",rows)
                 if out:
                     print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
-                    sys.stdout.flush()
-                mark_prompted(root, mine)
-            elif event == "Stop":
-                lost = retry_unextracted(root)
-                if lost and not payload.get("stop_hook_active"):
-                    print(json.dumps({"decision": "block", "reason": "Simon's message may order a merge, but its "
-                                      "decision could not be read after %d tries: \"%s\". Read it yourself and carry "
-                                      "it out, or ask him which PR it means." % (UNEXTRACTED_TRIES, lost[0][:120])}))
-                    return 0
-                prs = open_prs(root)
-                bind(root, prs)
-                session = str(payload.get("session_id") or "")
-                follow_queue(root, session, prs)
-                observed_queue(root,prs,session)
             elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
                 m = re.search(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b", str((payload.get("tool_input") or {}).get("command", "")))
                 if m and not (payload.get("tool_response") or {}).get("interrupted"):
