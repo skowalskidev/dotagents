@@ -120,6 +120,288 @@ for query, want in (("gh run view 123", "run"), ("gh issue edit 5 --title status
 red = db.redact('{"password":"fixture-pass", "db_token": abc123, "name": "ok"}' + "\nAPI_KEY=xyz")
 check("fixture-pass" not in red and "abc123" not in red and "xyz" not in red and '"ok"' in red, f"field redaction: {red}")
 
+
+# Automatic task runner: a checkpoint deferred in quiet hours runs at :36 and replies directly.
+import copy
+import json
+from pathlib import Path
+from unittest import mock
+
+TEMPLATE = {"id": "arm-counts", "capability": "supabase.read", "adapter": "supabase-sql",
+            "cost": "unmetered", "query": "select arm, count(*) as n from public.events group by arm",
+            "columns": ["arm", "n"]}
+CONFIG = {"version": 1, "task": "watch-12", "terminal": "box/t4", "terminal_birth": 42,
+          "session_id": "original-session", "cwd": "/fixture/repo", "origin": "https://example.invalid/o/r",
+          "boundary": "work", "project": "fixture", "expires": "2026-12-01T15:00:00+00:00",
+          "templates": [TEMPLATE], "supabase_ref": "fixture", "token_env": "FIXTURE_TOKEN"}
+BLOCK = "DATA REQUEST:\n- capability: supabase.read | query: template:arm-counts | answers: arm counts | why: checkpoint | request-id: checkpoint-15\n"
+with tempfile.TemporaryDirectory() as d:
+    clock = [AT.replace(minute=25)]
+    executions, deliveries, audits = [], [], []
+    def execute(config, template, **kwargs):
+        executions.append(template["id"])
+        return {"verdict": "ran", "rows": [{"arm": "new", "n": 200, "email": "private@example.com", "user_id": "private-id"}],
+                "route": {"provider": "supabase", "route": "supabase-mgmt"}}
+    broker = db.TaskBroker(CONFIG, execute=execute, send=lambda terminal, body: deliveries.append((terminal, body)),
+                           audit=audits.append, now=lambda: clock[0], log=os.path.join(d, "r.jsonl"), key=b"fixture-key")
+    broker.collect(BLOCK, 3)
+    broker.step()
+    check(not executions and not deliveries and broker.pending, "quiet request ran or was lost")
+    clock[0] = AT.replace(minute=36)
+    broker.step()
+    check(executions == ["arm-counts"] and len(deliveries) == 1 and not broker.pending,
+          "deferred checkpoint did not execute exactly once after quiet hours")
+    check(deliveries[0][0] == "box/t4" and "200" in deliveries[0][1], "result did not reach the worker directly")
+    check("private@example.com" not in deliveries[0][1] and "private-id" not in deliveries[0][1]
+          and '"email"' not in deliveries[0][1], "unredacted PII column escaped the projection boundary")
+    check(len(audits) == 1 and audits[0] == "BROKER watch-12 box/t4 ran", "audit was not one sanitized line")
+    broker.collect(BLOCK, 4)
+    broker.step()
+    check(len(executions) == 1, "a repeated request-id executed twice")
+    broker.collect("DATA REQUEST:\n- capability: supabase.read | query: update public.events set n=0 | answers: x | why: x\n", 5)
+    broker.step()
+    check(len(executions) == 1 and "refused" in deliveries[-1][1], "a write reached the automatic executor")
+    broker.collect("DATA REQUEST:\n- capability: supabase.read | query: select arbitrary() | answers: x | why: x\n", 6)
+    broker.step()
+    check(len(executions) == 1 and "home-approved" in deliveries[-1][1], "untemplated read reached the executor")
+    check(db.count("watch-12", broker.log).startswith("used the home machine for 1 data requests"),
+          "automatic read was absent from the existing hand-back counter")
+    rows = [json.loads(line) for line in Path(broker.log).read_text().splitlines()]
+    receipt = next(row for row in rows if row.get("t") == "data-broker-result")
+    check(db.verify_result_receipt(receipt, b"fixture-key"), "home result receipt does not verify")
+    forged = copy.deepcopy(receipt); forged["result"][0]["n"] = 0
+    check(not db.verify_result_receipt(forged, b"fixture-key"), "changed data retained a valid result receipt")
+    forged = copy.deepcopy(receipt); forged["scope"] = {"original_pr": 99}
+    check(not db.verify_result_receipt(forged, b"fixture-key"), "scope forgery retained a valid result receipt")
+
+# The adapter uses the actual registry boundary and read-only HTTP endpoint, never worker command text.
+class Registry:
+    origin = staticmethod(lambda cwd: CONFIG["origin"])
+    select = staticmethod(lambda cwd, **kw: (None, {"project": "fixture", "monitor": {"supabase": {"ref": "fixture", "tokenEnv": "FIXTURE_TOKEN"}}}, "work"))
+    resolve = staticmethod(lambda cap, cwd, **kw: ([{"provider": "supabase", "route": "supabase-mgmt", "kind": "api"}], "work", "fixture"))
+    locate = staticmethod(lambda *args: ({}, {}, "fixture"))
+    route_windows = staticmethod(lambda *args: [])
+    quiet_block = staticmethod(lambda *args: None)
+    as_list = staticmethod(lambda value: value if isinstance(value, list) else [value] if value else [])
+    secret_location = staticmethod(lambda raw: {"var": ["FIXTURE_TOKEN"]})
+    route_env = staticmethod(lambda *args, **kw: {"FIXTURE_TOKEN": "fixture-not-a-real-key"})
+    records = []
+    record = staticmethod(lambda *args, **kw: Registry.records.append((args, kw)))
+class Response:
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def read(self, size): return b'[{"arm":"new","n":200}]'
+requests = []
+def opener(request, **kwargs):
+    requests.append(request)
+    return Response()
+config = dict(CONFIG)
+result = db.execute_template(config, TEMPLATE, registry=Registry, opener=opener, now=AT)
+check(result["verdict"] == "ran" and len(requests) == 1, "automatic read did not use the registry adapter")
+check(requests[0].full_url.endswith("/database/query/read-only")
+      and json.loads(requests[0].data)["query"] == "set local statement_timeout = '15s'; " + TEMPLATE["query"], "adapter did not enforce the provider read-only endpoint")
+with mock.patch.object(Registry, "quiet_block", return_value=("quiet", None)):
+    result = db.execute_template(config, TEMPLATE, registry=Registry, opener=opener, now=AT)
+check(result["verdict"] == "deferred" and len(requests) == 1, "connector-specific quiet gate was bypassed")
+with mock.patch.object(Registry, "resolve", return_value=([], "personal", "fixture")):
+    try:
+        db.execute_template(config, TEMPLATE, registry=Registry, opener=opener, now=AT)
+        check(False, "cross-boundary route accepted")
+    except ValueError:
+        pass
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d) / "watch.json"
+    path.write_text(json.dumps(CONFIG)); path.chmod(0o600)
+    loaded = db.load_service_config(path, now=AT, registry=Registry)
+    check(loaded["project"] == "fixture", "valid home-owned template refused")
+    path.chmod(0o644)
+    try:
+        db.load_service_config(path, now=AT, registry=Registry)
+        check(False, "publicly readable task template accepted")
+    except ValueError:
+        pass
+    path.chmod(0o600)
+    metered = copy.deepcopy(CONFIG); metered["templates"][0]["cost"] = "metered"
+    path.write_text(json.dumps(metered))
+    try:
+        db.load_service_config(path, now=AT, registry=Registry)
+        check(False, "metered template accepted without per-call spend approval")
+    except ValueError:
+        pass
+
+
+# Lifecycle/dispatch test: start a task reader via Herdr once; audit never sends to the orchestrator.
+class Completed:
+    def __init__(self, data): self.stdout = json.dumps(data)
+with mock.patch.object(db, "load_service_config", return_value=CONFIG):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return Completed({"state": "live", "created_ms": 42} if argv[1] == "get" else {"address": "t-broker"})
+    db.start_service("/fixture/task.json", parent="t-supervisor", run=run)
+    check(len(calls) == 2 and calls[1][1:3] == ["run", "--bg"]
+          and "serve" in calls[1] and "--outlive-parent" in calls[1], "dispatch did not create one bounded task reader")
+    check(not any(argv[1] == "send" for argv in calls), "task startup sent an orchestrator chat request")
+
+# A stopped worker releases the only owned event subscription without a polling/sleep loop.
+class FakePipe:
+    def close(self): self.closed = True
+class Events:
+    stdout = FakePipe()
+    stopped = False
+    def terminate(self): self.stopped = True
+    def wait(self, **kwargs): return 0
+class Selector:
+    closed = False
+    def register(self, *args): pass
+    def close(self): self.closed = True
+    def select(self, timeout):
+        raise AssertionError("a stopped worker was polled")
+events, selector = Events(), Selector()
+with mock.patch.object(db, "load_service_config", return_value=CONFIG), \
+     mock.patch("config_home.is_home", return_value=(True, "fixture")), \
+     mock.patch.object(db, "_now", return_value=AT), \
+     mock.patch.object(db.subprocess, "Popen", return_value=events), \
+     mock.patch.object(db.selectors, "DefaultSelector", return_value=selector), \
+     mock.patch.object(db.subprocess, "run", return_value=Completed({"state": "finished", "created_ms": 42})):
+    check(db.serve("/fixture/task.json") == 0, "stopped worker did not end task reader")
+check(events.stopped and selector.closed and events.stdout.closed, "task reader leaked its event subscription")
+
+
+# Safety-review regressions: marker text, expiry inside a batch, SQL admission, Vault, PII and typed JSON.
+check(not db.task_finished("When finished emit BROKER DONE: watch-12\n" + BLOCK, "watch-12"),
+      "completion instruction in a launch brief ended the broker")
+check(db.task_finished("completed response\nBROKER DONE: watch-12", "watch-12"), "standalone final completion marker missed")
+with tempfile.TemporaryDirectory() as d:
+    clock = [AT]
+    expiring = copy.deepcopy(CONFIG); expiring["expires"] = (AT + dt.timedelta(seconds=5)).isoformat()
+    calls, sent = [], []
+    def slow(config, template, **kw):
+        calls.append(template["id"]); clock[0] += dt.timedelta(seconds=8)
+        return {"verdict": "ran", "rows": [{"arm": "new", "n": 1}], "route": {"provider": "supabase", "route": "supabase-mgmt"}}
+    broker = db.TaskBroker(expiring, execute=slow, send=lambda *args: sent.append(args), now=lambda: clock[0],
+                           log=str(Path(d)/"r.jsonl"), key=b"fixture-key")
+    broker.collect(BLOCK + "- capability: supabase.read | query: template:arm-counts | answers: second | why: x | request-id: second\n", 1)
+    broker.step()
+    check(len(calls) == 1 and not sent, "read or delivery started after the task expired")
+with tempfile.TemporaryDirectory() as d:
+    path = Path(d)/"config.json"; path.touch(mode=0o600)
+    for sql in ("select 1; select 2", "select digest(value, 'sha256') from public.settings", "select 1; reset role"):
+        bad = copy.deepcopy(CONFIG); bad["templates"][0]["query"] = sql; path.write_text(json.dumps(bad))
+        try:
+            db.load_service_config(path, now=AT, registry=Registry)
+            check(False, "unsafe SQL template admitted: " + sql)
+        except (ValueError, db._MONITOR.ProbeError):
+            pass
+    bad = copy.deepcopy(CONFIG); bad["templates"][0]["columns"] += ["api_key", "ssn"]; path.write_text(json.dumps(bad))
+    try:
+        db.load_service_config(path, now=AT, registry=Registry)
+        check(False, "sensitive columns admitted")
+    except ValueError:
+        pass
+    log = Path(d)/"existing.jsonl"; log.touch(mode=0o644); log.chmod(0o644)
+    db._log([{"t":"fixture"}], str(log))
+    check(log.stat().st_mode & 0o777 == 0o600, "existing broadly-readable log was not tightened")
+with mock.patch.object(Registry, "secret_location", return_value={"store":"vault", "env":"FIXTURE_TOKEN"}):
+    result = db.execute_template(CONFIG, TEMPLATE, registry=Registry, opener=opener, now=AT)
+check(result["verdict"] == "ran", "valid Vault-backed read route refused before credential loader")
+with tempfile.TemporaryDirectory() as d:
+    sent = []
+    def huge(config, template, **kw):
+        return {"verdict":"ran", "rows":[{"arm":"new", "n":1234567890, "api_key":"fixture-sensitive", "ssn":"fixture-sensitive"}],
+                "route":{"provider":"supabase", "route":"supabase-mgmt"}}
+    broker = db.TaskBroker(CONFIG, execute=huge, send=lambda t,m: sent.append(m), now=lambda: AT,
+                           log=str(Path(d)/"r.jsonl"), key=b"fixture-key")
+    broker.collect(BLOCK, 1); broker.step()
+    delivered = json.loads(sent[0].split("\n",1)[1])["result"]
+    receipt = next(json.loads(line) for line in Path(broker.log).read_text().splitlines() if '"t": "data-broker-result"' in line)
+    check(delivered == receipt["result"] == [{"arm":"new", "n":1234567890}], "typed delivery changed signed numeric aggregates")
+    check(db.project_rows([{"api_key":"x", "ssn":"y"}], ["api_key","ssn"]) == [{}], "explicit PII allowlist bypassed projection")
+
+# Checkpoint arguments are typed home bindings, not SQL interpolation. Nested schemas keep only approved data.
+rollout = copy.deepcopy(CONFIG); rollout["rollout_scope"] = {"exposed_at":"2026-12-01T09:00:00Z", "original_merge_sha":"a"*40}
+checkpoint = dict(TEMPLATE, bindings="rollout-checkpoint", query="select $1::timestamptz,$2::timestamptz,$3::text")
+bound = db.bind_template(checkpoint, rollout, {"checkpoint-minutes":"15"}, AT)
+check(bound["parameters"] == ["2026-12-01T09:00:00+00:00","2026-12-01T09:15:00+00:00","a"*40], "checkpoint parameters were not generated on home")
+for request in ({"checkpoint-minutes":"15; drop table x"}, {"checkpoint-minutes":"16"}, {"checkpoint-minutes":"15","day-offset":"8"}):
+    try:
+        db.bind_template(checkpoint, rollout, request, AT)
+        check(False,"invalid checkpoint input accepted")
+    except ValueError:
+        pass
+schema = {"checkpoint":{"type":"object","properties":{"window":{"type":"object","properties":{"t0":{"type":"string","format":"date-time"}}},
+          "arms":{"type":"array","items":{"type":"object","properties":{"arm":{"enum":["new","control"]},"n":{"type":"integer"}}}}}}}
+rows = db.project_rows([{"checkpoint":{"window":{"t0":"2026-12-01T09:00:00Z","email":"private@example.com"},
+                       "arms":[{"arm":"new","n":200,"api_key":"x"}],"ssn":"x"}}], ["checkpoint"], schema)
+check(rows == [{"checkpoint":{"window":{"t0":"2026-12-01T09:00:00+00:00"},"arms":[{"arm":"new","n":200}]}}], "nested projection lost safe data or exposed extra fields")
+logs_template = db.bind_template(dict(TEMPLATE, adapter="supabase-logs", bindings="rollout-checkpoint"), rollout,
+                                 {"checkpoint-minutes":"15","day-offset":"2"}, AT)
+result = db.execute_template(CONFIG, logs_template, registry=Registry, opener=opener, now=AT)
+check(result["verdict"] == "ran" and requests[-1].get_method() == "GET" and "/analytics/endpoints/logs?" in requests[-1].full_url
+      and "2026-11-29" in db.urllib.parse.unquote(requests[-1].full_url), "logs adapter did not use fixed SQL with a validated shifted window")
+
+
+with tempfile.TemporaryDirectory() as d:
+    bundle = Path(d)/"bundle.json"; bundle.touch(mode=0o600)
+    bundle.write_text(json.dumps({"version":1,"templates":[TEMPLATE]}))
+    with mock.patch("config_home.is_home", return_value=(True,"fixture")), \
+         mock.patch.dict(os.environ, {"DECISION_LEDGER_HOME":str(Path(d)/"key-home")}):
+        registration = db.register_templates(bundle, str(Path(d)/"registration.jsonl"))
+    check(registration["active"] is False and registration["registered"] == ["arm-counts"],
+          "template registration activated a pending rollout")
+
+
+# Final confirmation regressions: actual credential SQL, simple-query typed binds, all eight log windows and provider errors.
+try:
+    db.validate_templates([dict(TEMPLATE, query="select password as n from public.settings")])
+    check(False,"credential query hidden by a neutral alias was admitted")
+except ValueError:
+    pass
+result = db.execute_template(rollout, bound, registry=Registry, opener=opener, now=AT)
+outbound = json.loads(requests[-1].data)
+check(result["verdict"] == "ran" and "parameters" not in outbound and "$1" not in outbound["query"]
+      and "2026-12-01T09:00:00+00:00" in outbound["query"] and "statement_timeout" in outbound["query"],
+      "checkpoint mixed extended bind parameters with multiple SQL commands")
+check(db.inline_checkpoint_parameters("select '$1' as literal, $1 as bound, $2, $3", bound["parameters"]).startswith("select '$1' as literal, '2026"),
+      "typed literal serialization modified a quoted placeholder")
+with tempfile.TemporaryDirectory() as d:
+    config = copy.deepcopy(rollout); config["templates"] = [dict(TEMPLATE, adapter="supabase-logs", bindings="rollout-checkpoint")]
+    broker = db.TaskBroker(config, log=str(Path(d)/"r.jsonl"), key=b"fixture-key", now=lambda:AT)
+    screen = "DATA REQUEST:\n" + "".join("- capability: supabase.read | query: template:arm-counts | answers: x | why: x | request-id: checkpoint-15 | checkpoint-minutes: 15 | day-offset: %d\n" % offset for offset in range(8))
+    broker.collect(screen,1); broker.collect(screen,1)
+    check(len(broker.pending)==8,"log offsets disappeared or exact replay duplicated a window")
+class ErrorResponse(Response):
+    def read(self,size): return b'{"error":"fixture query failed","result":[]}'
+result = db.execute_template(CONFIG, TEMPLATE, registry=Registry, opener=lambda *a,**kw:ErrorResponse(), now=AT)
+check(result["verdict"] == "refused" and "rows" not in result,"provider error became a signed empty observation")
+for names in ("FIXTURE_TOKEN", ["FIXTURE_TOKEN"]):
+    with mock.patch.object(Registry,"secret_location",return_value={"store":"vault","env":names}):
+        result = db.execute_template(CONFIG,TEMPLATE,registry=Registry,opener=opener,now=AT)
+    check(result["verdict"] == "ran","Vault variable list form was refused")
+with mock.patch.object(db,"load_service_config",return_value=dict(CONFIG,task="A-very-long-checkpoint-task-name")):
+    calls=[]
+    def native(argv,**kw):
+        calls.append(argv)
+        return Completed({"state":"live","created_ms":42} if argv[1]=="get" else {"address":"t-broker"})
+    db.start_service("/fixture/config.json",run=native)
+    name=calls[-1][calls[-1].index("--name")+1]
+    check(len(name)<=32 and db.re.fullmatch(r"[a-z0-9_-]+",name) and "--no-notify" in calls[-1],
+          "broker startup violates Herdr names or sends parent exit notifications")
+
+
+# A native completion label closes a worker task even with TUI footers; no new read is started.
+events, selector = Events(), Selector()
+with mock.patch.object(db,"load_service_config",return_value=CONFIG), \
+     mock.patch("config_home.is_home",return_value=(True,"fixture")), \
+     mock.patch.object(db,"_now",return_value=AT), \
+     mock.patch.object(db.subprocess,"Popen",return_value=events) as popen, \
+     mock.patch.object(db.selectors,"DefaultSelector",return_value=selector), \
+     mock.patch.object(db.subprocess,"run",return_value=Completed({"state":"live","created_ms":42,"labels":{"broker.done":"watch-12"}})):
+    check(db.serve("/fixture/config.json")==0,"native task-done metadata was ignored")
+    check(popen.call_args.kwargs.get("bufsize")==0 and "text" not in popen.call_args.kwargs,
+          "event stream reintroduced text read-ahead buffering")
+check(events.stopped and selector.closed,"completion metadata leaked the subscription")
+
 for f in failures:
     print("FAIL", f)
 print(f"data_broker: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")

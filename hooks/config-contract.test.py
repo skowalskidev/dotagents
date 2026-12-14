@@ -94,7 +94,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 CRITERIA: list[tuple[str, str]] = [
     ("guarded-rollback-keeps-native-proof", "Automatic rollback requires source-bound HARD/SRM evidence, native deployment ownership, exact reverse trees and the unchanged pinned merge bar."),
 
-
+    ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
@@ -4071,6 +4071,15 @@ def check_guarded_rollback_keeps_native_proof() -> None:
     ledger = read("bin/decision_ledger.py")
     check("guarded_rollback.capture_merges(payload)" in ledger,
           "Native merge/deploy execution receipts are no longer captured")
+
+def check_broker_task_runner_keeps_boundary() -> None:
+    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/data_broker.test.py")], capture_output=True, text=True, timeout=60)
+    check(result.returncode == 0, "Task broker regression tests failed: " + result.stdout + result.stderr)
+    text = " ".join(read("references/connectors-setup.md").split())
+    for phrase in ("bounded event-driven runner", "10 hours or 100 reads", "BROKER DONE:",
+                   "unique `request-id`", "15-second statement timeout", "servers keyless",
+                   "Simon explicitly authorizes", "never a read request in its chat"):
+        check(phrase in text, "Remote data runner policy lost: " + phrase)
 
 
 def check_guarded_rollout_controls_before_rollback() -> None:
