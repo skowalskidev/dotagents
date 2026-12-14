@@ -278,6 +278,18 @@ def main() -> int:
                                capture_output=True, timeout=20)
             expect('action-needed CLI '+text.splitlines()[0], r.returncode, want)
 
+    with tempfile.TemporaryDirectory() as td:
+        draft = Path(td)/'tables.md'
+        for text, want in [('- #1605 combined\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n  Folding in: #1974', 1),
+                           ('| A | B |\n|---|---|\n| 1 | 2 |\nFolding in: #1974', 1),
+                           ('Intro\n| A | B |\n|---|---|', 1),
+                           ('Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFolding in: #1974', 0),
+                           ('```md\n  | A | B |\n  text\n```', 0)]:
+            draft.write_text(text)
+            r = subprocess.run([sys.executable, str(CHECK), 'check-markdown', str(draft)],
+                               text=True, capture_output=True, timeout=20)
+            expect('Markdown table CLI', r.returncode, want)
+
     for f in FAILURES:
         print(f"FAIL {f}")
     print(f"{'ok' if not FAILURES else 'FAILED'}: outbound-message-guard ({len(FAILURES)} failures)")

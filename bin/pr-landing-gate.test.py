@@ -27,6 +27,14 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
+# Shared check is enforced on fetched PR bodies too, independent of any other gate row.
+TABLE_BAD = '- #1605 combined work\n  | Change | Before | After | Why |\n  |---|---|---|---|\n  | Fold | A | B | Faster |\n  Folding in: #1974'
+check(any(row.startswith('Markdown tables:') for row in gate.check_body(TABLE_BAD, '', 0)),
+      'PR body accepted an indented list table and glued continuation text')
+check(not gate.markdown_table_problems('| A | B |\n|---|---|\n| 1 | 2 |\n\nFolding in: #1974'),
+      'top-level table with blank-separated prose was refused')
+
+
 PASSING = """## TLDR
 
 | Change (biggest impact first) | Before | After | Why |

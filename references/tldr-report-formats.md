@@ -341,6 +341,14 @@ sessions in the 14 days to 27 Nov 2026, because answers outside the full workflo
 
 ## Data table
 
+**DO start every Markdown table at column 0, outside any list, with a blank line before and after.**
+Never put indented continuation text immediately after a table; end the table, add a blank line,
+then write that text at column 0. This applies to chat tables and PR bodies/templates alike.
+Run `python3 ~/.agents/bin/outbound_message.py check-markdown <draft-file>` before sending or writing
+one. The fetched PR-body landing gate imports the same check. TEST: the #1605 list-table followed
+by an indented "Folding in:" line fails; a top-level table separated from prose by blank lines passes.
+Literal fenced examples are exempt.
+
 The pointer lives in `rules/communication.md` § Answer first. This section owns the shape of any table
 that goes to Slack, a chat or an email, and of any figures table shown to Simon.
 

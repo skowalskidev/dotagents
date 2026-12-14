@@ -103,6 +103,30 @@ def action_needed_problems(text: str) -> list[str]:
                 found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
     return found
 
+def markdown_table_problems(text: str) -> list[str]:
+    """Render-safe Markdown tables, outside literal fenced examples, with original line numbers."""
+    found, fence, previous, was_row = [], '', '', False
+    for i, line in enumerate(text.splitlines(), 1):
+        mark = FENCE.match(line.strip())
+        if fence:
+            if _closes(line.strip(), fence):
+                fence = ''
+            previous, was_row = '', False
+            continue
+        row = bool(re.match(r'^\s*\|', line))
+        if row:
+            if re.match(r'^\s+\|', line):
+                found.append(f'line {i}: table row is indented; start at column 0 outside the list')
+            if previous.strip() and not was_row:
+                found.append(f'line {i}: table needs a blank line before it')
+        elif was_row and line.strip():
+            found.append(f'line {i}: non-table text follows a table without a blank line')
+        if mark:
+            fence = mark.group(1)
+        previous, was_row = line, row
+    return found
+
+
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "
        "words, a figure in its own bullet rather than in parentheses; at most 5 lines in all. e.g.\n"
        "  Suggest variant B for every new visitor; it earns more per visitor.\n"
@@ -159,7 +183,7 @@ def line_words(line: str) -> int:
 
 def problems(text: str) -> list[str]:
     lines = counted_lines(text)
-    found = action_needed_problems(text)
+    found = action_needed_problems(text) + markdown_table_problems(text)
     n_words = sum(len(ln.split()) for ln in lines)
     if len(lines) > MAX_LINES or n_words > MAX_WORDS:
         found.append(f"{len(lines)} lines and {n_words} words, over the cap of {MAX_LINES} lines "
@@ -186,16 +210,17 @@ def send_approval(text: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] not in ("check", "check-action"):
-        print("usage: outbound_message.py check|check-action <file|->", file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in ("check", "check-action", "check-markdown"):
+        print("usage: outbound_message.py check|check-action|check-markdown <file|->", file=sys.stderr)
         return 2
     text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text()
-    found = action_needed_problems(text) if argv[0] == 'check-action' else problems(text)
+    found = (markdown_table_problems(text) if argv[0] == 'check-markdown' else
+             action_needed_problems(text) + markdown_table_problems(text) if argv[0] == 'check-action' else problems(text))
     if not found:
         print("ok")
         return 0
-    if argv[0] == 'check-action':
-        print('action: ' + '; '.join(found))
+    if argv[0] != 'check':
+        print('format: ' + '; '.join(found))
         return 1
     print("over: " + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
     return 1

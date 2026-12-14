@@ -86,6 +86,10 @@ affected on deploy:
 
 ## The rest of the body
 
+- DO follow `references/tldr-report-formats.md` § Data table for every template table: column 0,
+  outside lists, with blank lines on both sides. Run `bin/outbound_message.py check-markdown <body-file>`
+  before each write; the fetched `pr-landing-gate.py` body check enforces the same shared lint.
+
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one
