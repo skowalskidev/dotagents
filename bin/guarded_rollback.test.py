@@ -706,6 +706,61 @@ class InverseProof(unittest.TestCase):
             self.assertFalse(gr.exact_inverse(root, original, base, extra))
 
 
+class ReaderIntegration(unittest.TestCase):
+    def test_real_history_adapter_uses_real_verified_read_helper_offline(self):
+        import connector_registry as cr
+        import rollout_sources as rs
+        at=dt.datetime(2026,12,15,3,5,tzinfo=dt.timezone.utc)
+        window=["2026-12-15T02:00:00+00:00","2026-12-15T03:00:00+00:00"]
+        scope=dict(receipt()["scope"],exposed_at=window[0],mitigation_mode="manual",
+                   original_deploy_run_id=1,original_deploy_run_attempt=1,original_deploy_job_ids=[101])
+        template=dict(id="fixture.history.v1",capability="github.read",role="rollout-deploy-history",
+            adapter="github-deploy-history",query="github-deploy-history",cost="unmetered",bindings="rollout-checkpoint",
+            window=window,columns=sorted(rs.DEPLOY_COLUMNS),schema=rs.schema("github-deploy-history"),
+            workflows=[dict(file="deploy.yml",blob_sha=C,mutation_jobs=[dict(name="database",steps=["Apply migrations"])])])
+        config=dict(version=1,task="integration",terminal="fixture/t1",terminal_birth=1,session_id="fixture",
+            cwd="/fixture",origin="https://example.invalid/acme/app",boundary="work",project="fixture",
+            expires="2026-12-15T04:00:00Z",rollout_scope=scope,templates=[template])
+        route=dict(provider="github",route="fixture-native",kind="cli",readOnly=True)
+        calls=[]
+        def transport(args,**kwargs):
+            if args[1:3]==["auth","token"]:
+                return subprocess.CompletedProcess(args,0,"fixture-private-value\n","")
+            if args==["gh","api","user"]:
+                return subprocess.CompletedProcess(args,0,'{"login":"session-account"}',"")
+            self.assertEqual(len(args),3)
+            self.assertEqual(args[:2],["gh","api"])
+            endpoint=args[2]
+            self.assertTrue(endpoint.startswith("repos/acme/app/"))
+            calls.append(endpoint)
+            if "/contents/" in endpoint: body=dict(sha=C)
+            elif "/actions/workflows/" in endpoint:
+                body=dict(total_count=1,workflow_runs=[dict(id=1,head_sha=A,run_attempt=1,status="completed",
+                    updated_at=window[1],created_at="2020-01-01T00:00:00Z")])
+            elif "/jobs?" in endpoint:
+                body=dict(total_count=1,jobs=[dict(id=101,run_id=1,head_sha=A,name="database",steps=[dict(
+                    name="Apply migrations",started_at="2026-12-15T01:55:00Z",completed_at="2026-12-15T02:05:00Z",
+                    status="completed",conclusion="success")])])
+            else: raise AssertionError("unexpected fixture endpoint")
+            return subprocess.CompletedProcess(args,0,json.dumps(body),"")
+        with patch.object(cr,"origin",return_value=config["origin"]), \
+             patch.object(cr,"resolve",return_value=([route],"work","fixture")) as resolve, \
+             patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),"fixture")), \
+             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=False), \
+             patch.object(cr,"quiet_now",return_value=at),patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=transport):
+            result=data_broker.execute_template(config,template,registry=cr,now=at)
+            resolve.assert_any_call("github.read","/fixture")
+        self.assertEqual(result["verdict"],"ran")
+        self.assertEqual(result["route"],dict(provider="github",route="fixture-native"))
+        self.assertTrue(calls)
+        row=result["rows"][0]
+        self.assertFalse(row["read_complete"])
+        self.assertGreaterEqual(row["source_gap_count"],1)
+        signed=data_broker.result_receipt(config,template,result["rows"],result["route"],now=at)
+        self.assertTrue(data_broker.verify_result_receipt(signed))
+        self.assertEqual(gr.action(signed),"none")
+
+
 class ScopedWrites(unittest.TestCase):
     def test_github_quiet_window_precedes_token_and_identity(self):
         import connector_registry as cr
