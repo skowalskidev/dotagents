@@ -20,6 +20,9 @@ import worker_launch
 
 class ConnectorFirstTests(unittest.TestCase):
     def setUp(self):
+        admission = patch.object(worker_launch, 'update_admission', return_value=contextlib.nullcontext(True))
+        admission.start()
+        self.addCleanup(admission.stop)  # transport/lock behavior is covered by herdr_update.test.py
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
