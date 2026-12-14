@@ -532,7 +532,8 @@ def cpu_speed(machine):
     """Published GB6 single-core x guest-visible physical cores; clock is a labelled last fallback.
 
     Similar GHz do not mean similar IPC across generations (i7-7500U versus EPYC 9355P).
-    Clock estimates use the cached models' median GB6 points/MHz, or 1 point/MHz with no reference.
+    Clock estimates use the cached models' median GB6 points/MHz. Raw MHz units apply only
+    when the cache contains no GB6 score; a mixed fleet without a clock reference stays unknown.
     A suspect-only CPU duty observation discounts the score; it never claims to be a GB6 run.
     """
     hw=(machine.get('audit') or {}).get('hardware') or {}
