@@ -10,8 +10,8 @@ holding an item for him ends on that item with no learning note.
 
 ## End-of-session learning
 
-The harness holds it. `hooks/intent-ledger.sh stop` blocks an archive line while this session has asks
-no `learning` note covers, and `note learning` refuses unless an ask since the previous learning note
+Check learning coverage with `intent-ledger.sh learning-count` before archiving.
+The `note learning` command requires an ask since the previous learning note that
 is a bare go or skip, or the newest reconcile note has no `open:`/`blocked:` verdict and the note says
 `needs Simon: none` (`references/planning-and-tracking.md` § Close the session).
 

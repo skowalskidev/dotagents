@@ -368,10 +368,23 @@ class Reports(unittest.TestCase):
         self.assertEqual(wq.parse_report('box/t3', 'BLOCKED: needs Stripe test login')[0], 'blocked')
         self.assertEqual(wq.parse_report('box/t3', 'done, preserved: abc1234'), ('done', None))
 
+    def test_ended_or_already_consumed_worker_report_emits_no_repeat_end_line(self):
+        lines,rows,workers=wq.apply_report([],{},'box/t3','done',machines=MACHINES,worker_alive=False)
+        self.assertEqual(lines,[])
+        self.assertNotIn('box/t3',workers)
+        lines,_,_=wq.apply_report([],{'box/t3':{'machine':'box','idle_since':1}},'box/t3','done',machines=MACHINES)
+        self.assertEqual(lines,[])
+
     def test_cli_park_report_and_hook_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(tmp) / 'machines.json'),
                        AGENT_OBLIGATION_EVENTS=str(Path(tmp) / 'ev.jsonl'), CLAUDE_PROJECT_DIR=tmp)
+            inventory = Path(tmp) / 'hc'
+            inventory.write_text("#!/bin/sh\necho '" + json.dumps({"terminals":[
+                {"address":"box/t3","agent":"codex","state":"live"},
+                {"address":"t1","agent":"codex","state":"live","status":"working"}]}) + "'\n")
+            inventory.chmod(0o755)
+            env['PATH'] = tmp + os.pathsep + env['PATH']
             (Path(tmp) / 'machines.json').write_text(json.dumps({'machines': [MAC, BOX]}))
             alloc = [sys.executable, str(HERE / 'machine_allocator.py')]
             run = lambda *a: subprocess.run([sys.executable, str(SOURCE)] + list(a), capture_output=True,  # noqa: E731

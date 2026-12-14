@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the real Stop adapter with isolated walk state and no service calls."""
+"""Verify silent Stop and quiet next-prompt scenario guidance in isolated fixtures."""
 import copy
 import datetime as dt
 import json
@@ -66,30 +66,35 @@ class ScenarioHandoffGuard(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
 
     def stop(self, message=MESSAGE, active=False, transcript=None):
-        payload = dict(cwd=str(self.cwd), session_id="fixture-session", stop_hook_active=active)
+        payload = dict(cwd=str(self.cwd), session_id="fixture-session", stop_hook_active=active, hook_event_name="Stop")
         if message is not None:
             payload["last_assistant_message"] = message
         if transcript:
             payload["transcript_path"] = str(transcript)
+        env = dict(os.environ, AGENT_QUIET_CONTEXT_STATE=tempfile.mkdtemp(dir=self.cwd))
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True,
-                                capture_output=True, cwd=self.cwd, env=dict(os.environ))
+                                capture_output=True, cwd=self.cwd, env=env)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        payload['hook_event_name'] = 'UserPromptSubmit'
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True,
+                                capture_output=True, cwd=self.cwd, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
-    def test_walk_without_checker_packet_blocks_including_continuation(self):
-        self.assertEqual(self.stop().get("decision"), "block")
-        self.assertEqual(self.stop(active=True).get("decision"), "block")
+    def test_walk_without_checker_packet_is_only_quiet_guidance(self):
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
+        self.assertTrue(self.stop(active=True).get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_manual_connector_steps_without_a_walk_are_not_gated(self):
         self.plan.unlink()
         message = 'Step 1 of 2 · Connector setup\nDo: Authorize the local connector.\nExpect: Connected.\nReply "done".'
         self.assertEqual(self.stop(message), {})
 
-    def test_active_walk_without_checker_packet_is_gated(self):
+    def test_active_walk_without_checker_packet_has_quiet_guidance(self):
         self.plan.unlink()
         self.lifecycle('begin-walk')
-        self.assertEqual(self.stop().get('decision'), 'block')
-        self.assertEqual(self.stop(active=True).get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
+        self.assertTrue(self.stop(active=True).get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_reviewer_fallback_requires_both_role_and_current_item(self):
         for current in ('none', 'Idle', 'DONE', 'held · reason: unavailable', '', '\nNext: fixture-item'):
@@ -98,16 +103,16 @@ class ScenarioHandoffGuard(unittest.TestCase):
         self.plan.write_text('role: builder\n\n## Review belt\n\nCurrent: fixture-item\n')
         self.assertEqual(self.stop(), {})
         self.plan.write_text('role: reviewer (Herdr space "Reviewer", terminal fixture). Brief: current item\n\n## Review belt\n\nCurrent: fixture-item\n')
-        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
         self.plan.write_text('```dashboard-state\n{"role":"reviewer"}\n```\n\n## Review belt\n\nCurrent: fixture-item\n')
-        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_successful_checker_activates_context_for_later_steps(self):
         self.plan.unlink()
         self.authorize_draft()
         self.assertEqual(len(list((self.cwd / '.context/scenario-walks').glob('*.json'))), 1)
         next((self.cwd / '.context/scenario-handoffs').glob('*.json')).unlink()
-        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_begin_end_lifecycle_preserves_another_native_session(self):
         self.plan.unlink()
@@ -119,11 +124,11 @@ class ScenarioHandoffGuard(unittest.TestCase):
         self.assertEqual(list((self.cwd / '.context/scenario-handoffs').glob('*.json')), [])
         self.assertEqual(self.stop(), {})
 
-    def test_malformed_active_context_blocks_walk_messages(self):
+    def test_malformed_active_context_guides_next_prompt(self):
         self.plan.unlink()
         self.lifecycle('begin-walk')
         next((self.cwd / '.context/scenario-walks').glob('*.json')).write_text('{')
-        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_packet_must_match_active_scenario_and_table(self):
         self.authorize_draft()
@@ -131,7 +136,7 @@ class ScenarioHandoffGuard(unittest.TestCase):
         context = json.loads(context_file.read_text())
         for change in ({'scenario': 'another-scenario'}, {'table': str(self.cwd / 'another-table.json')}):
             context_file.write_text(json.dumps({**context, **change}))
-            self.assertEqual(self.stop().get('decision'), 'block')
+            self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_non_walk_status_and_research_messages_pass(self):
         for message in ("No action needed. Config checks are running.",
@@ -149,17 +154,17 @@ class ScenarioHandoffGuard(unittest.TestCase):
                               '--table', str(self.table), '--scenario', 'free-link'], cwd=self.cwd,
                              capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_changed_draft_does_not_reuse_another_handoff(self):
         self.authorize_draft()
-        self.assertEqual(self.stop(MESSAGE.replace("free link", "signup link")).get("decision"), "block")
+        self.assertTrue(self.stop(MESSAGE.replace("free link", "signup link")).get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_changed_account_state_is_rechecked_at_stop(self):
         self.authorize_draft()
         self.actual["sources"]["backend"]["state"]["profile_ready"] = False
         self.save_observation()
-        self.assertEqual(self.stop().get("decision"), "block")
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_stale_observation_is_rechecked_at_stop(self):
         self.authorize_draft()
@@ -169,7 +174,7 @@ class ScenarioHandoffGuard(unittest.TestCase):
         packet = json.loads(packet_file.read_text())
         packet["started_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10)).isoformat()
         packet_file.write_text(json.dumps(packet))
-        self.assertEqual(self.stop().get("decision"), "block")
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_another_native_session_cannot_borrow_the_same_draft(self):
         self.authorize_draft()
@@ -177,7 +182,7 @@ class ScenarioHandoffGuard(unittest.TestCase):
         packet = json.loads(original.read_text())
         packet['session_id'] = 'other-session'
         original.write_text(json.dumps(packet))
-        self.assertEqual(self.stop().get('decision'), 'block')
+        self.assertTrue(self.stop().get("hookSpecificOutput", {}).get("additionalContext"))
 
     def test_quoted_research_examples_do_not_become_live_walk_steps(self):
         for message in ('Example:\n```\n' + MESSAGE + '\n```',
@@ -187,7 +192,7 @@ class ScenarioHandoffGuard(unittest.TestCase):
     def test_transcript_fallback_uses_existing_reader(self):
         transcript = self.cwd / "transcript.jsonl"
         transcript.write_text(json.dumps({"type": "assistant", "message": {"content": MESSAGE}}) + "\n")
-        self.assertEqual(self.stop(None, transcript=transcript).get("decision"), "block")
+        self.assertTrue(self.stop(None, transcript=transcript).get("hookSpecificOutput", {}).get("additionalContext"))
         self.authorize_draft()
         self.assertEqual(self.stop(None, transcript=transcript), {})
 

@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as d:
     check("another session's PASS does not back this session's claim",
           "no gate record" in run(t, ready, [f"feat-2466 {H} PASS standard x"], writer="s2"))
 
-    def stop(text, gates=(), env_extra=None):
+    def stop(text, gates=(), env_extra=None, event="Stop"):
         repo = t / "repo"
         (repo / ".context" / "intent-ledger.md").write_text(ledger_text(gates))
         tr = t / "transcript.jsonl"
@@ -86,20 +86,22 @@ with tempfile.TemporaryDirectory() as d:
         env = {k: v for k, v in os.environ.items() if k not in (
             "AGENT_DELEGATED_WORKER", "AGENT_INTENT_LEDGER", "CLAUDE_PROJECT_DIR", "AGENT_HOME")}
         env.update({"HOME": str(t / "home"), **(env_extra or {})})
-        payload = {"session_id": "s1", "cwd": str(repo), "transcript_path": str(tr), "hook_event_name": "Stop"}
+        payload = {"session_id": "s1", "cwd": str(repo), "transcript_path": str(tr), "hook_event_name": event}
         p = subprocess.run([sys.executable, str(GUARD), "stop"], input=json.dumps(payload), text=True,
                            capture_output=True, cwd=repo, env=env, timeout=60)
-        return json.loads(p.stdout)["reason"] if p.stdout.strip() else ""
+        return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else ""
 
     report = "Gate done.\nREPORT TO ORCHESTRATOR: ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"
-    check("Stop: a remote worker's report line over a BLOCKED record blocks the stop, naming it",
-          "BLOCKED standard" in stop(report, [f"feat-2466 {H} BLOCKED standard Not run: ship-review"]))
+    check("Stop: an unbacked remote ready report cannot block the reply",
+          stop(report, [f"feat-2466 {H} BLOCKED standard Not run: ship-review"]) == "")
     check("Stop: the same report line over a PASS at the tier ends the turn",
           stop(report, [f"feat-2466 {H} PASS standard All stages ran"]) == "")
     check("Stop: a ready outside a REPORT TO ORCHESTRATOR line is the rule's, not the hook's",
           stop("ready: merge #2076 at 566ec260b", []) == "")
     check("Stop: a delegated print-mode worker keeps no ledger; its parent verifies",
           stop(report, [], {"AGENT_DELEGATED_WORKER": "1"}) == "")
+
+    check("An unbacked report reaches the next prompt as context", "BLOCKED standard" in stop(report, [f"feat-2466 {H} BLOCKED standard Not run: ship-review"], event="UserPromptSubmit"))
 
     led = t / "worker-ledger.md"
     led.write_text(ledger_text([f"feat-2466 {H} BLOCKED standard Not run: ship-review"]))

@@ -983,6 +983,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertFalse(output['continue'])
 
+    def test_stop_handler_failures_defer_without_an_error_block(self):
+        self.configure_hook('Stop', self.stub_hook(exit_code=2))
+        with patch.object(runtime, 'stop_diagnostic') as diagnostic:
+            self.assertEqual(runtime.hook('Stop', {'cwd':str(self.cwd)}), ({}, 0))
+        diagnostic.assert_called_once()
+        self.configure_hook('Stop', self.stub_hook({'decision':'block','reason':'Answer Simon’s current message.'}))
+        self.assertEqual(runtime.hook('Stop', {'cwd':str(self.cwd)})[0]['decision'], 'block')
+
     def test_profile_mismatch_denies_before_running_hook(self):
         marker = self.base / 'must-not-exist'
         self.configure_hook('PreToolUse', self.stub_hook(marker=marker))
