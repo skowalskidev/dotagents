@@ -1882,6 +1882,13 @@ def hook(payload):
             else:
                 import atomic_file
                 atomic_file.write_text(path, previous)
+            try:
+                import atomic_file
+                atomic_file.write_text(path.with_suffix('.deferred.json'),json.dumps({
+                    'at':time.time(),'reason':'store-lock-contention','allowed':True,
+                    'stop_hook_active':bool(payload.get('stop_hook_active'))}))
+            except OSError:
+                pass  # Diagnostic failure cannot turn coordination contention into a Stop block.
         return ''
 
 

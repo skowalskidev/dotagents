@@ -259,6 +259,9 @@ class Progress(unittest.TestCase):
         with patch.object(ob,'_hook',side_effect=contended):
             self.assertEqual(ob.hook(dict(hook_event_name='Stop',session_id='s1')),'')
         self.assertEqual(mark.read_text(),before)
+        deferred=json.loads(mark.with_suffix('.deferred.json').read_text())
+        self.assertEqual(deferred['reason'],'store-lock-contention')
+        self.assertTrue(deferred['allowed'])
         mark.unlink()
         with patch.object(ob,'_hook',side_effect=contended):
             self.assertEqual(ob.hook(dict(hook_event_name='Stop',session_id='s1')),'')
