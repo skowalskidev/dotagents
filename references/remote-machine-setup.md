@@ -43,11 +43,13 @@ configuration, coordinate the required reboot and post-boot checks as part of th
 machine stays in `setup`. Stop only owned work and confirm leases/stacks are clear before the
 authorized reboot. A runtime setting is not proof that the boot configuration persisted; retain the
 pre-boot result and record the boot command line plus the effective setting after reboot. This adds
-no recurring sudo permission and never authorizes rebooting a machine with another owner's live work.
+no root access by itself and never authorizes rebooting a machine with another owner's live work.
 
 DO detect login-dependent startup at the START of every new machine setup, before the one-time
 human root block. Inspect the active network renderer/profile, encrypted-root unlock path, SSH key
-login and the native Herdr/user-service boot mechanism. Distinguish a changed DHCP address from a
+login and the native Herdr/user-service boot mechanism. Accept the platform's existing SSH socket
+activation (`ssh.socket` enabled/active on Ubuntu) as a boot mechanism; a disabled `ssh.service`
+alone is not a defect, and never enable a duplicate listener. Distinguish a changed DHCP address from a
 boot failure before changing networking: a healthy Ubuntu Server Wi-Fi connection can receive a
 different address after reboot. Join every remote to Tailscale at setup start and use its verified
 MagicDNS name for later access and allocator registration (§ 1). A cloud/VPS netplan+networkd configuration
