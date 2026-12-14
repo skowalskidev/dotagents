@@ -24,10 +24,12 @@ FAILS = []
 CHECKS = 0
 
 
-def fresh_turn(sid):
+def fresh_case(sid):
     path=ob._stop_mark(sid).with_suffix('.turn.json')
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text('{"turn":"'+__import__('uuid').uuid4().hex+'"}')
+    for suffix in ('.seen.json','.workers.json','.simon.json'):
+        ob._stop_mark(sid).with_suffix(suffix).unlink(missing_ok=True)
 
 
 def check(cond, msg):
@@ -98,6 +100,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decision_ledger
 
 T = time.time()
+FUTURE_ETA = __import__('datetime').datetime.fromtimestamp(T+3600).astimezone().isoformat(timespec='minutes')
 
 
 def utc(mins_ago):
@@ -164,6 +167,8 @@ LOST = f"""## {utc(300)} · reconcile
 ## {utc(5)} · reconcile
 - [Simon] hide the composer -> done: #1923 34c24af1b
 """
+ob.store_add(root,{'t':'open','id':'#1894','pr':'1894','source':'promise','owner':'t1','session':'s1',
+                   'item':'smoke prod after #1894 deploy','next':'walk /app/start in the test browser','ts':T-31*60})
 rows, _ = ob.collect(root, LOST, "s1", now=T)
 check(status(rows, "#1938") == ["overdue"] and "check on rec-native" in ob.overdue_text(rows),
       f"a worker clause silent for 5 h is OVERDUE for t1 to chase, though a newer reconcile omits it: {rows}")
@@ -379,10 +384,10 @@ def kinds(hb):
 h = beat(TOP)
 check(kinds(h) == ["NOTHING MOVING"], f"open ask with nothing moving is a finding: {h['findings']}")
 check(ob.heartbeat_gate(hb_root, "hb", "Handed over; all good.") != "", "the Stop is blocked while nothing moves")
-fresh_turn('hb')
+fresh_case('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "Action needed: approve the prod write for #12\n- rest") != "",
       "an unrelated Action needed cannot excuse the open config task")
-fresh_turn('hb')
+fresh_case('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "No action needed\n- done") != "", "'No action needed' is not a surfaced step")
 check(kinds(beat(TOP, tasks="1")) == [], "a background task writing output counts as moving")
 # 1. workers finished, sat at done, nobody reassigned them
@@ -401,12 +406,12 @@ check(kinds(beat(TOP, tasks="1", land=json.dumps([["config-update/a"], ob.SUITE_
       "a queue inside 2x p95 is fine")
 # 2. draft mode held every check with the exit word asked only in chat
 ob._stop_mark("hb").unlink(missing_ok=True)
-fresh_turn('hb')
+fresh_case('hb')
 (hb_root / ".context" / "x-plan.md").write_text("# Plan\n## Draft queue\n- move the X\n- pad the card\n## Done\n- a\n")
 h = beat(TOP, tasks="1")
 check(kinds(h) == ["DRAFT HOLD"] and "2 change(s)" in h["findings"][0], f"draft rows are a hold: {h['findings']}")
 check(ob.heartbeat_gate(hb_root, "hb", "Moved the X.") != "", "a draft hold not surfaced blocks the Stop")
-fresh_turn('hb')
+fresh_case('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") != "",
       "surfacing a hold alone cannot excuse agent-doable work")
 # 2b. a logged merge order releases its PR's draft rows (2026-12-11: orders for #2116, #2121, #2128 and #2129 sat
@@ -419,6 +424,7 @@ _dl.append(hb_root, {"t": "decision", "id": "dm2128", "action": "merge", "target
 h = beat(TOP, tasks="1")
 check(kinds(h) == ["MERGE ORDERED", "DRAFT HOLD"] and "#2128" in h["findings"][0] and "1 change(s)" in h["findings"][1],
       f"a merge-ordered PR leaves the draft hold and is driven to merged: {h['findings']}")
+fresh_case('hb')
 check(ob.heartbeat_gate(hb_root, "hb", "**Action needed: type implement to run the held checks**") != "",
       "asking him to type implement does not excuse a merge-ordered PR")
 # 2c. an exit Simon typed in another session (any host) releases the rest
@@ -495,7 +501,7 @@ import worker_liveness as wl
 
 
 def fixture(item='review #2261', owner='t9', **extra):
-    fresh_turn('strict')
+    fresh_case('strict')
     r = Path(tempfile.mkdtemp())
     ob._stop_mark('strict').unlink(missing_ok=True)
     (r / '.context').mkdir()
@@ -522,22 +528,24 @@ with patch.object(ob, 'refused_config', return_value=[]):
               'idle worker with open PR produces its named refusal and next action')
     s = snap(r, [BUSY]); s.screens['t9'] = '› Ask Codex to do anything\nWorking (3s • esc to interrupt)'
     check(ob.continuation_gate(s, '#2261 owner t9 ETA 21:10') == '', f'busy worker proven by worker_liveness plus item ETA allows: {ob.continuation_gate(s, chr(35)+"2261 owner t9 ETA 21:10")}')
-    fresh_turn('strict')
+    fresh_case('strict')
     check('work' in ob.continuation_gate(s, '#2261 running'), 'no item ETA refuses')
     s.screens['t9'] = '› Ask Codex to do anything'
-    check('work' in ob.continuation_gate(s, '#2261 ETA 21:10'), 'stale working status at idle prompt refuses')
+    fresh_case('strict')
+    check(ob.continuation_gate(s, '#2261 ETA 21:10') == '', 'a live owner with a future ETA may wait on its own background job')
     ob.store_add(r, {'t': 'open', 'id': 'other', 'owner': 't1', 'session': 'strict', 'source': 'promise',
                      'item': 'finish unrelated task', 'next': 'do it', 'pr': ''})
     s = snap(r, [BUSY]); s.screens['t9'] = 'Working (1s • esc to interrupt)'
+    s.turn_id='other-obligation'
     check('other' in ob.continuation_gate(s, '#2261 ETA 21:10'), 'one busy worker cannot cover another obligation')
     r = fixture(owner='simon')
     s = snap(r)
     check(ob.continuation_gate(s, 'Action needed: approve #2261 production write') == '', f'all Simon-only items named allows: {ob.continuation_gate(s, "Action needed: approve #2261 production write")}')
     check(ob.continuation_gate(s, 'Action needed: approvals\n\n1. Approve #2261 production write') == '',
           'CommonMark blank line before the named action list remains inside the block')
-    ob.reset_human_delivery(r, 'strict', 'show me the next step', [])
+    fresh_case('strict')  # independent negative delivery case
     check('work' in ob.continuation_gate(s, 'Action needed: approve #9999'), 'unrelated Action needed cannot waive an item')
-    fresh_turn('strict')
+    fresh_case('strict')
     check('work' in ob.continuation_gate(s, 'Action needed: approve #9999\n\n#2261 is waiting'), 'naming outside Action needed block refuses')
     ob.store_add(r, {'t': 'open', 'id': 'foreign', 'owner': 't2', 'session': 'another-session',
                      'source': 'promise', 'item': 'other session task', 'next': 'preserve', 'pr': ''})
@@ -558,6 +566,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
     sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': [{'id': 'cron1'}]}})
     check(ob.continuation_gate(snap(r), '') == '', f'CronList hook supplies live mirror evidence: {ob.continuation_gate(snap(r), "")}')
     sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': []}})
+    fresh_case('strict')
     check('work' in ob.continuation_gate(snap(r), ''), 'missing CronList job clears old proof')
     if clock_before is None:
         os.environ.pop('SCHEDULED_TASKS_NOW', None)
@@ -620,7 +629,7 @@ with patch.object(s, 'read', return_value=str(common)):
     record = json.loads(record_path.read_text()); record['queued_by'] = 'other'; record_path.write_text(json.dumps(record))
     check('config-update/refused' in ob.continuation_gate(s, ''), 'the actual queue submitter is responsible even when another session drafted')
 
-# Wiring: prompt, Stop (also the continuation), and heartbeat all reconcile on one bounded snapshot.
+# Prompt, Stop and explicit heartbeat reconcile facts.
 for ev in ('UserPromptSubmit', 'Stop'):
     r = fixture()
     if ev == 'Stop':
@@ -690,10 +699,12 @@ with patch.dict(os.environ, SCHEDULED_TASKS_NOW=dt.datetime.fromtimestamp(T).iso
 r = fixture(owner='t1', pr='')
 s = snap(r)
 with patch.object(ob, 'refused_config', return_value=[]):
-    check(ob.continuation_gate(s, 'work: export running, ETA 15:25') == '', 'self owner with item ETA and armed wake allows')
-    check('work' in ob.continuation_gate(s, 'work: export running'), 'self owner without an ETA refuses')
+    check(ob.continuation_gate(s, 'work: export running, ETA '+FUTURE_ETA) == '', 'self owner with item ETA and armed wake allows')
+    fresh_case('strict')
+    check('work' in ob.continuation_gate(s, 'work: export running'), 'self owner without a recorded ETA refuses')
     (r / '.context' / 'scheduled-tasks.json').unlink()
-    check('work' in ob.continuation_gate(s, 'work: export running, ETA 15:25'), 'self owner with ETA but no wake refuses')
+    fresh_case('strict')
+    check('work' in ob.continuation_gate(s, 'work: export running, ETA '+FUTURE_ETA), 'self owner with ETA but no wake refuses')
 check(wl.inspect_terminal(BUSY, 'Old output: Working (1s • esc to interrupt)\n\n› Ask Codex to do anything')['verdict'] == 'STALLED',
       'quoted old busy text cannot hide the current idle prompt')
 # Event listeners require exact executable, same native agent ancestry and repo target.
@@ -792,7 +803,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
         s.rows[0]['item'] = f'work, ETA {attempt}'
         s.rows[0]['next'] = f'new action {attempt}'
         verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
-    check(verdicts == [True, True, True, True], 'changed next actions receive new guidance despite unchanged IDs')
+    check(verdicts == [True, False, False, False], 'at most one visible block per input turn despite follow-up changes')
 
     # Repeated unchanged state is admitted after one nudge, without a fabricated KPI miss.
     r = fixture(); s = snap(r, [IDLE])
@@ -808,6 +819,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
     rows = s.rows; s.rows = []
     check(ob.continuation_gate(s, '') == '', 'resolved finding set clears its intervention count')
     s.rows = rows
+    s.turn_id='reopened'
     check('new or changed' in ob.continuation_gate(s, ''), 'reopened work receives a new bounded intervention set')
 r = fixture(); (r / ob.STORE).unlink()
 ob.store_add(r, {'t': 'open', 'id': 'manual-touch', 'owner': 't9', 'source': 'promise',
@@ -829,7 +841,7 @@ for attempt in range(4):
     refusal = ['config queue ownership unavailable; next: inspect queue'] if attempt % 2 else []
     with patch.object(ob, 'refused_config', return_value=refusal):
         verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
-check(verdicts == [True, True, False, False], f'repeated queue-unknown evidence is reported only once in the turn: {verdicts}')
+check(verdicts == [True, False, False, False], f'repeated queue-unknown evidence is reported only once in the turn: {verdicts}')
 r = fixture(); s = snap(r, [IDLE])
 verdicts = []
 for attempt in range(4):
@@ -837,7 +849,7 @@ for attempt in range(4):
                [f'config-update/refused: changed reason {attempt}'])
     with patch.object(ob, 'refused_config', return_value=refusal):
         verdicts.append(bool(ob.continuation_gate(s, 'No action needed')))
-check(verdicts == [True, True, True, False], f'changed branch reasons are new evidence; repeated unknown evidence stays quiet: {verdicts}')
+check(verdicts == [True, False, False, False], f'changed branch reasons are new evidence; repeated unknown evidence stays quiet: {verdicts}')
 with patch.object(ob, 'refused_config', return_value=[]):
     check(ob.continuation_gate(s, '') == '', 'verified empty queue removes branch findings without repeating unchanged work')
 

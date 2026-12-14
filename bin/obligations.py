@@ -413,7 +413,7 @@ def store_state(root):
     for r in store_rows(root):
         t = r.get("t")
         if t == "open":
-            for o in items.values():  # reports share one PR next step within their owning session
+            for o in items.values():
                 if (o["state"] in ("open", "blocked") and pr_delivery_report(o) and pr_delivery_report(r)
                         and o.get("pr") and o.get("pr") == r.get("pr")
                         and o.get("session", "") == r.get("session", "")):
@@ -421,6 +421,10 @@ def store_state(root):
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
+            old=overrides.get(target)
+            if t=='block' and old and old['t']=='block' and all(
+                    (old.get(k) or '')==(r.get(k) or '') for k in ('owner','next','reason','session')):
+                continue  # Repeating the same waiting note is no progress or state transition.
             hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
             for o in hits:
                 if t == 'block' and o['state'] == 'superseded':
@@ -433,6 +437,8 @@ def store_state(root):
                     continue
                 o["state"] = "closed" if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
+                if t=='block':
+                    o['next']=o['reason']
                 if r.get("owner"):
                     o["owner"] = r["owner"]
             if t == "update" and target in overrides and overrides[target]["t"] == "update":
@@ -573,6 +579,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
     terms = live_terminals() if facts is None and any(owner_kind(d["owner"]) == "worker" for d in rows) else None
     out = []
+    ask_states=ask_verdicts(ledger_asks(ledger_text,session),ledger_text,now)
 
     def push(d, status):
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
@@ -590,6 +597,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                     status = 'simon'
             else:
                 d.update(since=o["ts"], reason=o.get("reason", ""), owner=o.get("owner") or d.get("owner", ""))
+                if o['t']=='block':
+                    d['next']=o.get('evidence') or o.get('reason') or d.get('next','')
                 status = "simon" if owner_kind(d["owner"]) == "simon" else (
                     "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
         d["age_min"] = int((now - d["since"]) / 60) if d.get("since") else 0
@@ -617,6 +626,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                 aliases.append(o)
         if direct or len(aliases) == 1:
             continue
+        if d.get('owner') and not waits_on_simon(d) and not d.get('when'):
+            continue  # Agent reconcile status is a view, never a new work order.
         if not complete and d["pr"] and prs.get(d["pr"]) in ("MERGED", "CLOSED") and not LONG_RUNNING.search(d["item"] + d["next"]) \
                 and not (d["when"] and d["when"][0] == "time"):
             continue
@@ -699,14 +710,17 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         push(d, "overdue" if kind == "overdue" else "waiting")
     # Keep unreconciled asks in the same view as Stop; their IDs must be closable before a refusal.
     import hashlib
-    for ask in ask_verdicts(ledger_asks(ledger_text, session), ledger_text, now):
-        if ask["verdict"] != "none":
+    for ask in ask_states:
+        tracked=ask['verdict'] in ('open','blocked','waiting','running') and owner_kind(ask.get('owner')) not in ('none','simon')
+        if ask["verdict"] != "none" and not tracked:
+            continue
+        if tracked and any(_named({'id':r['id']},ask.get('line','')) for r in items.values()):
             continue
         ident = "ask-" + hashlib.sha256((str(ask["ts"]) + ask["ask"]).encode()).hexdigest()[:12]
         pr = PR_RE.search(ask["ask"])
         push({"id": ident, "source": "ask", "session": ask["session"],
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
-              "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
+              "next": (ask['line'].split('->',1)[-1].split('|')[0].split(':',1)[-1].strip() if tracked else "give the ask a verdict and its next actor"), "pr": pr[1] if pr else "",
               "since": ask["ts"]}, "waiting")
     canonical = {(r.get('session', ''), r['pr']) for r in out if r.get('pr') and r.get('source') != 'handoff'
                  and not LONG_RUNNING.search(r.get('item', '') + ' ' + r.get('next', ''))}
@@ -1108,13 +1122,12 @@ def stop_item_states(snapshot):
     for row in snapshot.rows:
         if session_item(row, snapshot.sid):
             data = [str(Path(snapshot.root).resolve())] + [row.get(k) for k in (
-                'id','item','owner','state','status','next','head','reason','task_id','wake')]
+                'id','item','owner','state','next','head','reason','task_id','wake')]
             if owner_kind(row.get('owner')) == 'worker' and getattr(snapshot,'terms',None) is not None:
                 import worker_liveness
                 terminal=worker_liveness.find_terminal(row.get('owner'),snapshot.terms)
-                data.append([terminal.get(k) for k in ('agent','status','turn')] if terminal else None)
-                if terminal:
-                    data.append(snapshot.worker_status(row.get('owner'))['verdict'])
+                data.append(['owner-alive',bool(terminal and terminal.get('state')=='live')])
+                data.append(['eta-current',worker_eta(snapshot,row)])
             linked=[[kind]+[t.get(k) for k in ('id','status','armed_session','listed_session','last_fired','result')]
                     for t,kind,_ in getattr(snapshot,'tasks',[]) if row.get('id')=='task-'+str(t.get('id'))
                     or row.get('task_id') and row['task_id'] in (t.get('id'),t.get('job_id'))]
@@ -1145,7 +1158,7 @@ def first_active_stop(snapshot):
 
 
 def bounded_stop(snapshot, findings):
-    """One refusal per semantic item state per input turn, independent of the native active flag."""
+    """Only new semantic work gets visible guidance; at most one visible block per input turn."""
     import atomic_file
     import hashlib
     mark = begin_stop(snapshot)
@@ -1158,10 +1171,16 @@ def bounded_stop(snapshot, findings):
     except (OSError, ValueError):
         seen = {}
     prior = seen if seen.get('turn') == turn else {}
-    previous = prior.get('items', {})
+    previous = seen.get('items', {})
     states = stop_item_states(snapshot)
     row_ids={str(row['id']) for row in snapshot.rows if session_item(row,snapshot.sid)}
-    observed=prior.get('observed',{})
+    observed=seen.get('observed',{})
+    if seen.get('version')!=2:
+        # Migrate already-delivered guidance when its last observed old-format state was unchanged.
+        previous=dict(previous);observed=dict(observed)
+        for ident in row_ids:
+            if ident in previous and previous[ident]==observed.get(ident):
+                previous[ident]=observed[ident]=states[ident]
     current, changed = {}, []
     for finding in sorted(set(findings)):
         ident = next((i for i in states if finding.startswith(i+' (') or finding.startswith(i+':')), None)
@@ -1174,18 +1193,22 @@ def bounded_stop(snapshot, findings):
     active = bool(getattr(snapshot, 'stop_hook_active', False))
     if active and not prior:
         changed = []
-    retained = {k:v for k,v in previous.items() if k in row_ids or k not in prior.get('row_ids',[])}
-    retained.update(current)
-    seen = dict(turn=turn,items=retained,observed=states,row_ids=sorted(row_ids),open_digest=hashlib.sha256(json.dumps(states,sort_keys=True).encode()).hexdigest(),
-                stop_hook_active=active,suppressed=prior.get('suppressed',0)+int(bool(findings) and not changed),at=snapshot.now)
+    limited=bool(prior.get('blocked'))
+    emitted=[] if limited else changed
+    retained = {k:v for k,v in previous.items() if k in row_ids or k not in seen.get('row_ids',[])}
+    if not limited:
+        retained.update(current)
+    seen = dict(version=2,turn=turn,items=retained,observed=states,row_ids=sorted(row_ids),open_digest=hashlib.sha256(json.dumps(states,sort_keys=True).encode()).hexdigest(),
+                blocked=bool(limited or emitted),stop_hook_active=active,
+                suppressed=prior.get('suppressed',0)+int(bool(findings) and not emitted),at=snapshot.now)
     seen_path.parent.mkdir(parents=True,exist_ok=True)
     atomic_file.write_text(seen_path,json.dumps(seen))
-    if not changed:
+    if not emitted:
         path.unlink(missing_ok=True)
         return ''
-    mark.update(findings=changed,pending_notice=False,logged=False)
+    mark.update(findings=emitted,pending_notice=False,logged=False)
     atomic_file.write_text(path,json.dumps(mark))
-    return ('Open work prevents Stop (new or changed items):\n' + '\n'.join('- '+f for f in changed)
+    return ('Open work prevents Stop (new or changed items):\n' + '\n'.join('- '+f for f in emitted)
             + '\nAddress these steps; unchanged items will not be listed again in this turn.')
 
 
@@ -1251,7 +1274,7 @@ def quiet_session_wake(snapshot, prompt):
 
 
 def reset_human_delivery(root, sid, prompt, tasks):
-    """A new human message reopens presentation, never authorizes the pending action."""
+    """Mark a new input turn without forgetting an unchanged human step's presentation."""
     import scheduled_tasks
     text = (prompt or "").strip()
     if (not text or text.startswith('SESSION WAKE [') or
@@ -1264,7 +1287,6 @@ def reset_human_delivery(root, sid, prompt, tasks):
                 for t, _, _ in tasks) or
             not (own_words(text) or ACK.fullmatch(text))):
         return
-    _stop_mark(sid).with_suffix('.simon.json').unlink(missing_ok=True)
     _stop_mark(sid).with_suffix('.wake.json').unlink(missing_ok=True)
     import atomic_file
     atomic_file.write_text(_stop_mark(sid).with_suffix('.turn.json'),json.dumps({'turn':uuid.uuid4().hex}))
@@ -1274,8 +1296,7 @@ def human_fingerprint(root, row):
     """A receipt proves presentation of this exact step and grants no action permission."""
     import hashlib
     data = [str(Path(root).resolve()), row.get('id'), row.get('item'), row.get('next'),
-            row.get('owner'), row.get('pr'), row.get('head'), row.get('since'), row.get('reason'),
-            row.get('state'), row.get('status')]
+            row.get('owner'), row.get('pr'), row.get('head'), row.get('reason'),row.get('state')]
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
@@ -1285,7 +1306,100 @@ def human_delivery(snapshot):
         saved = json.loads(_stop_mark(snapshot.sid).with_suffix('.simon.json').read_text())
     except (OSError, ValueError):
         saved = {}
-    return keys, {k:v for k,v in saved.items() if keys.get(k) == v} if isinstance(saved, dict) else {}
+    if not isinstance(saved,dict):
+        saved={}
+    accepted={k:v for k,v in saved.items() if keys.get(k)==v}
+    if saved.get('@v')!=2:
+        import hashlib
+        history=store_rows(snapshot.root)
+        legacy_next={r['id']:r.get('next') for r in ledger_items(_ledger_text(snapshot.root),snapshot.now,True,snapshot.sid)[0]}
+        for raw in history:
+            if raw.get('t')=='open':
+                legacy_next[str(raw.get('id'))]=raw.get('next')
+            elif raw.get('t')=='update' and 'next' in raw.get('changes',{}):
+                legacy_next[str(raw.get('id'))]=raw['changes']['next']
+        for row in snapshot.rows:
+            ident=str(row['id'])
+            if ident not in saved or ident in accepted or ident not in keys:
+                continue
+            stamps=[row.get('since')]+[r.get('ts') for r in history if r.get('t')=='block'
+                    and r.get('id') in (ident,'#'+str(row.get('pr')))
+                    and (r.get('evidence') or r.get('reason') or '')==(row.get('reason') or '')
+                    and (r.get('owner') or row.get('owner'))==row.get('owner')]
+            for next_step in (row.get('next'),legacy_next.get(ident)):
+                for since in stamps:
+                    data=[str(Path(snapshot.root).resolve()),row.get('id'),row.get('item'),next_step]+[row.get(k) for k in ('owner','pr','head')]+[since]+[row.get(k) for k in ('reason','state','status')]
+                    if hashlib.sha256(json.dumps(data).encode()).hexdigest()==saved[ident]:
+                        accepted[ident]=keys[ident];break
+    return keys,accepted
+
+
+def eta_deadline(text, reference):
+    """Interpret a named clock on its recorded day, never roll an expired ETA into tomorrow."""
+    import datetime as dt
+    iso=re.search(r'\bETA\s*[:=]?\s*~?\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)',str(text or ''),re.I)
+    if iso:
+        return _local(iso[1])
+    hit=re.search(r'\bETA\s*[:=]?\s*~?\s*(\d{1,2}):(\d{2})(?:\s*(UTC|Z|[+-]\d{2}(?::?\d{2})?))?',str(text or ''),re.I)
+    if not hit:
+        return None
+    zone=hit[3]
+    tz=None
+    if zone:
+        if zone.upper() in ('UTC','Z'):
+            tz=dt.timezone.utc
+        else:
+            bits=zone[1:].replace(':','')
+            tz=dt.timezone((1 if zone[0]=='+' else -1)*dt.timedelta(hours=int(bits[:2]),minutes=int(bits[2:] or 0)))
+    try:
+        base=dt.datetime.fromtimestamp(reference,tz).astimezone() if tz is None else dt.datetime.fromtimestamp(reference,tz)
+        return base.replace(hour=int(hit[1]),minute=int(hit[2]),second=0,microsecond=0).timestamp()
+    except ValueError:
+        return None
+
+
+def worker_wait_key(snapshot,row):
+    import hashlib
+    data=[str(Path(snapshot.root).resolve())]+[row.get(k) for k in ('id','item','owner','next','reason','head','state')]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def worker_eta(snapshot,row,said=''):
+    path=_stop_mark(snapshot.sid).with_suffix('.workers.json')
+    try:
+        receipts=json.loads(path.read_text())
+    except (OSError,ValueError):
+        receipts={}
+    if not isinstance(receipts,dict):receipts={}
+    key=worker_wait_key(snapshot,row);saved=receipts.get(str(row['id']),{})
+    deadline=saved.get('until') if saved.get('key')==key else None
+    reference=row.get('since') or snapshot.now
+    recorded=eta_deadline(row.get('reason'),reference) or eta_deadline(row.get('next'),reference)
+    field=row.get('eta')
+    if field:
+        recorded=_local(field) or eta_deadline('ETA '+str(field),reference) or recorded
+    named=next((eta_deadline(line,snapshot.now) for line in _strip_quoted(said).splitlines()
+                if _named(row,line) and eta_deadline(line,snapshot.now)),None)
+    if named or recorded:
+        deadline=named or recorded
+        if said:
+            import atomic_file
+            receipts[str(row['id'])]={'key':key,'until':deadline}
+            path.parent.mkdir(parents=True,exist_ok=True)
+            atomic_file.write_text(path,json.dumps(receipts))
+    return bool(deadline and snapshot.now<deadline)
+
+
+def worker_waiting(snapshot,row,term,eta=None):
+    """A bounded wait is admission to await its owner, not a claim the owner is actively computing."""
+    if eta is None:eta=worker_eta(snapshot,row)
+    if not eta or not term or term.get('state')!='live' or term.get('agent') not in ('claude-code','codex'):
+        return False
+    address=str(term.get('address',''))
+    child=any(t.get('state')=='live' and t.get('parent') in (address,address.rsplit('/',1)[-1])
+              and (t.get('status')=='working' or t.get('agent') not in ('claude-code','codex'))
+              for t in snapshot.terms or [])
+    return '/' in address or child or term.get('status')=='working' or snapshot.busy(row.get('owner',''))
 
 
 def continuation_gate(snapshot, said, require_wake=False):
@@ -1325,6 +1439,9 @@ def continuation_gate(snapshot, said, require_wake=False):
         # names this session, never the Herdr terminal that happens to be addressed t1.
         import worker_liveness
         term = worker_liveness.find_terminal(owner, snapshot.terms or []) if owner_kind(owner) == "worker" else None
+        eta=worker_eta(snapshot,r,said)
+        if worker_waiting(snapshot,r,term,eta):
+            continue
         if term:
             observation = snapshot.worker_status(owner)
             if observation["verdict"] == "WEDGED":
@@ -1335,7 +1452,6 @@ def continuation_gate(snapshot, said, require_wake=False):
             continue
         if armed_wake(r, snapshot):
             continue
-        eta = any(_named(r, line) and re.search(r"\bETA\s*[:=]?\s*\d", line, re.I) for line in said.splitlines())
         if eta and owner_kind(owner) == "worker" and snapshot.busy(owner):
             continue
         # This session owns it (a background job it started, a scheduled run it is mid-way through): the item ETA plus
@@ -1351,7 +1467,7 @@ def continuation_gate(snapshot, said, require_wake=False):
         findings.append(f"{label}: next: {r.get('next') or 'do the step'}; prove a busy owner with ETA or arm its wake")
     import atomic_file
     ack_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_file.write_text(ack_path, json.dumps(acknowledged))
+    atomic_file.write_text(ack_path, json.dumps(dict(acknowledged,**{'@v':2})))
     return bounded_stop(snapshot, findings)
 
 

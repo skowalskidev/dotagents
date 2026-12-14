@@ -324,16 +324,21 @@ An untagged legacy row stays outside this session's gate until a session-tagged 
 report touches it. Each in-scope item needs one of:
 - A Simon-only ask rendered once in `Action needed:`, with its reply words or human-only UI action.
   Read open items yourself; never hand Simon the query or a shell command.
-  Keep its presentation receipt until its state, owner, next step or head changes, or Simon sends a
-  message. An unchanged background turn ends with one line or no reply; it requires no repeated block.
+  Keep its presentation receipt until its state, owner, next step or head changes. Another message
+  alone never invalidates delivery. An unchanged turn needs no repeated block.
   A terminal idle while blocked on Simon is a human wait rather than actionable idle work.
 - A live owner proven busy now by `bin/worker_liveness.py` and a non-idle Herdr screen, with an ETA
   on the item's line. The orchestrator's own working turn cannot count as its future worker.
+  A recorded `block --owner` reason or ETA field also supplies the deadline. Keep a named ETA across
+  turns until it passes. A live remote terminal, an active local owner or its live child job can wait
+  until that deadline without reprinting it. After expiry, guide the next action once.
 - A matching armed wake: CronCreate followed by CronList, a live background `gh event listen`, or
   the session's pending quota checkpoint and native timer. A saved promise alone supplies no wake.
 
 DO project a reconcile line referencing an existing obligation id onto that item; keep a new
-unlinked human blocker visible. Fold worker reports into the PR's existing merge/review step, one
+unlinked human blocker visible. Agent status notes create no new work; retain the original typed ask
+under its stable ask id instead. A block updates its owner and next step; identical owner/reason
+notes change no progress timestamp. Fold worker reports into the PR's existing merge/review step, one
 report thread per PR and session, while retaining separate post-deploy checks.
 DO require a session wake only for agent work without its own verified future cron. An overdue,
 unlisted, cancelled or fired-without-result job supplies no coverage. Skip an unchanged infrastructure
@@ -360,8 +365,9 @@ supplies neither a work failure nor evidence of completion. Other evidence error
 TEST: a real held flock produces no Stop block or partial append; releasing it during backoff lets
 one append through (`bin/observed_progress.test.py`).
 
-DO refuse each unchanged item state at most once per input turn. Continuations report only new or
-changed items; an initial active continuation without a local baseline seeds it and allows. A local
+DO show at most one visible Stop block per input turn, only for genuinely new skipped work. Keep
+unchanged guidance quiet across turns; an initial active continuation without a local baseline seeds
+it and allows. A local
 UserPromptSubmit turn receipt also deduplicates repeated false flags. Report each genuine evidence-error type
 once per turn, then allow its duplicate; lock contention never blocks. No unchanged refusal creates
 a give-up KPI miss. Open work remains tracked for its next event.

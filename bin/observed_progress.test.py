@@ -37,7 +37,7 @@ class Progress(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic',
+        self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic','HC_TERMINAL_ID':'t1',
                                                  'AGENT_MACHINE_HEALTH':'off'})
         self.environment.start()
         self.addCleanup(self.environment.stop)
@@ -64,7 +64,7 @@ class Progress(unittest.TestCase):
         self.assertIn('h1', ob.continuation_gate(snap, 'Unchanged.'))
         self.assertEqual(ob.continuation_gate(snap, 'Action needed: walk #101'), '')
         ob.reset_human_delivery(self.root, 's1', 'okay', [])
-        self.assertIn('h1', ob.continuation_gate(snap, 'Unchanged.'))
+        self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'),'')
 
     def test_named_reply_delivers_human_item_and_background_keeps_receipt(self):
         snap = self.human_snapshot()
@@ -72,6 +72,86 @@ class Progress(unittest.TestCase):
         for prompt in ('<hc from="t9">PASS #101</hc>', st.wake_prompt('s1')):
             ob.reset_human_delivery(self.root, 's1', prompt, [])
             self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'), '')
+
+    def test_recorded_future_eta_admits_local_busy_and_present_remote_owner(self):
+        now=dt.datetime(2026,12,14,17).astimezone().timestamp()
+        for owner,address,screen in [('t12b','t12b','Working (2s · esc to interrupt)'),
+                                      ('t85','remote/t85','❯\n  ⏵⏵ auto mode on · 1 shell · esc to interrupt')]:
+            snap=self.human_snapshot();snap.now=now
+            snap.rows[0].update(owner=owner,next='complete work',reason='owner waits for CI, ETA 18:45',since=now-60)
+            snap.terms=[dict(address=address,agent='claude-code',state='live',status='working',turn=1)]
+            snap.worker_status=lambda _:wl.inspect_terminal(snap.terms[0],screen)
+            snap.busy=lambda _:snap.worker_status(owner)['verdict']=='RUNNING'
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+
+    def test_named_eta_survives_background_turn_until_expiry(self):
+        snap=self.human_snapshot();snap.now=dt.datetime(2026,12,14,17).astimezone().timestamp()
+        snap.rows[0].update(owner='t9',next='finish work',since=snap.now)
+        snap.terms=[dict(address='remote/t9',agent='claude-code',state='live',status='working',turn=1)]
+        snap.worker_status=lambda _:dict(verdict='RUNNING');snap.busy=lambda _:True
+        self.assertEqual(ob.continuation_gate(snap,'h1 ETA 18:45'),'')
+        snap.turn_id='later';snap.now+=60
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        snap.turn_id='expired';snap.now+=7200
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+
+    def test_identical_block_preserves_progress_time_and_human_receipt(self):
+        ob.store_add(self.root,dict(t='open',id='human',source='promise',owner='simon',session='s1',item='decide',next='approve',ts=1))
+        for ts in (2,3):
+            ob.store_add(self.root,dict(t='block',id='human',owner='simon',session='s1',reason='same ask',ts=ts))
+        rows,_=ob.collect(self.root,'','s1',now=5,complete=True,include_old=True,facts={})
+        self.assertEqual(rows[0]['since'],2)
+        snap=self.human_snapshot();snap.rows=rows
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: approve human'),'')
+        snap.rows[0]['since']=99;snap.rows[0]['status']='overdue';snap.turn_id='next'
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+
+    def test_block_updates_owner_and_next_and_migrates_prior_human_receipt(self):
+        import hashlib
+        ob.store_add(self.root,dict(t='open',id='human',source='promise',owner='t9',session='s1',item='decide',next='old step',ts=1))
+        for ts in (2,3):
+            ob.store_add(self.root,dict(t='block',id='human',owner='simon',session='s1',reason='same ask',ts=ts))
+        rows,_=ob.collect(self.root,'','s1',now=5,complete=True,include_old=True,facts={})
+        row=rows[0];self.assertEqual((row['owner'],row['next'],row['since']),('simon','same ask',2))
+        legacy=[str(self.root.resolve()),'human','decide','old step','simon',row.get('pr'),row.get('head'),3,'same ask',row.get('state'),row.get('status')]
+        (self.root/'stop.simon.json').write_text(json.dumps({'human':hashlib.sha256(json.dumps(legacy).encode()).hexdigest()}))
+        snap=self.human_snapshot();snap.rows=rows
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        snap.rows[0]['next']='a different approval'
+        self.assertIn('human',ob.continuation_gate(snap,'Unchanged.'))
+
+    def test_unchanged_findings_stay_quiet_on_later_turns(self):
+        snap=self.human_snapshot();snap.turn_id='one'
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        for turn in ('two','three','four'):
+            snap.turn_id=turn
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        snap.rows[0]['next']='new human-only step'
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        for n in range(5):
+            snap.rows[0]['next']='another step '+str(n)
+            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+
+    def test_existing_unchanged_guidance_migrates_without_a_fresh_visible_dump(self):
+        snap=self.human_snapshot();snap.turn_id='new'
+        (self.root/'stop.seen.json').write_text(json.dumps(dict(turn='old',items={'h1':'prior-format'},observed={'h1':'prior-format'},row_ids=['h1'])))
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        snap.rows.append(dict(snap.rows[0],id='h2',item='new approval'))
+        self.assertIn('h2',ob.continuation_gate(snap,'Unchanged.'))
+
+
+
+    def test_worker_reconcile_status_is_not_a_new_obligation(self):
+        text='## 2026-12-14T00:01:00Z · reconcile\n<!-- session: s1 -->\n- t12g browser update -> open: browser test running | owner: t12g\n'
+        rows,_=ob.collect(self.root,text,'s1',include_old=True,complete=True,facts={})
+        self.assertEqual(rows,[])
+        text=('## 2026-12-14T00:00:00Z · ask · session s1\n\n```text\nFix browser capture before setup completes\n```\n'+
+              text.replace('t12g browser update','Fix browser capture before setup completes'))
+        rows,_=ob.collect(self.root,text,'s1',include_old=True,complete=True,facts={})
+        self.assertEqual(len(rows),1)
+        self.assertEqual((rows[0]['source'],rows[0]['owner']),('ask','t12g'))
+
+
 
     def test_reconcile_projects_existing_id_without_duplicate(self):
         ob.store_add(self.root, dict(t='open', id='p123abc', owner='simon', source='promise',
@@ -184,7 +264,7 @@ class Progress(unittest.TestCase):
         self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
         task=dict(session='foreign',status='cancelled',prompt='check CI')
         ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
 
     def test_data_request_and_postdeploy_report_survive_ready_report(self):
         for ident, item in [('data','DATA REQUEST: credentials for #101'),
@@ -290,12 +370,12 @@ class Progress(unittest.TestCase):
         self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
         task['status']='cancelled'
         ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
         self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
         task['status']='done'
         task['last_fired']='2026-01-01T00:00:00'
         ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
 
     def test_blocked_until_human_approval_remains_a_human_wait(self):
         snap=self.human_snapshot()
@@ -356,13 +436,16 @@ class Progress(unittest.TestCase):
         self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
         snap.stop_hook_active=True
         snap.rows.append(dict(snap.rows[0],id='h2',pr='102',item='second approval',next='merge #102'))
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        snap.turn_id='turn2';snap.stop_hook_active=False
         reason=ob.continuation_gate(snap,'Unchanged.')
         self.assertIn('h2',reason);self.assertNotIn('h1 (',reason)
         snap.rows[0]['next']='approve the changed head'
+        snap.turn_id='turn3'
         reason=ob.continuation_gate(snap,'Unchanged.')
         self.assertIn('h1',reason);self.assertNotIn('h2 (',reason)
-        snap.turn_id='turn2';snap.stop_hook_active=False
-        self.assertIn('h2',ob.continuation_gate(snap,'Unchanged.'))
+        snap.turn_id='turn4';snap.stop_hook_active=False
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
 
     def test_first_active_stop_without_prior_state_allows(self):
         snap=self.human_snapshot();snap.turn_id='turn1';snap.stop_hook_active=True
@@ -409,16 +492,19 @@ class Progress(unittest.TestCase):
         snap=self.human_snapshot();snap.turn_id='one'
         self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
         snap.rows[0]['item']='approve rollout instead of design'
+        snap.turn_id='two'
         self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
 
     def test_event_listener_proof_changes_are_observed(self):
         snap=self.human_snapshot();snap.turn_id='one'
         snap.rows[0].update(owner='t1',status='waiting',wake={'kind':'gh-event','expires':999,'pid':77,'identity':'live'},next='finish work')
         with patch.object(ob,'_listener_identity',return_value=None):
+            snap.turn_id='two'
             self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
         with patch.object(ob,'_listener_identity',return_value='live'):
             self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
         with patch.object(ob,'_listener_identity',return_value=None):
+            snap.turn_id='three'
             self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
 
     def test_first_active_seed_includes_missing_wake_condition(self):
@@ -769,7 +855,7 @@ class Progress(unittest.TestCase):
         snap.terms, snap.rows, snap.tasks = [dict(self.term,parent='t1')], [row], []
         snap.screens = {'box/t7':'Messages to be submitted after next tool call\n› \n'}
         with patch.object(wl,'state_dir',return_value=self.root), patch.object(ob,'refused_config',return_value=[]), patch.object(ob,'bounded_stop',side_effect=lambda s,f:'\n'.join(f)), patch.object(ob,'_subagents',return_value=[]), patch.object(ob,'_land_queue',return_value=None), patch.object(ob,'_draft_rows',return_value=[]), patch.object(ob,'_fresh_tasks',return_value=0), patch.object(ob,'_ledger_text',return_value=''):
-            self.assertIn('WEDGED',ob.continuation_gate(snap,'#1 ETA 12:30'))
+            self.assertIn('WEDGED',ob.continuation_gate(snap,'#1 ETA 00:00'))
             hb=ob.heartbeat(self.root,'s1','t1',now=100,snapshot=snap)
             self.assertTrue(any('WEDGED' in f for f in hb['findings']))
             self.assertTrue(any('CronCreate' in f for f in hb['findings']))
