@@ -69,10 +69,20 @@ with tempfile.TemporaryDirectory() as root:
     def hook(event):
         payload=dict(hook_event_name=event,session_id="routing-fixture",cwd=root,transcript_path=path)
         env={**os.environ,"AGENT_DELEGATED_WORKER":"0","CLAUDE_PROJECT_DIR":root,"AGENT_QUIET_CONTEXT_STATE":root+"/digest"}
-        return subprocess.run([sys.executable,rc.__file__,"hook"],input=json.dumps(payload),text=True,
+        return subprocess.run([sys.executable,rc.__file__,"refresh"],input=json.dumps(payload),text=True,
                               capture_output=True,check=True,env=env).stdout
     if hook("Stop"):
         FAILS.append("routing bookkeeping produced Stop output")
+    from unittest.mock import patch
+    import io
+    quiet_payload=json.dumps(dict(hook_event_name="UserPromptSubmit",session_id="routing-fixture",
+                                  cwd=root,transcript_path=path,prompt="status?"))
+    with patch.object(sys,"stdin",io.StringIO(quiet_payload)),patch.dict(os.environ,AGENT_DELEGATED_WORKER="0"), \
+            patch("prompt_hook.deferred_context",return_value="") as defer, \
+            patch.object(rc,"missed",side_effect=AssertionError("synchronous transcript fold")), \
+            patch.object(rc,"skill_misses",side_effect=AssertionError("synchronous matcher")):
+        if rc.main(["hook"])!=0 or defer.called:
+            FAILS.append("routing intake duplicated the shared background pass")
     first=hook("UserPromptSubmit")
     if not first or "config edited" not in json.loads(first)["hookSpecificOutput"]["additionalContext"]:
         FAILS.append("route miss was not delivered as additionalContext")

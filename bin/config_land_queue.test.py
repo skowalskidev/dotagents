@@ -3,7 +3,7 @@
 
 Each case builds a throwaway config repo with a bare origin and a fake land command (a script that pushes HEAD to
 origin main, or exits with a set code), so no contract suite runs. Covers: enqueue marks the branch queued, so the
-Stop gate and the landable list let the owner go; the marshal lands entries oldest finished first, records each
+Stop gate and the landable list let the owner go; the marshal lands entries derived priority then FIFO, records each
 landed sha and lag, and removes the merged worktree and branch; a branch another lander landed is recorded
 as landed, never blocked; a head that moved after review is blocked, never
 landed; a land-check failure blocks that branch and the marshal goes on to the next; exit 75 retries, then blocks;
@@ -177,13 +177,13 @@ def test_enqueue_hands_off_and_marshal_lands_oldest_first(tmp):
     check(cb.stop_gate(config, "s1") == [], "the Stop gate still holds the owner of a queued branch")
     check(not [r for r in cb.landable(config, live=lambda p: False, minutes=0) if r[0] == "config-update/newer"],
           "a queued branch is still listed as landable for an agent to land")
-    check([e["branch"] for e in q.entries(config)] == ["config-update/older", "config-update/newer"],
-          "the queue is not ordered oldest finished first")
+    check([e["branch"] for e in q.entries(config)] == ["config-update/newer", "config-update/older"],
+          "equal priorities are not FIFO by enqueue time")
     check(q.marshal(config) == 0 and q.entries(config), "a second marshal did not exit at once while one holds the lock")
     os.close(lock)
     q.marshal(config)
     hist = q.history(config)
-    check([h["branch"] for h in hist] == ["config-update/older", "config-update/newer"],
+    check([h["branch"] for h in hist] == ["config-update/newer", "config-update/older"],
           f"landing order or history wrong: {hist}")
     check(all(h["result"] == "landed" and len(h["sha"]) == 40 for h in hist), "a landing has no recorded sha")
     git(config, "fetch", "-q", "origin")
@@ -323,14 +323,14 @@ def test_the_pending_cap_runs_a_post_merge_mid_queue(tmp):
           f"cap: expected a post-merge after two landings and one for the last, got {runs}")
 
 
-def test_a_pipeline_fix_jumps_the_queue(tmp):
+def test_later_p1_lands_before_earlier_p3(tmp):
     config = make_repo(tmp)
     plain = draft(config, "plain", minutes_ago=30)
     fix = draft(config, "pipefix", minutes_ago=5)
     (fix / "bin").mkdir()
     (fix / "bin" / "config-land-check.py").write_text("# pipeline change\n")
     git(fix, "add", "-A")
-    git(fix, "commit", "-q", "-m", "fix(land): pipeline\n\nKPI: speed +")  # enqueue checks the body against it
+    git(fix, "commit", "-q", "-m", "fix(land): pipeline\n\nEvidence: Direct correction " + time.strftime("%Y-%m-%d") + " this session: landing queue blocked.\n\nKPI: speed +")  # enqueue checks the body against it
     lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
     import fcntl
     fcntl.flock(lock, fcntl.LOCK_EX)  # enqueue only: start_marshal sees one running
@@ -339,9 +339,44 @@ def test_a_pipeline_fix_jumps_the_queue(tmp):
         q.enqueue(fix, HASH, "s2")
     finally:
         os.close(lock)
-    order = [e["branch"] for e in q.entries(config)]
-    check(order == ["config-update/pipefix", "config-update/plain"],
-          f"pipeline: a branch changing the land check did not go first: {order}")
+    entries = q.entries(config)
+    check([e['priority'] for e in entries] == [1, 3], 'priorities were not derived from correction evidence')
+    check([e['branch'] for e in entries] == ['config-update/pipefix', 'config-update/plain'],
+          'later P1 did not precede earlier P3')
+    # Legacy FIFO entries gain priority on read; no manual re-enqueue or P1 argument is needed.
+    entry = q.entry_path(config, 'config-update/pipefix')
+    data = json.loads(entry.read_text())
+    for key in ('priority', 'priority_reason', 'priority_head'):
+        data.pop(key)
+    q.write_json(entry, data)
+    check(q.entries(config)[0]['priority'] == 1, 'legacy entries were not classified')
+    sparse = q.qdir(config)/'legacy-sparse.json'
+    q.write_json(sparse,dict(branch='config-update/legacy',head='c'*40,enqueued_at=0))
+    check(any(e['branch']=='config-update/legacy' and e['priority']==3 for e in q.entries(config)),
+          'sparse legacy queue metadata disappeared instead of remaining visible at P3')
+    sparse.unlink()
+    os.environ['AGENT_MARSHAL_LAND_CMD'] = fake_lander(tmp)
+    q.marshal(config)
+    check([e['branch'] for e in q.history(config)] == ['config-update/pipefix', 'config-update/plain'],
+          'the marshal did not actually land later P1 before earlier P3')
+
+
+def test_priority_needs_current_correction_evidence(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, 'standing')
+    (wt/'rules').mkdir()
+    (wt/'rules'/'behavior.md').write_text('Standing preference')
+    git(wt, 'add', '-A')
+    git(wt, 'commit', '-q', '-m', 'docs(rules): record preference')
+    check(q.derive_priority(wt)['priority'] == 2, 'standing instruction did not get P2')
+    (wt/'more.txt').write_text('x')
+    git(wt, 'add', '-A')
+    git(wt, 'commit', '-q', '-m', 'fix(rules): old incident\n\nEvidence: Direct correction 2020-01-01: prompt hook errors.')
+    check(q.derive_priority(wt)['priority'] == 2, 'an old incident alone got live P1')
+    (wt/'next.txt').write_text('x')
+    git(wt, 'add', '-A')
+    git(wt, 'commit', '-q', '-m', 'fix(rules): urgent P1 prompt hook errors ' + time.strftime('%Y-%m-%d'))
+    check(q.derive_priority(wt)['priority'] == 2, 'priority words outside Evidence promoted a branch')
 
 
 def test_the_marshal_reloads_when_a_landing_changes_its_script(tmp):
@@ -431,14 +466,37 @@ def test_wait_reports_this_attempt_only(tmp):
           "wait: the CLI returns wait's exit code")
 
 
+def test_documented_enqueue_places_global_root_before_command(tmp):
+    import contextlib
+    import io
+    config=make_repo(tmp)
+    with patch.object(q,'enqueue',return_value=('config-update/fixture',1,1,0)) as enqueue, \
+            contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        check(q.main(['--root',str(config),'enqueue','--reviewed',HASH])==0,'documented enqueue rejected the global root order')
+        enqueue.assert_called_once()
+        enqueue.reset_mock()
+        try:
+            q.main(['enqueue','--root',str(config),'--reviewed',HASH])
+            check(False,'the old invalid enqueue syntax no longer reproduces its parser failure')
+        except SystemExit as exc:
+            check(exc.code==2,'old root-after-enqueue control did not fail parsing')
+        enqueue.assert_not_called()
+    root=HERE.parent
+    for path in ('skills/sk/skills/agent-config-sync/SKILL.md','hooks/config-status.sh'):
+        text=(root/path).read_text()
+        check('config_land_queue.py --root' in text and 'config_land_queue.py enqueue --root' not in text,
+              path+' still teaches an enqueue syntax that argparse rejects')
+
+
 if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
-                 test_a_pipeline_fix_jumps_the_queue, test_the_marshal_reloads_when_a_landing_changes_its_script,
+                 test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
-                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only):
+                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only,
+                 test_documented_enqueue_places_global_root_before_command):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)

@@ -396,7 +396,9 @@ def raw_load():
     else:
         idle, swap = host_platform._mac_cpu()
         steal = None
-    return {'cpu_idle_percent': idle, 'cpu_idle_raw_percent': idle, 'steal_percent': steal,
+    average = host_platform.linux_cpu_average() if linux else {}
+    average.pop('cpu_history', None)
+    return {**average, 'cpu_idle_percent': average.get('cpu_average_idle_percent', idle), 'cpu_idle_raw_percent': idle, 'steal_percent': average.get('cpu_average_steal_percent', steal),
             'swap_io_mib_s': swap, 'psi_cpu_some10': host_platform._psi_some10('cpu'),
             'psi_memory_some10': host_platform._psi_some10('memory')}
 
@@ -427,12 +429,22 @@ def storage_metadata():
     return {"docker": out, "build_caches": "Docker Build Cache above; other cache cleanup stays with reaper"}
 
 
+def mark_agent_foregrounds(details, procs):
+    """Only native foreground PID ownership identifies a version-named agent executable."""
+    foreground = {int((d.get('foreground') or {}).get('pid') or 0) for d in details.values()}
+    raw = sum(p['kind'] == 'agents' for p in procs)
+    for proc in procs:
+        if proc['pid'] in foreground:
+            proc['kind'] = 'agents'
+    return raw
+
+
 def snapshot(since):
     now = time.time()
     counters, counter_at = network_counters(), time.monotonic()
     load = raw_load()
     linux = sys.platform.startswith("linux")
-    raw_idle = load['cpu_idle_raw_percent']
+    raw_idle = load.get('cpu_average_idle_percent', load['cpu_idle_raw_percent'])
     if hasattr(host_platform, "memory_capacity"):
         memory = host_platform.memory_capacity()
     elif linux:
@@ -475,11 +487,14 @@ def snapshot(since):
     procs = process_rows(text)
     processes_available = rc == 0
     rc, raw = run(["hc", "ls", "--json"])
+    herdr_available = False
     try:
-        terms = json.loads(raw).get("terminals", []) if rc == 0 else []
+        listing = json.loads(raw) if rc == 0 else {}
+        terms = listing.get('terminals') if isinstance(listing, dict) else None
+        herdr_available = isinstance(terms, list)
+        terms = terms if herdr_available else []
     except ValueError:
         terms = []
-    herdr_available = rc == 0
     details = {}
     def detail(t):
         code, raw = run(["hc", "get", t["address"], "--json"], 3)
@@ -491,6 +506,8 @@ def snapshot(since):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         details = dict(pool.map(detail, local))
     terminals = terminal_rows(local, details, procs, now)
+    # Attribute only proven native foreground PIDs, never generic MainThread build children.
+    raw_agents = mark_agent_foregrounds(details, procs) if processes_available else None
     totals = memory_kinds(procs)
     if linux:
         uptime = number(Path("/proc/uptime").read_text().split()[0])
@@ -500,7 +517,10 @@ def snapshot(since):
         uptime = now - int(match[1]) if match else None
     swap_total, swap_free = memory.get("swap_total_gib"), memory.get("swap_free_gib")
     swap_used = swap_total - swap_free if swap_total is not None and swap_free is not None else None
-    row = dict(at=now, host=socket.gethostname(), os="linux" if linux else "macos", since=since,
+    row = dict(at=now, host=socket.gethostname(), os="linux" if linux else "macos", since=since, cores=os.cpu_count() or 1,
+               cpu_instant_percent=100-load["cpu_idle_raw_percent"] if load["cpu_idle_raw_percent"] is not None else None,
+               cpu_average_source=load.get("cpu_average_source", "native macOS sample"),
+               cpu_average_window_s=load.get("cpu_average_window_s"), cpu_average_at=load.get("cpu_average_at"),
                cpu_percent=round(100 - raw_idle, 1) if raw_idle is not None else None,
                load=list(os.getloadavg()), ram_used_gib=used, ram_total_gib=total, ram_percent=percent(used, total),
                ram_definition="total minus MemAvailable (Linux) or free+inactive+speculative pages (macOS)",
@@ -508,7 +528,9 @@ def snapshot(since):
                disk_used_gib=disk.used / GIB, disk_total_gib=disk.total / GIB,
                disk_percent=percent(disk.used, disk.total), inode_percent=percent(fs.f_files - fs.f_favail, fs.f_files),
                uptime_s=uptime, memory=memory, load_probe=load, process_rss_mib=totals,
-               agent_processes=sum(p["kind"] == "agents" for p in procs) if processes_available else None,
+               agent_processes=raw_agents,
+               agent_sessions=host_platform.managed_agent_count(local) if herdr_available else None,
+               agent_count_source='Herdr native sessions' if herdr_available else 'unavailable',
                zombies=sum(p["zombie"] for p in procs) if processes_available else None,
                processes_available=processes_available, zombie_processes=zombie_identities(procs),
                stale_candidates=sum(t["stale_candidate"] for t in terminals), terminals=terminals,
@@ -578,7 +600,7 @@ def fmt(value, suffix="", digits=1):
 
 def render(rows, samples=None):
     samples = samples or []
-    columns = ["Machine", "CPU %", "Load 1/5/15", "RAM GiB", "Swap GiB", "Disk GiB (%)", "A/B/C RSS GiB", "Agents/stale", "Up h", "Last OOM (UTC)"]
+    columns = ["Machine", "CPU % avg/instant", "Load 1/5/15 (vCPU)", "RAM GiB", "Swap GiB", "Disk GiB (%)", "A/B/C RSS GiB", "Agents/stale", "Up h", "Last OOM (UTC)"]
     body = []
     for name, r in rows.items():
         if r.get("unknown"):
@@ -587,13 +609,14 @@ def render(rows, samples=None):
         totals = r["process_rss_mib"]
         stamp = (r.get("logs") or {}).get("last_oom")
         jetsam = (r.get("logs") or {}).get("last_jetsam")
-        body.append([name, fmt(r.get("cpu_percent")), "/".join(fmt(x) for x in r["load"]),
+        body.append([name, fmt(r.get("cpu_percent")) + "/" + fmt(r.get("cpu_instant_percent")),
+                     "/".join(fmt(x) for x in r["load"]) + " (" + str(r.get("cores", "?")) + ")",
                      fmt(r.get("ram_used_gib")) + "/" + fmt(r.get("ram_total_gib")),
                      fmt(r.get("swap_used_gib")) + "/" + fmt(r.get("swap_total_gib")),
                      fmt(r.get("disk_used_gib"), digits=0) + "/" + fmt(r.get("disk_total_gib"), digits=0) + " (" + fmt(r.get("disk_percent"), "%") + ")",
                      "/".join(fmt(totals.get(k, 0) / 1024 if r.get('processes_available', True) else None)
                               for k in ("agents", "builds", "containers")),
-                     str(r["agent_processes"] if r.get('processes_available', True) else '?') + "/" + str(r["stale_candidates"]),
+                     str(r.get('agent_sessions') if r.get('agent_sessions') is not None else '?') + "/" + str(r["stale_candidates"]),
                      fmt(r.get("uptime_s") / 3600 if r.get("uptime_s") is not None else None),
                      dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%m-%d %H:%M") if stamp else ("Jetsam " + dt.datetime.fromtimestamp(jetsam, dt.timezone.utc).strftime("%m-%d %H:%M") if jetsam else "unknown/none in 7d")])
     widths = [max(len(str(row[i])) for row in [columns, *body]) for i in range(len(columns))]
@@ -604,6 +627,10 @@ def render(rows, samples=None):
     for name, r in rows.items():
         if r.get("unknown"):
             continue
+        measured_at = dt.datetime.fromtimestamp(r['cpu_average_at'], dt.timezone.utc).strftime('%H:%M:%S UTC') if r.get('cpu_average_at') else 'time unknown'
+        out.append(f"{name} CPU headline: {r.get('cpu_average_source', 'unknown window')} {r.get('cpu_average_window_s', '?')}s at {measured_at}; instant is diagnostic, not the headline.")
+
+        out.append(f"{name} agents: {r.get('agent_count_source', 'unavailable')}; raw executable-name lower bound={r.get('agent_processes', '?')}.")
         history = [s for s in samples if s.get("machine") == name] + r.get("history", []) + [r]
         out.append(name + "  " + "  ".join(m.replace("_percent", "").upper() + " " + sparkline(history, m, r["at"]) for m in METRICS))
         out.append("  inodes=" + fmt(r.get("inode_percent"), "%") + " zombies=" + str(r.get("zombies")) +

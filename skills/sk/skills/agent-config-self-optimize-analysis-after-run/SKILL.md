@@ -164,8 +164,8 @@ session a landed repair affects. The same bar and five-suggestion cap apply to t
 
 Run once per session after every task is delivered and verified: unasked when nothing needs Simon,
 else on his go; never per task
-batch, so it never slows the work. Config defect blocking the task: route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). Preserve the reserved item through tangents and handoff. The ledger Stop hook holds
-the archive line until a `session learning: done|skipped` note. Publish a no-finding or
+batch, so it never slows the work. Config defect blocking the task: route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). Preserve the reserved item through tangents and handoff. The close-session workflow requires a `session learning: done|skipped` note;
+bookkeeping never blocks Stop. Publish a no-finding or
 missing-evidence report when that is the result. Do not block the task on peers or acknowledgement. No cron, watcher, diagnostic fan-out or
 expensive rerun; follow the shared lifecycle above.
 

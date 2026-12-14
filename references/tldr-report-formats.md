@@ -21,6 +21,15 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
+**DO write every step Simon must take and every fact he needs to act in full in the message asking
+for it.** Repeat the exact terminal, URL, button label, file or reply words each time; the reader
+never needs an earlier message. **DON'T** write "from earlier", "above", "my earlier message", "my last
+message" or "as before" instead of the needed content. **DO name the real thing:** the URL, button label, named terminal or file. **DON'T** write "the relevant page" or "the appropriate config".
+Run `python3 ~/.agents/bin/outbound_message.py check-action <draft-file>` before sending an Action needed
+reply. This checks the action block and its numbered steps without applying the outbound length cap
+to Simon's reply. TEST: the Tailscale "command from earlier" example and shell commands in action blocks fail;
+a named terminal input request or full login link passes. Quoted examples stay literal.
+
 DO start agent-doable work within existing authorization immediately. Keep `Action needed` for steps
 only Simon can perform; never park a follow-up queue, cleanup, verification or authorized learning behind
 "say run X". TEST: `bin/obligations.py closing_asks` flags these start offers and preserves human-only gates.
@@ -28,10 +37,18 @@ only Simon can perform; never park a follow-up queue, cleanup, verification or a
 DO read the open-item query yourself and render pending steps directly, one line per item, grouped
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
-DO use a command block only when Simon explicitly requests the command itself. Put one command in
-its block and the expected result below it; keep prose and a second command outside that block.
-TEST: a hand-back contains the pending steps rather than an obligations.py open pointer; a merge
-approval uses reply words and its PR, while the agent executes the eventual gh command.
+**Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
+For a password or interactive approval only he can provide, start the command in a named Herdr
+terminal using `hc run --bg --name <what> --cwd <absolute-workspace> <program> <args...>`.
+Observe that the terminal is waiting at the expected prompt before asking. The ask names only
+that terminal and the input: "Type your Asus password in Herdr terminal asus-tailscale."
+Never request the password in chat or put it in arguments, logs or a file; native approval rules
+still apply. Open login URLs for him in the test browser and ask for the approval in that tab.
+If a native takeover is required, invoke it before asking and wait for returned control.
+Return to the terminal/browser after his input and finish the command's verification yourself.
+A command explicitly requested as information may be shown outside an Action needed block;
+it is never assigned to Simon. `check-action` rejects shell-command fences and inline shell commands inside
+Action needed. TEST: a long SSH ask fails; the named-terminal password ask passes.
 
 DO copy this shape for a chat reply, Slack/DM, PR comment or message sent for Simon:
 
@@ -323,6 +340,17 @@ scenario-by-scenario spec of how a feature should behave to feature and PR asks 
 sessions in the 14 days to 27 Nov 2026, because answers outside the full workflow skipped them.
 
 ## Data table
+
+**DO keep terminal-chat tables outside list items:** rows start at column 0, and text following
+one starts at column 0 after a blank line. `outbound_message.py check-markdown <draft>` flags
+indented rows and text glued to a table as an indented continuation; it does not reject adjacent
+ordinary prose merely for missing blank lines. Fenced examples stay literal.
+**DO judge PR tables by GitHub's own renderer.** Run `outbound_message.py check-pr-markdown <body-file>
+--context <OWNER/REPO>`: it calls `gh api /markdown` with `mode: gfm`. The fetched PR-body gate compares
+intended tables with actual `<table>` elements in GitHub's `body_html`. Missing rendering fails;
+blank-line style alone never does. An unavailable renderer is unverified, never a broken-table claim.
+TEST: the indented chat/Folding in example fails, while a PR whose GitHub HTML renders its table
+passes even with adjacent prose (the #1967 false-positive control).
 
 The pointer lives in `rules/communication.md` § Answer first. This section owns the shape of any table
 that goes to Slack, a chat or an email, and of any figures table shown to Simon.

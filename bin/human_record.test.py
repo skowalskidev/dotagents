@@ -1,0 +1,117 @@
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import human_record as hr
+
+
+class NativeStandingTest(unittest.TestCase):
+    def test_exact_interactive_origin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            project = home / "repo"
+            project.mkdir()
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            subdir = project / "sub"
+            subdir.mkdir()
+            identity = home / ".agents/identity.local.json"
+            identity.parent.mkdir()
+            identity.write_text(json.dumps({"profiles": {"work": {"logins": {"claude": "~/.claude-work"}}}}))
+            sid = str(uuid.uuid4())
+            path = home / ".claude-work/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(subdir)) / (sid + ".jsonl")
+            path.parent.mkdir(parents=True)
+            def frame(text, **extra):
+                return dict(type="user", uuid=str(uuid.uuid4()), sessionId=sid, cwd=str(subdir),
+                            timestamp="2026-12-01T00:00:00Z", turnOrigin="human", promptSource="typed",
+                            origin={"kind": "human"}, isSidechain=False, message=dict(role="user", content=text),
+                            **extra)
+            rows = [frame("hold all standing orders"), frame("always check changes"), frame("token=somecredential"),
+                    frame("relay", via="relay")]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with patch.object(hr.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))):
+                events = hr.standing_events(path, sid, project)
+                self.assertEqual([e["message"] for e in events], ["hold all standing orders", "always check changes"])
+                cursor = {}
+                paged = []
+                while cursor.get("offset",0) < path.stat().st_size:
+                    batch, advanced = hr.standing_page(path,sid,project,cursor=cursor,limit=89)
+                    self.assertGreater(advanced["offset"],cursor.get("offset",0))
+                    paged.extend(batch)
+                    cursor = advanced
+                self.assertEqual(paged,events)
+                final_frame = json.dumps(frame("verified future instruction")).encode()
+                with path.open("ab") as handle:
+                    handle.write(final_frame)
+                incomplete, retry = hr.standing_page(path,sid,project,cursor=cursor)
+                self.assertEqual(incomplete,[])
+                with path.open("ab") as handle:
+                    handle.write(b"\n")
+                resumed, _ = hr.standing_page(path,sid,project,cursor=retry)
+                self.assertEqual([e["message"] for e in resumed],["verified future instruction"])
+                self.assertTrue(hr.verify_standing_event(resumed[0],project))
+                first, event = events
+                self.assertTrue(first["first_frame"])
+                self.assertFalse(first["eligible_for_grant"])
+                self.assertFalse(hr.verify_standing_event(first, project))
+                self.assertTrue(hr.verify_standing_event(first, project, allow_first=True))
+                self.assertTrue(hr.verify_standing_event(event, subdir))
+                git = ["git", "-C", str(project), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+                       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+                subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "fixture"], check=True)
+                linked = home / "checkout"
+                subprocess.run(git + ["worktree", "add", "-q", "--detach", str(linked)], check=True)
+                self.assertTrue(hr.verify_standing_event(event, linked))
+                self.assertTrue(hr.verify_standing_event(event, project))
+                for changes in [dict(message="check changes"), dict(ts="2026-11-01T00:00:00Z"),
+                                dict(session=str(uuid.uuid4())), dict(source_offset=0), dict(via="relay"),
+                                dict(project=str(home)), dict(event_id=str(uuid.uuid4())),
+                                dict(prior_offset=event["source_offset"], prior_length=event["source_length"])]:
+                    self.assertFalse(hr.verify_standing_event({**event, **changes}, project), changes)
+                self.assertFalse(hr.verify_standing_event(event, home))
+                with patch.object(hr.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir="/different")), \
+                        patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(home)}):
+                    self.assertFalse(hr.verify_standing_event(event, project))
+                queued = frame("unused")
+                for key in ("message","origin","promptSource","turnOrigin"):
+                    queued.pop(key)
+                queued.update(type="attachment", attachment={"type":"queued_command","origin":{"kind":"human"},
+                              "humanTurn":True,"commandMode":"prompt","prompt":"hold #42","timestamp":queued["timestamp"]})
+                queue_raw = (json.dumps(queued)+"\n").encode()
+                self.assertTrue(hr.source_tail_pending(queue_raw))
+                peer = {**queued, "attachment": {**queued["attachment"],"humanTurn":False,"origin":{"kind":"peer"}}}
+                self.assertFalse(hr.source_tail_pending((json.dumps(peer)+"\n").encode()))
+                self.assertTrue(hr.source_tail_pending(json.dumps(peer).encode()))
+                old = path.stat().st_size
+                with path.open("ab") as stream:
+                    stream.write(queue_raw)
+                rows, _ = hr.standing_page(path,sid,project,cursor=cursor)
+                event = next(e for e in rows if e["event_id"]==queued["uuid"])
+                self.assertEqual((event["source_offset"],event["source_length"]),(old,len(queue_raw)))
+                self.assertTrue(hr.verify_standing_event(event,project))
+                repeated = frame("hold #42")
+                repeated["timestamp"] = "2026-12-01T01:00:00Z"
+                with path.open("ab") as stream:
+                    stream.write((json.dumps(repeated)+"\n").encode())
+                repeats = [v for v in hr.standing_events(path,sid,project) if v["message"]=="hold #42"]
+                self.assertEqual([(v["event_id"],v["ts"]) for v in repeats],
+                                 [(queued["uuid"],queued["timestamp"]),(repeated["uuid"],repeated["timestamp"])])
+                self.assertFalse(hr.verify_standing_event({**event,"source_length":len(queue_raw)-1},project))
+                migrated, _ = hr.standing_page(path,sid,project,cursor={**cursor,"schema":1,"offset":old})
+                self.assertEqual(migrated[0]["event_id"],first["event_id"])
+                for changes in ({"origin":{"kind":"peer"}},{"humanTurn":False},{"commandMode":"system"},
+                                {"isMeta":True},{"via":"relay"},{"timestamp":"wrong"}):
+                    bad = {**queued,"attachment":{**queued["attachment"],**changes}}
+                    self.assertIsNone(hr._standing_frame(json.dumps(bad).encode(),path,sid,project,old,{}))
+                path.unlink()
+                self.assertFalse(hr.verify_standing_event(event, project))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,10 +4,10 @@
 Before (2026-12-10): every session ran its own `config-land-check.py --reviewed` and waited on the suite and
 landing locks for hours; ten finished branches waited 2-3 h, each lander a live process holding a turn.
 After: the mainstream merge-queue shape (GitHub merge queue, bors/homu, Zuul gate pipeline): one serial
-owner of the queue takes each entry, oldest finished first (a landing-pipeline fix first of all), runs the land
+owner of the queue takes each entry, derived priority first, FIFO within a priority, runs the land
 check, records the result and keeps going until the queue is empty, so an agent hands off in one command and its session can end.
 
-  enqueue --root <worktree> --reviewed <sha256>
+  --root <worktree> enqueue --reviewed <sha256>
             the reviewed `config-land-check.py --diff` hash of a clean config-update/* worktree. Writes one entry
             (branch, worktree, head, hash, finished and enqueued times) to <git-common-dir>/agent-config-land-queue/,
             marks the branch `queued` in bin/config_branches.py (so the owner's Stop gate lets it go) and starts
@@ -115,19 +115,64 @@ def entries(root):
             rows.append(json.loads(p.read_text()))
         except (OSError, ValueError):
             continue
-    # A branch that changes the landing pipeline itself goes first among fresh entries, as GitHub's merge queue
-    # lets an urgent change jump the queue: every landing behind it then runs on the fixed pipeline.
-    return sorted(rows, key=lambda e: (e.get("not_before", 0), not e.get("pipeline"), e.get("finished_at", 0),
-                                       e.get("enqueued_at", 0)))
+    # Old queued entries are classified lazily too, so a deployment changes their order immediately.
+    for e in rows:
+        if e.get('priority_head') != e.get('head') or 'priority' not in e:
+            e.update(derive_priority(e['root']) if e.get('root') else
+                     dict(priority=3, priority_reason='legacy entry without checkout metadata', priority_head=e.get('head')))
+    now = time.time()
+    retry = float(os.environ.get('AGENT_MARSHAL_RETRY_AFTER_S', RETRY_AFTER_S))
+    return sorted(rows, key=lambda e: (bool(e.get('attempts') and e.get('not_before', 0) + retry > now),
+                                       e['priority'], e.get('enqueued_at', 0), e['branch']))
 
 
-PIPELINE = ("bin/config-land-check.py", "bin/config_land_queue.py")
+LIVE_DOMAINS = (
+    ('chat hooks', ('hooks/', 'bin/agent_runtime', 'bin/skill_', 'bin/routing_', 'bin/supervisor'),
+     r'\b(?:stop|prompt|hook|chat|visible errors?)\b'),
+    ('machine overload', ('bin/worker_launch', 'bin/machine_allocator', 'bin/local-capacity', 'bin/work_queue'),
+     r'\b(?:machine|mac|asus|load balancing|overload|paging|thrash|slammed)\b'),
+    ('landing blockage', ('bin/config_land_queue', 'bin/config-land-check'),
+     r'\b(?:queue|landing|landings|marshal|pipeline)\b'),
+)
 
 
-def touches_pipeline(root):
-    """True when the branch's commits since it left origin/main change a landing-pipeline file."""
-    base = git(root, "merge-base", "HEAD", "origin/main")
-    return bool(base) and bool(set(git(root, "diff", "--name-only", base, "HEAD").split()) & set(PIPELINE))
+def derive_priority(root):
+    """Derive severity from required correction evidence plus the actual changed paths, never a CLI rank.
+
+    A dated current-session report of a live fault is P1; standing instructions/orders are P2;
+    other maintenance is P3. Evidence and path must agree; merely naming a branch 'urgent' buys nothing.
+    This is scheduling only: review, ownership, native approval and secret checks are unchanged.
+    """
+    import datetime as dt
+    import re
+    head = git(root, 'rev-parse', 'HEAD')
+    base = git(root, 'merge-base', 'HEAD', 'origin/main')
+    paths = git(root, 'diff', '--name-only', base, 'HEAD').splitlines() if base else []
+    bodies = git(root, 'log', '--no-merges', '--format=%B', f'{base}..HEAD') if base else ''
+    evidence = '\n'.join(re.findall(r'^Evidence:[^\n]*\n(?:(?!^[A-Z][A-Za-z -]*:).*(?:\n|$))*', bodies, re.M))
+    branch = git(root, 'rev-parse', '--abbrev-ref', 'HEAD')
+    claimed = cb.load(root, branch).get('claimed_at')
+    # Date granularity matches mandatory Evidence records; old incidents alone cannot claim live priority.
+    since = dt.datetime.fromtimestamp(float(claimed or time.time())).astimezone().date()
+    dates = re.findall(r'\b20\d{2}-\d{2}-\d{2}\b', evidence)
+    def current_date(day):
+        try:
+            return since <= dt.date.fromisoformat(day) <= dt.datetime.now().astimezone().date()
+        except ValueError:
+            return False
+    current = any(current_date(day) for day in dates)
+    reported = re.search(r'\b(?:Simon|direct correction|reported|live (?:chat|symptom)|this session)\b', evidence, re.I)
+    fault = re.search(r'\b(?:errors?|noise|failed|failure|blocked|overload|paging|thrash|slammed|idle|bypass|wait(?:ed|ing)?|refus\w*)\b', evidence, re.I)
+    if current and reported and fault:
+        for domain, prefixes, words in LIVE_DOMAINS:
+            if any(path.startswith(prefixes) for path in paths) and re.search(words, evidence, re.I):
+                return dict(priority=1, priority_reason='live reported ' + domain, priority_head=head)
+        if paths:
+            return dict(priority=1, priority_reason='live reported symptom', priority_head=head)
+    if (any(path.startswith(('rules/', 'references/', 'skills/')) or path.startswith('bin/decision_ledger') for path in paths)
+            or re.search(r'\bstanding (?:orders?|rules?|instructions?)\b', evidence, re.I)):
+        return dict(priority=2, priority_reason='standing instructions or orders', priority_head=head)
+    return dict(priority=3, priority_reason='other maintenance', priority_head=head)
 
 
 def code_digest(path):
@@ -229,7 +274,7 @@ def enqueue(root, reviewed, by=""):
     write_json(entry_path(root, branch), {
         "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
         "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
-        "attempts": 0, "not_before": 0, "pipeline": touches_pipeline(root)})
+        "attempts": 0, "not_before": 0, **derive_priority(root)})
     data = cb.load(root, branch)
     cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
                                note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
@@ -265,7 +310,7 @@ def finish_landed(repo, entry, out_log, how="landed"):
         return None
     now = time.time()
     append_history(repo, {"branch": branch, "by": entry.get("by", ""), "result": "landed", "how": how, "sha": landed, "finished_at": entry["finished_at"],
-                          "enqueued_at": entry["enqueued_at"], "landed_at": now,
+                          "enqueued_at": entry["enqueued_at"], "priority": entry.get("priority", 3), "landed_at": now,
                           "lag_min": round((now - entry["finished_at"]) / 60, 1), "log": str(out_log)})
     removed = subprocess.run(["git", "-C", str(repo), "worktree", "remove", root], capture_output=True).returncode == 0
     if removed:
@@ -380,7 +425,8 @@ def marshal(root):
                 break
             wait = queue[0].get("not_before", 0) + float(os.environ.get("AGENT_MARSHAL_RETRY_AFTER_S", RETRY_AFTER_S)) - time.time()
             if queue[0].get("attempts") and wait > 0:
-                time.sleep(wait)  # only deferred entries are left: back off before retrying the oldest
+                time.sleep(min(wait, WAIT_POLL_S))  # reselect if an urgent entry arrives during retry backoff
+                continue
             land_one(repo, queue[0])
         note("queue empty; exiting")
         return 0
@@ -486,7 +532,7 @@ def main(argv=None):
             pid = marshal_pid(a.root)
             print(f"marshal: {'pid ' + str(pid) if pid else 'not running'}")
             for i, e in enumerate(entries(a.root), 1):
-                print(f"{i}. {e['branch']} {e['head'][:12]} attempts {e['attempts']} enqueued {now_iso(e['enqueued_at'])}")
+                print(f"{i}. P{e['priority']} ({e['priority_reason']}) {e['branch']} {e['head'][:12]} attempts {e['attempts']} enqueued {now_iso(e['enqueued_at'])}")
             for p in landcheck().read_pending(a.root):
                 print(f"post-merge pending: {p.get('branch') or '?'} {p['sha'][:12]} landed {p.get('at', '?')}")
             for r in history(a.root)[-10:]:

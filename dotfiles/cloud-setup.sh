@@ -34,6 +34,8 @@ chmod +x "$DOT"/hooks/*.sh "$DOT"/hooks/*.py "$DOT"/bin/*.sh "$DOT"/bin/*.py "$D
 #     Linux counterpart). Only where apt and passwordless sudo exist; otherwise named, never fatal.
 if [ "${AGENT_SKIP_APT:-}" = 1 ]; then
   :  # tests: never install packages
+elif command -v apt-get >/dev/null 2>&1 && bash "$DOT/dotfiles/remote-box-sudo.sh" --check >/dev/null 2>&1; then
+  :  # already provisioned: verification and config refresh need no privileged package operation
 elif command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
   sudo apt-get install -y -q $(sed 's/#.*//' "$DOT/dotfiles/apt-packages.txt") >/dev/null || echo "apt packages: install failed (see dotfiles/apt-packages.txt)"
 elif command -v apt-get >/dev/null 2>&1; then

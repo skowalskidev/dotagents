@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Exercise the prompt latency budget offline with disposable state and synthetic input."""
+import contextlib
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import prompt_hook
+import transcript_index
+
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED = {
+    "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
+    "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
+    "foreground-wait-guard.py", "orchestrator-walk-guard.py", "quota_resume.py",
+    "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py",
+    "worker_liveness.py", "routing_check.py",
+}
+MIB = 1024 * 1024
+
+
+@contextlib.contextmanager
+def cpu_load():
+    deadline = time.monotonic() + 12
+    code = "import sys,time\nend=float(sys.argv[1])\nwhile time.monotonic()<end: pass"
+    jobs = []
+    try:
+        for _ in range(2):
+            jobs.append(subprocess.Popen([sys.executable, "-c", code, str(deadline)],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL))
+        yield
+    finally:
+        for job in jobs:
+            if job.poll() is None:
+                job.terminate()
+            job.wait(timeout=2)
+
+
+class PromptBudget(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.project = self.home / "fixture"
+        self.project.mkdir()
+        env = {"HOME": str(self.home), "PATH": os.defpath,
+               "CODEX_HOME": str(self.home / ".codex"), "PYTHONDONTWRITEBYTECODE": "1",
+               "AGENT_PROMPT_STATE": str(self.home / "state")}
+        scope = patch.dict(os.environ, env, clear=True)
+        scope.start()
+        self.addCleanup(scope.stop)
+        self.payload = {"cwd": str(self.project), "session_id": "fixture", "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Synthetic prompt fixture."}
+
+    def test_timeout_reaps_same_process_group(self):
+        late = self.home / "escaped"
+        cmd = ["/bin/sh", "-c", '(sleep 0.55; touch "$1") & wait', "fixture", str(late)]
+        start = time.monotonic()
+        self.assertEqual(prompt_hook.run(cmd, b"{}", budget=.15), b"")
+        self.assertLess(time.monotonic() - start, 2)
+        time.sleep(0.6)
+        self.assertFalse(late.exists(), "A descendant survived the hook timeout")
+
+    def test_one_worker_per_producer_context_delivered_once(self):
+        record = self.home / "launches"
+        release = self.home / "release"
+        argv = ["/bin/sh", "-c", 'echo launched >> "$1"; while [ ! -f "$2" ]; do sleep .02; done; echo ready',
+                "fixture", str(record), str(release)]
+        def submit():
+            return prompt_hook.deferred_context("fixture", self.payload, argv, budget=4)
+        self.assertEqual(submit(), "")
+        self.assertEqual([submit() for _ in range(3)], [""] * 3)
+        deadline = time.monotonic() + 2
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(record.read_text().splitlines(), ["launched"])
+        release.touch()
+        folder = prompt_hook._directory("fixture", self.payload)
+        deadline = time.monotonic() + 3
+        ready = ""
+        while not ready and time.monotonic() < deadline:
+            ready = prompt_hook._take(folder)
+            if not ready:
+                time.sleep(.01)
+        self.assertTrue(ready, "The coalesced worker did not publish in time")
+        self.assertEqual(json.loads(ready)["hookSpecificOutput"]["additionalContext"], "ready")
+        self.assertEqual(prompt_hook._take(folder), "")
+        self.assertFalse(any(b"Synthetic prompt" in p.read_bytes() for p in folder.iterdir() if p.is_file()))
+
+    def test_quota_notice_does_not_consume_other_prompt_context(self):
+        bundle = prompt_hook._directory('advisory-bundle',self.payload)
+        quota = prompt_hook._directory('quota-post',self.payload)
+        prompt_hook._save(bundle,'other notice')
+        prompt_hook._save(quota,f'{time.time()+300}\nquota notice')
+        def ready_bundle(producer,payload,*args,**kwargs):
+            return prompt_hook.take_ready(producer,payload)
+        with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',ready_bundle):
+            text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+            self.assertEqual(text, 'other notice\n\nquota notice')
+            self.assertEqual(prompt_hook.dispatch(self.payload), '')
+
+    def test_large_context_is_delivered_across_two_prompts(self):
+        folder = prompt_hook._directory("fixture", self.payload)
+        messages = [letter * (150 * 1024) for letter in ("a", "b")]
+        for message in messages:
+            prompt_hook._save(folder, message)
+        for message in messages:
+            output = prompt_hook._take(folder)
+            self.assertLessEqual(len(output.encode()), prompt_hook.MAX_OUTPUT)
+            self.assertEqual(json.loads(output)["hookSpecificOutput"]["additionalContext"], message)
+        self.assertEqual(prompt_hook._take(folder), "")
+
+    def test_native_front_door_runs_all_producers_with_bounded_host_latency(self):
+        import agent_runtime
+        installation = self.home / ".agents"
+        catalog = json.loads((ROOT / "contracts/prompt_hooks.json").read_text())
+        names = set()
+        for rel in ("bin/prompt_hook.py", "hooks/prompt-intake.sh", "contracts/prompt_hooks.json"):
+            target = installation / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, target)
+        # Real runners and original dispatch catalog, replacing each underlying producer with
+        # a local shell receipt. These timings exercise orchestration, not production services.
+        for h in catalog["handlers"]:
+            command = shlex.split(h["command"])
+            rel = command[0].removeprefix("$HOME/.agents/")
+            self.assertFalse(Path(rel).is_absolute())
+            target = installation / rel
+            name = target.name
+            self.assertNotIn(name, names)
+            names.add(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("#!/bin/sh\n"
+                              'sample="$HOME/samples/${0##*/}"\n'
+                              ': > "$sample.start"\n'
+                              'read -r payload || :\n'
+                              'case "$payload" in *fixture*) ;; *) exit 1;; esac\n'
+                              'printf "%s" "${0##*/}"\n'
+                              ': > "$sample.finish"\n')
+            target.chmod(0o700)
+        # The four durable producers run as canonical Python functions in the same
+        # dispatcher process. Use their actual call signatures and record before return.
+        for filename, function, name in (
+            ("intent_intake.py", "fast_submit", "intent-ledger.sh"),
+            ("decision_ledger.py", "foreground_intake", "decision_ledger.py"),
+            ("scheduled_tasks.py", "capture_prompt", "scheduled_tasks.py"),
+            ("obligations.py", "capture_prompt", "obligations.py"),
+        ):
+            module = installation / "bin" / filename
+            module.write_text("#!/usr/bin/python3\nfrom pathlib import Path\n"
+                              "import os\n"
+                              "def intake_root(cwd): return Path(cwd)\n"
+                              f"def {function}(*args):\n"
+                              "    payload = args[-1]\n"
+                              f"    sample = Path(os.environ['HOME']) / 'samples' / '{name}'\n"
+                              "    assert payload['session_id'].startswith('fixture')\n"
+                              "    sample.with_name(sample.name + '.start').touch()\n"
+                              "    sample.with_name(sample.name + '.finish').touch()\n"
+                              f"    return '{name}'\n"
+                              "if __name__ == '__main__': print('Refreshed fixture')\n")
+            module.chmod(0o700)
+        self.assertEqual(names, EXPECTED)
+        settings = json.loads((ROOT / "settings.json").read_text())
+        commands = [h["command"] for g in settings["hooks"]["UserPromptSubmit"] for h in g["hooks"]]
+        self.assertEqual(commands, ["$HOME/.agents/hooks/prompt-intake.sh"])
+        samples = self.home / "samples"
+        samples.mkdir()
+        times = []
+        walls = []
+        with patch.object(agent_runtime, "project", return_value=(None, None, "personal")), \
+                patch.object(agent_runtime, "subscription_home", return_value=self.home / ".codex"):
+            for i in range(4):
+                for item in samples.iterdir():
+                    item.unlink()
+                payload = dict(self.payload, session_id=f"fixture-{i}")
+                start = time.monotonic()
+                with cpu_load() if i else contextlib.nullcontext():
+                    result, status = agent_runtime.hook("UserPromptSubmit", payload)
+                walls.append(time.monotonic() - start)
+                self.assertEqual(status, 0)
+                self.assertLess(walls[-1], 2, "Combined Codex dispatch exceeded two seconds")
+                if i:
+                    continue
+                for h in catalog["handlers"]:
+                    if h["foreground"]:
+                        name = Path(shlex.split(h["command"])[0]).name
+                        self.assertTrue((samples / (name + ".finish")).exists(),
+                                        f"Missing durable receipt for {name} after {walls[-1]:.3f}s; receipts {sorted(p.name for p in samples.iterdir())}")
+                deadline = time.monotonic() + 10
+                while len(list(samples.glob("*.finish"))) < len(EXPECTED) and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertEqual({p.stem for p in samples.glob("*.finish")}, EXPECTED)
+                for name in EXPECTED:
+                    before = (samples / (name + ".start")).stat().st_mtime_ns
+                    after = (samples / (name + ".finish")).stat().st_mtime_ns
+                    times.append((after - before) / 1e9)
+        p99 = sorted(times)[math.ceil(.99 * len(times)) - 1]
+        self.assertLess(p99, 2)
+        print("16 synthetic handlers, n=%d p99=%.3fs; Codex aggregate n=%d max=%.3fs" %
+              (len(times), p99, len(walls), max(walls)))
+
+    def test_large_index_cold_warm_append_and_lock(self):
+        trace = self.home / "large.jsonl"
+        # A valid 360 MiB append-only fixture without allocating a 360 MiB Python object.
+        line = b'{"type":"fixture","text":"' + b'x' * (MIB - 29) + b'"}\n'
+        with trace.open("wb") as out:
+            for _ in range(361):
+                out.write(line)
+        self.assertGreater(trace.stat().st_size, 356 * MIB)
+        init = lambda: 0
+        step = lambda state, row, streams: state + 1
+        def call():
+            return transcript_index.fold(str(trace), "fixture", 1, init, step, max_bytes=MIB)[0]
+        with patch.object(transcript_index, "HOME", str(self.home / "index")):
+            with cpu_load():
+                times = []
+                start = time.monotonic()
+                with self.assertRaises(transcript_index.Deferred):
+                    call()
+                times.append(time.monotonic() - start)
+                # Install a known-good warm snapshot for the generated prefix; cold rebuilding
+                # all 361 MiB is deliberately outside the foreground timing measurement.
+                base = transcript_index.key_dir(str(trace)) / "fixture"
+                end = trace.stat().st_size
+                with trace.open("rb") as f:
+                    state = dict(v=1, ino=trace.stat().st_ino, offset=end, head=transcript_index._head(f),
+                                 tail=transcript_index._tail(f, end), state=361)
+                Path(str(base) + ".json").write_text(json.dumps(state))
+                with trace.open("ab") as out:
+                    out.write(b'{"type":"fixture"}\n')
+                start = time.monotonic()
+                self.assertEqual(call(), 362)
+                times.append(time.monotonic() - start)
+                with Path(str(base) + ".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    start = time.monotonic()
+                    with self.assertRaises(transcript_index.Deferred):
+                        call()
+                    times.append(time.monotonic() - start)
+                self.assertLess(max(times), 2)
+                print("360 MiB index, cold/warm/contended milliseconds:", [round(t*1000, 1) for t in times])
+
+
+if __name__ == "__main__":
+    unittest.main()

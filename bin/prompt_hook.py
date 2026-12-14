@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Bound advisory intake work; deliver completed maintenance context on a later input.
+
+Only UserPromptSubmit commands use this runner. Enforcement stays in PreToolUse.
+Workers are bounded one-shot children, not a service, and payloads stay in memory.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+PROMPT_BUDGET = 1.5
+MAX_OUTPUT = 256 * 1024
+ACTIVE = set()
+
+
+def _directory(producer, payload, create=True):
+    identity = json.dumps([str(Path(payload.get("cwd") or os.getcwd()).resolve()),
+                           str(payload.get("session_id") or ""), producer])
+    base = Path(os.environ.get("AGENT_PROMPT_STATE", str(Path.home() / ".agents/state/prompt-hooks")))
+    directory = base / hashlib.sha256(identity.encode()).hexdigest()
+    if create:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory
+
+
+def _locked(path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def _take(directory):
+    fd = _locked(directory / "context.lock")
+    if fd is None:
+        return ""
+    try:
+        pending = directory / "context"
+        try:
+            value = json.loads(pending.read_text())
+            texts = value if isinstance(value, list) else [value['hookSpecificOutput']['additionalContext']]
+            chosen = []
+            while texts and len(context_only('\n\n'.join(chosen + texts[:1])).encode()) <= MAX_OUTPUT:
+                chosen.append(texts.pop(0))
+            if texts:
+                _write_pending(directory, texts)
+            else:
+                pending.unlink()
+            return context_only('\n\n'.join(chosen))
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+            return ""
+    finally:
+        os.close(fd)
+
+
+def _write_pending(directory, texts):
+    tmp = directory / ('context.' + str(os.getpid()))
+    try:
+        with open(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            json.dump(texts, stream)
+        os.replace(tmp, directory / 'context')
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _save(directory, output):
+    output = context_only(output)
+    if not output.strip() or len(output.encode()) > MAX_OUTPUT:
+        return
+    fd = _locked(directory / "context.lock")
+    if fd is None:
+        return
+    try:
+        pending = directory / 'context'
+        texts = []
+        if pending.exists():
+            value = json.loads(pending.read_text())
+            texts = value if isinstance(value,list) else [value['hookSpecificOutput']['additionalContext']]
+        current = json.loads(output)['hookSpecificOutput']['additionalContext']
+        if current not in texts:
+            texts.append(current)
+        _write_pending(directory, texts)
+    finally:
+        os.close(fd)
+
+
+def _kill(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+    for stream in (process.stdin, process.stdout, process.stderr):
+        if stream:
+            stream.close()
+
+
+def take_ready(producer, payload):
+    """Consume a producer's completed context without starting work or creating empty state."""
+    try:
+        directory = _directory(producer, payload, create=False)
+        return _take(directory) if (directory / "context").is_file() else ""
+    except OSError:
+        return ""
+
+
+def deferred_context(producer, payload, worker_argv, budget=30):
+    """Return ready context, start at most one refresh for this session/producer.
+
+    Advisory maintenance may coalesce while a refresh runs. Durable human input must
+    be recorded before calling here or recovered from native history by the worker.
+    No full payload is persisted or added to process arguments.
+    """
+    try:
+        directory = _directory(producer, payload)
+        ready = _take(directory)
+        fd = _locked(directory / "worker.lock")
+        if fd is None:
+            (directory / "dirty").touch(mode=0o600)
+            return ready
+        # Backpressure belongs to this one-shot dispatcher, not a new machine
+        # capacity policy. At most two maintenance passes start across sessions.
+        slot = next((held for i in range(2) if (held := _locked(directory.parent / ('slot-' + str(i)))) is not None), None)
+        if slot is None:
+            os.close(fd)
+            return ready
+        child = os.fork()
+    except OSError:
+        if "fd" in locals() and fd is not None:
+            os.close(fd)
+        if "slot" in locals() and slot is not None:
+            os.close(slot)
+        return locals().get("ready", "")
+    if child:
+        os.close(fd)
+        os.close(slot)
+        # The monitor immediately detaches; reap it without retaining the host pipe.
+        try:
+            os.waitpid(child, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        return ready
+    try:
+        os.setsid()
+        # Grandchild is reparented when this short-lived child exits: no zombie in
+        # a long-lived host importing the helper, and no pipe held open to Claude.
+        if os.fork():
+            os._exit(0)
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for target in (0, 1, 2):
+            os.dup2(devnull, target)
+        if devnull > 2:
+            os.close(devnull)
+        env = dict(os.environ, AGENT_PROMPT_BACKGROUND="1")
+        deadline = time.monotonic() + min(60, max(.1, budget))
+        for attempt in range(2):
+            (directory / "dirty").unlink(missing_ok=True)
+            process = subprocess.Popen(worker_argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, text=True, env=env,
+                                       start_new_session=True, close_fds=True)
+            try:
+                output, _ = process.communicate(json.dumps(payload), timeout=max(.01, deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                _kill(process)
+                break
+            else:
+                if process.returncode == 0:
+                    _save(directory, output)
+            if not (directory / "dirty").exists() or time.monotonic() >= deadline:
+                break
+    except Exception:
+        pass
+    finally:
+        os._exit(0)
+
+
+def run(argv, data, budget=PROMPT_BUDGET):
+    """Silently abandon advisory work before the host's visible timeout."""
+    started = time.monotonic()
+    env = dict(os.environ, AGENT_PROMPT_FOREGROUND="1")
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        ACTIVE.add(process)
+        try:
+            output, _ = process.communicate(data, timeout=max(.01, budget - (time.monotonic() - started)))
+        except subprocess.TimeoutExpired:
+            _kill(process)
+            return b""
+        if process.returncode == 0 and len(output) <= MAX_OUTPUT:
+            return output
+    except OSError:
+        pass
+    finally:
+        if 'process' in locals():
+            ACTIVE.discard(process)
+    return b""
+
+
+def context_only(output):
+    """A delayed finding can supply context, never a stale blocking decision."""
+    try:
+        value = json.loads(output)
+    except (ValueError, TypeError):
+        text = output.strip()
+    else:
+        text = value.get('hookSpecificOutput', {}).get('additionalContext', '') if isinstance(value, dict) else ''
+    if not isinstance(text, str) or not text.strip():
+        return ''
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}})
+
+
+def catalog():
+    return json.loads((Path(__file__).resolve().parent.parent / 'contracts/prompt_hooks.json').read_text())['handlers']
+
+
+def _invoke(handler, payload, budget):
+    output = run(['/bin/bash', '-c', handler['command']], json.dumps(payload).encode(), budget)
+    try:
+        clean = json.loads(context_only(output.decode()))
+        return clean['hookSpecificOutput']['additionalContext']
+    except (ValueError, KeyError, UnicodeError):
+        return ''
+
+
+def dispatch(payload):
+    # One interpreter replaces sixteen simultaneous cold Python starts. Capture
+    # durable intake separately; all inventory and reconciliation is deferred.
+    started = time.monotonic()
+    handlers = [h for h in catalog() if h.get('foreground')]
+    contexts = []
+    os.environ['AGENT_PROMPT_DISPATCH'] = '1'
+    for handler in handlers:
+        command = handler['command']
+        value = None
+        # The canonical functions share this interpreter; fixture installations
+        # and unknown producers retain the bounded command protocol.
+        source = Path(__file__).resolve().parent
+        if 'intent-ledger.sh' in command and (source / 'intent_intake.py').exists():
+            from intent_intake import fast_submit
+            value = fast_submit(payload)
+        elif 'decision_ledger.py' in command and (source / 'decision_ledger.py').exists():
+            import decision_ledger
+            decision_ledger.foreground_intake(payload)
+            value = ''
+        elif 'obligations.py' in command and (source / 'obligations.py').exists():
+            import obligations
+            obligations.capture_prompt(payload)
+            value = ''
+        elif 'scheduled_tasks.py' in command and (source / 'scheduled_tasks.py').exists():
+            value = ''
+            if os.environ.get('AGENT_DELEGATED_WORKER') != '1':
+                import scheduled_tasks
+                import decision_ledger
+                value = scheduled_tasks.capture_prompt(decision_ledger.intake_root(payload.get('cwd')), payload)
+        if value is None:
+            value = _invoke(handler, payload, max(.01, 1.1-(time.monotonic()-started)))
+        if value:
+            contexts.append(value)
+    ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30)
+    if ready:
+        contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
+    quota = take_ready('quota-post', payload)
+    if quota:
+        from quota_resume import current_notice
+        notice = current_notice(quota)
+        if notice and not any(notice in part.split('\n\n') for part in contexts):
+            contexts.append(notice)
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                       'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
+
+
+def refresh(payload):
+    import concurrent.futures
+    handlers = [dict(h, command=h.get('refresh_command', h['command'])) for h in catalog()
+                if not h.get('foreground') or h.get('refresh_command')]
+    contexts = []
+    # The background pass also avoids a sixteen-process startup stampede.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        contexts.extend(x for x in pool.map(lambda h: _invoke(h, payload, min(25, h.get('maintenance_timeout', 8))), handlers) if x)
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                       'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
+
+
+def main(argv):
+    if argv and argv[0] in ('dispatch', 'refresh'):
+        try:
+            if argv[0] == 'dispatch':
+                try:
+                    os.setsid()
+                except OSError:
+                    pass
+                def stop(_signum, _frame):
+                    for process in list(ACTIVE):
+                        _kill(process)
+                    os._exit(0)
+                signal.signal(signal.SIGTERM, stop)
+            payload = json.loads(sys.stdin.buffer.read())
+            output = dispatch(payload) if argv[0] == 'dispatch' else refresh(payload)
+            if output:
+                print(output)
+        except Exception:
+            pass
+        return 0
+    deferred = bool(argv and argv[0] == "--defer")
+    if deferred:
+        argv = argv[1:]
+    if not argv or argv[0] != "--" or len(argv) < 2:
+        return 0
+    data = sys.stdin.buffer.read()
+    if deferred:
+        try:
+            payload = json.loads(data)
+            output = deferred_context("command:" + json.dumps(argv[1:]), payload, argv[1:]).encode()
+        except (ValueError, TypeError):
+            output = b""
+    else:
+        output = run(argv[1:], data)
+    if output:
+        sys.stdout.buffer.write(output)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

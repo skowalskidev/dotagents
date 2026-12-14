@@ -304,6 +304,51 @@ skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to c
 UTC" with no task appears in next-input context; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
 closed only by a verdict, a blocker pausing its SLA.
 
+### Standing orders
+
+DO classify a finite instruction naming one PR or thing with an end state as a task. Close it when
+merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
+standing order; it ends only on Simon's later hold or cancel, never when one task completes.
+
+A finite hold naming a PR applies to that PR. A pronoun can take its target from a single PR in the
+immediately preceding native human topic. When the topic supplies no PR number, the hold keeps its
+words and remains unbound. Open PR inventory cannot supply that number.
+
+To repair a legacy feature hold whose extractor picked the wrong PR, the parent runs
+`decision_ledger.py correct-hold-binding <decision-id> <native-transcript> <frame-byte-offset> <event-uuid> --root <project>`.
+The journal records the source locator. Replay checks the original native quote and topic before
+recomputing the binding and earlier order states. If that evidence becomes unavailable, the original
+veto applies. Later holds still apply, and any merge needs its own authorization.
+
+`bin/decision_ledger.py` records each policy's typed clause, event time, scope and source in
+`.context/decisions.jsonl`. A mixed message can create both a policy and a finite task. A later
+matching hold or cancellation takes precedence even if the older grant is discovered afterwards.
+Retain per-PR holds while a class policy could cover that PR.
+
+DO regenerate `## Standing orders` near the top of the plan, ahead of Tasks or the first ordinary
+section. **Standard changes** lists merge policies, **Working policies** lists communication and
+operating instructions, and **Holds** lists class holds. The source journal and its history survive
+transcript cleanup. Display a policy with unavailable native proof as unverified. Preserve its hold.
+A grant requires verification against the complete native typed event in the same project.
+
+For each present or future PR, apply the typed scope and exclusions within the project's registered
+`monitoringOnly` class. Verify repository identity, the pinned current head, complete changed-file
+facts, base-side moves, required checks, CI, merge method, owner and applicable deployment permissions.
+For a verified standing SRE bot order, require the registered App author, bot branch prefix, same-repository head, CLEAN status and successful named checks. These live checks authorize that bot-only change. Other monitoring classes require an actual gate PASS on that head. The class can waive the screenshot and comparison-video
+evidence rows only. A whole-gate N/A supplies no PASS. Once those checks pass, carry out the merge
+without asking again. Each new head gets a fresh classification.
+
+Practice: [Atlassian change types](https://www.atlassian.com/itsm/change-management/types) separates
+pre-authorized standard changes from normal changes. [GitHub auto-merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request)
+is per PR; [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+enforce repository requirements. Our standing policy selects the authorized change class; it changes
+neither GitHub settings nor those requirements.
+
+TEST: native policy capture survives restarts and transcript-cache retention; two successive bot-only
+PRs inherit one order, a mixed PR does not, a completed PR leaves the policy active, and a typed hold
+ends it. Dashboard regeneration replaces a hand edit and leaves finite tasks separate. KPI: zero
+repeated orders (ask coverage).
+
 ### Heartbeat
 
 DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
@@ -585,7 +630,7 @@ silent ledger is never mistaken for an empty one. Inside `~/.agents` it redirect
 tree rather than refusing, because that repo is pushed and its allowlist `.gitignore` makes
 `check-ignore` useless as a guard there.
 
-**Four sections are yours. Append them with `intent-ledger.sh note <kind> <scratch.md>`, never with
+**Append these sections with `intent-ledger.sh note <kind> <scratch.md>`, never with
 Edit or Write.** The hook is the sole writer, so a whole-file rewrite from a second chat in the same
 Conductor workspace cannot delete an ask appended since it read the file.
 
@@ -594,6 +639,8 @@ Conductor workspace cannot delete an ask appended since it read the file.
   checkable later and none is picked over the others. With no ticket the entry is `prompt-derived`
   with the timestamp of the ask it came from. This is what makes the no-ticket and the many-ticket
   cases one mechanism rather than two special cases.
+- `feature` — the accepted feature thread across PRs, including prior accepted criteria and Simon's
+  earlier asks on that feature. Use the protocol below before briefing a follow-up worker.
 - `plan` — the approach at sign-off, and specifically its DELTA from those sources, in this file's
   vocabulary from § "Re-check the plan against the original source material": carried in ·
   deliberately dropped (who decided, and when) · superseded. **It carries a ratification line** naming
@@ -622,6 +669,60 @@ The finish hook requires a reconciliation after the newest ask, plan or pivot, i
 without a formal ratified-plan entry. It checks freshness, not whether the agent
 fulfilled each ask. Its stop feedback is bounded to once per unchanged ledger snapshot and respects
 `stop_hook_active`; remaining work must still be reported honestly.
+
+### Accepted criteria across follow-up PRs
+
+DO resolve the feature's parent PRs before building or briefing a follow-up. Read their accepted
+criteria, original outline, reviewer briefs, decisions and Simon's earlier feature asks. Include
+merged and closed parents; the new diff and the newest brief do not replace that baseline. Keep one
+stable ID and original source per clause. Parent evidence describes the baseline, never permission
+to widen this task. Missing source access is unknown, not an empty inherited list.
+
+DO have the supervisor record a JSON scratch note with `intent-ledger.sh note feature <scratch.json>`:
+
+```json
+{
+  "feature": "video-player",
+  "pr": "pr:followup",
+  "parents": ["pr:parent"],
+  "criteria": [
+    {"id": "parent.2", "text": "Show the accepted progress indicator", "source": "original reviewer brief item 2", "parent": "pr:parent"}
+  ]
+}
+```
+
+Use full PR URLs in real notes. `bin/feature_criteria.py` retains private mode-600 Git-common metadata
+across worktree teardown, unions known parent and feature clauses even when the follow-up note omits
+them, and refuses a changed clause under an existing ID. Keep a branch's already-bound feature ID
+and add other parent clauses there; a second feature name cannot replace its baseline.
+Restore an unavailable parent's accepted
+clauses from its original sources first. Do not invent source-free criteria or remove an accepted
+clause to make a check pass. A later explicit Simon decision remains a separately sourced criterion
+and must be reconciled with the earlier one; report an unresolved conflict instead of silently
+choosing either version.
+
+DO export the resolved baseline with `feature_criteria.py --root <checkout> export` to the ignored
+`.context/feature-criteria-baseline.json` in a remote worker's checkout. Carry it and its original
+source links in the brief's **Prior accepted criteria** section. The worker reads this repository-bound
+snapshot and returns proof; it writes no supervisor plan, ledger or feature registry.
+
+DO check every inherited and current clause before ready, merge hand-back or preview hand-off.
+Write ignored `.context/feature-criteria-proof.json` with `feature`, the full current `head`, and
+one `criteria` row per stable `id`: `verdict: "met"`, `method: "test"` or `"screenshot"`, and
+`evidence: {"path": "<artifact within this checkout>", "sha256": "<artifact hash>"}`. Run the test or
+inspect the screenshot against that clause before recording its verdict. A source-code reading,
+old parent screenshot or CI-green summary alone proves no visual clause. Run
+`python3 ~/.agents/bin/feature_criteria.py --root <checkout> check --require`; it rejects a missing
+baseline, missing clause, duplicate ID, stale head or missing/changed artifact. Reconciliation and
+gate PASS also run the same check for registered feature threads. Unregistered work asserts no
+inherited verdict; a follow-up must register its baseline before either hand-off.
+
+NUMBER: one original-source row and one current-result proof per accepted clause; zero omitted parent clauses.
+TEST: `bin/feature_criteria.test.py` replays parent #1965 item 2 (thin story-video progress bar): a
+follow-up brief/proof covering only watching the video cannot reconcile or record PASS until the
+bar's clause also has current-head proof. Updated feature clauses invalidate earlier partial proof.
+Practice: [requirements traceability](https://learn.microsoft.com/en-us/azure/devops/pipelines/test/requirements-traceability)
+links each requirement to its tests and changes; this protocol adds Simon's cross-PR baseline policy.
 
 **Ship gate.** `hooks/intent-ledger.sh push` (PostToolUse) records each successful `git push` of a
 non-default branch from a repo other than `~/.agents`. After `/sk:ship-full-detailed-workflow` runs on
@@ -787,6 +888,37 @@ forked skill (`context: fork`) edits outside the session's checkpoints, and noth
 checkpointed. For those, commit the good state or branch before starting.
 
 ## Fix the class of failure (moved from `rules/process.md`)
+
+Register each reported symptom at intake in the existing obligation store. Run `obligations.py
+symptom "<exact report>" --surface "<the affected session, chat or production path>" --live-log
+<its append-only event log or transcript> --owner <live-check owner> --required <N> --session <sid>`.
+Choose N in advance (default 3). Direct first-person error reports are captured on prompt submit;
+the same exact report and session bind that record. Use a log of the affected surface that records
+the exercised user journey and its outcome. A fixture, test transcript, replay, or agent's own
+summary is ineligible. For a visual symptom attach a live observation from the reporter or a
+surface capture to that stream. Keep the item open if the surface is unavailable.
+
+State the causal chain (trigger, mechanism, user-visible result) and cite the corroborating logs
+or data. After activation, `diagnose <id> --cause "<chain>" --evidence-file <log> --line <n>`
+sets the live baseline. For each distinct subsequent opportunity on that surface, record `observe
+<id> gone --offset <start byte> --quote "<observed outcome>"`. Record a return of the symptom with
+`observe <id> recurred`, including after closure. Use observations in event order. A quiet log
+without a real opportunity to reproduce the symptom proves nothing. A deployed fix with fewer
+than N consecutive successes stays **landed, unverified**. Name the owner and next observation.
+A premature completion claim leaves the item open. Its owner, surface and count appear as quiet
+context on the next prompt or session start. The same finding appears again only when it changes.
+Reassign the live-check owner with the same report, session, surface and live log. An owner change
+preserves the diagnosis, required count and observed progress. A fresh report resets the streak
+and advances the baseline past existing surface records. If the log is unavailable or rotated,
+establish a fresh diagnosis baseline. Simon can cancel a named verification by typing “cancel
+verification for <symptom ID or exact report>”. The native input identifies the cancellation, which
+retires the item independently of verified recovery.
+The final report names the symptom ID, causal chain, supporting records and live results. This
+completion check grants no production permissions.
+
+The PagerDuty case in the [Google SRE Workbook](https://sre.google/workbook/incident-response/)
+verified recovery with each affected service owner before closure. [Atlassian’s ITIL incident
+workflow](https://www.atlassian.com/incident-management/itsm) checks the outcome with the reporter.
 
 When Simon reports wrong output (a bad render, a wrong answer, a broken page), his example is evidence
 of a general failure mode, not the scope of the fix. **Don't patch the instance.** Name the rule that

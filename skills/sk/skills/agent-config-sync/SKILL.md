@@ -66,9 +66,10 @@ For a validated repair within standing scope, commit with `-F` if needed, then l
 with no question to Simon and no `AGENT_ALLOW_MAIN_COMMIT` prefix:
 1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
    the whole diff it prints (the change since the branch left `origin/main`).
-2. `python3 ~/.agents/bin/config_land_queue.py enqueue --root <path> --reviewed <diff-sha256>`, then hand off:
+2. `python3 ~/.agents/bin/config_land_queue.py --root <path> enqueue --reviewed <diff-sha256>`, then hand off:
    the session does not wait. ONE marshal per machine (bin/config_land_queue.py, the merge-queue owner, as
-   GitHub's merge queue, bors and Zuul run one) lands queued branches serially, oldest finished first: per
+   GitHub's merge queue, bors and Zuul run one) lands queued branches serially by derived priority (live reported faults, standing orders, other maintenance),
+   FIFO within a priority: per
    entry it runs that branch's `config-land-check.py --reviewed` (landing lock, merge of `origin/main`,
    affected suite, range secret scan, push), records the landed sha, removes the merged worktree and branch,
    and keeps going. A head that moved after review, or a failed check, becomes a `config_branches.py block`

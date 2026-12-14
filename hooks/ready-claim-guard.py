@@ -158,6 +158,17 @@ def claim_problems(payload: dict, found: list) -> list:
                 good, line = verdict(records, sha, rank)
                 if not good:
                     problems.append(f"#{pr}: {line}")
+                else:
+                    # A later accepted feature clause can invalidate proof while the commit and its
+                    # old PASS are unchanged. Read the current baseline again at the hand-back.
+                    try:
+                        sys.path.insert(0, str(HERE.parent / 'bin'))
+                        import feature_criteria
+                        record = [r for r in records if r[1].lower().startswith(sha)][-1]
+                        feature_criteria.check(Path(payload.get('cwd') or os.getcwd()),
+                                               branch=record[0], head=record[1])
+                    except Exception as exc:
+                        problems.append(f"#{pr}: feature proof unavailable: {exc}")
     return problems
 
 

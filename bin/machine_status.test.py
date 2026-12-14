@@ -11,6 +11,52 @@ import machine_status as m
 
 
 class Status(unittest.TestCase):
+    def test_headline_and_raw_instant_remain_distinct(self):
+        average = dict(cpu_average_percent=38, cpu_average_idle_percent=62, cpu_average_source='sysstat',
+                       cpu_average_window_s=600, cpu_average_at=1000, cpu_history=[])
+        with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(4.3,1.3,0)), \
+                patch.object(m.host_platform, 'linux_cpu_average', return_value=average), \
+                patch.object(m.host_platform, '_psi_some10', return_value=0):
+            row = m.raw_load()
+        self.assertEqual(row['cpu_average_percent'],38)
+        self.assertEqual(row['cpu_idle_raw_percent'],1.3)
+        self.assertEqual(row['cpu_idle_percent'],62)
+        self.assertEqual(row['cpu_average_window_s'],600)
+
+    def test_render_shows_average_instant_and_vcpu_count(self):
+        row = dict(at=1000, cpu_percent=38, cpu_instant_percent=98.7, cpu_average_source='sysstat',
+                   cpu_average_window_s=600,cpu_average_at=900,cores=4,load=[15.8,8.9,5.3],
+                   ram_used_gib=4.5,ram_total_gib=15.6,swap_used_gib=0,swap_total_gib=2,
+                   disk_used_gib=10,disk_total_gib=80,disk_percent=12.5,
+                   process_rss_mib=dict(agents=1024,builds=0,containers=0),agent_processes=1,
+                   stale_candidates=0,uptime_s=3600,logs={})
+        text = m.render({'box':row})
+        self.assertIn('CPU % avg/instant',text)
+        self.assertIn('38.0/98.7',text)
+        self.assertIn('15.8/8.9/5.3 (4)',text)
+        self.assertIn('sysstat 600s',text)
+        self.assertIn('UTC',text)
+
+    def test_render_uses_session_count_and_keeps_raw_names_separate(self):
+        row=dict(at=1000,cpu_percent=50,load=[1,1,1],ram_used_gib=4,ram_total_gib=16,
+                 swap_used_gib=0,swap_total_gib=1,disk_used_gib=10,disk_total_gib=80,disk_percent=12.5,
+                 process_rss_mib=dict(agents=0,builds=0,containers=0),agent_processes=1,
+                 agent_sessions=4,agent_count_source='Herdr native sessions',stale_candidates=0,uptime_s=60,logs={})
+        text=m.render({'box':row})
+        self.assertIn('4/0',text)
+        self.assertIn('raw executable-name lower bound=1',text)
+        row['agent_sessions']=None
+        self.assertIn('?/0',m.render({'box':row}))
+
+    def test_version_named_native_foreground_is_agent_but_build_child_is_not(self):
+        procs=[dict(pid=1,name='2.1.346',kind=m.proc_kind('2.1.346')),
+               dict(pid=2,name='MainThread',kind=m.proc_kind('MainThread')),
+               dict(pid=3,name='codex',kind=m.proc_kind('codex'))]
+        raw=m.mark_agent_foregrounds({'t2':dict(foreground=dict(pid=1))},procs)
+        self.assertEqual(raw,1)
+        self.assertEqual(procs[0]['kind'],'agents')
+        self.assertNotEqual(procs[1]['kind'],'agents')
+
     def test_empty_grep_is_known_only_after_readable_scope_probe(self):
         def probe(argv, *args, **kwargs):
             if '--grep' in argv:
@@ -83,6 +129,7 @@ class Status(unittest.TestCase):
 
     def test_status_uses_raw_readers_without_allocator_cache_writes(self):
         with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
+                patch.object(m.host_platform, 'linux_cpu_average', return_value={'cpu_average_percent':40, 'cpu_average_idle_percent':60}), \
                 patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:
             row = m.raw_load()
         load.assert_not_called()
