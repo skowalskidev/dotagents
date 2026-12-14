@@ -605,15 +605,14 @@ class DashboardTests(unittest.TestCase):
 
     def test_standing_orders_regenerate_from_ledger_and_stay_outside_tasks(self):
         import decision_ledger as dl
-        with workspace_fixture() as tmp, unittest.mock.patch.object(dl,'standing_native',return_value=True), \
-                unittest.mock.patch.object(dl,'standing_scope',return_value=True):
+        import human_record
+        with workspace_fixture() as tmp, unittest.mock.patch.object(human_record,'verify_standing_event',return_value=True), \
+                unittest.mock.patch.dict(os.environ,{'DECISION_LEDGER_HOME':str(Path(tmp)/'keys')}):
             root=Path(tmp);(root/'.context').mkdir()
-            transcript=root/'typed.jsonl';quote='always use remotes first'
-            transcript.write_text(json.dumps(dict(type='user',origin={'kind':'human'},
-                message={'role':'user','content':quote},timestamp='2026-12-14T01:00:00Z'))+'\n')
-            entry=dict(t='standing',id='s-placement',kind='standing',session='fixture',quote=quote,
-                       ts='2026-12-14T01:00:00Z',transcript=str(transcript),**dl.standing_policy(quote))
-            dl.append(root,entry)
+            quote='always use remotes first'
+            event=dict(message=quote,event_id='fixture',session='fixture',ts='2026-12-14T01:00:00Z',transcript='fixture')
+            entry, = dl.policy_rows(event)
+            dl.append(root,{**event,**entry})
             p=root/'.context'/'test-plan.md'
             p.write_text('# Work\n\n## Tasks\n\n- Merge #101 once.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
             d.export_dashboard(p)
@@ -624,6 +623,18 @@ class DashboardTests(unittest.TestCase):
             d.export_dashboard(p)
             self.assertIn(quote,p.read_text());self.assertNotIn('agent-forged policy',p.read_text())
             self.assertIn('Standing orders',[r['label'] for r in d.public_spec(p)['record']['sections']])
+            record = d.public_spec(p)['record']['sections']
+            self.assertFalse(any('dashboard-state' in r['text'] or '<!-- generated' in r['text'] for r in record))
+            self.assertNotIn('### ', next(r['text'] for r in record if r['label']=='Standing orders'))
+
+            p.write_text('# Work\n\nIntro.\n\n## Objective\n\nFinish the review.\n\n```dashboard-state\n'+json.dumps(fixture())+'\n```\n')
+            with unittest.mock.patch.object(human_record,'verify_standing_event',return_value=False):
+                d.export_dashboard(p)
+            text=p.read_text()
+            self.assertLess(text.index('Intro.'),text.index('## Standing orders'))
+            self.assertLess(text.index('## Standing orders'),text.index('## Objective'))
+            self.assertIn('unverified source',text)
+            self.assertIn(quote,text)
 
     def test_session_record_derives_sources_decisions_artifacts_and_remaining(self):
         with workspace_fixture() as tmp:

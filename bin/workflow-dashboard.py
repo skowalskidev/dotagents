@@ -453,19 +453,25 @@ def project_standing(content,root):
     content=re.sub(r'^## Standing orders[^\n]*\n[\s\S]*?(?=^## |^```dashboard-state\b|\Z)','',content,flags=re.M)
     match=re.search(r'^## Tasks\b',content,re.M)
     if match:return content[:match.start()]+section+content[match.start():]
-    block=re.search(r'^```dashboard-state\b',content,re.M)
+    # A plan without the conventional Tasks heading still keeps policies near the
+    # top, after its title/introduction and before the first ordinary section.
+    block=re.search(r'^## |^```dashboard-state\b',content,re.M)
     at=block.start() if block else len(content)
     return content[:at]+section+content[at:]
 
 
 def narrative_sections(content):
     """Project selected plan prose into the viewer without creating another task store."""
+    content = re.sub(r'^```dashboard-state\b[^\n]*\n[\s\S]*?^```\s*$', '', content, flags=re.M)
+    content = re.sub(r'<!-- generated from \.context/decisions\.jsonl; never hand-edit -->\s*', '', content)
     headings = list(re.finditer(r'^## ([^\n]+)\s*$', content, re.M))
     found = {}
     for index, match in enumerate(headings):
         name = match.group(1).strip().lower()
         end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
         body = content[match.end():end].strip()
+        if name == 'standing orders':
+            body = re.sub(r'^###\s+', '', body, flags=re.M)
         for prefix, label in RECORD_HEADINGS:
             if name.startswith(prefix):
                 found[label] = body

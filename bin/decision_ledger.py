@@ -55,6 +55,7 @@ Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NO
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
 import fcntl
 import hashlib
@@ -79,175 +80,265 @@ DECISION_WORDS = re.compile(
 ACTIONS = {"merge", "hold", "cancel", "approve"}
 HAIKU_S = 8.0
 
-# A named change class is pre-authorized only inside these bot-owned paths. The common path
-# matcher rejects unknown/renamed file types and truncated inventories, including mixed app changes.
-SRE_PATHS = ['ops/sre-agent/**','.claude/skills/sre-*/**','site/web/e2e-synthetic/**',
-             '.github/workflows/sre-agent.yml','.github/workflows/sre-agent.yaml',
-             '.github/workflows/sre-synthetic.yml','.github/workflows/sre-synthetic.yaml']
+SRE_CLASS = re.compile(r'\bsre[- ](?:(?:bot|agent)(?:[- ]fix(?:es)?)?|fix(?:es)?)\b', re.I)
+PATH_GLOB = re.compile(r'(?<![\w/])(?:\.[\w-]+|[\w-]+)/(?:[\w.*?/-]+)')
+FINITE = re.compile(r'#\d+|/pull/\d+|\bpr\s*\d+|\b(?:these|those|this (?:release|incident|batch)|all (?:\d+|two|three|four|five))\b', re.I)
+CONTROL = re.compile(r'(?:please\s+)?(?:hold|cancel)\s+(?:the\s+)?(all standing orders|s-[0-9a-f]{12})[.!]?$', re.I)
+
+
+def sensitive(text):
+    from config_events import SCRUB
+    return any('[secret]' in mask and pattern.search(text) for pattern, mask in SCRUB) or bool(
+        re.search(r'\b(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+', text, re.I))
+
+
+def clauses(message):
+    return [s.strip() for s in re.split(r'(?<=[.!?])\s+|[;\n]+|\s+and\s+(?=(?:always|never|hold|cancel|merge #)\b)', message, flags=re.I) if s.strip()]
 
 
 def standing_policy(text):
-    """Open-ended policy, or None. An order naming a finite PR remains a task."""
-    text=typed_only(text).strip(); flat=' '.join(text.lower().replace('’',"'").split())
-    from config_events import SCRUB
-    if any('[secret]' in mask and pattern.search(text) for pattern,mask in SCRUB):return None
-    implicit=bool(re.search(r'stop asking me[^.!?]*\brun\b|\bremotes? first\b',flat) or
-                  'clipboard' in flat and 'paste' in flat and re.search(r'\bway\b|from now on',flat) or
-                  'setup' in flat and 'learning' in flat and 'config' in flat and 'before' in flat)
-    if not flat or flat.endswith('?') or re.search(r'(?:#|/pull/|\bpr\s*|\b(?:merge|ready|close|ship)\s+)\d+\b',flat):
+    """Match one complete directive. Unrecognized constraints never widen a merge grant."""
+    if sensitive(text) or len(clauses(text)) != 1:
         return None
-    if re.search(r'\bremember\s+(?:to\s+)?(?:fix|build|check|run|finish|close)\b',flat) and not re.search(r'\b(always|never|every|whenever)\b',flat):
+    flat = ' '.join(typed_only(text).lower().replace('’', "'").split()).rstrip('.!')
+    if (not flat or flat.endswith('?') or FINITE.search(flat)
+            or re.match(r"(?:never|do not|don't)\s+(?:hold|cancel|stop)\b", flat)):
         return None
-    implicit=implicit or bool(re.search(r'\ball\b[^.!?\n]{1,100}\b(?:should|must|are|will)\b',flat))
-    if not implicit and not re.search(r'\b(always|never|every|all|remember|hold|cancel)\b',flat):
+    if re.search(r'\b(?:example|hypothetically|suppose|i said|you said)\b', flat):
         return None
-    verbs=list(re.finditer(r'\b(?:auto[- ]?)?merg(?:e|ed|es|ing)\b',flat))
-    negative=bool(re.match(r'(?:hold|cancel|stop)\b',flat) or any(_guard()._negated_before(flat,m.start()) for m in verbs))
-    positive=bool(re.search(r'\b(?:always|automatically)\s+(?:auto[- ]?)?merge\b|\b(?:auto[- ]?)?merge\b[^.!?]*\b(?:all|every)\b|\b(?:are|should|must|will|get|gets|be)\s+(?:be\s+)?(?:automatically\s+)?(?:auto[- ]?)?merged?\b|\b(?:all|every)\b[^.!?]*\bauto[- ]?merge\b',flat))
-    merge_order=bool(verbs and (negative or positive) and not third_party_merge(flat))
-    if re.search(r'\bsre\b',flat) and re.search(r'\b(bot|agent|fixes)\b',flat) and merge_order:
-        scope={'class':'sre-bot-fixes','paths':SRE_PATHS}
-        action='hold' if negative else 'merge'
-        return dict(action=action,scope=scope,enforcement='merge guard + landing gate + prompt hook')
-    if not implicit and not re.search(r'\b(always|never|every|remember)\b',flat):
-        return None  # "merge all these" and "hold all" are finite task instructions.
-    paths=re.findall(r'(?<![\w/])(?:\.[\w-]+|[\w-]+)/(?:[\w.*?/-]+)',text)
-    if merge_order and paths:
-        import monitoring_only
-        if not monitoring_only.validate_globs(paths,'standing.paths'):
-            return dict(action='hold' if negative else 'merge',scope={'class':'path-scoped changes','paths':paths},enforcement='merge guard + landing gate + prompt hook')
-    kind=('human hand-back' if re.search(r'\b(commands?|shell)\b|stop asking me[^.!?]*\brun\b',flat) else
-          'machine placement' if re.search(r'\bremotes?\b.*\bfirst\b',flat) else
-          'setup learnings' if 'setup' in flat and re.search(r'\blearnings?\b',flat) else
-          'secret hand-off' if re.search(r'\b(secret|clipboard|paste)\b',flat) else flat[:160])
+    # Recognize restricted paths before interpreting the subject or verb.
+    original = ' '.join(typed_only(text).split()).rstrip('.!')
+    parts = re.split(r'\s+(except|excluding)\s+', original, maxsplit=1, flags=re.I)
+    include, sep, exclude = parts if len(parts)==3 else (original,'','')
+    import monitoring_only
+    def paths(part):
+        return [m[0].rstrip('.') for m in PATH_GLOB.finditer(part)]
+    allowed, denied = paths(include), paths(exclude)
+    if (allowed and monitoring_only.validate_globs(allowed,'paths') or
+        sep and (not denied or monitoring_only.validate_globs(denied,'exclude') or
+                 re.sub(r'\band\b|[\s,`]+', '', PATH_GLOB.sub('', exclude)))):
+        return None
+    # Replace recognized nouns with tokens and require the entire directive to match.
+    subject = PATH_GLOB.sub('PATH', SRE_CLASS.sub('SRE', include.lower())).replace('`', '')
+    scope_re = r'(?:SRE(?: fixes)?(?: (?:in|under|within) PATH(?: (?:and )?PATH)*)?|(?:changes? (?:in|under|within) )?PATH(?: (?:and )?PATH)*)'
+    prefix = r'(?:(?:please|remember that|from now on) )*'
+    positive = (r'(?:(?:always|automatically) (?:auto[- ]?)?merge (?:only |all |every )?|(?:auto[- ]?)?merge (?:all |every ))'+scope_re+
+                r'|(?:all |every )'+scope_re+r' (?:are|should|must|will) (?:be )?(?:automatically )?(?:auto[- ]?)?merged?')
+    negative = r'(?:never |do not |don\x27t |hold |cancel |stop |always ask me before )'
+    if (SRE_CLASS.search(flat) or allowed) and (
+            re.fullmatch(prefix+'(?:'+positive+')', subject) or
+            re.match(prefix+negative,subject) and re.search(r'\b(?:merg\w*|automerge|hold|cancel)\b',subject)):
+        hold = bool(re.match(prefix+negative, subject))
+        scope = {'class': 'sre-bot-fixes' if SRE_CLASS.search(flat) else 'path-scoped changes'}
+        if allowed:
+            scope['paths'] = allowed
+        if denied:
+            scope['exclude'] = denied
+        return dict(action='hold' if hold else 'merge',scope=scope,enforcement='project monitoring validation bar')
+
+    # Generic standing instructions are display-only. A finite instruction with a
+    # universal condition ("when every check passes") must still reach extraction.
+    directive, remembered = re.subn(r'^remember\s+(?:that\s+)?', '', flat, count=1)
+    recurring = bool(re.search(r'\b(?:always|never|every|whenever|from now on|as a rule)\b', directive))
+    if remembered:
+        finite = re.match(r'^(?:to\s+)?(?:build|fix|check|finish|review|merge|run|send|close|deploy|deliver|write)\b',
+                          directive)
+        if finite and not recurring or re.search(r'\b(?:tomorrow|today|this time|just once)\b', directive):
+            return None
+        flat = directive
+    elif not re.match(r'^(?:always|never|from now on|stop asking me)\b',flat) and not re.fullmatch(r'(?:use )?remotes? first', flat):
+        return None
+    kind = ('human hand-back' if re.search(r'\b(commands?|shell)\b|stop asking me.*\brun\b', flat) else
+            'machine placement' if 'remote' in flat and 'first' in flat else
+            'setup learnings' if 'setup' in flat and 'learning' in flat else
+            'secret hand-off' if re.search(r'\b(secret|clipboard|paste)\b', flat) else flat[:160])
     return dict(action='policy',scope={'class':kind},enforcement='shared rule + prompt hook')
 
 
-def standing_native(path):
-    candidate=Path(path).expanduser().resolve()
-    return any(candidate.is_relative_to(root.resolve()) for root in
-               (Path.home()/'.claude/projects',Path.home()/'.codex/sessions'))
-
-
-def standing_scope(path,root):
-    candidate=Path(path).resolve();claude=(Path.home()/'.claude/projects').resolve()
-    if candidate.is_relative_to(claude):
-        return candidate.parent.name==re.sub(r'[^A-Za-z0-9]','-',str(Path(root).resolve()))
-    try:
-        with candidate.open() as handle:
-            for _,raw in zip(range(200),handle):
-                row=json.loads(raw)
-                if row.get('type')=='session_meta':
-                    return Path((row.get('payload') or {}).get('cwd','')).resolve()==Path(root).resolve()
-    except (OSError,ValueError):pass
-    return False
-
-
-def standing_verified(entry,root):
-    """A signature or agent marker alone supplies no human approval; re-find native typed words and scope."""
-    import human_record
-    try:
-        path=str(entry.get('transcript') or '')
-        if not path or not standing_native(path) or not standing_scope(path,root):return False
-        if Path(path).is_file():
-            if not human_record.typed_in(entry):return False
-        else:
-            # State retention preserves this native typed stream when its rebuildable caches expire.
-            # It stays under the host's transcript home, never an agent-supplied proof marker.
-            cache=Path(path).with_suffix('')/'index'/'typed.typed'
-            if not cache.is_file():return False
-            quote=human_record._flat(entry.get('quote'))
-            if not quote or not any(quote in human_record._flat(json.loads(raw)[0]) for raw in cache.read_text().splitlines()):return False
-        if entry.get('t')=='standing-end':
-            flat=' '.join(entry.get('quote','').lower().split())
-            return bool(re.search(r'\b(hold|cancel)\b',flat) and
-                        (entry['id'] in flat or 'all standing orders' in flat))
-        expected=standing_policy(entry.get('quote',''))
-        return bool(expected and expected['scope']==entry.get('scope') and expected['action']==entry.get('action'))
-    except Exception:
+def standing_clause(text):
+    """Keep scoped open-ended wording off the finite-order path even if its limits are unsupported."""
+    if FINITE.search(text):
         return False
+    return (standing_policy(text) is not None or CONTROL.fullmatch(text) is not None
+            or bool(re.search(r'\b(?:cancel|hold)\b.*(?:all standing orders|s-[0-9a-f]{12})', text, re.I))
+            or bool((SRE_CLASS.search(text) or PATH_GLOB.search(text))
+                    and re.search(r'\b(?:all|every|always|never|from now on)\b', text,re.I)
+                    and re.search(r'\b(?:auto[- ]?)?merg\w*\b', text,re.I)))
+
+
+def policy_rows(event):
+    message = event.get('message', '')
+    if not message or sensitive(message):
+        return []
+    # Preserve event provenance without interpreting examples, quoted dialogue or code as directives.
+    message = re.sub(r"(`{3,}|~{3,}).*?(?:\1|\Z)|^[ \t]*>.*?$", " ", message, flags=re.S|re.M)
+    message = re.sub(r'“[^”]*”|"[^"]*"', " ", message)
+    if re.search(r"\b(?:for example|example(?:s)?|hypothetical)\s*:", message, re.I):
+        message = re.split(r"\b(?:for example|example(?:s)?|hypothetical)\s*:", message, maxsplit=1, flags=re.I)[0]
+    rows = []
+    for index, quote in enumerate(clauses(message)):
+        control = CONTROL.fullmatch(quote)
+        if control:
+            target = control[1].lower()
+            rows.append(dict(t='standing-end', id=target, quote=quote, ordinal=index))
+        else:
+            policy = standing_policy(quote)
+            if policy:
+                ident = 's-'+hashlib.sha256(' '.join(quote.lower().split()).encode()).hexdigest()[:12]
+                rows.append(dict(t='standing', id=ident, kind='standing', quote=quote, ordinal=index, **policy))
+    return rows
+
+
+# Only native hook invocations share read snapshots; direct guard lookups always verify again.
+_HOOK_READS = None
+
+
+def standing_verified(entry, root):
+    import human_record
+    key = (str(root), entry.get('sig'))
+    if _HOOK_READS is not None and key in _HOOK_READS:
+        return _HOOK_READS[key]
+    verified = (human_record.verify_standing_event(entry, root) and
+                any(all(entry.get(k) == v for k, v in row.items()) for row in policy_rows(entry)))
+    if _HOOK_READS is not None:
+        _HOOK_READS[key] = verified
+    return verified
 
 
 def capture_standing(root,payload):
-    """Backfill the native typed index, including pre-compaction orders. Never read peer quotes as orders."""
+    """Capture only complete native human frames that yield a new directive."""
     import human_record
-    path=human_record.transcript_for(str(payload.get('session_id') or ''),str(payload.get('transcript_path') or ''))
-    if not path:return
-    rows=human_record._typed_stamped(path)
+    session = str(payload.get('session_id') or '')
+    path = human_record.transcript_for(session, str(payload.get('transcript_path') or ''))
+    if not path:
+        return []
+    cursor_path = root/'.context'/'standing-sources'/(
+        hashlib.sha256(session.encode()).hexdigest()[:20]+'.json')
     try:
-        have={(d.get('quote'),d.get('ts')) for raw in (root/STORE).read_text().splitlines()
-              if (d:=json.loads(raw)).get('t') in ('standing','standing-end') and
-              hmac.compare_digest(str(d.get('sig','')),_sig(d)) and standing_verified(d,root)}
-    except (OSError,ValueError):have=set()
-    for text,stamp in rows:
-        if (text,stamp) in have:continue
-        flat=' '.join(text.lower().split())
-        if re.search(r'\b(hold|cancel)\b',flat):
-            targets=[d for d in active_standing(root) if d['id'] in flat or 'all standing orders' in flat]
-            for target in targets:
-                append(root,dict(t='standing-end',id=target['id'],session=payload.get('session_id',''),
-                                 quote=text,ts=stamp or now(),transcript=path))
-            if targets:
-                have.add((text,stamp));continue
-        policy=standing_policy(text)
-        if not policy or (text,stamp) in have:continue
-        # The native launch brief is agent-authored even when a host calls its first message user.
-        if human_record.is_brief(text,os.environ.get('HC_TERMINAL_ID') or None):continue
-        ident='s-'+hashlib.sha256(json.dumps(policy['scope'],sort_keys=True).encode()).hexdigest()[:12]
-        entry=dict(t='standing',id=ident,kind='standing',session=payload.get('session_id',''),
-                   quote=text,ts=stamp or now(),transcript=path,**policy)
-        append(root,entry);have.add((text,stamp))
+        cursor = json.loads(cursor_path.read_text())
+    except (OSError,ValueError):
+        cursor = {}
+    terminal = os.environ.get('HC_TERMINAL_ID','')
+    deadline = time.monotonic() + 0.250
+    events = []
+    progress = cursor if isinstance(cursor,dict) else {}
+    while True:
+        batch, next_page = human_record.standing_page(path,session,root,terminal,progress)
+        events.extend(batch)
+        if not next_page:
+            progress = {}
+            break
+        previous_offset = progress.get('offset', 0)
+        progress = next_page
+        if (progress['offset'] >= progress['size'] or progress['offset'] == previous_offset
+                or time.monotonic() >= deadline):
+            break
+    if progress and progress['offset'] < progress['size']:
+        recent, _ = human_record.standing_page(path,session,root,terminal,progress,tail=True)
+        events.extend(recent)
+    pending = []
+    for event in events:
+        rows = policy_rows(event)
+        if rows and human_record.verify_standing_event(event,root):
+            pending.extend({**event,**row} for row in rows)
+    added = []
+    if pending:
+        with store_lock(root):
+            try:
+                lines = (root/STORE).read_text().splitlines()
+            except FileNotFoundError:
+                lines = []
+            seen = set()
+            for line in lines:
+                try:
+                    r = json.loads(line)
+                    if r.get('t') in ('standing','standing-end') and hmac.compare_digest(str(r.get('sig','')), _sig(r)):
+                        seen.add((r.get('event_id'),r.get('ordinal')))
+                except (AttributeError,TypeError,ValueError):
+                    continue
+            for entry in pending:
+                key = entry['event_id'],entry['ordinal']
+                if key not in seen:
+                    _append_locked(root,entry)
+                    seen.add(key)
+                    added.append(entry)
+    if progress and progress!=cursor:
+        cursor_path.parent.mkdir(parents=True,exist_ok=True)
+        atomic_file.write_text(cursor_path,json.dumps(progress))
+    return added
 
 
 def active_standing(root):
     return [d for d in replay(root).values() if d.get('kind')=='standing' and d['status']=='active']
 
 
-def standing_match(order,pr):
+def _class_lookup(state, number, pr, slug, head, spec):
     import monitoring_only
-    return bool(order.get('action')=='merge' and not monitoring_only.classify(
-        pr.get('files'),pr.get('changedFiles'),{'paths':order['scope'].get('paths',[])}))
+    if (not isinstance(pr,dict) or str(pr.get('number'))!=str(number) or
+            str(pr.get('url','')).lower()!=f'https://github.com/{slug}/pull/{number}'.lower() or
+            not re.fullmatch(r'[0-9a-f]{40}', head or '') or head!=pr.get('headRefOid')):
+        return None
+    files = pr.get('files')
+    complete = bool(spec and not monitoring_only.classify(files,pr.get('changedFiles'),spec))
+    matches = []
+    for order in state.values():
+        action = order.get('action')
+        if order.get('kind') != 'standing':
+            if action in ('hold','cancel') and (order.get('pr')==str(number) or
+                    not order.get('pr') and not order.get('target_text')):
+                matches.append(order)
+            continue
+        if order.get('ended_by') and action=='merge':
+            order = {**order, **order['ended_by'], 'action':'hold', 'status':'active'}
+            action = 'hold'
+        if order.get('status')!='active' or action not in ('merge','hold'):
+            continue
+        if not complete:
+            if action=='hold':
+                matches.append(order)
+            continue
+        if action=='merge' and not order.get('verified'):
+            continue
+        scope = order['scope']
+        paths = [f['path'] for f in files]
+        if action=='hold':
+            applies = any((not scope.get('paths') or monitoring_only.matches_any(p, scope['paths']))
+                          and not monitoring_only.matches_any(p, scope.get('exclude',[])) for p in paths)
+        else:
+            applies = all((not scope.get('paths') or monitoring_only.matches_any(p, scope['paths']))
+                          and not monitoring_only.matches_any(p, scope.get('exclude',[])) for p in paths)
+        if applies:
+            matches.append(order)
+    if not matches:
+        return None
+    order=max(matches,key=lambda d:(_instant(d.get('ts')) or dt.datetime.min.replace(tzinfo=dt.timezone.utc),d.get('ordinal',0)))
+    return dict(order, action='hold' if order['action'] in ('cancel','hold') else 'merge', scope=order.get('scope',{}),
+                repo=slug,pr=str(number),head=head,standard_change=True,
+                surfaced=int(order.get('shown',{}).get(str(number))==head))
 
 
-def class_order_for(root,number,pr=None):
-    """Bind on demand to the current complete PR file set; no stored binding can authorize a moved head."""
-    if not re.fullmatch(r'[1-9]\d*',str(number)):return None
-    state=replay(root)
-    orders=[d for d in state.values() if d.get('kind')=='standing' and d['status']=='active' and d['action']=='merge']
-    if not orders:return None
-    if not isinstance(pr,dict) or not isinstance(pr.get('files'),list) or not pr.get('headRefOid'):
-        try:
-            p=subprocess.run(['gh','pr','view',str(number),'--json','number,files,changedFiles,headRefOid'],
-                             cwd=root,capture_output=True,text=True,timeout=3)
-            pr=json.loads(p.stdout) if p.returncode==0 else {}
-        except Exception:return None
-    if str(pr.get('number',number))!=str(number):return None
-    if not re.fullmatch(r'[0-9a-fA-F]{40}',str(pr.get('headRefOid') or '')):return None
-    for d in reversed(orders):
-        held=any(x['action'] in ('hold','cancel') and x.get('kind')!='standing' and
-                 (x.get('pr')==str(number) or not x.get('pr') and not x.get('target_text')) and
-                 _instant(x.get('ts')) and _instant(d.get('ts')) and _instant(x['ts'])>_instant(d['ts'])
-                 for x in state.values())
-        if held:continue
-        if standing_match(d,pr):
-            head=str(pr.get('headRefOid') or '')
-            return dict(d,pr=str(number),head=head,status='pending',condition='when_ready',standard_change=True,
-                        surfaced=int(d.get('shown',{}).get(str(number))==head))
-    return None
+def class_order_for(root, number, pr=None, repo=None, head=None, state=None):
+    """Return a scoped policy decision only for an explicitly identified repository and pinned PR."""
+    import monitoring_only
+    if not repo or repo.lower()!=monitoring_only.origin_slug(root).lower() or not re.fullmatch(r'[1-9]\d*',str(number)):
+        return None
+    spec,error=monitoring_only.spec_for(repo)
+    return _class_lookup(replay(root) if state is None else state,number,pr,repo,head,spec if not error else None)
+
 
 
 def standing_section(root):
     """Generated policy view, separate from finite Tasks. The decision ledger remains authoritative."""
     rows=active_standing(root)
     lines=['## Standing orders','','<!-- generated from .context/decisions.jsonl; never hand-edit -->']
-    for title,kind in [('Standard changes','merge'),('Working policies','policy')]:
+    for title,kind in [('Standard changes','merge'),('Working policies','policy'),('Holds','hold')]:
         selected=[d for d in rows if d['action']==kind]
         if selected:
             lines+=['','### '+title,'']
             for d in selected:
                 scope=d['scope'].get('class','policy');paths=', '.join(d['scope'].get('paths',[]))
                 lines.append('- '+d['id']+' | '+scope+((': '+paths) if paths else '')+' | '+
-                             ' '.join(d['quote'].split())+' | '+d['ts'][:10]+' | enforced: '+d['enforcement'])
+                             ' '.join(d['quote'].split())+' | '+d['ts'][:10]+' | '+('enforced: '+d['enforcement'] if d.get('verified') else 'unverified source'))
     if not rows:lines+=['','No active standing orders.']
     return '\n'.join(lines)+'\n\n'
 
@@ -291,17 +382,34 @@ def store_lock(root: Path):
 
 
 def append(root: Path, entry: dict) -> None:
+    with store_lock(root):
+        _append_locked(root,entry)
+
+
+def _append_locked(root,entry):
+    if entry.get('t') in ('standing','standing-end') and any(sensitive(str(entry.get(k) or '')) for k in ('message','quote')):
+        return
     entry = {**entry, "ts": entry.get("ts") or now()}
     entry["sig"] = _sig(entry)
-    path = root / STORE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with store_lock(root):  # opened under the lock, so an append never lands on a file compaction replaced
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    fd = os.open(root / STORE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def replay(root: Path, *, source_root=None) -> dict:
+    if _HOOK_READS is None:
+        return _replay(root, source_root=source_root)
+    try:
+        stat = (root/STORE).stat()
+        key = (str(root), str(source_root), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return {}
+    if key not in _HOOK_READS:
+        _HOOK_READS[key] = _replay(root, source_root=source_root)
+    return copy.deepcopy(_HOOK_READS[key])
+
+
+def _replay(root: Path, *, source_root=None) -> dict:
     """id -> decision state after replaying every valid line: status pending|superseded|executed|cancelled,
     pr (the number it is bound to), surfaced (count)."""
     out: dict = {}
@@ -309,6 +417,7 @@ def replay(root: Path, *, source_root=None) -> dict:
         lines = (root / STORE).read_text(encoding="utf-8").splitlines()
     except OSError:
         return out
+    policies, shown, converted = [], [], []
     for line in lines:
         try:
             e = json.loads(line)
@@ -317,21 +426,12 @@ def replay(root: Path, *, source_root=None) -> dict:
         except Exception:
             continue
         t = e.get("t")
-        if t=='standing' and standing_verified(e,source_root or root):
-            prior=out.get(e['id'])
-            if prior and _instant(prior['ts']) and _instant(e.get('ts')) and _instant(prior['ts'])>_instant(e['ts']):continue
-            out[e['id']]={**e,'status':'active' if e['action']!='hold' else 'superseded','pr':'',
-                          'target':'','target_text':e['scope'].get('class',''),'surfaced':0,'shown':{}}
-        elif t=='standing-end' and e.get('id') in out and standing_verified(e,source_root or root):
-            if _instant(e.get('ts')) and _instant(out[e['id']]['ts']) and _instant(e['ts'])>=_instant(out[e['id']]['ts']):
-                out[e['id']].update(status='superseded',ts=e['ts'])
-        elif t=='standing-converted' and e.get('id') in out:
-            target=out.get(e.get('standing_id'),{})
-            old=out[e['id']];policy=standing_policy(old.get('quote',''))
-            if target.get('kind')=='standing' and policy and policy['scope']==target['scope'] and not old.get('pr'):
-                old['status']='converted'
-        elif t=='standing-surfaced' and e.get('id') in out and out[e['id']].get('kind')=='standing':
-            out[e['id']]['shown'][str(e.get('pr'))]=e.get('head','')
+        if t in ('standing','standing-end'):
+            policies.append(e)
+        elif t=='standing-converted':
+            converted.append(e)
+        elif t=='standing-surfaced':
+            shown.append(e)
         elif t == "decision" and e.get("action") in ACTIONS:
             d = {**e, "status": "pending", "pr": e["target"] if re.fullmatch(r"\d+", str(e.get("target", ""))) else "",
                  "surfaced": 0}
@@ -383,6 +483,26 @@ def replay(root: Path, *, source_root=None) -> dict:
                 d["status"] = "pending"
                 d.pop("cancel_reason", None)
             d["surfaced"], d["rearmed"] = 0, d.get("rearmed", 0) + 1
+    for e in sorted(policies, key=lambda r:(_instant(r.get('ts')) or dt.datetime.min.replace(tzinfo=dt.timezone.utc), r.get('ordinal',0))):
+        verified = standing_verified(e,source_root or root)
+        if e['t']=='standing-end':
+            for item in out.values():
+                if item.get('kind')=='standing' and e['id'] in (item['id'],'all standing orders'):
+                    if verified or item['action']!='hold':
+                        item['status']='superseded'
+                        item['ended_by']={k:e.get(k) for k in ('quote','ts','ordinal')}
+            continue
+        if not verified and out.get(e['id'],{}).get('action')=='hold' and e.get('action')!='hold':
+            continue
+        out[e['id']]={**e,'status':'active','verified':verified,'pr':'','target':'',
+                      'target_text':e.get('scope',{}).get('class',''),'surfaced':0,'shown':{}}
+    for e in shown:
+        if out.get(e['id'],{}).get('kind')=='standing':
+            out[e['id']]['shown'][str(e.get('pr'))]=e.get('head','')
+    for e in converted:
+        old,target=out.get(e.get('id'),{}),out.get(e.get('standing_id'),{})
+        if target.get('verified') and old.get('quote')==target.get('quote') and not old.get('pr'):
+            old['status']='converted'
     return out
 
 
@@ -429,7 +549,7 @@ def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H)
         raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
     if not d.get("pr"):
         raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
-    if d["action"] in ("merge", "approve") and d["status"] != "pending":
+    if d["action"] in ("merge", "approve") and (d["status"] != "pending" or standing_clause(d.get("quote", ""))):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
     stamp = dt.datetime.now(dt.timezone.utc)
     token = {"t": "relay", "id": decision_id, "action": "hold" if d["action"] in ("hold", "cancel") else "merge",
@@ -503,15 +623,54 @@ def _haiku(kind: str, data: dict) -> dict:
         return {}
 
 
-def open_prs(root: Path) -> list:
-    scoped=bool(active_standing(root))
-    fields='number,title,headRefName,headRefOid'+(',files,changedFiles,url' if scoped else '')
+def _policy_pr_page(root, slug):
+    """One cursor page per hook, with complete file inventories checked by the common classifier."""
+    owner, name = slug.split('/')
+    path = root/'.context'/'standing-discovery.json'
     try:
-        p = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
-                            fields], cwd=root, capture_output=True, text=True, timeout=6)
-        rows = json.loads(p.stdout) if p.returncode == 0 else []
-    except Exception:
-        rows = []
+        progress = json.loads(path.read_text())
+    except (OSError,ValueError):
+        progress = {}
+    cursor = progress.get('cursor') if progress.get('repo')==slug else None
+    query = """query($owner:String!,$name:String!,$cursor:String){
+      repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:20,after:$cursor,
+      orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{endCursor hasNextPage}
+      nodes{number title headRefName headRefOid changedFiles url files(first:100){nodes{path changeType}}}}}}"""
+    command = ['gh','api','--hostname','github.com','graphql','-f','query='+query,
+               '-f','owner='+owner,'-f','name='+name]
+    if cursor:
+        command += ['-f','cursor='+cursor]
+    try:
+        result = subprocess.run(command,cwd=root,capture_output=True,text=True,timeout=5)
+        if result.returncode:
+            return []
+        data = json.loads(result.stdout)
+        if data.get('errors'):
+            return []
+        page = data['data']['repository']['pullRequests']
+        rows = [{**row,'files':(row.get('files') or {}).get('nodes')} for row in page['nodes']]
+        next_cursor = page['pageInfo']['endCursor'] if page['pageInfo']['hasNextPage'] else None
+        path.parent.mkdir(parents=True,exist_ok=True)
+        atomic_file.write_text(path,json.dumps({'repo':slug,'cursor':next_cursor}))
+        return rows
+    except (KeyError,TypeError,ValueError,OSError,subprocess.TimeoutExpired):
+        return []
+
+
+
+def open_prs(root: Path) -> list:
+    import monitoring_only
+    scoped = any(d['action']=='merge' and d.get('verified') for d in active_standing(root))
+    slug = monitoring_only.origin_slug(root) if scoped else ''
+    if slug:
+        rows = _policy_pr_page(root,slug)
+    else:
+        try:
+            p = subprocess.run(["gh","pr","list","--state","open","--limit","100","--json",
+                                "number,title,headRefName,headRefOid"],cwd=root,capture_output=True,text=True,timeout=6)
+            rows = json.loads(p.stdout) if p.returncode==0 else []
+        except (ValueError,OSError,subprocess.TimeoutExpired):
+            rows = []
     return [{**{k:r[k] for k in ('files','changedFiles','url','headRefOid') if k in r},"number": str(r["number"]), "title": str(r.get("title", ""))[:200], "branch": str(r.get("headRefName", ""))[:120],
              "head": str(r.get("headRefOid") or "").lower() if re.fullmatch(r"[0-9a-fA-F]{40}", str(r.get("headRefOid") or "")) else ""}
             for r in rows if isinstance(r, dict) and "number" in r]
@@ -867,7 +1026,7 @@ def orders_nothing(quote: str) -> bool:
     """A merge quote that orders no PR of its own: a bare merge word (binds_nothing), a re-confirmation of earlier
     orders (reaffirms: those orders carry it), or someone else merging their own PRs (third_party_merge)."""
     named = bool(_guard().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
-    return binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)))
+    return binds_nothing(quote) or (not named and (standing_clause(quote) or reaffirms(quote) or third_party_merge(quote)))
 
 
 def _entered_since(node: dict, since: str):
@@ -964,21 +1123,25 @@ def retract(root: Path, prompt: str) -> list:
     return [d["id"] for d in hit]
 
 
-def record(root: Path, payload: dict, prs: list | None = None) -> None:
+def record(root: Path, payload: dict, prs: list | None = None, captured=False) -> None:
     # A reply he pasted back to ask about it is not his order: only his own new words count (git-commit-guard.py
     # strip_echoes, 2026-12-08: five merge orders logged from a pasted reply).
     # The corpus comes from the session's transcript index, so a multi-day transcript costs only its new bytes.
     prompt = _guard().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
                                    _guard().said_corpus(str(payload.get("transcript_path") or "")))
-    capture_standing(root,payload)
+    if not captured:
+        capture_standing(root,payload)
     state=replay(root)
     for d in state.values():
         if d.get('kind')!='standing' and d['status']=='pending' and d['action']=='merge' and not d.get('pr'):
             policy=standing_policy(d.get('quote',''))
-            target=next((x for x in state.values() if x.get('kind')=='standing' and policy and x['scope']==policy['scope']),None)
+            target=next((x for x in state.values() if x.get('kind')=='standing' and x.get('verified') and policy and x.get('quote')==d.get('quote')),None)
             if target:append(root,dict(t='standing-converted',id=d['id'],standing_id=target['id']))
-    if standing_policy(prompt) or re.search(r'\b(?:hold|cancel)\b.*(?:\bs-[0-9a-f]{12}\b|all standing orders)',prompt,re.I):
-        return  # A class policy must never turn into an unbound one-shot merge task.
+    remaining = [c for c in clauses(prompt) if not standing_clause(c)]
+    if not remaining:
+        return
+    if len(remaining) != len(clauses(prompt)):
+        prompt = ' '.join(remaining)
     _record_finish_line(root, payload, prompt)
     retract(root, prompt)
     reaffirm(root, prompt, str(payload.get("session_id") or ""))
@@ -1123,19 +1286,28 @@ def ready(root: Path, session: str = "", prs=None) -> list:
     """Pending bound merges to surface. Given a session, only those logged from that session's own prompts: the
     store is per project, and another session reading one as its own order is the failure this prevents
     (2026-12-03: an orchestrator's prompt hook showed a worker session's "Logged decision", read as its own)."""
-    normal=[d for d in replay(root).values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
-            and not orders_nothing(d.get("quote", "")) and not (session and d.get("session") and d["session"] != session)]
-    numbers={d['pr'] for d in normal}
+    state = replay(root)
+    normal = [d for d in state.values() if d["status"] == "pending" and d["action"] == "merge" and d["pr"]
+              and not orders_nothing(d.get("quote","")) and not (session and d.get("session") and d["session"] != session)]
+    if not any(d.get('kind')=='standing' and d.get('status')=='active' and d['action']=='merge' for d in state.values()):
+        return normal
+    import monitoring_only
+    slug = monitoring_only.origin_slug(root)
+    spec, error = monitoring_only.spec_for(slug) if slug else (None, '')
+    if not spec or error:
+        return normal
+    numbers = {d['pr'] for d in normal}
     for pr in prs or []:
-        number=str(pr.get('number',''))
+        number = str(pr.get('number',''))
         if number not in numbers:
-            order=class_order_for(root,number,pr)
-            if order:normal.append(order)
+            order = _class_lookup(state, number, pr, slug, pr.get('headRefOid'), spec)
+            if order and order['action']=='merge' and not order['surfaced']:
+                normal.append(order)
     return normal
 
 
 def surface_text(decisions: list) -> str:
-    classes=[f"Standing class order {d['id']}: #{d['pr']} matches {d['scope']['class']}. Run its validation bar; "
+    classes=[f"Standing merge orders: {d['id']}, #{d['pr']} matches {d['scope']['class']}. Run its validation bar; "
              f"after gate PASS and green CI on {d['head']}, mark it ready if draft and merge with the pinned head, "
              "without asking Simon. A later hold supersedes it." for d in decisions if d.get('standard_change')]
     return "\n".join(classes+[
@@ -1247,9 +1419,6 @@ def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, b
                 found = d
         return found
 
-    standard=class_order_for(root,number,pr)
-    if standard:
-        return standard
     found = lookup()
     if found or not bind_ok or not (pr and (pr.get("title") or pr.get("headRefName"))):
         return found
@@ -1292,25 +1461,32 @@ def main(argv: list) -> int:
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
+            global _HOOK_READS
+            _HOOK_READS = {}
             payload = json.loads(sys.stdin.read() or "{}")
             root = root_of(payload.get("cwd"))
             event = payload.get("hook_event_name")
             if event == "UserPromptSubmit":
+                added = capture_standing(root,payload)
                 prs = open_prs(root)
-                record(root, payload, prs)
+                record(root, payload, prs, captured=True)
                 retire(root, {p["number"] for p in prs})
                 carry_sweep(root)
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
                 mine=ready(root,str(payload.get('session_id') or ''),prs)
-                policies=active_standing(root)
+                classes = [d for d in mine if d.get('standard_change')]
+                mine = [d for d in mine if not d.get('standard_change')]
                 out = prompt_text(root, mine)
-                if policies:
-                    merges=[d for d in policies if d['action']=='merge']
-                    other=[d for d in policies if d['action']!='merge']
-                    if merges:out+='\nStanding merge orders (classes): '+'; '.join(d['scope']['class']+': '+d['quote'][:160] for d in merges)
-                    if other:out+='\nStanding working policies: '+'; '.join(d['scope']['class']+': '+d['quote'][:160] for d in other)
+                if classes:
+                    out += '\n' + surface_text(classes)
+                    for d in classes:
+                        append(root,dict(t='standing-surfaced',id=d['id'],pr=d['pr'],head=d['head']))
+                for label, entries in (("Standing merge orders", [d for d in added if d.get('action')=='merge']),
+                                       ("Standing orders updated", [d for d in added if d.get('action')!='merge'])):
+                    if entries:
+                        out += '\n' + label + ': ' + '; '.join(d['quote'] for d in entries)
                 if out:
                     print(out)
                     sys.stdout.flush()
@@ -1337,6 +1513,8 @@ def main(argv: list) -> int:
                     append(root, {"t": "queued", "pr": m.group(1)})
         except Exception:
             pass
+        finally:
+            _HOOK_READS = None
         return 0
     root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None)
     if argv[0] == "list":

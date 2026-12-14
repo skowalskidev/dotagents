@@ -2579,7 +2579,7 @@ def standing_order(number: str, window: list, pr: dict, where, session: str = ""
         quote = " ".join(str(logged.get("quote") or "").lower().split())
         hits = [i for i, (t, _, _) in enumerate(window) if quote and quote in " ".join(t.lower().replace("\u2019", "'").split())]
         # An order typed in another session has no message here: every message here may still hold it (at -1).
-        hits = hits or ([-1] if logged.get('standard_change') or session and logged.get("session") and logged.get("session") != session else [])
+        hits = hits or ([-1] if session and logged.get("session") and logged.get("session") != session else [])
         if hits and (not found or hits[-1] >= found["at"]):
             found = {"at": hits[-1], "quote": logged.get("quote", ""), "head": str(logged.get("head") or ""),
                      "logged_at": str(logged.get("carried_at") or logged.get("ts") or ""),
@@ -3317,6 +3317,49 @@ def merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     return f"{m.group(0)}{lead}; {why[m.end():]}"
 
 
+def class_merge_decision(payload, command, words, where, slug, number):
+    """A class policy never enters the ordinary per-PR approval path.
+
+    It can select only the registered monitoring-only class, whose complete existing
+    bar still decides. Holds run before every alternate allowance.
+    """
+    if not where or not slug:
+        return None
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+    import decision_ledger
+    root = decision_ledger.root_of(where)
+    if _monitoring_module().origin_slug(root).lower() != slug.lower():
+        return None
+    state = decision_ledger.replay(root)
+    if not any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold") for d in state.values()):
+        return None
+    pr = monitoring_pr(number, slug)
+    head = pinned_head(words)
+    if (not pr or not FULL_SHA_RE.fullmatch(head or "") or
+            pr.get("headRefOid") != head or
+            str(pr.get("url", "")).lower() != f"https://github.com/{slug}/pull/{number}".lower()):
+        return False, "the class policy needs a complete current PR read and its exact --match-head-commit"
+    order = decision_ledger.class_order_for(root, number, pr, repo=slug, head=head, state=state)
+    if not order:
+        return None
+    # A genuinely later typed per-PR instruction can supersede a policy. An agent's
+    # journal marker, copied quote or relay cannot take this route.
+    window, _ = typed_messages(str(payload.get("transcript_path") or ""))
+    policy_time = _instant(order.get("ts"))
+    for at in range(len(window) - 1, -1, -1):
+        text, _, _ = window[at]
+        times = getattr(window, "times", [])
+        when = _instant(times[at] if at < len(times) else "")
+        if policy_time and when and when > policy_time and explicit_order(text, number) and not _held_after(number, window, at):
+            return None
+    if order.get("action") == "hold":
+        return False, f"standing policy {order['id']} holds this PR"
+    if _delegated(payload):
+        return False, "a delegated worker cannot merge; the parent carries this standing policy"
+    ok, cause, _ = monitoring_merge(payload, command, words)
+    return ok, cause or "the registered monitoring-only bar has not passed"
+
+
 def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
     texts = [w.text for w in margs]
     flags = {t.split("=", 1)[0] for t in texts}
@@ -3336,6 +3379,16 @@ def _merge_denial(payload: dict, margs: list, where, scan: Scan) -> str:
                 "another repository. Name it with -R github.com/<owner>/<name> instead.")
     hosted = re.search(r"github\.com/([^/\s]+/[^/\s]+?)(?:/pull/\d+|\.git)?/?$", selector if "/pull/" in selector else repo)
     slug = hosted.group(1) if hosted else (repo if re.fullmatch(r"[\w.-]+/[\w.-]+", repo or "") else "")
+    try:
+        class_result = class_merge_decision(payload, str((payload.get("tool_input") or {}).get("command", "")).strip(),
+                                            words, where, slug or _monitoring_module().origin_slug(where), number)
+    except (OutOfTime, subprocess.TimeoutExpired):
+        return f"Blocked `gh pr merge {number}`: the standing class check timed out; its order stands."
+    except Exception as exc:
+        return f"Blocked `gh pr merge {number}`: the standing class check failed ({type(exc).__name__})."
+    if class_result is not None:
+        allowed, cause = class_result
+        return "" if allowed else f"Blocked `gh pr merge {number}`: {cause}."
     # Simon's standing order decides FIRST, from the transcript and the ledger with no model call, before the
     # monitoring, bot and own-repo paths spend the hook's time budget (2026-12-08: #1350's logged order timed out
     # and fell through to the monitoring-only path). A timeout here never voids the order.

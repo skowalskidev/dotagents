@@ -1399,6 +1399,57 @@ def typed_first_failures(only: str) -> tuple:
 LONG_MB = 150
 
 
+@patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "0"})
+def class_policy_failures(only):
+    if only and only not in "class-policy":
+        return [], 0
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
+    import decision_ledger as dl
+    g = _guard_module()
+    errors, calls = [], []
+    head = "a" * 40
+    command = f"gh pr merge 401 -R acme/bot --squash --match-head-commit {head}"
+    words = command.split()
+    payload = {"cwd": str(TMP), "transcript_path": "/no-native-source", "tool_input": {"command": command}}
+    order = {"kind": "standing", "action": "merge", "id": "s-fixture", "ts": "2026-03-01T10:00:00Z"}
+    facts = {"number": 401, "url": "https://github.com/acme/bot/pull/401", "headRefOid": head}
+    g._monitoring_module = lambda: type("Mo", (), {"origin_slug": staticmethod(lambda _: "acme/bot")})
+    g.monitoring_pr = lambda *_: facts
+    g.typed_messages = lambda *_: (g.Typed(), 0)
+    g.monitoring_merge = lambda *_: (calls.append("full-bar") or False, "required CI is missing", True)
+    with patch.object(dl, "root_of", return_value=TMP), patch.object(dl, "replay", return_value={"s": order}), \
+            patch.object(dl, "class_order_for", return_value=order) as lookup:
+        def decide():
+            return g.class_merge_decision(payload, command, words, TMP, "acme/bot", "401")
+        if decide() != (False, "required CI is missing") or calls != ["full-bar"]:
+            errors.append("class-policy: a grant bypassed the complete monitoring bar")
+        lookup.return_value = {**order, "action": "hold"}
+        calls.clear()
+        if decide()[0] is not False or calls:
+            errors.append("class-policy: a hold reached an alternate merge allowance")
+        facts["url"] = "https://github.com/other/repo/pull/401"
+        if decide()[0] is not False:
+            errors.append("class-policy: a same-number PR in another repo escaped identity checking")
+        facts["url"] = "https://github.com/acme/bot/pull/401"
+        facts["headRefOid"] = "b" * 40
+        if decide()[0] is not False:
+            errors.append("class-policy: a new head inherited the previous head's policy classification")
+        facts["headRefOid"] = head
+        window = g.Typed(); window.append(("merge #401", [], 0)); window.times.append("2026-03-01T10:01:00Z")
+        g.typed_messages = lambda *_: (window, 0)
+        if decide() is not None:
+            errors.append("class-policy: a later native explicit per-PR instruction could not supersede a policy")
+        window.times[0] = "2026-03-01T09:59:00Z"
+        if decide()[0] is not False:
+            errors.append("class-policy: an older per-PR instruction overrode a later hold")
+    g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
+    g.standing_order = lambda *_: (_ for _ in ()).throw(AssertionError("ordinary approval path reached"))
+    reason = g._merge_denial(payload, [g.Word(t) for t in words[3:]], TMP, g.Scan(command, str(TMP)))
+    if "standing policy holds" not in reason:
+        errors.append("class-policy: an ordinary/monitoring/bot/own-repo fallback bypassed the policy veto")
+    return errors, 7
+
+
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:
     """A multi-day orchestrator session: Simon's order first, then `mb` MB of tool traffic, assistant notes and
     worker relays in the same turn (the 9 Dec 2026 transcript was 136 MB)."""
@@ -1679,7 +1730,7 @@ def main() -> int:
     failures += more
     ran += n
     for group in (referent_failures, stated_failures, own_repo_failures, standing_order_failures,
-                  typed_first_failures, long_transcript_failures, gate_first_failures, long_session_failures,
+                  typed_first_failures, class_policy_failures, long_transcript_failures, gate_first_failures, long_session_failures,
                   large_transcript_failures):
         more, n = group(only)
         failures += more

@@ -296,10 +296,12 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
     state = dl.replay(root)
     t = now()
     keep_ids = set()
+    has_policy = any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold") for d in state.values())
     for d in state.values():
         age = t - _stamp(str(d.get("ts", "")))
         if (d["status"] in ("pending", "queued") or age < DAY
                 or d.get("kind") in ("finish-line","standing")  # Policies and their cancellation history never expire.
+                or (has_policy and d["action"] in ("hold", "cancel"))
                 or (d["action"] in ("hold", "cancel") and age < 30 * DAY)):
             keep_ids.add(d["id"])
     kept_prs = {state[i]["pr"] for i in keep_ids if state[i].get("pr")}
@@ -311,7 +313,7 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
             gone.append(line)
             continue
         recent = t - _stamp(str(e.get("ts", ""))) < DAY
-        if (recent or e.get("id") in keep_ids
+        if (recent or e.get("id") in keep_ids or e.get("t") in ("standing", "standing-end")
                 or (e.get("t") in ("queued", "executed", "ejected") and str(e.get("pr", "")) in kept_prs)):
             out.append(line)
         else:

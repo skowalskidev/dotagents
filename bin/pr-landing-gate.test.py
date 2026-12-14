@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -1492,6 +1493,53 @@ check(not any(r.startswith("Test matrix: the heading names head") for r in gate.
     STALE, HTML, 0, head=CARRY_HEAD, carry=lambda named: named.startswith("26744a15c"))),
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
+
+# A class waiver uses the exact repository/PR/head and complete immutable files;
+# it never becomes ordinary evidence carry or a whole-gate waiver.
+sys.path.insert(0, str(HERE))
+import decision_ledger as dl
+import human_record
+import monitoring_only as mo
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    quote = "remember that all sre bot fixes are automerge"
+    event = dict(message=quote, event_id="fixture-policy", session="fixture", ts="2026-12-14T01:00:00Z",
+                 transcript=str(root / "native.jsonl"))
+    facts = dict(number=7, url="https://github.com/acme/bot/pull/7", headRefOid="a"*40,
+                 files=[dict(path="ops/bot/a.py", changeType="MODIFIED")], changedFiles=1)
+    with patch.dict(os.environ, DECISION_LEDGER_HOME=str(root / "keys")), \
+            patch.object(human_record, "verify_standing_event", return_value=True), \
+            patch.object(dl, "root_of", return_value=root), \
+            patch.object(mo, "origin_slug", return_value="acme/bot"), \
+            patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"]}, "")), \
+            patch.object(gate, "gh", side_effect=lambda *_: facts):
+        for row in dl.policy_rows(event):
+            dl.append(root, {**event, **row})
+        check(bool(gate.class_evidence_order("acme/bot", 7, "a"*40, root)), "pinned class waiver was refused")
+        check(not gate.class_evidence_order("other/repo", 7, "a"*40, root), "class waiver borrowed another repo's order")
+        check(not gate.class_evidence_order("acme/bot", 7, "b"*40, root), "class waiver carried to a different head")
+        facts["files"].append(dict(path="src/app.py", changeType="MODIFIED")); facts["changedFiles"] = 2
+        check(not gate.class_evidence_order("acme/bot", 7, "a"*40, root), "mixed bot/app change inherited evidence waiver")
+        facts["files"].pop(); facts["changedFiles"] = 2
+        check(not gate.class_evidence_order("acme/bot", 7, "a"*40, root), "truncated file list inherited evidence waiver")
+    with patch.object(gate, "merge_ordered", return_value=False) as ordered:
+        check(gate.carry_for("acme/bot", 7, "a"*40) is None, "a class policy granted old-head evidence carry")
+        check(ordered.call_args.kwargs.get("classes") is False, "ordinary evidence carry consulted class grants")
+
+# Exercise the shell's actual stage selector without its live ledger or services.
+shell = HOOK.read_text()
+selector = shell[shell.index('EVIDENCE_STAGES='):shell.index('\nstage_name()')]
+for proof, expected in (("CLASS_EVIDENCE_WAIVER:acme/bot#7@"+"a"*40, "tests review"),
+                        ("pr-landing-gate: PASS", "tests sk:ship-screenshot-changes review")):
+    script = ('STAGES_STANDARD="tests sk:ship-screenshot-changes review"\n'
+              'open_pr() { repo=acme/bot; num=7; }\n'
+              'python3() { printf "%s" "$FIXTURE_PROOF"; }\n' + selector + '\n'
+              'LIGHT_WAIVED="$(tier_waivers standard feature/x '+"a"*40+')"\n'
+              'tier_stages standard\n')
+    got = subprocess.run(["bash", "-c", script], env={**os.environ, "FIXTURE_PROOF":proof},
+                         text=True, capture_output=True)
+    check(got.returncode == 0 and got.stdout.strip() == expected,
+          f"class stage waiver accepted wrong proof or waived safety stages: {got.stdout!r} {got.stderr}")
 
 # Deploy safety check 5 (references/git-pr-deploy.md): the #2043 backfill route hit Supabase's 150 s request
 # idle timeout on its first production run (10 Dec 2026); a long-running route states how it fits the limit.

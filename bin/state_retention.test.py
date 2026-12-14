@@ -132,19 +132,30 @@ def decisions_case():
     check(set(after) == {"d1", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
     check(all(after[i]["status"] == before[i]["status"] for i in after), "kept orders replay to the same status")
     check('"d0"' in archived(root, "decisions") and '"d2"' in archived(root, "decisions"), "closed orders are archived")
-    quote='always use remotes first';cancel='cancel all standing orders'
-    native=TMP/'standing-native.jsonl'
-    native.write_text(''.join(json.dumps(dict(type='user',origin={'kind':'human'},
-        message={'role':'user','content':text},timestamp=old))+'\n' for text in (quote,cancel)))
-    with patch.object(dl,'standing_native',return_value=True),patch.object(dl,'standing_scope',return_value=True), \
-            patch.object(sr,'_load',return_value=dl):
-        dl.append(root,dict(t='standing',id='s-durable',kind='standing',session='fixture',quote=quote,
-                           transcript=str(native),ts=old,**dl.standing_policy(quote)))
-        sr.compact_decisions(root)
-        check(dl.replay(root)['s-durable']['status']=='active','retention pruned an old active policy')
-        dl.append(root,dict(t='standing-end',id='s-durable',quote=cancel,transcript=str(native),ts=old))
-        sr.compact_decisions(root)
-        check(dl.replay(root)['s-durable']['status']=='superseded','retention pruned policy cancellation history')
+    # Class policies and later finite holds outlive the ordinary 30-day archive window.
+    import human_record
+    policies = project("persistent-controls")
+    def policy(text, day):
+        event = dict(message=text,event_id=f"fixture-{day}",session="fixture",ts=ts(day),transcript="fixture")
+        for row in dl.policy_rows(event):
+            dl.append(policies,{**event,**row})
+    with patch.object(human_record,'verify_standing_event',return_value=True), patch.object(sr,'_load',return_value=dl):
+        policy("remember that all sre bot fixes are automerge",70)
+        for action, number in (("hold","42"),("cancel","43")):
+            dl.append(policies,dict(t="decision",id=action+number,action=action,target=number,
+                                    quote=f"{action} #{number}",ts=ts(60)))
+        sr.compact_decisions(policies)
+        state = dl.replay(policies)
+        check(all(ident in state for ident in ("hold42","cancel43")), "persistent class lost finite PR vetoes at 30 days")
+        check(len(dl.active_standing(policies))==1, "retention pruned active standing order")
+        # Deliver a cancellation before discovering another session's older policy.
+        policy("cancel all standing orders",45)
+        sr.compact_decisions(policies)
+        policy("always use remotes first",65)
+        sr.compact_decisions(policies)
+        check(not dl.active_standing(policies),"retention lost cancellation before an older policy backfill")
+        check(any('"standing-end"' in raw for raw in (policies/dl.STORE).read_text().splitlines()),
+              "retention discarded the durable control")
     return root
 
 
