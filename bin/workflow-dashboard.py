@@ -35,6 +35,7 @@ APP_DIR = Path.home() / '.agents' / 'apps' / 'gauntlet'
 APP_PORT = 4747
 APP_RECEIPT = Path.home() / '.agents' / 'state' / 'gauntlet-server.json'
 RECORD_HEADINGS = (
+    ('standing orders', 'Standing orders'),
     ('goal & user journey', 'User journey'),
     ('system journey', 'System journey'),
     ('tasks', 'Tasks'),
@@ -394,7 +395,7 @@ def initial_plan(title, plan, root):
         '## Status\n\nPLANNING (intake pending)\n\n'
         '## Goal & user journey (current trajectory)\n\nPending task intake.\n\n'
         '## System journey (current trajectory)\n\nThe session will replace this skeleton with the approved task flow.\n\n'
-        '## Tasks\n\n- Record the approved scope and acceptance criteria.\n'
+        + standing_view(root) + '## Tasks\n\n- Record the approved scope and acceptance criteria.\n'
         + AFTER_RUN_TASK_LINE + '\n\n'
         '## Decisions & rationale\n\n- Ordinary task tracking starts with the independent judge off.\n\n'
         '## Risks & assumptions\n\n- This skeleton is not an approved implementation plan.\n\n'
@@ -442,14 +443,35 @@ def initialize(root, title='Session task', slug='session-task'):
     return plan.resolve(), output.resolve(), created
 
 
+def standing_view(root):
+    import decision_ledger
+    return decision_ledger.standing_section(Path(root))
+
+
+def project_standing(content,root):
+    section=standing_view(root)
+    content=re.sub(r'^## Standing orders[^\n]*\n[\s\S]*?(?=^## |^```dashboard-state\b|\Z)','',content,flags=re.M)
+    match=re.search(r'^## Tasks\b',content,re.M)
+    if match:return content[:match.start()]+section+content[match.start():]
+    # A plan without the conventional Tasks heading still keeps policies near the
+    # top, after its title/introduction and before the first ordinary section.
+    block=re.search(r'^## |^```dashboard-state\b',content,re.M)
+    at=block.start() if block else len(content)
+    return content[:at]+section+content[at:]
+
+
 def narrative_sections(content):
     """Project selected plan prose into the viewer without creating another task store."""
+    content = re.sub(r'^```dashboard-state\b[^\n]*\n[\s\S]*?^```\s*$', '', content, flags=re.M)
+    content = re.sub(r'<!-- generated from \.context/decisions\.jsonl; never hand-edit -->\s*', '', content)
     headings = list(re.finditer(r'^## ([^\n]+)\s*$', content, re.M))
     found = {}
     for index, match in enumerate(headings):
         name = match.group(1).strip().lower()
         end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
         body = content[match.end():end].strip()
+        if name == 'standing orders':
+            body = re.sub(r'^###\s+', '', body, flags=re.M)
         for prefix, label in RECORD_HEADINGS:
             if name.startswith(prefix):
                 found[label] = body
@@ -527,7 +549,8 @@ def update(path, replacement, expected):
         rendered = render_spec(public_spec(path, state=new))
         block = '```dashboard-state\n' + json.dumps(new, indent=2) + '\n```\n'
         # Block offsets index the unmigrated text, so migrate the prose on each side of the block.
-        atomic_write(path, migrate_content(content[:match.start()]) + block + migrate_content(content[match.end():]))
+        final=migrate_content(content[:match.start()])+block+migrate_content(content[match.end():])
+        atomic_write(path,project_standing(final,workspace_root(path.parent)))
         return new, rendered
 
 
@@ -638,7 +661,7 @@ def compute_unlinked(base, sections):
 
 
 def public_spec(plan, state=None):
-    content = Path(plan).read_text()
+    content = project_standing(Path(plan).read_text(),workspace_root(Path(plan).parent))
     if state is None:
         _, _, state = read_plan(plan)
     s = copy.deepcopy(state)
@@ -706,7 +729,10 @@ def export_dashboard(plan, output=None):
     plan = Path(plan).resolve()
     output = Path(output).resolve() if output else canonical_dashboard_path(plan)
     base = plan.parent
-    _, _, state = read_plan(plan)
+    content, _, state = read_plan(plan)
+    projected=project_standing(content,workspace_root(plan.parent))
+    if projected!=content:
+        state,_=update(plan,state,state['revision'])
     referenced = referenced_paths(base, state['sections'])
     for sub in ('mockups', 'previews'):
         subdir = base / sub

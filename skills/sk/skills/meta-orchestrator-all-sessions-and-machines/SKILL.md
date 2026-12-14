@@ -45,14 +45,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    Open obligations). A worker's READY becomes an item by itself; write `obligations.py event merged` when a PR
    merges, and CronCreate each timed check you promise as you promise it. `obligations.py index --remote
    <machines>` is the ledger of ledgers: every ask Simon typed, anywhere, until a verdict closes it.
-3. **Place and dispatch new work.** `python3 ~/.agents/bin/machine_allocator.py place --boundary <b>
-   --kind <k> --size <s> --priority high|normal|low --label <task> --json` for EVERY task, its priority
-   classified by that section's table (SRE, bot upkeep and re-checks of green PRs are `low`; Simon's "on
-   remote" is `--prefer <machine>`, a timing run `--measure`: `references/parallelization.md` § Place tasks
-   across machines); act on each `move:` line it prints,
-   then start the worker as your child on the machine it returned: `hc run --bg --name <slug> --cwd
-   <worktree> [--on <machine>] --outlive-parent ~/.agents/bin/claude-launch.py "<brief>"` (§ Herdr
-   spaces), with a brief that names the skills its references/skill-stack.md row routes it to
+3. **Place and dispatch new work.** Use `python3 ~/.agents/bin/worker_launch.py --name <slug>
+   --cwd <worktree> --priority high|normal|low --label <task> "<brief>"` for every new worker.
+   Omit `--on`: the launcher applies `machine_allocator.py place` policy and reserves once, preserving
+   platform, boundary, subscription and live-load filters. A platform or credential boundary override
+   uses `--needs` or a logged `--reason`; a convenience preference never bypasses placement (§ Herdr spaces), with a brief that names the skills its references/skill-stack.md row routes it to
    (as `/sk:meta-dotagents-copilot-start-here-for-any-task` routes) and opens with Simon's words verbatim (`Simon: "..."`), any interpretation of yours on its own
    line starting `My reading:`, then the done test, the skills to run and where to report; a high-priority
    brief adds its deadline and review-round cap (`references/parallelization.md` § Orchestrate from the top); a
@@ -71,7 +68,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    --state queued`. Every `hc send <worker> "pause heavy"` gets its `park --state paused --machine <m>
    --worker <addr> --priority <p> --label <task>` in the same turn.
 3b. **Fill free capacity.** Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
-   after step 1, and act on each line it prints: `resume:` is the exact `hc send ... "resume heavy"`, `place:`
+   after step 1, and act on each line it prints. A pressured Mac plus remote headroom starts one
+   checkpoint/relaunch event through `subscription_switch.py rebalance`, using the existing migrate
+   path and lock. Record its PID and read `state/quota/migrations.jsonl` on its event; a missing ack,
+   pickup or native owner match retains the old terminal. Never relay a migration through another worker.
+   Other lines: `resume:` is the exact `hc send ... "resume heavy"`, `place:`
    the exact `place` call, `reroute:` a live item you make yourself now, `pull <machine>:` the next queued item
    to park (`references/parallelization.md` § Place tasks across machines, the fill bullet). **Route every live
    item** (Simon waiting on it now) with `machine_allocator.py route --label <item>`, run `ack --label <item>`

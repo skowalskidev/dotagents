@@ -52,6 +52,8 @@ if bad and "--affected" not in sys.argv:
     code = 1 if os.path.exists(bad) else 0
 if code == 1 and not os.environ.get("STUB_SUITE_SILENT"):
     print("FAIL  stub-criterion", file=sys.stderr)  # the real suite names each failing criterion
+if code == 0 and os.environ.get("STUB_SUITE_PASS_ROWS"):
+    print("PASS  stub-criterion")
 sys.exit(code)
 """
 
@@ -255,7 +257,7 @@ def test_a_post_merge_failure_reverts_the_landing_and_reports():
         out = r.stdout + r.stderr
         check(r.returncode == 0, f"revert: the landing itself must succeed: {out!r}")
         ran = calls_of(calls)
-        check(len(ran) == 4 and ran[0].startswith("--affected") and ran[1] == "" and ran[2] == "--last-failed"
+        check(len(ran) == 4 and ran[0].startswith("--affected") and ran[1] == "" and ran[2] == "--only stub-criterion"
               and ran[3] == "--only stub-criterion",
               f"revert: expected an affected pre-land run, one full post-merge run, one rerun and one run of the "
               f"failing criterion on the base, got {ran}")
@@ -396,11 +398,11 @@ def test_a_post_merge_failure_that_passes_its_rerun_is_kept():
         wt = repo.worktree("flaky-main", "w.txt")
         calls = Path(tmp) / "calls"
         r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="",
-                     AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1,0")
+                     AGENT_LAND_POST_MERGE="sync", STUB_SUITE_EXITS="0,1,0", STUB_SUITE_PASS_ROWS="1")
         landed = git(wt, "rev-parse", "HEAD")
         out = r.stdout + r.stderr
         ran = calls_of(calls)
-        check(ran[-1:] == ["--last-failed"] and len(ran) == 3, f"rerun: expected one --last-failed rerun, got {ran}")
+        check(ran[-1:] == ["--only stub-criterion"] and len(ran) == 3, f"rerun: expected only the named criterion, got {ran}")
         check(repo.origin_main() == landed, f"rerun: a failure that passed its rerun was reverted: {out!r}")
         check("rerunning those once" in out and "post-merge suite passed" in out, f"rerun: no report: {out!r}")
 
@@ -511,7 +513,7 @@ def test_a_failing_range_reverts_only_the_landing_that_first_fails():
                      STUB_SUITE_FAIL_IF_FILE="breaks.txt")
         out = r.stdout + r.stderr
         ran = calls_of(calls)[3:]
-        check(ran == ["", "--last-failed"] + ["--only stub-criterion"] * 4,
+        check(ran == [""] + ["--only stub-criterion"] * 5,
               f"attribute: expected full, rerun, base, landing one, landing two twice; got {ran}")
         files = git(repo.origin, "ls-tree", "--name-only", "main").split()
         check("breaks.txt" not in files and "one.txt" in files and "three.txt" in files,
@@ -858,6 +860,18 @@ def test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not():
         mod.run_suite, mod.note = real_run, real_note
 
 
+def test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass():
+    from unittest.mock import patch
+    real = 'config-landing-serializes-concurrent-landers'
+    sample = subprocess.CompletedProcess([],1,'FAIL  '+real+'\n','FAIL  cap\n')
+    check(mod.failed_criteria(sample, HERE.parent) == [real],
+          'a nested FAIL cap diagnostic became an unknown criterion and a broad --only retry')
+    with patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'0 pass / 0 fail\n','')) as again:
+        result = mod.rerun_failed_once(HERE.parent,sample,'test',5)
+    check(result.returncode != 0, 'a retry selecting zero criteria passed without the actual failure reporting PASS')
+    check(again.call_args.args[1:] == ('--only',real), 'retry selected a nested test diagnostic')
+
+
 def test_load_timeout_criteria_are_retried_alone():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -922,6 +936,8 @@ LEASE_HOLDER = """import importlib.util, sys, time
 spec = importlib.util.spec_from_file_location('m', sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.install_sigterm()
+# Pin progress, not the OS scheduler's share of a two-second wall-clock window.
+m.tree_cpu = (lambda pid: time.monotonic()) if sys.argv[3] == 'busy' else (lambda pid: 0)
 with m.landing_lock(sys.argv[2], 5, {'root': '/held/root', 'branch': 'config-update/' + sys.argv[3]}):
     print('held', flush=True)
     end = time.monotonic() + 60
@@ -1019,7 +1035,7 @@ def main():
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_a_timeout_under_load_retries_once,
-             test_load_timeout_criteria_are_retried_alone, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not]
+             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not]
     for test in tests:
         try:
             test()

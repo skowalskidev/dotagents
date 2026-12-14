@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="state-retention-"))
@@ -128,9 +129,33 @@ def decisions_case():
     before = dl.replay(root)
     r = sr.compact_decisions(root)
     after = dl.replay(root)
-    check(set(after) == {"d1", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
+    check(set(after) == {"d1", "d2", "d3"}, f"only open orders stay live: {sorted(after)} {r}")
     check(all(after[i]["status"] == before[i]["status"] for i in after), "kept orders replay to the same status")
-    check('"d0"' in archived(root, "decisions") and '"d2"' in archived(root, "decisions"), "closed orders are archived")
+    check('"d0"' in archived(root, "decisions") and '"d2"' not in archived(root, "decisions"), "closed orders are archived")
+    # Class policies and later finite holds outlive the ordinary 30-day archive window.
+    import human_record
+    policies = project("persistent-controls")
+    def policy(text, day):
+        event = dict(message=text,event_id=f"fixture-{day}",session="fixture",ts=ts(day),transcript="fixture")
+        for row in dl.policy_rows(event):
+            dl.append(policies,{**event,**row})
+    with patch.object(human_record,'verify_standing_event',return_value=True), patch.object(sr,'_load',return_value=dl):
+        policy("remember that all sre bot fixes are automerge",70)
+        for action, number in (("hold","42"),("cancel","43")):
+            dl.append(policies,dict(t="decision",id=action+number,action=action,target=number,
+                                    quote=f"{action} #{number}",ts=ts(60)))
+        sr.compact_decisions(policies)
+        state = dl.replay(policies)
+        check(all(ident in state for ident in ("hold42","cancel43")), "persistent class lost finite PR vetoes at 30 days")
+        check(len(dl.active_standing(policies))==1, "retention pruned active standing order")
+        # Deliver a cancellation before discovering another session's older policy.
+        policy("cancel all standing orders",45)
+        sr.compact_decisions(policies)
+        policy("always use remotes first",65)
+        sr.compact_decisions(policies)
+        check(not dl.active_standing(policies),"retention lost cancellation before an older policy backfill")
+        check(any('"standing-end"' in raw for raw in (policies/dl.STORE).read_text().splitlines()),
+              "retention discarded the durable control")
     return root
 
 

@@ -674,7 +674,22 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   TEST: a dispatch to an overloaded machine lands on the idle one; a queued task moves when its machine
   overloads; a running task without a clean checkpoint stays; each dispatch and finish has its row; each
   threshold change carries its evidence (`bin/machine_allocator.test.py`, `bin/orchestrator_log.test.py`).
-- **DO rebalance a saturated machine at task boundaries and status checks, never from a watcher:** for
+- **DO move existing movable project workers off a Mac over its memory/thrash bar.** The normal
+  `machine_allocator.py fill` event starts one bounded `subscription_switch.py rebalance` process
+  when a ready remote has headroom. It reuses migrate's checkpoint, relaunch, pickup and close path
+  under the same lock, with the same subscription provider; one owner moves per event. The old
+  owner finishes local heavy steps, commits/pushes and acknowledges a resume note. Prepare one
+  isolated worktree in the same remote repository, transfer only that private note, and launch
+  through `worker_launch.py`; the launch rechecks placement, connector, profile and login boundaries.
+  Close the old terminal only after the successor's machine confirms pickup and the source's
+  native birth still matches. Failed prep/launch/pickup retains the old owner and recovery worktree.
+  Skip home config, simulator/native jobs, Mac-only routes, orchestrators and unproven launch receipts.
+  Continue unfinished handoffs on subsequent fill events even after source pressure subsides.
+  No new watcher or forced worktree/reset is installed. TEST: subscription_switch.test.py replays
+  Mac 12 agents, load 16/22/32, RAM 18.5/24 and swap 11.5/13 GiB against remote 3.3/2.7/2.8 with
+  11.1 GiB available. Those memory totals alone do not prove thrash; measured 13.3 MiB/s paging
+  (the earlier supplied observation) triggers the move, and quiet paging is the negative control.
+- **DO rebalance a CPU-saturated machine at task boundaries and status checks, never from a watcher:** for
   each waiting or early-stage task on it, run `machine_allocator.py should-move --from <machine>
   --boundary <b> --kind <k> --remaining-s <estimate> --state queued|running [--pinned "<why>"] `. It moves only when the
   machine is over its busy line on both the 1- and 5-minute averages and handoff cost plus the

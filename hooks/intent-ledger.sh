@@ -700,8 +700,8 @@ STAGES_HOTFIX="sk:ship-resolve-pr-comments sk:ship-pr"
 # "waived by Simon: <quote> [order <id>]"`); every other stage still needs its receipt for that waiver.
 EVIDENCE_STAGES="sk:ship-screenshot-changes"
 
-# LIGHT_WAIVED: the light or hotfix stages `gate` and `stages` found the open PR standing in for
-# (tier_waivers); empty everywhere else, so the stage report lists the full requirement.
+# LIGHT_WAIVED: evidence stages covered by an open PR or a verified class policy.
+# Class policies never waive the whole gate: all remaining receipts produce a real PASS.
 LIGHT_WAIVED=""
 waive() { # waive LIST — LIST without the stages in LIGHT_WAIVED
   local s out=""
@@ -711,17 +711,38 @@ waive() { # waive LIST — LIST without the stages in LIGHT_WAIVED
 tier_stages() {
   case "$1" in
     light) waive "$STAGES_LIGHT" ;; hotfix) waive "$STAGES_HOTFIX" ;;
-    standard) echo "$STAGES_STANDARD" ;; deep) echo "$STAGES_DEEP" ;;
+    standard) waive "$STAGES_STANDARD" ;; deep) waive "$STAGES_DEEP" ;;
   esac
 }
-# tier_waivers TIER BRANCH — the stages of TIER's list that BRANCH's open PR stands in for; light and
-# hotfix only, every other tier none.
+# tier_waivers TIER BRANCH HEAD — evidence-only substitutions on this exact PR head.
 tier_waivers() {
-  local s w out="" list
-  case "$1" in light) list="$STAGES_LIGHT" ;; hotfix) list="$STAGES_HOTFIX" ;; *) return 0 ;; esac
+  local s w out="" list proof
+  case "$1" in
+    standard|deep)
+      [ "${#3}" -eq 40 ] || return 0
+      open_pr "$2" || return 0
+      [ -n "$repo" ] && [ -n "$num" ] || return 0
+      proof="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" \
+        --class-evidence-waiver --head "$3" 2>/dev/null)" || return 0
+      [ "$proof" = "CLASS_EVIDENCE_WAIVER:$repo#$num@$3" ] && printf '%s' "$EVIDENCE_STAGES"
+      return 0 ;;
+    light) list="$STAGES_LIGHT" ;; hotfix) list="$STAGES_HOTFIX" ;; *) return 0 ;;
+  esac
   w="$(light_waivers "$2")"
   for s in $w; do case " $list " in *" $s "*) out="${out:+$out }$s" ;; esac; done
   printf '%s' "$out"
+}
+
+gate_reason() { # reason, tier, waived stages; preserve the final monitoring-bar attestation
+  local text="$1" tier="$2" waived="$3"
+  if [ -n "$waived" ]; then
+    case "$text" in
+      *"monitoring-only bar:"*) text="stood in for by the open PR: $waived; $text" ;;
+      *) text="$text; stood in for by the open PR: $waived" ;;
+    esac
+  fi
+  [ -n "$tier" ] && text="$tier${text:+ $text}"
+  printf '%s' "$text"
 }
 
 stage_name() { # stage_name NAME — print the canonical stage skill for a Skill name or typed command, or fail
@@ -1472,7 +1493,7 @@ stages)
   if [ -z "$sbr" ] && sha_match "$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" "$sha"; then
     sbr="$(git symbolic-ref -q --short HEAD 2>/dev/null)"
   fi
-  [ -n "$sbr" ] && LIGHT_WAIVED="$(tier_waivers "$tier" "$sbr")"
+  [ -n "$sbr" ] && LIGHT_WAIVED="$(tier_waivers "$tier" "$sbr" "$sha")"
   st="$(stage_status "$tier" "$sha" "$sbr")"
   miss="$(printf '%s\n' "$st" | sed -n 1p)"; from="$(printf '%s\n' "$st" | sed -n 2p)"
   [ -n "$LIGHT_WAIVED" ] && echo "Stood in for by the open PR: $LIGHT_WAIVED"
@@ -1611,7 +1632,7 @@ Quote his own words verbatim, add [order <id>] for a logged merge order, or run 
   # Stage receipts on this exact head back the stage statement, so neither a PASS nor "All stages ran"
   # rests on reason text alone. A receipt on an older head never counts.
   if [ -n "$tier" ] && [ "$status" != N/A ]; then
-    LIGHT_WAIVED="$(tier_waivers "$tier" "$branch")"
+    LIGHT_WAIVED="$(tier_waivers "$tier" "$branch" "$sha")"
     miss="$(missing_stages "$tier" "$sha" "$branch")"
     fix="Run each stage skill (the Skill tool, e.g. Skill sk:ship-review; on Codex, read its SKILL.md) while the session's working \
 directory (a subagent: the directory its last Bash cd'd into) is the checkout at ${sha:0:7}; each run \
@@ -1642,8 +1663,7 @@ Use \"Not run: $miss\"." >&2; exit 2
       fi
     fi
   fi
-  [ -n "$tier" ] && reason="$tier${reason:+ $reason}"
-  [ -n "$LIGHT_WAIVED" ] && reason="$reason; stood in for by the open PR: $LIGHT_WAIVED"
+  reason="$(gate_reason "$reason" "$tier" "$LIGHT_WAIVED")"
   if [ "$status" = PASS ]; then design_check || exit 1; landing_check "$branch" "$sha" || exit 1; fi
   [ -n "$NO_CI_REASON" ] && reason="$reason; $NO_CI_REASON"
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }
