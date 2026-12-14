@@ -909,6 +909,7 @@ def hook(event, payload):
     adapted_events = adapted_payloads(payload)
     if payload.get('hook_event_name', event) != event and payload.get('tool_name') in ('Bash', 'exec_command'):
         adapted_events = [adapted for adapted in adapted_events if adapted.get('tool_name') != 'Skill']
+    quota_checked = False
     for adapted in adapted_events:
         for group in rules:
             matcher = group.get('matcher', '*')
@@ -927,6 +928,20 @@ def hook(event, payload):
                 # skipped until they accept Codex transcripts; never fabricate cross-host metrics.
                 if 'session-connectors.sh' in command or (event == 'SessionEnd' and
                         'retro-trigger-log.sh' in command):
+                    continue
+                if event == 'PostToolUse' and command == '$HOME/.agents/bin/quota_resume.py hook':
+                    if not quota_checked:
+                        quota_checked = True
+                        try:
+                            import quota_resume
+                            notice = quota_resume.post_notice({'cwd': str(cwd), 'session_id': payload.get('session_id'),
+                                                             'hook_event_name': event})
+                            if notice:
+                                contexts.append(notice)
+                        except Exception as exc:
+                            # Only this optional producer is advisory. Every sibling keeps its normal result.
+                            import syslog
+                            syslog.syslog(syslog.LOG_DEBUG, 'Agent PostToolUse quota notice deferred: ' + type(exc).__name__)
                     continue
                 try:
                     completed = subprocess.run(command, shell=True, executable='/bin/bash',

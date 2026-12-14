@@ -985,12 +985,23 @@ class RuntimeTests(unittest.TestCase):
 
     def test_post_tool_siblings_finish_before_returning_quota_context(self):
         marker = self.base/'evidence'
-        quota = self.stub_hook({'hookSpecificOutput':{'hookEventName':'PostToolUse','additionalContext':'quota'}})
+        quota = {'type':'command','command':'$HOME/.agents/bin/quota_resume.py hook','timeout':5}
         writer = self.stub_hook(marker=marker)
         self.write('settings.json', {'hooks':{'PostToolUse':[{'matcher':'Bash','hooks':[quota,writer]}]}})
-        out, code = runtime.hook('PostToolUse',{'cwd':str(self.cwd),'tool_name':'Bash','tool_input':{'command':'git status'}})
+        payload = {'cwd':str(self.cwd),'session_id':'s','tool_name':'Bash','tool_input':{'command':'git status'}}
+        with patch('quota_resume.post_notice',return_value='quota') as dispatch:
+            out, code = runtime.hook('PostToolUse', payload)
+            dispatch.assert_called_once_with({'cwd':str(self.cwd),'session_id':'s','hook_event_name':'PostToolUse'})
         self.assertEqual((code,out['hookSpecificOutput']['additionalContext']), (0,'quota'))
+        marker.unlink()
+        with patch('quota_resume.post_notice',side_effect=OSError), patch('syslog.syslog') as local_log:
+            self.assertEqual(runtime.hook('PostToolUse',payload), ({},0))
+            local_log.assert_called_once()
         self.assertEqual(json.loads(marker.read_text())['tool_input']['command'],'git status')
+        writer = self.stub_hook(exit_code=2)
+        self.write('settings.json', {'hooks':{'PostToolUse':[{'matcher':'Bash','hooks':[quota,writer]}]}})
+        with patch('quota_resume.post_notice',return_value=''):
+            self.assertEqual(runtime.hook('PostToolUse', payload)[1], 2)
 
     def test_tool_hook_timeout_names_native_event(self):
         for event in ('PreToolUse','PostToolUse'):

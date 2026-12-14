@@ -775,6 +775,30 @@ def current_notice(ready):
         return ''
 
 
+def post_notice(payload):
+    """Deliver any pending notice; schedule work only when the cached meters need attention."""
+    from prompt_hook import deferred_context, take_ready
+    identity = {key: payload.get(key) for key in ('session_id', 'cwd', 'hook_event_name')}
+    runtime = runtime_of()
+    folder = state()
+    reading = read_json(folder / ('codex-reading.json' if runtime == 'codex' else 'reading.json'), {}) or {}
+    cutoff = now() - METER_MAX_AGE
+    try:
+        fresh = (folder / 'meters-read-at').stat().st_mtime > cutoff and reading.get('read_at', 0) > cutoff
+    except FileNotFoundError:
+        fresh = False
+    windows = reading.get('windows') or {}
+    if fresh and any(w.get('resets_at', 0) > now() for w in windows.values()):
+        hit = soft_stop(runtime, windows)
+        if not hit or notice_marker(payload.get('session_id') or '', hit[2]).exists():
+            return current_notice(take_ready('quota-post', identity))
+    return current_notice(deferred_context('quota-post', identity, [sys.executable, str(HERE), 'post-notice']))
+
+
+def notice_marker(session, reset):
+    return state() / 'noticed' / ('%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), reset))
+
+
 def cmd_hook(_args) -> int:
     try:
         payload = json.load(sys.stdin)
@@ -795,10 +819,7 @@ def cmd_hook(_args) -> int:
             print(json.dumps(context(event, text)))
         return 0
     if event == 'PostToolUse' and getattr(_args, 'cmd', None) != 'post-notice':
-        from prompt_hook import deferred_context
-        identity = {key: payload.get(key) for key in ('session_id', 'cwd', 'hook_event_name')}
-        ready = deferred_context('quota-post', identity, [sys.executable, str(HERE), 'post-notice'])
-        notice = current_notice(ready)
+        notice = post_notice(payload)
         if notice:
             print(json.dumps(context(event, notice)))
         return 0
@@ -839,7 +860,7 @@ def cmd_hook(_args) -> int:
         print(json.dumps(context(event, stop_text(hit))))
         return 0
     if event == 'PostToolUse' and not has_checkpoint(session, hit[2]):
-        marker = state() / 'noticed' / ('%s-%d' % (re.sub(r'[^A-Za-z0-9_-]', '_', session), hit[2]))
+        marker = notice_marker(session, hit[2])
         if not marker.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(str(int(now())))

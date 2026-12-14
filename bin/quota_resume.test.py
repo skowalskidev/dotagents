@@ -260,9 +260,39 @@ def test_post_only_submits_identity():
           {'hookEventName':'PostToolUse','additionalContext':'fixture notice'}, 'post consumes only its own producer')
 
 
+def test_warm_post_avoids_worker_and_drains_once():
+    import quota_resume as qr
+    import prompt_hook
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            'AGENT_HOME':tmp,'AGENT_PROMPT_STATE':tmp+'/prompt','QUOTA_NOW':str(T0)}), \
+            patch.object(qr,'runtime_of',return_value='codex'),patch.object(qr,'threshold',return_value=95):
+        payload = dict(cwd=tmp,session_id='example',hook_event_name='PostToolUse')
+        path = qr.state()/'codex-reading.json'
+        shared = qr.state()/'meters-read-at'
+        shared.touch()
+        reading = dict(read_at=T0,windows={'primary':dict(pct=20,resets_at=RESET)})
+        qr.write_json(path,reading)
+        folder = prompt_hook._directory('quota-post',payload)
+        prompt_hook._save(folder, f'{RESET}\nquota notice')
+        with patch.object(prompt_hook,'deferred_context',return_value='') as worker:
+            check(qr.post_notice(payload)=='quota notice' and qr.post_notice(payload)=='',
+                  'two warm below-threshold posts deliver queued notice once')
+            check(worker.call_count==0,'fresh below-threshold posts start zero processes')
+            path.unlink()
+            qr.post_notice(payload)
+            qr.write_json(path,dict(reading,read_at=T0-qr.METER_MAX_AGE-1))
+            qr.post_notice(payload)
+            qr.write_json(path,reading)
+            shared.unlink()
+            qr.post_notice(payload)
+            check(worker.call_count==3 and all(c.args[0]=='quota-post' for c in worker.call_args_list),
+                  'missing or due readings and missing shared refresh stamp use the capped producer')
+
+
 if __name__ == '__main__':
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
-               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility, test_post_only_submits_identity):
+               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)
