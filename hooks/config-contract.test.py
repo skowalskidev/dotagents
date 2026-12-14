@@ -4083,6 +4083,7 @@ def check_guarded_rollout_controls_before_rollback() -> None:
         ("Equal control drop", "Both arms fall from 10% to 5%", "no rollback: shared decline"),
         ("New-arm hard 5xx", "New 40/200 vs control 0/200", "rollback: switch to 0% first"),
         ("Under-minimum sample", "declared minimum 100 per arm", "not enough data"),
+        ("Confirmed SRM", "observed 900/100 unique assignments", "failure: invalidate comparisons and switch to 0%"),
     ):
         check(name in fixtures and evidence in fixtures[name][0] and fixtures[name][1] == decision,
               "Guarded rollout policy fixture lost or changed: " + name)

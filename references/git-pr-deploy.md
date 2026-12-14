@@ -1491,6 +1491,8 @@ DO use controlled canary analysis rather than a before/after-only alarm
 [LaunchDarkly regression detection](https://launchdarkly.com/docs/home/releases/regression-detection)
 supports concurrent-control comparisons, sequential testing and minimum samples;
 [its rollback rules](https://launchdarkly.com/docs/home/releases/managing-guarded-rollouts) include SRM.
+[Argo Rollouts analysis](https://argo-rollouts.readthedocs.io/en/stable/features/analysis/) also
+separates Failed from Inconclusive and aborts failed canaries to zero weight.
 The five checkpoints, `p < 0.01`, hard-break handling and insufficient-data verdict above are Simon's
 policy, not a claim about LaunchDarkly defaults.
 
@@ -1502,6 +1504,7 @@ and scoped rollback authority. They test the instructions, not a live watcher's 
 | Equal control drop | Both arms fall from 10% to 5%, 1,000 mature exposures each; no arm-specific errors | no rollback: shared decline |
 | New-arm hard 5xx | New 40/200 vs control 0/200 and same-hour baseline 0/200; declared floor 5 errors and 5 percentage points; provider/deploy checks clear | rollback: switch to 0% first |
 | Under-minimum sample | New 0/9 vs control 3/9 conversions; declared minimum 100 per arm; no hard-path failure | not enough data |
+| Confirmed SRM | Planned 50/50, observed 900/100 unique assignments; declared allocation test fails; telemetry verified complete | failure: invalidate comparisons and switch to 0% |
 
 ### Prod check after every production deploy
 
