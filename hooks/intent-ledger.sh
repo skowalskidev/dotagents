@@ -197,6 +197,13 @@ bounded() {
   else "$@"; fi
 }
 
+unresolved_input() {
+  [ -e "${LEDGER%.md}.$SID.md" ] && return 0
+  local pointer
+  for pointer in "$STATE/pending/$SID"/*.json; do [ ! -e "$pointer" ] || return 0; done
+  return 1
+}
+
 mark_unrecorded() { # a real prompt of a known session could not be read or recorded
   [ "$SID" != unknown ] || return 0
   mkdir -p "$STATE" 2>/dev/null && : > "$STATE/$SID.unrecorded" 2>/dev/null
@@ -1148,12 +1155,13 @@ submit)
   fi
   target="$LEDGER"
   if ! acquire "$LEDGER"; then
+    [ "$kind" = ask ] && [ -n "$pointer" ] && exit 0  # recover the native input at the canonical writer
     target="${LEDGER%.md}.$SID.md"   # never lose a prompt to contention
     emit_once lockfail "INTENT LEDGER: another session holds the lock, so this one is appending to \
-$(basename "$target"). Fold it back into intent-ledger.md before teardown."
+$(basename "$target"). Background recovery preserves complete peer-only history; unresolved input keeps the ledger guard closed."
   fi
 
-  header_if_new "$target"
+  [ "$target" != "$LEDGER" ] || header_if_new "$target"
   render_input() {
     if [ -n "$history" ]; then
       history="$(printf '%s' "$history" | sed -E "s/$CRED_RE/[REDACTED CREDENTIAL]/g")"
@@ -1165,7 +1173,9 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
     [ "$redacted" -eq 1 ] && printf '> A credential-shaped value was REDACTED from this record.\n\n'
     printf '%s\n%s\n%s\n' "$fence" "$prompt" "$fence"
   }
-  if [ -n "$pointer" ]; then
+  if [ "$target" != "$LEDGER" ]; then
+    render_input | python3 "$CFG_ROOT/bin/intent_intake.py" spill "$SID" "$pointer" "$target" || { mark_unrecorded; exit 0; }
+  elif [ -n "$pointer" ]; then
     render_input | python3 "$CFG_ROOT/bin/intent_intake.py" write "$SID" "$pointer" "$target" || { mark_unrecorded; exit 0; }
   else
     render_input >> "$target" 2>/dev/null || { mark_unrecorded; exit 0; }
@@ -1686,6 +1696,9 @@ context)
   fi
   resolve || exit 0
   [ -f "$LEDGER" ] || exit 0
+  if [ -f "${LEDGER%.md}.$SID.md" ]; then
+    printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/intent_intake.py" archive-peer-spill
+  fi
   ledger_context
   ;;
 
@@ -1708,8 +1721,7 @@ latest-ask)
   if ! resolve; then [ "$stamped" = 1 ] && exit 3; exit 0; fi
   # The stamped read serves the merge guard's final check: a prompt in the lock-contention fallback
   # file is a recorded message it cannot see, so it fails (exit 4), checked again after the read.
-  fallback="${LEDGER%.md}.$SID.md"
-  [ "$stamped" = 1 ] && [ -e "$fallback" ] && exit 4
+  [ "$stamped" = 1 ] && unresolved_input && exit 4
   [ -f "$LEDGER" ] || exit 0
   # Every prompt record of every session and kind (ask, peer) is parsed with its fence, and only then
   # filtered to this session's asks, so text inside ANY prompt (a pasted heading included) is never
@@ -1743,7 +1755,7 @@ latest-ask)
     END { if (inrec || broken) exit 5; if (since == "") printf "%s", last; else printf "%s", out }
   ' "$LEDGER"
   rc=$?
-  [ "$stamped" = 1 ] && [ -e "$fallback" ] && exit 4
+  [ "$stamped" = 1 ] && unresolved_input && exit 4
   exit $rc
   ;;
 
@@ -1765,7 +1777,7 @@ gates)
   resolve || exit 3
   # A prompt written to the lock-contention fallback file is not in the ledger yet: exit 4, so the
   # guard declines rather than miss a halt there.
-  [ -e "${LEDGER%.md}.$SID.md" ] && exit 4
+  unresolved_input && exit 4
   [ -f "$LEDGER" ] || exit 0
   # A ledger that ends inside a fence exits 6: every record after the opening line is unreadable.
   awk -v sid="$SID" "$FENCE_AWK"'
@@ -1774,7 +1786,9 @@ gates)
     !fence && insec && /^gate: [^ ]+ [0-9a-f]+ (PASS|BLOCKED|N\/A)( |$)/ { print stamp " " $0 }
     END { if (fence) exit 6 }
   ' "$LEDGER"
-  exit $?
+  rc=$?
+  unresolved_input && exit 4
+  exit "$rc"
   ;;
 
 *) exit 0 ;;

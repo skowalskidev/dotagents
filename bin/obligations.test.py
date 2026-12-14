@@ -985,6 +985,92 @@ with tempfile.TemporaryDirectory() as tmp:
         check("Keep this under contention" in (repo/".context/intent-ledger.fast.md").read_text(),
               "contended durable input is appended to its ignored per-session spill without waiting")
         lock.rmdir()
+        # A contended human input stays guard-visible until its canonical append.
+        spill = repo / ".context/intent-ledger.fast.md"
+        original = ledger.read_bytes()
+        intake.archive_peer_spill(payload)
+        check(spill.exists() and ledger.read_bytes() == original, "a legacy human spill stays closed")
+        spill.unlink()
+        trace = repo / "contention.jsonl"
+        human = "Hold this operation"
+        trace.write_text(json.dumps(dict(type="user",sessionId="fast",message={"content":human}))+"\n")
+        lock.mkdir()
+        event = dict(payload,prompt=human,transcript_path=str(trace))
+        intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        def gates():
+            return subprocess.run(["bash",str(intake.SCRIPT),"gates"],input=json.dumps(payload),
+                                  text=True,capture_output=True).returncode
+        check(not spill.exists() and gates() == 4, "native human pointer closes gate while the canonical lock is busy")
+        lock.rmdir()
+        saved = json.loads(pointer.read_text())
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        check(not pointer.exists() and ledger.read_text().count(human)==1 and gates()==0,
+              "native contention resolves once after successful canonical recovery")
+        original = ledger.read_bytes()
+        header = intake.ledger_format()[1]
+        def peer_record(text, kind="peer"):
+            return f"\n## 2026-12-14T16:28:28Z · {kind} · session fast\n\n```\n{text}\n```\n"
+        packet = '<hc from="worker">status</hc>'
+        sample = header + peer_record(packet) + peer_record('<pasted_content id="x">'+packet+'</pasted_content>') + peer_record(packet)
+        spill.write_text(sample)
+        archive = ledger.parent / ".peer-archive"
+        lock.mkdir()
+        intake.archive_peer_spill(payload)
+        lock.rmdir()
+        with intake.spill_lock(spill,wait=True):
+            intake.archive_peer_spill(payload)
+        with patch.dict(os.environ,AGENT_DELEGATED_WORKER="1"):
+            intake.archive_peer_spill(payload)
+        check(spill.read_text()==sample and not archive.exists() and gates()==4,
+              "active canonical/spill writers and delegated maintenance leave peer history untouched")
+        for invalid in (sample[:-4], sample.replace("session fast", "session other", 1),
+                        sample+peer_record(human,"ask"), header+peer_record(packet+" "+human),
+                        header+peer_record("unverified relay"), "wrong header"+sample):
+            spill.write_text(invalid)
+            intake.archive_peer_spill(payload)
+            check(spill.read_text()==invalid and gates()==4,"uncertain spill stays guard-visible")
+        oversized = header + peer_record('<hc from="worker">' + "x"*intake.MAX_PEER_SPILL_BYTES + '</hc>')
+        spill.write_text(oversized)
+        intake.archive_peer_spill(payload)
+        check(spill.stat().st_size==len(oversized.encode()) and gates()==4 and not archive.exists(),
+              "oversized complete peer spill remains closed and untouched")
+        sample = sample.replace("\n\n```\n", "\n\n"+intake.REDACTION_NOTICE+"\n\n```\n", 1)
+        for malformed in (sample.replace(intake.REDACTION_NOTICE, intake.REDACTION_NOTICE+" extra"),
+                          sample.replace(intake.REDACTION_NOTICE+"\n\n", intake.REDACTION_NOTICE+"\n")):
+            check(not intake.peer_spill(malformed,"fast"), "only the writer's exact redaction notice and spacing qualify")
+        spill.write_text(sample)
+        rename = Path.rename
+        def interrupted(path,destination):
+            rename(path,destination)
+            raise InterruptedError("simulate interruption immediately after atomic archive")
+        with patch.object(Path,"rename",interrupted):
+            intake.archive_peer_spill(payload)
+        intake.archive_peer_spill(payload)
+        copies = list(archive.iterdir())
+        check(len(copies)==1 and copies[0].read_bytes()==sample.encode() and ledger.read_bytes()==original
+              and not spill.exists() and gates()==0,
+              "three complete peer records archive exactly once across interrupted acknowledgement without changing canonical order")
+        # The legacy shell writer and archive use the same lock. Two writers retain both records.
+        lock.mkdir()
+        jobs = []
+        with intake.spill_lock(spill,wait=True):
+            for who in ("one","two"):
+                job = subprocess.Popen(["bash",str(intake.SCRIPT),"submit"],stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+                job.stdin.write(json.dumps(dict(payload,prompt=f'<hc from="{who}">report {who}</hc>')))
+                job.stdin.close()
+                jobs.append(job)
+        check(all(job.wait(timeout=10)==0 for job in jobs) and spill.read_text().count(" · peer · session fast")==2,
+              "concurrent legacy writers retain both peer records in the same spill")
+        lock.rmdir()
+        ret = subprocess.run(["bash",str(intake.SCRIPT),"context"],input=json.dumps(payload),
+                             capture_output=True,text=True,timeout=10)
+        check(ret.returncode==0 and not spill.exists() and ledger.read_bytes()==original
+              and all(json.loads(line).get("hookSpecificOutput") for line in ret.stdout.splitlines()),
+              "real context entry archives a peer-only spill and emits only native context")
         # An interrupted foreground lookup leaves only a transcript pointer and content digest.
         trace = repo / "native.jsonl"
         ask = "Preserve this request across the foreground deadline"
