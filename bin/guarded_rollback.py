@@ -321,7 +321,8 @@ def source_window(receipt):
         if not start or not end or start >= end:
             return None
         windows.append((start, end))
-    return (min(w[0] for w in windows), max(w[1] for w in windows)) if windows else None
+    # One assessment is one measured checkpoint. A fresh healthy row cannot refresh older harm.
+    return windows[0] if windows and all(window == windows[0] for window in windows) else None
 
 
 def nested_srm(receipt):

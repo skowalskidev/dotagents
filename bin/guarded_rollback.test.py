@@ -186,6 +186,16 @@ class Assessment(unittest.TestCase):
         with patch.object(data_broker,"verify_result_receipt",return_value=True,create=True), patch.object(gr,"newest",return_value=True):
             self.assertFalse(gr.verified(data))
 
+    def test_fresh_healthy_row_cannot_refresh_old_harm_in_same_receipt(self):
+        data=receipt()
+        now=gr.instant(data["at"])
+        healthy=dict(data["result"][0],new_errors=0)
+        data["scope"]["exposed_at"]=(now-dt.timedelta(hours=4)).isoformat()
+        data["result"][0].update(window_start=(now-dt.timedelta(hours=3)).isoformat(),window_end=(now-dt.timedelta(hours=2)).isoformat())
+        data["result"].append(healthy)
+        with patch.object(data_broker,"verify_result_receipt",return_value=True,create=True),patch.object(gr,"newest",return_value=True):
+            self.assertFalse(gr.verified(data))
+
     def test_worker_receives_attempted_action_outcome_directly(self):
         data = receipt()
         data.update(terminal="worker/t2", terminal_birth=42, task="watch", sig="home-proof")
