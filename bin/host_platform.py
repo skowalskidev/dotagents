@@ -443,7 +443,7 @@ def mac_memory_capacity():
             'psi_memory_some10': None}
 
 
-def load():
+def load(cpu_history=False):
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
     if fixture:
@@ -453,9 +453,10 @@ def load():
     info = _meminfo() if linux else {}
     avg = os.getloadavg()
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
+    raw_idle = idle
     idle = smoothed_idle(idle) if idle is not None else None
     memory = memory_capacity(info if linux else None)
-    return {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
+    result = {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'load15_per_core': round(avg[2] / cores, 2),
             **memory,
             'steal_percent': steal,
@@ -464,6 +465,13 @@ def load():
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
             'agents': _agent_count(), 'cores': cores}
+    if cpu_history:
+        import time
+        from machine_status import native_history
+        result['sampled_at'] = time.time()
+        result['cpu_busy_percent'] = max(0.0, 100.0 - raw_idle - (steal or 0)) if raw_idle is not None else None
+        result['cpu_history'] = native_history(result['sampled_at'], memory.get('ram_gib'), cpu_only=True)
+    return result
 
 
 def main(argv):
@@ -474,8 +482,8 @@ def main(argv):
         print(json.dumps(dict(probe(), hardware=hardware(), inventory=inventory(), audit_version=AUDIT_VERSION),
                          sort_keys=True))
         return 0
-    if argv[:1] == ['--load-json']:
-        print(json.dumps(load(), sort_keys=True))
+    if argv[:1] in (['--load-json'], ['--load-json-cpu-history']):
+        print(json.dumps(load(cpu_history=argv[0] == '--load-json-cpu-history'), sort_keys=True))
         return 0
     if argv[:1] == ['has'] and len(argv) == 2:
         try:
