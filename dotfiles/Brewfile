@@ -4,3 +4,5 @@ brew "gitleaks"   # secret scanning for the config repo (pre-commit + sync gate)
 brew "ffmpeg"     # bin/pr-evidence.py composes before/after PR videos
 brew "pillow"     # bin/pr-evidence.py renders the caption bands and callouts; bin/design-type-match.py renders font files
 brew "jq"         # used by the hooks (config-status.sh, work-resource-guard.sh) and bin/connectors-provision.sh
+brew "uv"         # isolated Python Playwright environment for browser assertions
+brew "ripgrep"    # native source/evidence searches; Linux user-space bootstrap installs rg when missing

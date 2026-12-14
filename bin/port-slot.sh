@@ -342,10 +342,27 @@ log_run() {
 }
 
 # --- state file -------------------------------------------------------------------------------------
-# Lives INSIDE the worktree on purpose, ignored through ~/.gitignore_global rather than any committed
-# .gitignore. Deleting the worktree therefore deletes its state, which is what makes an orphaned entry
-# under ~/.agents structurally impossible.
+# Lives INSIDE the worktree on purpose. Use Git's private exclude file when the machine-wide ignore
+# is absent or overridden; never put personal runtime metadata in the project's committed .gitignore.
+# Deleting the worktree therefore deletes its state, which makes an orphaned entry impossible.
+ensure_state_ignored() {
+  [ "$(git -C "$WS" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || return 0
+  if git -C "$WS" ls-files --error-unmatch -- "$STATE_NAME" >/dev/null 2>&1; then
+    die "$STATE_NAME is tracked; refusing to overwrite personal runtime metadata in source"
+  fi
+  git -C "$WS" check-ignore -q -- "$STATE_NAME" && return 0
+  exclude="$(git -C "$WS" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null)" \
+    || die "cannot resolve Git's private exclude file"
+  [ -n "$exclude" ] || die "cannot resolve Git's private exclude file"
+  mkdir -p "${exclude%/*}" || die "cannot create Git's private exclude directory"
+  if ! grep -qxF "/$STATE_NAME" "$exclude" 2>/dev/null; then
+    printf '\n/%s\n' "$STATE_NAME" >> "$exclude" || die "cannot exclude personal runtime metadata"
+  fi
+  git -C "$WS" check-ignore -q -- "$STATE_NAME" || die "$STATE_NAME is not ignored; refusing to write runtime state"
+}
+
 write_state() {
+  ensure_state_ignored
   slot="$1"; lane_f="$2"
   /usr/bin/python3 - "$STATE_FILE" "$WS" "$BRANCH" "$WS_NAME" "$slot" "$lane_f" "$STEP" <<'PY' 2>/dev/null || return 0
 import json, os, sys

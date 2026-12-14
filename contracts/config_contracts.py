@@ -1982,6 +1982,15 @@ CONTRACTS: dict[str, dict] = {
             "A verify-online or best-most-popular-practice ask, typed with typos or reordered, raises the best-practice-check signal for /sk:meta-verify-best-most-popular-approaches-online even as a question or with no edit or shell call; a Skill run of it or a WebSearch or WebFetch call honours it, and look-at-the-logs or is-the-build-online asks never match (bin/skill_match.test.py test_e).",
         ],
     },
+    "bin/phone_preview.py": {
+        "mission": "Simon gets an existing local stack's phone URL in the orchestrator turn without waiting for another worker.",
+        "purpose": "Bounded Serve setup for web and API with a Next-only restart, endpoint verification and scoped recovery.",
+        "criteria": [
+            "Pick unused tailnet ports using Serve config and workspace port claims; never replace another route or use Funnel/reset. Verify loopback and workspace ownership before sharing.",
+            "Verify the Next dev parent, cwd, UID, process birth and development lock before signalling; exclude the API from its family. Restart only Next with the tailnet public API URL and restore its local URL on verification failure.",
+            "Curl-verify web and API, return measured setup time and the actual URL within a 110-second setup budget, record private state/log/PID and a scoped teardown command. Reuse a working share without restart (bin/phone_preview.test.py).",
+        ],
+    },
     "bin/pr_status.py": {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
@@ -2888,6 +2897,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Serves a local dev port to the tailnet and clears the three blockers that each "
                    "render a page which looks fine and is not, in any repo.",
         "criteria": [
+            "An existing running stack takes the orchestrator quick path in the same turn, using bin/phone_preview.py with a target under two minutes, no worker relay and no whole-stack restart. testing-strategy.md Quick path routes this case here.",
             "Beats the phone's page cache with a normal tab and a ?v=<n> query for any multi-load walk; a private tab is for a one-load check, because it loses its storage when the app is switched away.",
             "Verifies the share and its teardown by fetching every printed hostname on every tailscale "
             "node, never by `tailscale serve status`, which can read empty while the share is live.",
@@ -3065,7 +3075,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
             "Apply the shared Setup learnings rule: collect open findings during setup, fold them in together after whole-setup verification.",
-            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Survey first and prepare one named terminal plus browser approval tabs; Simon only types passwords/login codes or approves, never pastes agent-doable recipes. Keep native permission widening human-approved and continue independent steps meanwhile.",
             "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
         ],
     },
@@ -3919,6 +3929,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon learns every reach problem of a new remote box in one pass, each with the exact line he runs.",
         "purpose": "Read-only reach checks before a remote box setup: key in the agent, BatchMode login, a changed host key, passwordless sudo, and the box's hostname -s.",
         "criteria": [
+            "A provisioned root-setup audit runs without credential refresh or privileged action; a read-only policy listing checks the exact reboot grant before the human block, and missing setup retains the checksum-pinned bootstrap pathway.",
             "Never edits ~/.ssh; each human-only fix is one `FIX (Simon):` line with the exact command, and the exit is 1 when any printed.",
             "A changed host key prints the ssh-keygen -R line for that host (REMOTE_BOX_SSH stubs ssh in the contract test).",
         ],
@@ -3927,6 +3938,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A remote box gets every runtime and agent CLI that needs no sudo without Simon doing anything.",
         "purpose": "No-sudo installs for a remote agent box: Node and Deno from a repo's pins, Codex, Claude Code, Bun, Playwright Chromium, the .bashrc PATH block, and for a repo with an Android app the JDK, Android SDK and an agent emulator.",
         "criteria": [
+            "Installs missing rg with upstream SHA256 verification and uv without sudo, then caches Python Playwright at the installed Node Playwright version; existing user-space tools remain sufficient.",
+            "Non-login and boot PATH uses node/npm/npx links to the resolved installed repo pin plus global bun/bunx in the user bin directory; changing fnm's default cannot redirect those pinned runtime links.",
             "The PATH block sits above the interactive guard and its last line puts /usr/local/bin first again after fnm env, so a bare codex runs the config launcher.",
             "Deno is sha256-checked against the release's checksum file; idempotent on rerun.",
             "With android/gradlew in the repo (or REMOTE_BOX_ANDROID=1) it installs a sha256-checked Temurin JDK at the app's jvmToolchain, sha1-checked cmdline-tools, the emulator and an x86_64 image at compileSdk, and creates the AVD agent.",
@@ -3936,12 +3949,30 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon types one sudo password for a remote box, once.",
         "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, Docker Engine with its memory cap, the docker and kvm groups, the emulator libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
         "criteria": [
-            "/usr/local/bin/codex execs bin/codex-launch.py with the native binary found under the npm root pinned in AGENT_CODEX_BIN.",
-            "One `# cap:` section per capability row of a Linux box (browser deps through Android libraries), every root command under sudo, ending with a user manager restart when the run added a group and no agent runs on the box, else a reboot line (hooks/config-contract.test.py remote-box-one-root-script-covers-every-capability).",
+            "Affected setup selects the explicitly authorized exact systemctl reboot rule at its start in root-owned mode-0440 90-agent-reboot, validates candidate and full policy, and preserves custom policies; safe-host default adds no grant and installation-only mode grants no apt or service command.",
+            "The --check mode audits root prerequisites without invoking sudo or changing the machine, and normal verification needs no password or speculative sudoers grant.",
+            "/usr/local/bin/codex execs bin/codex-launch.py without pinning a versioned runtime path; discovery excludes its root wrapper, follows user-space CLI/runtime updates and fails explicitly when no native executable remains.",
+            "Joins every remote to Tailscale during initial provisioning with existing OpenSSH keys and Tailscale SSH disabled; later registration uses its verified MagicDNS name, never a transient DHCP address.",
+            "One `# cap:` section per capability row of a Linux box (tailnet enrollment through Android libraries), every root command under sudo, ending with a user manager restart when the run added a group and no agent runs on the box, else a reboot line (hooks/config-contract.test.py remote-box-one-root-script-covers-every-capability).",
             "Keeps a dedicated box awake: a logind drop-in ignoring suspend, hibernate, lid and idle, masked sleep targets, consoleblank=60, and a logind reload to apply it.",
             "A woken console asks for a password: readonly TMOUT=60 in /etc/profile.d/99-console-tmout.sh, scoped to /dev/tty[0-9]* so ssh, tmux and Herdr shells keep running, and an open console login is ended.",
             "The screen stays off across logouts: a getty@tty1 drop-in re-applies setterm --blank 1 --powerdown 1, and kernel.printk 3 keeps kernel messages from waking the console.",
             "Installs Docker Engine from download.docker.com, runs every container in docker-cap.slice (MemoryHigh 40%, MemoryMax 55%) via cgroup-parent, adds the user to docker and kvm, and its done line reports hello-world.",
+        ],
+    },
+    "dotfiles/herdr-startup.sh": {
+        "mission": "An unattended Linux worker starts its native Herdr core before the first remote probe.",
+        "purpose": "Install the existing user oneshot template after native hc installation without root or a second server implementation.",
+        "criteria": [
+            "Copies agents-herdr-start.service into the user unit directory and enables it; missing native hc fails with an explicit setup step.",
+            "The oneshot invokes only the native hc server start path and preserves running cores, native service ownership and updater admission.",
+        ],
+    },
+    "dotfiles/agents-herdr-start.service": {
+        "mission": "The user manager triggers native Herdr startup once per boot without a console login.",
+        "purpose": "A default-target user oneshot calls the vendor startup entry point; linger belongs to initial root setup.",
+        "criteria": [
+            "Uses Type=oneshot, RemainAfterExit=yes and WantedBy=default.target with the native user-owned hc server start command; an explicit stable user/system PATH works without login-shell profiles or mutable fnm-default selection. No serve loop or restart policy.",
         ],
     },
     "dotfiles/remote-box-login.sh": {
@@ -3966,6 +3997,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "All registry-backed SSH callers share ssh_argv: validated private HostKeyAlias/UserKnownHostsFile/IdentityFile/Port metadata, mandatory BatchMode and connection timeout, strict host-key checks and argument arrays. Ambiguous identifiers and rejected settings fail closed for that host while healthy hosts continue; evidence listing and rsync reuse one route and failed writebacks remain queued.",
             "A registry entry with `dedicated: true` (set by register --dedicated or profile --dedicated on|off) gets dedicated_slots = min(cores, floor((RAM - max(1 GiB, 10% of RAM)) / 2.5 GiB)) slots (4 cores and 7.1 GiB: 2) and is never busy or worker-full for CPU idle or load; it stops on steal, its cpu_budget, overload_reason and thrash_reason with an available-RAM floor of max(1 GiB, 10% of RAM); an entry without it keeps every conservative line (bin/machine_allocator.test.py DedicatedProfile).",
             "Partial cpu_budget values retain their 15-minute load/core and 15% steal limits. A full-budget Linux worker uses measured health; its optional cpu_credit_policy admits one-hour actual busy at/below the local baseline, otherwise only with conservative observed credit above reserve, and backs off on ten-minute average steal over 10%, unknown history or existing memory/swap pressure. Credits start at zero, gaps reset them and the three-hour-at-full/60%-baseline capacity is 72 CPU-minutes. profile --cpu-budget preserves readiness and unrelated entries; cpu-slice derives CPUQuota from the same budget (bin/machine_allocator.test.py ProviderCpuBudget, FullCpuBudget).",
             "Full-budget local heavy steps use the same measured CPU-credit/steal/memory policy as placement, and unknown probes fail closed without changing other profiles (bin/local-capacity.test.py FullBudgetAdmission).",
@@ -4354,6 +4386,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Gives a worktree its own LANE of dev ports so several sessions can run stacks at "
                    "once, and self-heals what a dead session left behind.",
         "criteria": [
+            "Before writing lane metadata, verifies Git ignores it, using private info/exclude when needed without editing committed ignore rules or global Git config; tracked metadata is refused.",
             "Owns the deterministic half only: pick a lane, arbitrate it, sweep, record. It never "
             "decides which env var feeds which service and never boots anything — that is project "
             "judgement and belongs to the skill.",
