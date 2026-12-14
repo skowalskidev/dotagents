@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks."),
@@ -4053,6 +4054,45 @@ def check_pr_landing_gate_refuses_missing_rows() -> None:
     loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
     check("note design" in loops and "## Design match (head <sha>)" in loops and "Verdict: PASS" in loops,
           "workflow-loops.md design-source section lost the recorded boards or the enforced PASS loop")
+
+
+def check_guarded_rollout_controls_before_rollback() -> None:
+    raw = read("references/git-pr-deploy.md")
+    check("### Guarded rollout" in raw, "Missing guarded rollout policy")
+    body = raw.split("### Guarded rollout", 1)[1].split("### Prod check", 1)[0]
+    text = " ".join(body.split())
+    for required in ("+15 min, +1 h, +2 h, +4 h and +8 h", "outside the SRE quiet window",
+                     "read-only", "Exclude test traffic", "same-hour baseline", "provider outages",
+                     "every other deploy", "If control drops equally", "sample-ratio mismatch (SRM)",
+                     "minimum error count", "failed conversion path corroborates", "p < 0.01",
+                     "sequentially valid test", "minimum mature sample", "not enough data",
+                     "0% first", "only if the broken code still runs at 0%", "actual typed order",
+                     "cannot create human authorization", "Everything else remains read-only",
+                     "morning summary", "rollback/recovery receipts"):
+        check(required in text, "Guarded rollout lost: " + required)
+    positions = [text.find(label) for label in ("Validate the evidence", "Check allocation", "Check HARD", "Check SOFT", "mitigate by")]
+    check(all(p >= 0 for p in positions) and positions == sorted(positions),
+          "Attribution and allocation checks must precede hard/soft mitigation")
+    fixtures = {}
+    for line in body.splitlines():
+        if line.startswith("| "):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) == 3:
+                fixtures[cells[0]] = cells[1:]
+    for name, evidence, decision in (
+        ("Equal control drop", "Both arms fall from 10% to 5%", "no rollback: shared decline"),
+        ("New-arm hard 5xx", "New 40/200 vs control 0/200", "rollback: switch to 0% first"),
+        ("Under-minimum sample", "declared minimum 100 per arm", "not enough data"),
+    ):
+        check(name in fixtures and evidence in fixtures[name][0] and fixtures[name][1] == decision,
+              "Guarded rollout policy fixture lost or changed: " + name)
+    for path in ("skills/sk/skills/ship-full-detailed-workflow/SKILL.md",
+                 "skills/sk/skills/ship-finish-line-merge-or-close/SKILL.md",
+                 "references/production-monitoring.md"):
+        check("§ Guarded rollout" in read(path), path + " lost the shared rollout policy pointer")
+    shipping = raw.split("## Shipping is not done until", 1)[1].split("### Guarded rollout", 1)[0]
+    check(shipping.count("§ Guarded rollout") >= 2,
+          "Post-deploy loop and Deploy TLDR must apply guarded rollout before rollback")
 
 
 def check_merge_word_runs_deploy_tldr() -> None:

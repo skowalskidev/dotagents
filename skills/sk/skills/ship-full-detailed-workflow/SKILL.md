@@ -125,7 +125,8 @@ word and the whole queue is built.
    TEST: every posted AFTER capture names the PR's final pushed head or carries unchanged-point reuse proof.
 8. **`/sk:ship-pr`** — the PR body carries the TLDR and the Deploy-TLDR. A step that flips a
    production switch carries, as its `Smoke:`, `references/git-pr-deploy.md` § Live request path after
-   every switch flip, run after the flip before anyone is told it is live.
+   every switch flip, run after the flip before anyone is told it is live. For a user-facing switch
+   or arm, attach the watcher under the same reference's § Guarded rollout.
 9. **Finish.** Reconcile the plan (every ticket → a verdict + a test), DRY/SSOT-sweep the diff (one
    owner per shared value or behaviour), tear down with `/sk:meta-cleanup-worktrees`, commit-when-done,
    hand back a per-ticket verdict report. A gap any stage found inside this PR's own scope is BUILT

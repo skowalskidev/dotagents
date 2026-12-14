@@ -74,6 +74,12 @@ by platform, each with its count and the same hours a week earlier, before calli
 TEST: a recovery verdict names each tier's count against baseline (the fix for an outage called
 recovered on 8 offer sales while full-price sales stayed at 0 of about 12 expected).
 
+## SRE experiment checks
+
+DO run `references/git-pr-deploy.md` § Guarded rollout for a deployed switch or experiment arm; keep
+the daily pulse's trend alarms separate from a rollback verdict.
+TEST: every SRE experiment watcher cites that section and records its per-arm checkpoint decisions.
+
 ## Presentation
 
 **DO give every non-green row a cause.** The engine fills Likely cause from the top log signature
