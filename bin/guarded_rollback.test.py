@@ -225,6 +225,25 @@ class ActualNestedCheckpoint(unittest.TestCase):
     def test_actual_nested_srm_shape_is_supported(self):
         self.assertEqual(gr.assess(self.checkpoint()), "srm")
 
+    def test_nested_srm_missing_confounder_checks_never_mutates(self):
+        data=self.checkpoint()
+        data["scope"]["switch"]=dict(adapter="supabase-flag")
+        self.assertEqual(gr.action(data),"none")
+        with patch.object(gr,"verified",return_value=True),patch.object(gr,"repository_matches",return_value=True), \
+             patch.object(gr,"github") as github,patch.object(gr,"zero_switch") as zero,patch.object(gr,"queue_revert") as revert:
+            self.assertIn("no action",gr.dispatch_checked(data,"/fixture"))
+            github.assert_not_called()
+            zero.assert_not_called()
+            revert.assert_not_called()
+
+    def test_source_complete_nested_srm_clamps_switch_first(self):
+        data=self.checkpoint()
+        data["scope"]["switch"]=dict(adapter="supabase-flag")
+        data["result"][0]["checkpoint"].update(telemetry_complete=True,provider_outage=False,other_deploy=False)
+        self.assertEqual(gr.action(data),"switch-off")
+        data["result"][0]["checkpoint"]["provider_outage"]=True
+        self.assertEqual(gr.action(data),"none")
+
     def test_recomputes_counts_and_requires_source_guards(self):
         for field, value in (("traffic_test_reasons_execute",False), ("other_config_changes",[dict(table="other",utc="now")])):
             data = self.checkpoint()

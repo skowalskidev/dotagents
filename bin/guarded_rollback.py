@@ -264,8 +264,7 @@ def assess(receipt):
     for row in rows:
         if not isinstance(row, dict):
             continue
-        if any(row.get(k) is not v for k, v in (("test_traffic_excluded", True),
-                ("telemetry_complete", True), ("provider_outage", False), ("other_deploy", False))):
+        if not mitigation_checks(row):
             continue
         try:
             if row.get("metric_kind") == "hard_errors":
@@ -480,6 +479,11 @@ def action(receipt):
     if assess(receipt) not in ("hard", "srm"):
         return "none"
     rows = receipt.get("result") or []
+    qualifying = [row for row in rows if isinstance(row, dict)
+                  and assess(dict(receipt, result=[row])) in ("hard", "srm")
+                  and mitigation_checks(row)]
+    if not qualifying:
+        return "none"  # An SRM diagnosis alone does not prove attribution or complete telemetry.
     scope = scope_of(receipt)
     if "switch" not in scope:
         return "none"
@@ -488,12 +492,8 @@ def action(receipt):
         return "revert"
     if not isinstance(switch, dict) or not switch or switch.get("adapter") != "supabase-flag":
         return "none"
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
+    for row in qualifying:
         # The qualifying failure and the post-zero state belong to the SAME source window.
-        if assess(dict(receipt, result=[row])) not in ("hard", "srm"):
-            continue
         checkpoint = row.get("checkpoint")
         state = checkpoint.get("switch") if isinstance(checkpoint, dict) else row
         zero_at = zero_time(receipt)
@@ -502,6 +502,15 @@ def action(receipt):
         if zero and zero_at and window and zero_at <= window[0]:
             return "revert"
     return "switch-off"
+
+
+def mitigation_checks(row):
+    """These values must come from the approved source query, never watcher/literal status flags."""
+    checkpoint = row.get("checkpoint")
+    source = checkpoint if isinstance(checkpoint, dict) else row
+    traffic = "traffic_test_reasons_execute" if isinstance(checkpoint, dict) else "test_traffic_excluded"
+    return all(source.get(key) is value for key, value in ((traffic, True),
+        ("telemetry_complete", True), ("provider_outage", False), ("other_deploy", False)))
 
 
 def zero_time(receipt):

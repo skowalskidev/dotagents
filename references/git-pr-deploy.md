@@ -1624,6 +1624,12 @@ template's `allocation`, `srm_min_samples` and `srm_alpha`. It requires matching
 no duplicate platform rows, executed test-traffic exclusions, no other config changes and the expected
 switch percent unchanged throughout the source window. It ignores supplied `fails` or `p` booleans.
 Nested counts lacking arm/build/baseline and confounder attribution do not prove a HARD break.
+Every automatic SRM mitigation also requires source-derived `telemetry_complete=true`,
+`provider_outage=false` and `other_deploy=false`; the allocation diagnosis alone grants no write.
+Do not add SQL-literal status flags to satisfy this check. The overnight watch's three registered
+checkpoint/switch/log templates currently lack these source checks, so they are diagnostic only.
+Completing that evidence is a prerequisite for the first live validation; registration is inactive
+while its PR remains unmerged and unexposed. Do not describe that watch as operational mitigation.
 
 DO use the newest relevant assessment for each template in the same rollout. Rank by source-window
 end, then fetch time: re-reading an old failing window cannot revive it after a newer healthy window.
