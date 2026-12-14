@@ -44,9 +44,14 @@ else
   echo "ok: BatchMode login; name the machine '$name' (its hostname -s) in Herdr and the allocator"
 fi
 
-# 3. Passwordless sudo decides whether the sudo script goes in Simon's block.
+# 3. A provisioned machine needs no root for ordinary work or verification. Check the version marker
+# before --check: an older root script ignored arguments and would run its installer instead.
+root_needed=1
 if [ $fail -eq 0 ]; then
-  if "$SSH" "${opts[@]}" "$target" 'sudo -n true' >/dev/null 2>&1; then
+  if "$SSH" "${opts[@]}" "$target" 'f="$HOME/.agents/dotfiles/remote-box-sudo.sh"; test -f "$f" && grep -q "remote-box-root-check-v1" "$f" && bash "$f" --check' >/dev/null 2>&1; then
+    root_needed=0
+    echo 'ok: root setup already complete; ordinary work and verification need no sudo'
+  elif "$SSH" "${opts[@]}" "$target" 'sudo -n true' >/dev/null 2>&1; then
     echo "ok: passwordless sudo; run dotfiles/remote-box-sudo.sh over ssh yourself"
   else
     echo "Simon's block: sudo needs his password; dotfiles/remote-box-sudo.sh goes in the one ssh -t line"
@@ -55,5 +60,7 @@ fi
 # 4. Simon's one line, pinned to the home copy of the root script: the box runs it only when its clone holds
 #    the same bytes (sha256sum -c), so he never runs a stale or empty copy.
 sum="$(shasum -a 256 "$(dirname "$0")/../dotfiles/remote-box-sudo.sh" 2>/dev/null | awk '{print $1}')"
-[ -n "$sum" ] && echo "Simon's line (after cloud-setup.sh): ssh -t $target 'cd ~/.agents && echo \"$sum  dotfiles/remote-box-sudo.sh\" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'"
+if [ "$root_needed" -eq 1 ] && [ -n "$sum" ]; then
+  echo "Simon's line (after cloud-setup.sh): ssh -t $target 'cd ~/.agents && echo \"$sum  dotfiles/remote-box-sudo.sh\" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'"
+fi
 exit $fail

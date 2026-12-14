@@ -59,6 +59,30 @@ device codes in one terminal:
 TEST: Simon's block for a fresh box has at most the preflight FIX lines plus these two lines; a rerun
 of `remote-box-login.sh` on a set-up box prints `already logged in` three times and asks nothing.
 
+### After setup: agents work without a password
+
+DO keep SSH key-based, install root prerequisites in the one-time root script, and run every § 7
+verify row as the ordinary user. `remote-box-sudo.sh --check` only reads installed packages, launcher
+paths, groups and root-owned setup files. Preflight calls that audit before any sudo probe; a passing
+box prints `root setup already complete` and emits no new sudo line. Neither a verification run nor
+an unrelated user-space update is a reason to rerun the root installer.
+
+DO keep Herdr, Node, Deno and agent CLI updates in their user-owned installations. The Herdr updater
+needs no apt command, sudoers entry or system service restart. Normal remote tasks and verification
+need no sudo permission. A changed OS prerequisite is a new setup change, not routine agent work.
+
+DO grant passwordless root access only for an evidenced recurring root action. Without one, add no
+`/etc/sudoers.d/agents` entry and ask for no new password. When one is needed, use root-owned command
+paths and exact arguments in that drop-in, validate it with `visudo -c`, and test both the allowed
+operation and rejected extra arguments. Never grant `NOPASSWD: ALL`, arbitrary apt options, a shell,
+wildcard service units or a user-writable helper. Sudo matches command arguments separately; omitted
+arguments permit any arguments, and wildcards can span words
+([sudoers manual](https://github.com/sudo-project/sudo/blob/main/docs/sudoers.man.in)). Ubuntu separates
+ordinary accounts from privileged administration
+([Ubuntu user management](https://ubuntu.com/server/docs/how-to/security/user-management/)).
+TEST: preflight on a provisioned fixture never calls sudo or prints Simon's root-script line;
+`remote-box-sudo.sh --check` never invokes sudo, even when a prerequisite is missing.
+
 ## 1 · Reach it: SSH key login over the tailnet
 
 - **DO log in with an SSH key over the tailnet address** (`ssh <alias>` with an `~/.ssh/config`
@@ -361,7 +385,8 @@ TEST: § 7 rows 7b and 7c pass.
 
 ## 7 · Verify before calling it ready
 
-Run each, and hand back one pass table, one row per check:
+Run each as the ordinary user, and hand back one pass table, one row per check. Verify root-owned
+prerequisites by reading their state; do not install packages or restart system services in this stage.
 1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
 2. **An agent end-to-end check**, in a child terminal on the box (`worker_launch.py --on`, § 2): `gh` reads a PR, a throwaway commit passes the
    repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
@@ -370,8 +395,10 @@ Run each, and hand back one pass table, one row per check:
    brief. Start the brief with "no product work, no plan, no PR": the Stop hooks offer the open PR
    queue. `codex exec` from that session needs `AGENT_DELEGATED_WORKER=1` (the launcher's guard), and
    the screenshot uses the global Playwright install.
-3. **Online research proof**, in that interactive child terminal: one WebSearch result URL and one
-   WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
+3. **Online research proof**, in that interactive child terminal: one search result URL and one
+   fetched page title. Use the exposed read-only search and fetch tools; when a fetch tool is absent,
+   an HTTP client may fetch the public page. Record the actual method. This fallback never bypasses
+   authentication or a policy refusal. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
 4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
    § Host platform.
