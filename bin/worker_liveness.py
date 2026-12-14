@@ -40,6 +40,8 @@ import sys
 import time
 import hashlib
 import shlex
+from http.client import HTTPException
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -414,6 +416,83 @@ def send_receipt(value):
     return None
 
 
+CLOCK = re.compile(r"(?<![\d/:+-])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\d:])")
+ZONE = re.compile(r"\s*(Z\b|UTC\b|GMT\b|[+-]\d{2}(?::?\d{2})?\b|[A-Za-z_]+/[A-Za-z_/]+)")
+WAIT_CLAIM = re.compile(r"\b(waiting|pending|not ready|rebuilding|due|ETA)\b", re.I)
+
+
+def report_flags(text, timezone=None):
+    """Audit each clock independently; another timestamp's zone cannot qualify a bare clock."""
+    flags = []
+    for clock in CLOCK.finditer(text):
+        suffix = ZONE.match(text, clock.end())
+        if not suffix:
+            flags.append('BARE_HOST_TIME: use a relative duration or the orchestrator timezone with its zone')
+            continue
+        zone = suffix.group(1)
+        if timezone:
+            expected = now_utc().astimezone(ZoneInfo(timezone)).utcoffset()
+            if zone in ('Z', 'UTC', 'GMT'):
+                offset = dt.timedelta()
+            elif zone.startswith(('+', '-')):
+                digits = zone[1:].replace(':', '')
+                offset = dt.timedelta(hours=int(digits[:2]), minutes=int(digits[2:] or '0'))
+                offset *= -1 if zone[0] == '-' else 1
+            else:
+                try:
+                    offset = now_utc().astimezone(ZoneInfo(zone)).utcoffset()
+                except (ValueError, KeyError):
+                    offset = None
+            if offset != expected:
+                flags.append('WRONG_REPORT_ZONE: convert host time to ' + timezone + ' or use a duration')
+    return list(dict.fromkeys(flags))
+
+
+def probe_artifact(asset=None, url=None, expected=()):
+    """Explicit operator-selected target only; never follow URLs or commands found in a report."""
+    if not (asset or url) or not expected or any(not part for part in expected):
+        return None
+    try:
+        if asset:
+            with open(asset, 'rb') as stream:
+                body = stream.read(1024 * 1024)
+        else:
+            from urllib.request import Request, urlopen
+            from urllib.parse import urlsplit
+            parsed = urlsplit(url)
+            if parsed.scheme not in ('http', 'https') or parsed.username or parsed.password:
+                return None
+            req = Request(url, headers={'Cache-Control': 'no-cache'})
+            with urlopen(req, timeout=5) as response:
+                if response.status != 200:
+                    return None
+                body = response.read(1024 * 1024)
+        return all(part.encode() in body for part in expected)
+    except (OSError, ValueError, HTTPException):
+        return None  # A failed probe is unknown, never proof that the deliverable is pending.
+
+
+def assess_report(text, timezone, observed=None, eta_minutes=None):
+    flags = report_flags(text, timezone)
+    if eta_minutes is None and WAIT_CLAIM.search(text):
+        durations = re.findall(r'\b(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)\b', text, re.I)
+        eta_minutes = max((float(n) * (60 if unit.lower().startswith('h') else 1)
+                           for n, unit in durations), default=None)
+    if observed is True:
+        verdict = 'READY'
+        action = 'serve the verified deliverable now; send READY immediately, separate from merge readiness'
+        if WAIT_CLAIM.search(text):
+            flags.append('STALE_WAIT: the requested artifact already serves despite the waiting claim')
+    elif observed is False:
+        verdict, action = 'WAITING', 'name exactly what remains against the observed target'
+    else:
+        verdict, action = 'UNVERIFIED', 'probe the exact preview asset, PR head or CI run before relaying an ETA'
+        flags.append('UNVERIFIED_WAIT: worker status alone is not readiness evidence')
+    if eta_minutes is not None and eta_minutes > 10 and observed is not True:
+        flags.append('CHALLENGE_ETA: what is left, exactly, and can it be served now in draft?')
+    return dict(verdict=verdict, flags=flags, action=action)
+
+
 def send_hook(payload):
     """Observe a standalone native send. Hooks never type, retry or stop a terminal."""
     command = (payload.get('tool_input') or {}).get('command', '')
@@ -446,7 +525,7 @@ def send_hook(payload):
     if payload.get('hook_event_name') == 'PreToolUse':
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'before': hc_json(['get', address]).get('turn')}))
-        return ''
+        return '\n'.join(report_flags(text))
     try:
         before = json.loads(path.read_text()).get('before')
         path.unlink()
@@ -538,8 +617,8 @@ def main(argv: list) -> int:
         try:
             payload = json.loads(sys.stdin.read() or "{}")
             out = send_hook(payload)
-            if out and payload.get('hook_event_name') == 'PostToolUse':
-                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': out}}))
+            if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse'):
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': payload['hook_event_name'], 'additionalContext': out}}))
             elif out:
                 print(out)
         except (ValueError, OSError):
@@ -559,8 +638,25 @@ def main(argv: list) -> int:
                    help=f"minutes with no transcript entry before a worker with no hand-back is STALLED "
                         f"(default {QUIET_MIN:g})")
     c.add_argument("--json", action="store_true")
+    r = sub.add_parser('report', help='verify a Simon-blocking report before relaying it; no target means UNVERIFIED')
+    r.add_argument('--text', required=True)
+    r.add_argument('--timezone', required=True, help='orchestrator IANA timezone, never inferred from the worker host')
+    target = r.add_mutually_exclusive_group()
+    target.add_argument('--asset', help='operator-selected local artifact')
+    target.add_argument('--url', help='operator-selected resolved preview route; no credentials are loaded')
+    r.add_argument('--expect', action='append', default=[], help='required build/head/content marker; repeat for all markers')
+    r.add_argument('--eta-minutes', type=float)
     sub.add_parser("hook", help="Stop hook: block once per newly stalled worker of this session")
     args = ap.parse_args(argv)
+    if args.cmd == 'report':
+        try:
+            ZoneInfo(args.timezone)
+        except (ValueError, KeyError):
+            ap.error('unknown orchestrator timezone')
+        result = assess_report(args.text, args.timezone,
+                               probe_artifact(args.asset, args.url, args.expect), args.eta_minutes)
+        print(json.dumps(result))
+        return 1 if result['flags'] else 0
     return cmd_hook() if args.cmd == "hook" else cmd_check(args)
 
 

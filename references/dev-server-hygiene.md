@@ -912,6 +912,11 @@ This section owns the rule that background work is tracked, bounded and checked:
 session when it ends, every run has a wall-clock bound, and an overdue run is checked, never waited on.
 Delegated agents follow the same rule through `references/parallelization.md` § Verify a worker is alive
 before you call it running.
+DO apply that catalog's § Verify readiness before relaying a wait whenever Simon is waiting to use
+the result; the 1.5x/3x overdue thresholds do not delay its immediate >10 min ETA challenge.
+DO never queue behind a lease or simulator this session holds. **DO give every orchestrator wait
+`run_in_background: true` or a worker, then end the turn; foreground calls stay under 30 s**
+(`hooks/foreground-wait-guard.py`).
 
 **DO launch every background step through a runner the harness tracks:** a Bash call with
 `run_in_background: true`, or, for a job that must outlive the 2-hour cap (below), the detached launcher
