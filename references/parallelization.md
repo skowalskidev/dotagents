@@ -1666,6 +1666,12 @@ expected result (an agent told only what to do cannot tell you it failed), and n
 - **DO quote the raw-ask clauses and recorded Simon decisions a brief serves**, per
   `references/workflow-loops.md` § Continuous request reconciliation, including a brief built from an
   investigation's findings.
+- **DO put a `Prior accepted criteria` section in each follow-up worker brief**, using
+  `references/planning-and-tracking.md` § Accepted criteria across follow-up PRs. Name the feature,
+  parent PR links, original source and stable ID of every inherited clause, and the exported baseline
+  path `.context/feature-criteria-baseline.json` in the worker's checkout. Require a current-head test or inspected screenshot per clause in
+  the returned proof. `None` needs a checked new-feature reason; unavailable parent sources are
+  unknown. The newest brief never silently replaces an accepted parent outline.
 - **DO verify a cause before a brief names it:** one evidence read (the log line, row, run record or
   diff that shows it) or the premise verdict (`/sk:work-investigate-and-fix` § 1b,
   `/sk:work-does-this-make-sense-to-build`), cited in the brief beside the cause. **When neither has run,

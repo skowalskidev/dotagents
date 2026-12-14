@@ -620,7 +620,7 @@ silent ledger is never mistaken for an empty one. Inside `~/.agents` it redirect
 tree rather than refusing, because that repo is pushed and its allowlist `.gitignore` makes
 `check-ignore` useless as a guard there.
 
-**Four sections are yours. Append them with `intent-ledger.sh note <kind> <scratch.md>`, never with
+**Append these sections with `intent-ledger.sh note <kind> <scratch.md>`, never with
 Edit or Write.** The hook is the sole writer, so a whole-file rewrite from a second chat in the same
 Conductor workspace cannot delete an ask appended since it read the file.
 
@@ -629,6 +629,8 @@ Conductor workspace cannot delete an ask appended since it read the file.
   checkable later and none is picked over the others. With no ticket the entry is `prompt-derived`
   with the timestamp of the ask it came from. This is what makes the no-ticket and the many-ticket
   cases one mechanism rather than two special cases.
+- `feature` — the accepted feature thread across PRs, including prior accepted criteria and Simon's
+  earlier asks on that feature. Use the protocol below before briefing a follow-up worker.
 - `plan` — the approach at sign-off, and specifically its DELTA from those sources, in this file's
   vocabulary from § "Re-check the plan against the original source material": carried in ·
   deliberately dropped (who decided, and when) · superseded. **It carries a ratification line** naming
@@ -657,6 +659,58 @@ The finish hook requires a reconciliation after the newest ask, plan or pivot, i
 without a formal ratified-plan entry. It checks freshness, not whether the agent
 fulfilled each ask. Its stop feedback is bounded to once per unchanged ledger snapshot and respects
 `stop_hook_active`; remaining work must still be reported honestly.
+
+### Accepted criteria across follow-up PRs
+
+DO resolve the feature's parent PRs before building or briefing a follow-up. Read their accepted
+criteria, original outline, reviewer briefs, decisions and Simon's earlier feature asks. Include
+merged and closed parents; the new diff and the newest brief do not replace that baseline. Keep one
+stable ID and original source per clause. Parent evidence describes the baseline, never permission
+to widen this task. Missing source access is unknown, not an empty inherited list.
+
+DO have the supervisor record a JSON scratch note with `intent-ledger.sh note feature <scratch.json>`:
+
+```json
+{
+  "feature": "video-player",
+  "pr": "pr:followup",
+  "parents": ["pr:parent"],
+  "criteria": [
+    {"id": "parent.2", "text": "Show the accepted progress indicator", "source": "original reviewer brief item 2", "parent": "pr:parent"}
+  ]
+}
+```
+
+Use full PR URLs in real notes. `bin/feature_criteria.py` retains private mode-600 Git-common metadata
+across worktree teardown, unions known parent and feature clauses even when the follow-up note omits
+them, and refuses a changed clause under an existing ID. Restore an unavailable parent's accepted
+clauses from its original sources first. Do not invent source-free criteria or remove an accepted
+clause to make a check pass. A later explicit Simon decision remains a separately sourced criterion
+and must be reconciled with the earlier one; report an unresolved conflict instead of silently
+choosing either version.
+
+DO export the resolved baseline with `feature_criteria.py --root <checkout> export` to the ignored
+`.context/feature-criteria-baseline.json` in a remote worker's checkout. Carry it and its original
+source links in the brief's **Prior accepted criteria** section. The worker reads this repository-bound
+snapshot and returns proof; it writes no supervisor plan, ledger or feature registry.
+
+DO check every inherited and current clause before ready, merge hand-back or preview hand-off.
+Write ignored `.context/feature-criteria-proof.json` with `feature`, the full current `head`, and
+one `criteria` row per stable `id`: `verdict: "met"`, `method: "test"` or `"screenshot"`, and
+`evidence: {"path": "<artifact within this checkout>", "sha256": "<artifact hash>"}`. Run the test or
+inspect the screenshot against that clause before recording its verdict. A source-code reading,
+old parent screenshot or CI-green summary alone proves no visual clause. Run
+`python3 ~/.agents/bin/feature_criteria.py --root <checkout> check --require`; it rejects a missing
+baseline, missing clause, duplicate ID, stale head or missing/changed artifact. Reconciliation and
+gate PASS also run the same check for registered feature threads. Unregistered work asserts no
+inherited verdict; a follow-up must register its baseline before either hand-off.
+
+NUMBER: one original-source row and one current-result proof per accepted clause; zero omitted parent clauses.
+TEST: `bin/feature_criteria.test.py` replays parent #1965 item 2 (thin story-video progress bar): a
+follow-up brief/proof covering only watching the video cannot reconcile or record PASS until the
+bar's clause also has current-head proof. Updated feature clauses invalidate earlier partial proof.
+Practice: [requirements traceability](https://learn.microsoft.com/en-us/azure/devops/pipelines/test/requirements-traceability)
+links each requirement to its tests and changes; this protocol adds Simon's cross-PR baseline policy.
 
 **Ship gate.** `hooks/intent-ledger.sh push` (PostToolUse) records each successful `git push` of a
 non-default branch from a repo other than `~/.agents`. After `/sk:ship-full-detailed-workflow` runs on
