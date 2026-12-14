@@ -239,6 +239,17 @@ TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start 
 (the next prompt lists it and Stop blocks), and a clause delegated to a session and unchecked for 5 h
 (listed as overdue).
 
+A completed native final reply accounts for the input it answers, including queued questions.
+Both Stop hooks use one receipt that links the typed input and exact reply. An empty final, tool
+progress or peer reply cannot cover a human question. PRs, worker assignments and blocked actions
+keep their own evidence requirements. A substantive request with no tracked work receives an owned
+work item. No separate reconciliation note is needed merely to acknowledge the input.
+
+A pasted terminal conversation supplies historical evidence. Intake retains the original paste and
+records the new commentary separately. Worker reports inside it do not reopen delivered work.
+A fresh matching-head queue entry or armed auto-merge request puts the existing merge order in
+platform wait. Check the queue again after ejection or head change. Only an observed merge completes it.
+
 ### Open obligations
 
 Simon, 2026-12-08: "add a class fix for not following through with agreed on tasks and sub tasks and checking
@@ -297,14 +308,13 @@ closed only by a verdict, a blocker pausing its SLA.
 ### Heartbeat
 
 DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
-ask is open. `bin/obligations.py heartbeat` is the one owner: it runs on every Stop and on every prompt
-carrying a Herdr child-exit or idle note (`<hc`), reads what exists (open obligations, today's ledger asks
+ask is open. `bin/obligations.py heartbeat` is the one owner: its explicit heartbeat reads what exists (open obligations, today's ledger asks
 with no DONE or BLOCKED verdict, `hc ls`, `bin/worker_liveness.py`, the config land queue, scheduled
 tasks) and names one fix per stall:
 
 | Finding | Fires when | Act |
 |---|---|---|
-| IDLE WORKER | a child terminal sits at done or idle while asks are open | hand it the next open ask (`hc send`) or close it |
+| IDLE WORKER | a child terminal sits at done or idle while asks are open and no recorded future ETA covers its wait | hand it the next open ask (`hc send`) or close it |
 | STALLED SUBAGENT | a subagent wrote nothing for 20 min with no hand-back | take it over this turn |
 | LAND QUEUE STUCK | this session's branches are queued and nothing landed for over 2x the suite p95 (`AGENT_SUITE_P95_S`, 1 h) | find the lock holder, stop a hung one you own, or land the queue as one train branch |
 | DRAFT HOLD | a plan's `## Draft queue` holds rows no merge order or exit released | line 1: `Action needed: type implement to run the held checks` |
@@ -312,7 +322,7 @@ tasks) and names one fix per stall:
 | DRAFT RELEASED | Simon typed an exit in any session after this one's draft entry (`bin/human_record.py`) | run the queued rows now, in implementation mode |
 | NOTHING MOVING | asks are open and no worker works, no subagent runs, no background task wrote output in 10 min, no timed task is pending | drive one now, or make line 1 `Action needed: <the exact step>` |
 
-DO run one bounded reconciliation on every prompt, Stop and heartbeat. PR MERGED/CLOSED records closure
+DO read local obligations on ordinary prompts. Observe PRs and terminals at Stop or explicit heartbeat; check live facts on a scheduled session wake. PR MERGED/CLOSED records closure
 with evidence; an OPEN head change repoints its exact SHA; a scheduled firing closes only after its
 result is posted as `Task <id> result: PASS|FAIL|DONE|OBSERVED <finding> | evidence: <source>`. A progress note never
 closes a firing. Keep a post-deploy runtime check open after its trigger merges. Re-own an ended or
@@ -339,7 +349,7 @@ DO project a reconcile line referencing an existing obligation id onto that item
 unlinked human blocker visible. Agent status notes create no new work; only an unreconciled typed ask
 gets a stable ask id. A recorded verdict adds no second obligation. A block updates its owner and next step; identical owner/reason
 notes change no progress timestamp. Fold worker reports into the PR's existing merge/review step, one
-report thread per PR and session, while retaining separate post-deploy checks.
+report thread per PR and session, while retaining separate post-deploy checks. A plain PASS or done status creates no action. A final reply naming the worker or report delivers a generic result. Retain explicit requests until acted on.
 DO require a session wake only for agent work without its own verified future cron. An overdue,
 unlisted, cancelled or fired-without-result job supplies no coverage. Skip an unchanged infrastructure
 wake after checking PR heads, worker activity and obligations; unknown probes keep the wake active.
@@ -347,7 +357,7 @@ TEST: `bin/observed_progress.test.py` replays delivery, changed facts, duplicate
 reconciles, cron coverage and unchanged wakes; infrastructure wakes create no human ask debt.
 
 DO link timed follow-ups with `obligations.py add "<item>" --next "<action>" --task <task-id>`;
-ledger clauses use `when: task:<task-id>`. Bind an existing event wait with
+ledger clauses use `when: task:<task-id>`. A block reason naming `scheduled: task <id>` links the same registered task and requires the same future CronList proof. Bind an existing event wait with
 `obligations.py wake <item-id> --kind gh-event --pid <live-pid> --until <ISO-expiry>` or use
 `--kind quota` for the existing quota timer. Event listener identity includes its process birth;
 the listener must share this native agent's ancestry and target this repository. A reused PID, expired

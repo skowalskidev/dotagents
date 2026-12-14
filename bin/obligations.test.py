@@ -329,7 +329,7 @@ os.environ["CLAUDE_PROJECT_DIR"] = str(rr)
 ob.hook({"hook_event_name": "UserPromptSubmit", "session_id": "r1", "cwd": str(rr),
          "prompt": '<hc from="box/t9">REPORT TO ORCHESTRATOR: #1923 READY: walk link https://walk.test/1923 for Simon</hc>'
                    '<hc from="box/t4">done, preserved: 0fddb7db0</hc>'})
-check([r.get("relay") for r in ob.store_rows(rr)] == [True, False],
+check([r.get("relay") for r in ob.store_rows(rr)] == [True],
       f"a READY report is marked for relay, a plain done is not: {ob.store_rows(rr)}")
 trr = rr / "t.jsonl"
 trr.write_text("\n".join(json.dumps(e) for e in [
@@ -561,6 +561,10 @@ with patch.object(ob, 'refused_config', return_value=[]):
     sched.save(r, [task])
     s = snap(r)
     check(ob.continuation_gate(s, '') == '', f'armed CronList-mirrored cron allows: {ob.continuation_gate(s, "")}')
+    linked_note = {"id":"work","reason":"scheduled: task cron1 runs tomorrow"}
+    check(ob.armed_wake(linked_note,s), "a recorded scheduling note links an armed task")
+    check(not ob.armed_wake({**linked_note, "reason":"scheduled: task cron12 runs tomorrow"},s),
+          "a similar identifier cannot borrow coverage")
     sched.save(r, [{**task, 'listed_session': None}])
     check('work' in ob.continuation_gate(snap(r), ''), 'persisted unmirrored cron refuses')
     sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': [{'id': 'cron1'}]}})
@@ -639,7 +643,7 @@ for ev in ('UserPromptSubmit', 'Stop'):
     with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
         ob.hook({'hook_event_name': ev, 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True,
                  'last_assistant_message': 'No action needed'})
-        check(ob.store_state(r)[0]['work']['state'] == 'closed', ev + ' reconciles merged PR')
+        check(ob.store_state(r)[0]['work']['state'] == ('closed' if ev == 'Stop' else 'open'), ev + ' checks PRs only at Stop')
 r = fixture()
 with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
     ob.heartbeat(r, 'strict', 't1')
@@ -861,6 +865,219 @@ with patch.object(ob,'_stop_mark',return_value=mark_path), patch.object(ob,'refu
                  'last_assistant_message':'Unchanged.'})
     check(out=='','active continuation allows before an unnecessary remote read')
     check(observe.call_count==0,'first active continuation never spends the observation budget')
+
+# Exercise both installed hook entry points in isolated homes. No previous receipt can mask an error.
+with tempfile.TemporaryDirectory() as case:
+    import json
+    import subprocess
+    sid = 'answered-native'
+    question = "ok what's waiting on me to merge"
+    stamp = '2026-12-14T13:42:33Z'
+    for complete in (False, True):
+        repo = Path(case) / ('answered' if complete else 'unanswered')
+        home = repo / 'home'
+        home.mkdir(parents=True)
+        subprocess.run(['git','init','-q',str(repo)],check=True)
+        (repo/'.git/info/exclude').write_text('.context/\n')
+        conf = Path(__file__).resolve().parent.parent
+        env = dict(os.environ, HOME=str(home), AGENT_HOME=str(conf), AGENT_INTENT_LEDGER='on',
+                   CLAUDE_PROJECT_DIR=str(repo), AGENT_MACHINE_HEALTH='off', OBLIGATIONS_LIVE='[]',
+                   AGENT_OBLIGATION_EVENTS=str(home/'events.jsonl'), OBLIGATIONS_PR_STATES='{}')
+        env.pop('AGENT_DELEGATED_WORKER',None)
+        env.pop('AGENT_SESSION_RESUMED',None)
+        env.pop('HC_TERMINAL_ID',None)
+        ledger = repo / '.context' / 'intent-ledger.md'
+        ledger.parent.mkdir()
+        ledger.write_text(f'## {stamp} · ask · session {sid}\n\n```\n{question}\n```\n')
+        trace = repo / 'transcript.jsonl'
+        native = [dict(type='user',uuid='typed',origin={'kind':'human'},promptSource='typed',
+                       turnOrigin='human',message={'content':question}),
+                  dict(type='assistant',uuid='thinking',message={'stop_reason':'end_turn',
+                       'content':[{'type':'thinking','thinking':'check'}]})]
+        reply = 'These items are ready for your merge word.'
+        if complete:
+            native.append(dict(type='assistant',uuid='final',message={'stop_reason':'end_turn',
+                               'content':[{'type':'text','text':reply}]}))
+        trace.write_text(''.join(json.dumps(dict(row, sessionId=sid,timestamp=stamp))+'\n' for row in native))
+        payload = json.dumps(dict(cwd=str(repo), session_id=sid, hook_event_name='Stop', stop_hook_active=False,
+                                  transcript_path=str(trace),last_assistant_message=reply))
+        cmds = (['bash',str(conf/'hooks/intent-ledger.sh'),'stop'],[sys.executable,str(conf/'bin/obligations.py'),'hook'])
+        def native_stops():
+            return [subprocess.run(cmd,input=payload,cwd=repo,env=env,text=True,capture_output=True,
+                                   check=True).stdout.strip() for cmd in cmds]
+        if complete:
+            with ob.store_lock(repo):
+                check(native_stops()==['',''] and not ob.store_rows(repo),
+                      'real receipt-store contention defers both native Stop hooks without visible blocks or writes')
+            check(any('store-lock-contention' in p.read_text() for p in home.rglob('*.deferred.json')),
+                  'contended receipt recording leaves a local diagnostic')
+        outputs = native_stops()
+        if complete:
+            check(outputs==['',''] and native_stops()==['',''], 'both native hooks stay quiet with a completed final')
+            check(len([r for r in ob.store_rows(repo) if r['t']=='answer' and r['evidence']['reply']=='final'])==1,
+                  'both native Stop hooks share one exact reply receipt')
+        else:
+            check('newer than its last reconciliation' in outputs[0] and 'give the ask a verdict' in outputs[1],
+                  'reasoning-only end_turn reproduces both native missing-answer blocks')
+
+# Input coverage remains separate from work completion and uses the exact native turn.
+with tempfile.TemporaryDirectory() as tmp:
+    import hashlib
+    import json
+    root = Path(tmp)
+    sid = 'answers'
+    trace = root / 'conversation.jsonl'
+    first = "ok what's waiting on me to merge"
+    second = 'Which one has a review?'
+    def text_ask(sec, body):
+        return f'## 2026-12-14T13:42:{sec:02}Z · ask · session {sid}\n\n```\n{body}\n```\n'
+    def emit(sec, kind, ident, **data):
+        with trace.open('a') as stream:
+            stream.write(json.dumps(dict(type=kind, uuid=ident, sessionId=sid,
+                         timestamp=f'2026-12-14T13:42:{sec:02}Z', **data))+'\n')
+    def answer(sec, ident, body):
+        emit(sec, 'assistant', ident, message={'stop_reason':'end_turn','content':[{'type':'text','text':body}]})
+    payload = dict(session_id=sid,transcript_path=str(trace))
+    ob.store_add(root, dict(t='open',id='merge-work',source='handoff',session=sid,
+                            owner='t9',item='Review pending PR',pr='123',next='verify the PR'))
+    ob.store_add(root, dict(t='block',id='merge-work',reason='waiting for reviewer',session=sid))
+    ledger = text_ask(1, first) + text_ask(2, second)
+    emit(1,'user','one',message={'content':first})
+    emit(2,'attachment','two',attachment={'type':'queued_command','prompt':second})
+    emit(3,'assistant','tool',message={'stop_reason':'tool_use','content':[{'type':'text','text':'Checking.'}]})
+    check(not ob.reconcile_replies(root,ledger,payload), 'tool progress is not a final')
+    answer(4,'final','Items A and B are ready. A has a review.')
+    check(ob.reconcile_replies(root,ledger,payload), 'one completed reply covers both queued questions')
+    check(ob.store_state(root)[0]['merge-work']['state']=='blocked',
+          'an answer listing pending merges cannot complete blocked PR or worker obligations')
+    receipts = [r for r in ob.store_rows(root) if r['t']=='answer']
+    check(len(receipts)==2 and {r['evidence']['input'] for r in receipts}=={'one','two'}
+          and all(r['evidence']['sha256']==hashlib.sha256(b'Items A and B are ready. A has a review.').hexdigest()
+                  for r in receipts), 'exact input and nonempty final text have distinct durable references')
+    ledger += text_ask(5, first)
+    emit(5,'user','again',message={'content':first})
+    check(not ob.reconcile_replies(root,ledger,payload), 'a repeated question needs a later answer')
+    emit(6,'user','relay',origin={'kind':'agent'},message={'content':first})
+    answer(7,'peer-reply','Worker finished.')
+    check(not ob.reconcile_replies(root,ledger,payload), 'a reply to a peer is not an answer to Simon')
+    # Two reports can have identical text and the same captured second. Their UUIDs still differ.
+    duplicate = 'Which build is available?'
+    same = text_ask(10, duplicate)
+    emit(10,'user','same-first',message={'content':duplicate})
+    answer(10,'same-final','Build A.')
+    check(ob.reconcile_replies(root,same,payload), 'first same-second question is addressed')
+    check(not ob.reconcile_replies(root,same+same,payload), 'second ledger occurrence cannot reuse a receipt')
+    emit(10,'user','same-second',message={'content':duplicate})
+    check(not ob.reconcile_replies(root,same+same,payload), 'repeated UUID needs its own final')
+    answer(10,'same-final-2','Build B.')
+    check(ob.reconcile_replies(root,same+same,payload), 'second UUID receives its own final')
+    task = 'Merge the pending change'
+    ledger += text_ask(8,task)
+    emit(8,'user','work',message={'content':task})
+    answer(9,'ack','I will merge it.')
+    check(not ob.reconcile_replies(root,ledger,payload), 'the preceding unanswered question still needs its own reply')
+    rows, _ = ob.collect(root, ledger, sid, facts={})
+    check(any(r['source']=='request' and r['item']==task for r in rows) and
+          not any(r['source']=='ask' and r['item']==task for r in rows),
+          'the reply covers the input while a promised action remains ordinary open work')
+    check(not ob.question_only('What failed? Then deploy the fix.'), 'multi-clause actionable work keeps its verdict')
+
+# A normal prompt folds the store once and spends no live observation budget.
+r = fixture(pr='')
+with patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
+    ob.hook({"hook_event_name":"UserPromptSubmit","session_id":"strict","cwd":str(r),"prompt":"continue"})
+    check(folds.call_count == 1 and observe.call_count == 0, "ordinary prompt costs one local fold, zero observations")
+
+for body, expected in (("PASS standard checks", False), ("done, preserved: abcdef1", False),
+                       ("REPORT TO ORCHESTRATOR: please review output", True),
+                       ("DATA REQUEST: sample data", True), ("READY: walk link https://example.test/walk", True)):
+    rows = ob.record_handoffs(r, '<hc from="box/t3">'+body+'</hc>', "strict")
+    check(bool(rows) == expected, "classify worker report "+body)
+s = snap(r)
+ob.settle_report_deliveries(s, "> box/t3 is ready")
+check(sum(row.get("source")=="handoff" for row in s.rows)==3,"quoted report never settles delivery")
+ob.settle_report_deliveries(s, "box/t3 delivered its walk link https://example.test/walk")
+check(sum(row.get("source")=="handoff" for row in s.rows)==2 and any(row["id"]=="work" for row in s.rows),
+      "delivering a report preserves underlying work, explicit requests and data requests")
+
+# A fresh native queue entry is platform-owned waiting. Keep the order until actual merge.
+with tempfile.TemporaryDirectory() as case:
+    root = Path(case)
+    sha = 'a' * 40
+    order = dict(id='decision', action='merge', session='queue', status='pending', pr='2336', head=sha,
+                 quote='merge after regression checks', ts='2026-12-14T13:48:00Z')
+    with patch.object(ob,'_decisions',return_value=[order]), patch.object(ob,'_stop_mark',return_value=root/'gate.json'), \
+            patch.object(ob,'refused_config',return_value=[]):
+        snapshot = ob.ObligationSnapshot(root,'queue')
+        for entry, auto, head, covered in ((dict(id='native'),None,sha,True),
+                (None,dict(enabledAt='2026-12-14T13:48:01Z'),sha,True),
+                (None,None,sha,False),(dict(id='stale'),None,'b'*40,False)):
+            snapshot.prs={'2336':dict(state='OPEN',headRefOid=head,mergeQueueEntry=entry,autoMergeRequest=auto)}
+            ob.reconcile_obligations(snapshot)
+            row = next(r for r in snapshot.rows if r['id']=='o-decision')
+            check(bool(row.get('platform_wait'))==covered, 'only fresh same-head platform work covers a merge order')
+            if covered:
+                check(row['next'].startswith('Follow #2336') and not ob.continuation_gate(snapshot,'Status.'),
+                      'queued order remains open and cannot demand queueing again')
+            else:
+                check('queue #2336' in row['next'], 'ejection or a changed head restores actionable order')
+
+        armed = dict(state='OPEN', headRefOid=sha, mergeQueueEntry=dict(id='native',headCommit=dict(oid=sha)))
+        check(ob.queued_merge(dict(merge_order=True),armed), 'legacy empty authority head can observe an existing platform wait')
+        check(not ob.queued_merge(dict(merge_order=True,order_head='b'*40), armed) and
+              ob.queued_merge(dict(merge_order=True,order_head='b'*40,queue_head=sha), armed),
+              'execution head tracks the platform wait independently of original authorization')
+        check(ob.queued_merge(dict(merge_order=True,order_head=sha), dict(armed,mergeQueueEntry=dict(id='native',headCommit=dict(oid='c'*40)))),
+              'a synthetic merge-group SHA does not invalidate a native queue entry on the matching PR')
+
+        # A reply to the merge URL covers the typed request without duplicating its signed order.
+        ask = 'merge https://github.com/example/project/pull/2336'
+        ledger = '## 2026-12-14T13:48:00Z · ask · session queue\n\n```\n'+ask+'\n```\n'
+        trace = root/'trace.jsonl'
+        trace.write_text(''.join(json.dumps(dict(type=kind,uuid=kind,sessionId='queue',
+                timestamp='2026-12-14T13:48:00Z',message=msg))+'\n' for kind,msg in (
+                ('user',dict(content=ask)),('assistant',dict(stop_reason='end_turn',content='Queued.')))))
+        with patch.object(ob,'_repo_url',return_value='https://github.com/example/project'):
+            check(ob.reconcile_replies(root,ledger,dict(session_id='queue',transcript_path=str(trace))),
+                  'native reply addresses a merge URL')
+        check(not any(r.get('source')=='request' for r in ob.store_rows(root)),
+              'existing merge order owns the work without a second self-owned task')
+
+# Old quoted worker envelopes are evidence, while genuine transport remains actionable.
+with tempfile.TemporaryDirectory() as case:
+    root = Path(case)
+    wire = '<hc from="worker">DATA REQUEST: provide the missing sample</hc>'
+    prompt = '<pasted_content id="sample">'+wire+'</pasted_content id="sample">'
+    real = ob.record_handoffs(root,prompt,'original')
+    check(len(real)==1,'whole pasted worker transport retains a real data request')
+    ob.store_add(root,dict(t='close',id=real[0]['id'],evidence='sample delivered'))
+    check(not ob.record_handoffs(root,wire,'original'), 'duplicate closed report cannot acquire a new id')
+    check(bool(ob.record_handoffs(root,wire.replace('missing sample','updated new sample'),'other')),
+          'a different actionable report is retained')
+    past_reply = 'The check still fires twice for the same answered question.'
+    chat = '<pasted_content id="copied">more examples of it still happening '+past_reply+'\n❯ '+wire+'\n❯ merge #2336</pasted_content id="copied">'
+    trace = root/'chat.jsonl'
+    trace.write_text(json.dumps(dict(type='assistant',message={'content':past_reply,'stop_reason':'end_turn'}))+'\n')
+    check(not ob.handoffs(chat) and not ob.handoffs('> '+wire) and not ob.handoffs('```\n'+wire+'\n```'),
+          'terminal chat, Markdown quotations and fenced reports never mint worker work')
+    check(ob.chat_comment(chat,str(trace))=='more examples of it still happening' and
+          ob.chat_comment('Explain this.\n'+chat,str(trace))=='Explain this.',
+          'only genuine commentary survives a fused or separate chat paste')
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    (root/'.git/info/exclude').write_text('.context/\n')
+    conf = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, HOME=str(root/'home'), AGENT_HOME=str(conf), AGENT_INTENT_LEDGER='on', CLAUDE_PROJECT_DIR=str(root))
+    payload = dict(cwd=str(root),session_id='paste',transcript_path=str(trace))
+    for supplied in (prompt,chat):
+        subprocess.run(['bash',str(conf/'hooks/intent-ledger.sh'),'submit'],env=env,cwd=root,text=True,
+                       input=json.dumps(dict(payload,prompt=supplied)),capture_output=True,check=True)
+    ledger = (root/'.context/intent-ledger.md').read_text()
+    check([r[2] for r in ob.ledger_asks(ledger,'paste')]==['more examples of it still happening'] and
+          ledger.count('· peer · session paste')==2 and chat in ledger,
+          'native intake preserves opaque history while recording exactly one genuinely new comment')
+
+    check(not ob.record_handoffs(root,'<hc from="worker">REPORT TO ORCHESTRATOR: the confirmation finished successfully.</hc>','original'),
+          'plain worker status needs no PASS keyword to remain quiet')
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

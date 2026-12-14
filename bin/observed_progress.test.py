@@ -876,6 +876,12 @@ class Progress(unittest.TestCase):
             self.assertTrue(any('CronCreate' in f for f in hb['findings']))
             self.assertFalse(any('working' in f for f in hb['moving']))
 
+            snap.rows[0]['next'] = 'worker runs tests, ETA 23:59 UTC'
+            snap.terms[0]['status'] = 'done'
+            hb = ob.heartbeat(self.root, 's1', 't1', now=100, snapshot=snap)
+            self.assertFalse(any(f.startswith(('WEDGED WORKER', 'IDLE WORKER')) for f in hb['findings']), hb)
+            self.assertTrue(any('recorded ETA' in line for line in hb['moving']))
+
     def test_missing_cronlist_job_requires_wake_again(self):
         self.task()
         st.on_list(self.root,dict(session_id='s1',tool_response=[]))

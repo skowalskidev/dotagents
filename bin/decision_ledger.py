@@ -18,10 +18,10 @@ WHAT IT DOES (one engine, hook events, no daemon):
                     An explicit typed order naming a PR ("merge #1877 and #1735", "merge if ready <url>",
                     hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR,
                     with the head the PR had then; the Haiku step adds only what that rule cannot read.
-  Stop              binds descriptive decisions to PRs that now exist (kind decision-bind) and, once per
-                    decision, blocks the stop with "carry out the logged merge". It also follows each queued
+  Stop              binds descriptive decisions to PRs that now exist (kind decision-bind). The next prompt
+                    supplies their instructions as context. Stop also follows each queued
                     merge: MERGED marks it executed; a PR the merge queue ejected (open, no queue entry) puts
-                    the order back to pending and blocks once with "re-queue it"; CLOSED moves the order to the PR
+                    the order back to pending for the next prompt; CLOSED moves the order to the PR
                     GitHub reports replacing it (carry: same repo, author and title tickets, body "Replaces #N"),
                     else cancels it.
   Re-affirm         "merge the ones that I've asked you to merge" (typed, no numbers) re-arms this session's open
@@ -160,6 +160,8 @@ def replay(root: Path) -> dict:
             out[e["id"]] = d
         elif t == "bind" and e.get("id") in out and out[e["id"]]["status"] == "pending":
             out[e["id"]]["pr"] = str(e.get("pr", ""))
+            if e.get("head"):
+                out[e["id"]]["head"] = e["head"]
         elif t == "surfaced" and e.get("id") in out:
             out[e["id"]]["surfaced"] += 1
         elif t in ("queued", "executed", "ejected", "unqueued"):
@@ -169,7 +171,8 @@ def replay(root: Path) -> dict:
             frm, to = {"queued": (("pending",), "queued"), "executed": (("pending", "queued"), "executed"),
                        "ejected": (("queued",), "pending"), "unqueued": (("queued",), "pending")}[t]
             for d in out.values():
-                if d["status"] in frm and d["pr"] == str(e.get("pr", "")) and d["action"] == "merge":
+                if (d["status"] in frm and d["pr"] == str(e.get("pr", "")) and d["action"] == "merge"
+                        and (not e.get("id") or e["id"]==d["id"])):
                     d["status"] = to
                     if t == "queued":
                         d["queued_at"] = str(e.get("ts") or "")
@@ -317,13 +320,24 @@ def _haiku(kind: str, data: dict) -> dict:
 
 
 def open_prs(root: Path) -> list:
+    deadline = time.monotonic() + 6
+    # Read queue facts alongside the same open PR inventory, including entries armed elsewhere.
+    q = ('query($o:String!,$r:String!){repository(owner:$o,name:$r){pullRequests(first:30,states:OPEN,'
+         'orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title headRefName headRefOid state '
+         'mergeQueueEntry{id} autoMergeRequest{enabledAt}}}}}')
     try:
-        p = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "30", "--json",
-                            "number,title,headRefName,headRefOid"], cwd=root, capture_output=True, text=True, timeout=6)
-        rows = json.loads(p.stdout) if p.returncode == 0 else []
-    except Exception:
-        rows = []
-    return [{"number": str(r["number"]), "title": str(r.get("title", ""))[:200], "branch": str(r.get("headRefName", ""))[:120],
+        result = subprocess.run(["gh","api","graphql","-f","query="+q,"-F","o={owner}","-F","r={repo}"],
+                                cwd=root,capture_output=True,text=True,timeout=6,check=True)
+        rows = json.loads(result.stdout)["data"]["repository"]["pullRequests"]["nodes"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        try:
+            result = subprocess.run(["gh","pr","list","--state","open","--limit","30","--json",
+                                     "number,title,headRefName,headRefOid"],cwd=root,capture_output=True,
+                                    text=True,timeout=max(0,deadline-time.monotonic()),check=True)
+            rows = json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            rows = []
+    return [{"queue": r, "number": str(r["number"]), "title": str(r.get("title", ""))[:200], "branch": str(r.get("headRefName", ""))[:120],
              "head": str(r.get("headRefOid") or "").lower() if re.fullmatch(r"[0-9a-fA-F]{40}", str(r.get("headRefOid") or "")) else ""}
             for r in rows if isinstance(r, dict) and "number" in r]
 
@@ -696,21 +710,46 @@ def _entered_since(node: dict, since: str):
         return None
 
 
-def queue_state(root: Path, number: str, since: str = "") -> str:
+def platform_queue_wait(pr_snapshot: dict, expected_head: str) -> bool:
+    """True only for a platform-armed open PR at its expected immutable head. No I/O."""
+    if (not isinstance(pr_snapshot,dict) or pr_snapshot.get("state")!="OPEN"
+            or not re.fullmatch(r"[0-9a-fA-F]{40}",expected_head or "")
+            or str(pr_snapshot.get("headRefOid") or "").lower()!=expected_head.lower()):
+        return False
+    entry, auto = pr_snapshot.get("mergeQueueEntry"), pr_snapshot.get("autoMergeRequest")
+    return bool(isinstance(entry,dict) and (entry.get("id") or entry.get("state") in
+                ("QUEUED","AWAITING_CHECKS","LOCKED","MERGEABLE","UNMERGEABLE"))
+                or isinstance(auto,dict) and auto.get("enabledAt"))
+
+
+def observed_queue(root, candidates, session):
+    """Fold externally armed entries into matching pending orders using the existing inventory read."""
+    snapshots = {p["number"]:p.get("queue",{}) for p in candidates}
+    pending = []
+    for d in ready(root,session):
+        snapshot = snapshots.get(d["pr"])
+        if platform_queue_wait(snapshot,d.get("head","")):
+            append(root,{"t":"queued","id":d["id"],"pr":d["pr"],"head":d["head"]})
+        else:
+            pending.append(d)
+    return pending
+
+
+def queue_state(root: Path, number: str, since: str = "", expected_head: str = "") -> str:
     """MERGED, CLOSED, QUEUED (open with a merge-queue entry or auto-merge armed: a merge run on a BEHIND PR only
     arms it), NEVER (open, and its timeline shows no queue entry or auto-merge since `since`: the run was refused or
     failed), OPEN (open, not queued: ejected) or "" when unreadable."""
     try:
-        p = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,url"], cwd=root, capture_output=True,
+        p = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,url,headRefOid"], cwd=root, capture_output=True,
                            text=True, timeout=6)
         pr = json.loads(p.stdout) if p.returncode == 0 else {}
         if pr.get("state") != "OPEN":
             return str(pr.get("state") or "")
         got = re.search(r"github\.com/([^/]+)/([^/]+)/pull/(\d+)", str(pr.get("url", "")))
-        if not got:
+        if not got or got.group(3)!=str(number):
             return ""
         q = ('query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)'
-             '{state mergeQueueEntry{state} autoMergeRequest{enabledAt} timelineItems(last:20,itemTypes:'
+             '{state headRefOid mergeQueueEntry{id} autoMergeRequest{enabledAt} timelineItems(last:20,itemTypes:'
              '[ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT]){nodes{__typename '
              '...on AddedToMergeQueueEvent{createdAt} ...on AutoMergeEnabledEvent{createdAt}}}}}}')
         p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}", "-F", f"o={got.group(1)}", "-F",
@@ -721,22 +760,27 @@ def queue_state(root: Path, number: str, since: str = "") -> str:
         if node.get("state") != "OPEN":
             return str(node.get("state") or "")
         if node.get("mergeQueueEntry") or node.get("autoMergeRequest"):
-            return "QUEUED"
+            if platform_queue_wait(node, expected_head or pr.get("headRefOid","")):
+                return "QUEUED"
+            return "NEVER" if expected_head and node.get("headRefOid")!=expected_head else ""
         return "NEVER" if _entered_since(node, since) is False else "OPEN"
     except Exception:
         return ""
 
 
-def follow_queue(root: Path, session: str = "") -> list:
+def follow_queue(root: Path, session: str = "", candidates=()) -> list:
     """Follow every queued merge (this session's, when given): MERGED marks it executed, CLOSED carries it
     to its replacement (carry) or cancels it, and a
     PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions so the Stop
     hook asks for the re-queue. Simon's order stands across the ejection (hooks/git-commit-guard.py standing_order)."""
     ejected = []
+    snapshots = {p["number"]:p.get("queue",{}) for p in candidates}
     for d in replay(root).values():
         if d["status"] != "queued" or d["action"] != "merge" or (session and d.get("session") and d["session"] != session):
             continue
-        state = queue_state(root, d["pr"], d.get("queued_at", ""))
+        if platform_queue_wait(snapshots.get(d["pr"]),d.get("head","")):
+            continue
+        state = queue_state(root, d["pr"], d.get("queued_at", ""), d.get("head",""))
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
         elif state == "CLOSED" and not carry(root, d):
@@ -744,9 +788,9 @@ def follow_queue(root: Path, session: str = "") -> list:
         if state in ("MERGED", "CLOSED"):
             reap(root, d["pr"])
         elif state == "NEVER":  # the run never queued it: no "left the merge queue" demand (2026-12-08, #1924)
-            append(root, {"t": "unqueued", "pr": d["pr"]})
+            append(root, {"t": "unqueued", "pr": d["pr"], "id":d["id"]})
         elif state == "OPEN":
-            append(root, {"t": "ejected", "pr": d["pr"]})
+            append(root, {"t": "ejected", "pr": d["pr"], "id":d["id"]})
             ejected.append(d["pr"])
     return ejected
 
@@ -910,7 +954,7 @@ def bind(root: Path, candidates: list) -> None:
         if (d["status"] != "pending" or d["action"] != "merge" or d["pr"] or not d.get("target_text")
                 or orders_nothing(d.get("quote", ""))):
             continue
-        cands = [{**c, "opened_after": c["number"] not in d.get("open_before", [])}
+        cands = [{**{k:v for k,v in c.items() if k!="queue"}, "opened_after": c["number"] not in d.get("open_before", [])}
                  for c in candidates if c["number"] not in d.get("exclude", [])]
         if not cands:
             continue
@@ -918,7 +962,8 @@ def bind(root: Path, candidates: list) -> None:
                                                     "quote": d["quote"]}, "candidates": cands})
         pr = re.sub(r"\D", "", str((got.get("data") or {}).get("pr", "")))
         if pr and pr in {c["number"] for c in cands}:
-            append(root, {"t": "bind", "id": d["id"], "pr": pr})
+            append(root, {"t": "bind", "id": d["id"], "pr": pr,
+                          "head": next(c.get("head","") for c in cands if c["number"]==pr)})
 
 
 def ready(root: Path, session: str = "") -> list:
@@ -1091,10 +1136,10 @@ def main(argv: list) -> int:
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                mine = ready(root, str(payload.get("session_id") or ""))
+                mine = observed_queue(root,prs,str(payload.get("session_id") or ""))
                 out = prompt_text(root, mine)
                 if out:
-                    print(out)
+                    print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
                     sys.stdout.flush()
                 mark_prompted(root, mine)
             elif event == "Stop":
@@ -1104,13 +1149,11 @@ def main(argv: list) -> int:
                                       "decision could not be read after %d tries: \"%s\". Read it yourself and carry "
                                       "it out, or ask him which PR it means." % (UNEXTRACTED_TRIES, lost[0][:120])}))
                     return 0
-                bind(root, open_prs(root))
-                follow_queue(root, str(payload.get("session_id") or ""))
-                todo = [d for d in ready(root, str(payload.get("session_id") or "")) if d["surfaced"] == 0]
-                if todo and not payload.get("stop_hook_active"):
-                    for d in todo:
-                        append(root, {"t": "surfaced", "id": d["id"]})
-                    print(json.dumps({"decision": "block", "reason": surface_text(todo)}))
+                prs = open_prs(root)
+                bind(root, prs)
+                session = str(payload.get("session_id") or "")
+                follow_queue(root, session, prs)
+                observed_queue(root,prs,session)
             elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
                 m = re.search(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b", str((payload.get("tool_input") or {}).get("command", "")))
                 if m and not (payload.get("tool_response") or {}).get("interrupted"):

@@ -1071,11 +1071,21 @@ submit)
   # Simon's own lowercase "from the tokyo session, merge it" stays his ask.
   kind=ask
   own="$(printf '%s' "$stripped" | jq -Rrs '
-    if test("\\A\\s*<pasted_content\\b[^>]*>\\s*<hc\\b[^>]*>(?:(?!</?hc\\b)[\\s\\S])*</hc>\\s*</pasted_content>\\s*\\z"; "i") then "" else . end
+    if test("\\A\\s*<pasted_content\\b[^>]*>\\s*<hc\\b[^>]*>(?:(?!</?hc\\b)[\\s\\S])*</hc>\\s*</pasted_content\\b[^>]*>\\s*\\z"; "i") then "" else . end
     | gsub("<(agent-message|cross-session-message|hc)\\b[^>]*>.*?</(agent-message|cross-session-message|hc)>"; ""; "mgi")
     | gsub("^\\s+|\\s+$"; "")
+    | gsub("(?m)^\\s*>\\s*$"; "")
     | if test("\\A(Another Claude session\\b|(From|Relayed from|Forwarded from|Message from)\\s+(the\\s+)?[A-Za-z0-9._-]+(\\s+session\\b(?![\u0027\u2019])|\\s*\\(session\\b))")
       then "" else gsub("Another Claude session sent a message:"; ""; "g") | gsub("^\\s+|\\s+$"; "") end' 2>/dev/null)" || { mark_unrecorded; exit 0; }
+  # A copied terminal conversation is evidence. Preserve the paste as peer data and use only
+  # the verified user commentary for the new ask; a whole single pasted HC remains transport.
+  history=""
+  if [[ "$prompt" == *"<pasted_content"* && ( "$prompt" == *"❯ "* || "$prompt" == *"› "* ||
+         "$prompt" == *"You said:"* || "$prompt" == *"ChatGPT said:"* ) ]] &&
+     comment="$(printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/obligations.py" chat-comment)"; then
+    own="$comment"
+    if [ -n "$own" ]; then history="$prompt"; prompt="$own"; fi
+  fi
   [ -n "$own" ] || kind=peer
 
   # A real prompt that cannot be recorded (the ledger does not resolve) is marked like a failed append,
@@ -1096,6 +1106,12 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
   fi
 
   header_if_new "$target"
+  if [ -n "$history" ]; then
+    history="$(printf '%s' "$history" | sed -E "s/$CRED_RE/[REDACTED CREDENTIAL]/g")"
+    history_fence="$(fence_for "$history")"
+    printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID" \
+      "$history_fence" "$history" "$history_fence" >> "$target" || { mark_unrecorded; exit 0; }
+  fi
   fence="$(fence_for "$prompt")"
   {
     printf '\n## %s · %s · session %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$SID"
@@ -1633,6 +1649,10 @@ stop)
     !fence && /^## [0-9][0-9][0-9][0-9]-.* · reconcile$/ { pending=0 }
     END { print pending+0 }
   ' "$LEDGER")"
+  if [ "$pending" = 1 ] && [ -n "$(jf '.transcript_path')" ] &&
+     printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/obligations.py" answered-input "$LEDGER"; then
+    pending=0
+  fi
   # Unreconciled work comes first: the turn is mid-task, so only the reconciliation below can block.
   if [ "$pending" != 1 ]; then
     # Routing (bin/routing_check.py): a config edit made without /sk:agent-config-update blocks once per snapshot.
@@ -1733,7 +1753,7 @@ a reconcile with nothing open then lets the learning run unasked. This fires at 
   printf '%s\n' "$snapshot" > "$STATE/$SID.stopblock" 2>/dev/null || exit 0
   # A stretch of pure status questions or thanks adds nothing to reconcile: the Haiku step says so and the
   # turn ends unblocked. Any new work, a plan or pivot entry, or no verdict keeps the block below.
-  status_only && exit 0
+  [ -z "$(jf '.transcript_path')" ] && status_only && exit 0
   jq -cn --arg r "This worktree has recorded input newer than its last reconciliation. Before \
 finishing: read the living gauntlet plan and only the entries since the newest reconcile in $LEDGER \
 (never the whole file: tail -n +\$(grep -n ' · reconcile\$' $LEDGER | tail -1 | cut -d: -f1) $LEDGER), \
