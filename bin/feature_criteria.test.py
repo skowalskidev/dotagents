@@ -145,6 +145,15 @@ class FeatureCriteria(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'duplicate proof'):
             f.check(self.repo)
 
+    def test_many_bounded_notes_do_not_hit_one_notes_limit_in_shared_history(self):
+        for feature in ('first','second'):
+            self.git('switch','-qc',feature)
+            f.capture(self.repo,dict(feature=feature,pr='pr:'+feature,parents=[],criteria=[
+                dict(id=feature,text='accepted clause ' * 42000,source='original outline')]))
+        self.assertGreater((f.common(self.repo)/'agent-feature-criteria.json').stat().st_size,1024*1024)
+        self.proof(['second'],feature='second')
+        self.assertIn('PASS',f.check(self.repo,required=True))
+
     def test_ready_claim_rechecks_a_later_accepted_clause_after_an_earlier_gate_pass(self):
         self.seed()
         self.proof(['1965.2'])
@@ -157,6 +166,9 @@ class FeatureCriteria(unittest.TestCase):
                              _session_gates=lambda p:(True,[('main',head,'PASS','light','fixture')]))
         with patch.object(guard,'_guard',return_value=fake):
             self.assertEqual(guard.claim_problems({'cwd':str(self.repo)},[('1965',head)]),[])
+            nested=self.repo/'site'/'web'
+            nested.mkdir(parents=True)
+            self.assertEqual(guard.claim_problems({'cwd':str(nested)},[('1965',head)]),[])
             f.capture(self.repo,dict(feature='story-video',pr='pr:1965',parents=[],criteria=[self.watch]))
             problems=guard.claim_problems({'cwd':str(self.repo)},[('1965',head)])
         self.assertIn('followup.watch',' '.join(problems))
