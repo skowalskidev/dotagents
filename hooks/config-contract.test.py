@@ -2809,6 +2809,35 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(gate("feature/sup", s5, "N/A", "light", "contract fixture").returncode == 0, "Fixture: gate on s5 failed.")
         check(context() == "", "A gate on the replacement head left ship context pending.")
 
+        # #2072: delegated finish-line stages and gate were silently discarded. Store only
+        # machine evidence in the worker checkout, while its supervisor's record stays byte-identical.
+        proofwt = base / 'delegated-proof'
+        git(repo,'worktree','add','-q','-b','feature/worker-proof',str(proofwt))
+        proofsha = commit(proofwt,'worker-proof')
+        parent_ledger = repo / '.context' / 'intent-ledger.md'
+        parent_before = parent_ledger.read_bytes()
+        worker = {'AGENT_DELEGATED_WORKER':'1','CLAUDE_PROJECT_DIR':str(repo)}
+        result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
+        check(result.returncode == 2 and 'no receipt' in result.stderr,
+              'A delegated PASS skipped its missing stages: '+result.stdout+result.stderr)
+        required = run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split()
+        for stage in required:
+            result = run('skill',{'tool_name':'Skill','tool_input':{'skill':stage}},cwd=proofwt,extra=worker)
+            check(result.returncode == 0,'Delegated stage receipt failed: '+result.stderr)
+        result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
+        check(result.returncode == 0,'Delegated exact-head gate was not recordable: '+result.stdout+result.stderr)
+        proof = proofwt / '.context' / 'worker-ship-evidence.md'
+        check(proof.exists() and f'gate: feature/worker-proof {proofsha} PASS standard' in proof.read_text(),
+              'Worker proof did not retain the full gated head')
+        check(not (proofwt/'.context'/'intent-ledger.md').exists() and parent_ledger.read_bytes() == parent_before,
+              'Delegated evidence wrote an intent ledger or changed the supervisor record')
+        check(proof.stat().st_mode & 0o777 == 0o600,'Worker ship evidence was not private')
+        result=run('gate',args=('feature/worker-proof',proofsha,'N/A','light','waived by Simon: merge it'),cwd=proofwt,extra=worker)
+        check(result.returncode == 2 and 'parent owns waivers' in result.stderr,'Worker evidence minted a human waiver')
+        laterproof = commit(proofwt,'worker-proof-later')
+        result=run('gate',args=('feature/worker-proof',laterproof,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
+        check(result.returncode == 2,'Delegated receipts on an older product head satisfied a new head')
+
     # The stage list lives once, in the hook; the harness names every stage it requires.
     harness = (ROOT / "skills/sk/skills/ship-full-detailed-workflow/SKILL.md").read_text()
     listed = subprocess.run(["bash", str(ROOT / "hooks" / "intent-ledger.sh"), "stages", "deep"], text=True,

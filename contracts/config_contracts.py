@@ -3712,6 +3712,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every ask Simon makes survives verbatim, so no plan finishes with a point silently missing.",
         "purpose": "Records complete redacted asks, prompts gauntlet updates and checks reconciliation freshness at hand-back.",
         "criteria": [
+            "Delegated workers record ship stage/design/gate-list evidence and PASS/BLOCKED gates only in ignored worker-ship-evidence.md in their current checkout; they write no asks, plan or intent ledger and cannot record N/A waivers. The same tier, required-stage, PR-body and exact-head CI checks remain. The remote gate reader resolves the branch worktree and reads this evidence, preserving head/tier/time/fences/vetoes and parent-only merge approval (config-contract ship gate and git-commit-guard tests, #2072 pattern).",
             "A prompt waits at most 1 s for the ledger lock (LOCK_TRIES) and then appends to its own side file; note, gate and receipt wait 10 s (AGENT_LOCK_TRIES), because a refusal there loses the record (bin/pr-landing-gate.test.py lock case).",
             "Records no ask for a submit carrying AGENT_SESSION_RESUMED=1: that prompt is an automated resume's, never Simon's words.",
             "The only hook that writes into a project, because the record has to sit beside the "
