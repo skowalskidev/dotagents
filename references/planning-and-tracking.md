@@ -336,8 +336,8 @@ report touches it. Each in-scope item needs one of:
   the session's pending quota checkpoint and native timer. A saved promise alone supplies no wake.
 
 DO project a reconcile line referencing an existing obligation id onto that item; keep a new
-unlinked human blocker visible. Agent status notes create no new work; retain the original typed ask
-under its stable ask id instead. A block updates its owner and next step; identical owner/reason
+unlinked human blocker visible. Agent status notes create no new work; only an unreconciled typed ask
+gets a stable ask id. A recorded verdict adds no second obligation. A block updates its owner and next step; identical owner/reason
 notes change no progress timestamp. Fold worker reports into the PR's existing merge/review step, one
 report thread per PR and session, while retaining separate post-deploy checks.
 DO require a session wake only for agent work without its own verified future cron. An overdue,
