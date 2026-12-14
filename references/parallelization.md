@@ -396,6 +396,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   An explicit `--on` must match the allocator's pick, or carry a matching platform `--needs` or a
   platform/credential-boundary `--reason`. Overrides are logged and still pass readiness, boundary,
   subscription, capacity and thrash filters. Setup verification uses `--setup --needs <platform>`.
+  DO retain each provider's placement reason; any capacity-blocked provider returns BUSY, even when a
+  later provider lacks the required login. REFUSED means every provider refused, never a hidden wait.
   NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
   an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
   unexplained pin to a different machine is refused, and setup verification remains possible.
