@@ -300,6 +300,43 @@ for absent in ([], [placement_machine('work-only', 'linux', boundary='work')]):
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
     check(rc != 0 and not state['runs'], f'placement refusal launched locally: {result}')
 
+# Replay 2026-12-15: the personal Codex route is busy but the final provider has no personal login.
+# All provider outcomes survive, so a retryable capacity shortage is never reported as an auth refusal.
+request = args(None)
+request.needs = 'macos'
+request.brief = 'Fix home-machine config.'
+no_login = {'placements': [], 'refused': {'mac': 'no personal claude login here'}, 'busy': {}}
+no_capacity = {'placements': [], 'refused': {}, 'busy': {'mac': 'memory pressure; wait for headroom'}}
+for providers, results in ((['anthropic', 'openai', 'anthropic'], [no_login, no_capacity, no_login]),
+                           (['openai', 'anthropic'], [no_capacity, no_login]),
+                           (['anthropic', 'openai'], [no_login, no_capacity])):
+    with mock.patch.object(worker_launch, 'order', return_value=providers), \
+            mock.patch.object(alloc, 'place', side_effect=results), \
+            mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            mock.patch.object(alloc, 'reserve') as reserved:
+        rc, pick, why = worker_launch.place_worker_once(request, 'personal')
+    check(rc == alloc.BUSY and pick is None and not reserved.called,
+          f'last-provider refusal erased a retryable provider result: {providers} {rc} {why}')
+    check('openai/mac: memory pressure' in why and 'anthropic/mac: no personal claude login' in why,
+          f'placement diagnostic lost a provider: {providers} {why}')
+with mock.patch.object(worker_launch, 'order', return_value=['anthropic']), \
+        mock.patch.object(alloc, 'place', return_value=no_login), \
+        mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]):
+    rc, pick, why = worker_launch.place_worker_once(request, 'personal')
+check(rc == alloc.REFUSED and pick is None and 'no personal claude login' in why,
+      f'a genuine no-login refusal became retryable: {rc} {why}')
+with mock.patch.object(worker_launch, 'order', return_value=['openai', 'anthropic']), \
+        mock.patch.object(alloc, 'place', side_effect=[no_login, {'placements': [{'name': 'mac', 'local': True,
+                           'tier': 0, 'score': 1}], 'refused': {}, 'busy': {}}]), \
+        mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve') as reserved:
+    rc, pick, why = worker_launch.place_worker_once(request, 'personal')
+check(rc == 0 and pick['name'] == 'mac' and reserved.call_count == 1,
+      f'a capable provider fallback stopped working: {rc} {why}')
+
 worker_launch.place_worker = transport_placement
 
 # Profiles: a CLIENT repo starts its agent on the client's own login home and carries a profile label, and the
