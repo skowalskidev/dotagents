@@ -2,6 +2,7 @@
 """Offline regression tests for bin/pr-landing-gate.py and the `intent-ledger.sh gate PASS` backstop.
 
 Standard library only. A stub `gh` on PATH serves fixture JSON, so nothing reaches GitHub.
+Use --fixture-env-only for the bounded parallel session-root isolation proof.
 """
 import importlib.util
 import json
@@ -21,6 +22,13 @@ gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
 FAILS = []
+# These are hang deadlines, not product timing assertions. The config suite supplies its load factor
+# to child tests through this same variable (as in bin/local-capacity.test.py).
+TIME_SCALE = max(1.0, float(os.environ.get("AGENT_TEST_TIME_SCALE") or 1))
+
+
+def wait_s(seconds):
+    return seconds * TIME_SCALE
 
 
 def check(ok, msg):
@@ -41,6 +49,67 @@ def fixture_body(body, body_html, *args, **kwargs):
     from outbound_message import markdown_table_count
     return check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
 gate.check_body = fixture_body
+
+
+def hook_fixture_env(base, session_id):
+    """One standalone hook invocation owns its session memo and direct-task context."""
+    env = {**os.environ, "PATH": f"{base / 'bin'}:{os.environ['PATH']}",
+           "GH_STUB": str(base / "stub"), "HOME": str(base / "home"),
+           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
+           "CLAUDE_PROJECT_DIR": str(base / "repo"), "CLAUDE_CODE_SESSION_ID": session_id,
+           "AGENT_SESSION_ROOT_DIR": str(base / "session-roots")}
+    for name in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED"):
+        env.pop(name, None)
+    return env
+
+
+def check_parallel_hook_fixture_roots():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory(prefix="landing-gate-roots-") as tmp:
+        base = Path(tmp)
+        shared = base / "inherited-roots"
+        fixtures = [base / "first", base / "second"]
+        for fixture in fixtures:
+            for name in ("bin", "stub", "home", "repo"):
+                (fixture / name).mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(fixture / "repo")], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=wait_s(10))
+
+        root_script = ROOT / "bin/session-root.sh"
+        for session_id in ("landing-gate-test", "design-gate-test"):
+            with patch.dict(os.environ, AGENT_SESSION_ROOT_DIR=str(shared),
+                            AGENT_DELEGATED_WORKER="1", AGENT_SESSION_RESUMED="1"):
+                environments = [hook_fixture_env(fixture, session_id) for fixture in fixtures]
+            check(all(not env.get("AGENT_DELEGATED_WORKER") and not env.get("AGENT_SESSION_RESUMED")
+                      for env in environments), "Hook fixtures inherited worker or resume context")
+            # Control: the old inherited override redirects a second repo to the first valid memo.
+            control = dict(environments[0], AGENT_SESSION_ROOT_DIR=str(shared))
+            first = subprocess.run(["bash", str(root_script), session_id, str(fixtures[0] / "repo")],
+                                   env=control, capture_output=True, text=True, timeout=wait_s(10))
+            redirected = subprocess.run(["bash", str(root_script), session_id, str(fixtures[1] / "repo")],
+                                        env=dict(control, CLAUDE_PROJECT_DIR=str(fixtures[1] / "repo")),
+                                        capture_output=True, text=True, timeout=wait_s(10))
+            check(first.returncode == redirected.returncode == 0 and redirected.stdout == first.stdout,
+                  "Shared-root control did not reproduce cross-invocation redirection")
+            before = (shared / session_id).read_bytes()
+            barrier = Barrier(2)
+
+            def resolve(pair):
+                fixture, env = pair
+                barrier.wait(timeout=wait_s(10))
+                return subprocess.run(["bash", str(root_script), session_id, str(fixture / "repo")],
+                                      env=env, capture_output=True, text=True, timeout=wait_s(10))
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(resolve, zip(fixtures, environments)))
+            for fixture, result in zip(fixtures, results):
+                check(result.returncode == 0 and result.stdout.strip() == str((fixture / "repo").resolve()),
+                      f"Concurrent {session_id} fixture resolved another invocation: {result.stdout!r} {result.stderr!r}")
+            check((shared / session_id).read_bytes() == before,
+                  "Isolated hook fixtures changed the inherited session-root memo")
 
 
 PASSING = """## TLDR
@@ -1068,6 +1137,15 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
         "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
 
 
+check_parallel_hook_fixture_roots()
+if sys.argv[1:] == ["--fixture-env-only"]:
+    if FAILS:
+        print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
+        sys.exit(1)
+    print("pr-landing-gate.test: fixture isolation PASS")
+    sys.exit(0)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     bindir, stub, home, repo = base / "bin", base / "stub", base / "home", base / "repo"
@@ -1075,10 +1153,7 @@ with tempfile.TemporaryDirectory() as tmp:
         d.mkdir()
     (bindir / "gh").write_text(STUB)
     (bindir / "gh").chmod(0o755)
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_STUB": str(stub), "HOME": str(home),
-           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-           "CLAUDE_CODE_SESSION_ID": "landing-gate-test"}
-    env.pop("AGENT_DELEGATED_WORKER", None)
+    env = hook_fixture_env(base, "landing-gate-test")
 
     def cli():
         return subprocess.run([sys.executable, str(SCRIPT), "--repo", "example-org/example-repo", "--pr", "7"],
@@ -1362,10 +1437,7 @@ with tempfile.TemporaryDirectory() as tmp:
         d.mkdir()
     (bindir / "gh").write_text(STUB)
     (bindir / "gh").chmod(0o755)
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_STUB": str(stub), "HOME": str(home),
-           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-           "CLAUDE_CODE_SESSION_ID": "design-gate-test"}
-    env.pop("AGENT_DELEGATED_WORKER", None)
+    env = hook_fixture_env(base, "design-gate-test")
 
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],

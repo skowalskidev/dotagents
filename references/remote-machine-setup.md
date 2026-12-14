@@ -12,17 +12,21 @@ bits, its third-party skills were missing and a SSH check-mode re-auth was due e
 
 ## Ground rules
 
-**DO run every step you can over `ssh` yourself, and hand Simon numbered copy-paste steps only for
-the human-only ones:** a browser login (`gh auth login`, `claude auth login`, `codex login`), a
-`sudo` password prompt, and an install the permission classifier blocks (a `curl ... | bash`
-installer). Put all of them in ONE block at the first point you need them, then wait.
+**DO prepare the human-only steps in ONE named native terminal and the needed browser tabs.** Run
+authorized SSH/setup commands yourself until their verified human gate: Simon types the sudo
+password, completes the browser/device login or approves the native permission. Tell him the prepared
+tab name and exact action; never ask him to copy-paste an agent-doable command. Keep command text,
+checksums and expected results as reviewable evidence and agent recipes. Watch the existing terminal
+for login URLs and open the right approval page yourself; never type a password, approve as Simon,
+copy a credential or start a duplicate prompt. A blocked installer or permission widening keeps its
+native human approval; preparing its step does not authorize the agent to submit it.
 **DON'T copy production keys, a repo's root `.env` or any `~/.config` credential directory to the
 box.** Least privilege: the box writes code, runs tests and opens PRs; production reads stay on the
 machine that already holds the routes (`rules/connectors.md`). A task needing them stays there.
 **DO keep every agent task on the box in its own Herdr space** (`references/parallelization.md`
 § Herdr spaces). Bare `ssh` is for these setup and admin steps only.
-TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every step Simon ran is in
-the one block.
+TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every human action is ready
+in the named setup window, no password was typed by an agent and no command-pasting ask was sent.
 
 ## Setup learnings
 
@@ -36,7 +40,74 @@ end-to-end verification passes.
 TEST: two individually fixed findings stay open while a final setup row fails; after the full pass
 table is green, one config update covers both. A separately requested config change keeps its own scope.
 
-## Run order: three scripts, one Simon block of two lines
+## Startup detection
+
+DO detect a pending reboot before handing over the one-time root step. If the setup changes boot
+configuration, coordinate the required reboot and post-boot checks as part of that setup, while the
+machine stays in `setup`. Stop only owned work and confirm leases/stacks are clear before the
+authorized reboot. A runtime setting is not proof that the boot configuration persisted; retain the
+pre-boot result and record the boot command line plus the effective setting after reboot. This adds
+no root access by itself and never authorizes rebooting a machine with another owner's live work.
+
+DO detect login-dependent startup at the START of every new machine setup, before the one-time
+human root block. Inspect the active network renderer/profile, encrypted-root unlock path, SSH key
+login and the native Herdr/user-service boot mechanism. Accept the platform's existing SSH socket
+activation (`ssh.socket` enabled/active on Ubuntu) as a boot mechanism; a disabled `ssh.service`
+alone is not a defect, and never enable a duplicate listener. Distinguish a changed DHCP address from a
+boot failure before changing networking: a healthy Ubuntu Server Wi-Fi connection can receive a
+different address after reboot. Join every remote to Tailscale at setup start and use its verified
+MagicDNS name for later access and allocator registration (§ 1). A cloud/VPS netplan+networkd configuration
+or working boot-scoped wired DHCP needs no network change or blanket reboot test. Prefer an existing
+usable Ethernet profile when a laptop's current network depends on login.
+([Netplan renderer examples](https://netplan.readthedocs.io/en/stable-0.106/examples/)).
+
+For a detected NetworkManager Wi-Fi user/keyring dependency, empty
+`connection.permissions`, enabled autoconnect and system-owned secret flags are necessary, but flag
+0 alone is not proof that the existing PSK was persisted. Keep the actual secret in the owning
+service's protected system store, never in logs, command arguments, chat or a world-readable copy.
+Use NetworkManager's supported persistent API/client to preserve property types and escaping;
+never invent a PSK or replace the connection merely to clear flags.
+([NetworkManager properties](https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html),
+[system keyfiles](https://www.networkmanager.dev/docs/api/latest/nm-settings-keyfile.html)).
+
+DO inspect and enable Herdr's existing native boot mechanism and user linger where needed, retaining
+package ownership and existing services; do not create a parallel custom daemon. When the installed
+native CLI has no boot-start installer, run `bash ~/.agents/dotfiles/herdr-startup.sh` after its
+installation. The enabled user oneshot `agents-herdr-start.service` invokes only `hc server start`;
+Herdr retains its native transient service, worker lifecycle and update ownership. It adds no serve
+loop or restart policy. Its explicit PATH includes stable user `.local/bin`, `.cargo/bin` and
+`.deno/bin` plus system paths; do not rely on login-shell profiles or a mutable fnm-default alias.
+Install the existing pinned-runtime links before enabling it. Unit updates apply to the next native
+start; the installer never restarts a live core or workers to adopt environment changes. The initial
+root script enables user linger. Prove the native core already
+exists before the first post-boot SSH/Herdr probe, so that probe cannot create its own evidence
+by identifying the server's native `hc-serve` user unit, MainPID/cgroup and boot-relative start or
+journal receipt. A later SSH transport/helper may use the same `herdr-core` executable; never count
+every matching executable PID as the server or reject boot startup from a transport's later start.
+Inspect that identity before deciding another reboot is needed
+([Herdr start behavior](https://github.com/herdrdev/herdr-core),
+[systemd oneshot services](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)). Only a machine with
+an actual login-dependent startup risk needs the authorized unattended reboot proof after its fix:
+fresh SSH key login, Herdr reachability and agent user services return with no console/graphical
+login. Keep that proof pending until observed, even when networking works before reboot.
+If the box does not return, use the existing physical console/recovery route with the human owner;
+an agent never types a login password or retries reboots blindly. Record that recovery and rerun the
+unattended proof after the owning network/service defect is fixed.
+
+DO report an encrypted-root human-unlock risk when Linux LUKS lacks a verified TPM/network unlock
+path or a Mac has FileVault startup authentication. Never disable encryption to make a worker boot.
+For a specifically planned supported Mac restart, check `fdesetup supportsauthrestart` first;
+`fdesetup authrestart` authorizes one restart, needs root and the human's FileVault authentication,
+and is not a guarantee for arbitrary future restarts. Apple Silicon remote SSH unlock, where
+supported/configured, still requires valid credentials. Leave Mac settings unchanged unless asked.
+([Ubuntu encryption boundary](https://ubuntu.com/server/docs/reference/security-architecture/kernel-hardware-boundary/),
+[Apple deployment guidance](https://support.apple.com/en-ae/guide/deployment/dep0a2cb7686/web),
+[Apple remote unlock](https://support.apple.com/guide/security/sec8447f5049/web)).
+TEST: boot-scoped VPS/wired hosts get no speculative network change, reboot or sudoers grant;
+an affected worker's receipt proves its authorized startup fix without human login. Encryption
+needing human authentication remains an explicit risk and is never disabled.
+
+## Run order: three scripts, one prepared setup window
 
 DO derive the box's full capability profile before Simon's block, and cover all of it in that block:
 every task kind the platform can run (on Linux: the browser stack, launchers, never-sleep and screen-off,
@@ -46,35 +117,114 @@ script for all of it, one `# cap: <id>` section per row; a capability found miss
 in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
 "the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
 sudo and login steps over one night.)
-DO run the setup in this order, so Simon's block is two lines and he types one sudo password and three
-device codes in one terminal:
-1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). Each `FIX (Simon):` line
-   it prints goes first in his block; it also prints the box's `hostname -s`, the machine's name (§ 2).
+DO run the setup in this order. The two command recipes below are agent preparation/evidence, not
+lines Simon must paste. Front-load the password, login and permission approvals in the named window:
+1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). An initial DHCP address
+   is only the bootstrap route until tailnet enrollment. Each `FIX (Simon):` line
+   it prints becomes a prepared native human step; it also prints the box's `hostname -s`, the machine's name (§ 2).
 2. `dotfiles/cloud-setup.sh` on the box (§ 5): no sudo needed, and it puts the scripts below on the box.
 3. `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` on the box, in the background
    (`run_in_background`, or `hc run --bg`; `hc exec` stops at about 60 s): Node and Deno from the
-   repo's pins, Codex, Claude Code, Bun, Playwright Chromium and the PATH block (§§ 4, 6).
-4. Simon's block, both lines run in a Mac terminal (the first needs a tty):
+   repo's pins, Codex, Claude Code, Bun, ripgrep, uv, Node/Python Playwright with matching Chromium,
+   and the PATH block (§§ 4, 6). A working user-space `rg` counts; its absence is an agent install,
+   never a new sudo request or an authentication failure.
+4. Prepare a named Mac/Herdr terminal with the checksum-pinned root/login recipe (it needs a tty).
+   Launch the authorized command yourself and leave its existing sudo prompt for Simon:
    ```
    ssh -t <host> 'cd ~/.agents && echo "<sha256>  dotfiles/remote-box-sudo.sh" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'
    ```
-   Copy it from the preflight's `Simon's line` output, which pins the home copy's checksum; a box whose
-   clone differs stops before any sudo.
+   Take it from the preflight's `Simon's line` output as the agent recipe, not a human paste request.
+   It pins the home copy's checksum; a box whose clone differs stops before any sudo.
+   The root script installs Tailscale and joins it before later setup work. Watch for its login URL
+   and open its approval tab. Resolve the existing connector route for key expiry; use an authorized
+   capable API or the available signed-in admin UI to apply the requested **Disable key expiry**
+   setting for that exact trusted worker yourself. Missing API tooling does not make an accessible
+   UI setting human-only. Simon acts only when access, login or consent actually requires him.
    Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
-   opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
+   completes in the browser tabs you opened (the box has no browser or clipboard), then `github: <login>`,
    `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
-   `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
+   prepared `additionalDirectories` approval from § 4. Recover the known accounts first; ask only for a missing account choice
    (work or personal), for the allocator's `--sub` (§ 2).
 5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
    clone the repos, then § 7 with every job placed `--setup`; once every row passes, mark it ready
    yourself: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-TEST: Simon's block for a fresh box has at most the preflight FIX lines plus these two lines; a rerun
-of `remote-box-login.sh` on a set-up box prints `already logged in` three times and asks nothing.
+TEST: the fresh-box window contains the preflight human gates and both agent recipes; Simon only
+types the password/login code or approves. A rerun of `remote-box-login.sh` on a set-up box prints
+`already logged in` three times and asks nothing.
+
+### After setup: agents work without a password
+
+DO keep SSH key-based, install root prerequisites in the one-time root script, and run every § 7
+verify row as the ordinary user. `remote-box-sudo.sh --check` only reads installed packages, launcher
+paths, groups and root-owned setup files. Preflight calls that audit before any sudo probe; a passing
+box prints `root setup already complete` and emits no new sudo line. Neither a verification run nor
+an unrelated user-space update is a reason to rerun the root installer.
+
+DO keep Herdr, Node, Deno and agent CLI updates in their user-owned installations. The Herdr updater
+needs no apt command, sudoers entry or system service restart. Normal remote tasks and verification
+need no sudo permission. A changed OS prerequisite is a new setup change, not routine agent work.
+The root Codex entry delegates to the existing launcher native-binary discovery instead of pinning
+a versioned fnm path, so later user-space runtime updates need no root launcher rewrite. It identifies
+its own wrapper path for exclusion; missing native installs fail explicitly instead of recursing.
+
+DO grant passwordless root access only for an evidenced recurring root action. Without one, add no
+`/etc/sudoers.d/agents` entry and ask for no new password. When one is needed, use root-owned command
+paths and exact arguments in that drop-in, validate it with `visudo -c`, and test both the allowed
+operation and rejected extra arguments. Never grant `NOPASSWD: ALL`, arbitrary apt options, a shell,
+wildcard service units or a user-writable helper. Sudo matches command arguments separately; omitted
+arguments permit any arguments, and wildcards can span words
+([sudoers manual](https://github.com/sudo-project/sudo/blob/main/docs/sudoers.man.in)). Ubuntu separates
+ordinary accounts from privileged administration
+([Ubuntu user management](https://ubuntu.com/server/docs/how-to/security/user-management/)).
+TEST: preflight on a provisioned fixture uses only read-only policy listing, never sudo credential
+refresh or a privileged action, and prints no root-script line when the exact reboot grant is present;
+`remote-box-sudo.sh --check` never invokes sudo, even when a prerequisite is missing.
+
+An affected Linux worker's authorized unattended-reboot proof is one such narrow action. After the
+startup detection finds that risk, run preflight with `--startup-risk`; it selects the first root
+step's `--with-agent-reboot` capability. Default safe VPS/wired setup adds no reboot grant. At the
+start of the affected one-time root script, install `/etc/sudoers.d/90-agent-reboot` as root:root, mode 0440, containing
+`<user> ALL=(root) NOPASSWD: /usr/bin/systemctl reboot`. Validate the candidate and the full policy
+with `visudo -c`; retain the prior rule if validation fails. `--enable-agent-reboot` installs only
+this rule, without packages, service restarts or an automatic reboot. An already provisioned box
+needs this one-time step only if the exact authorization is absent. Verify with `sudo -n -l
+/usr/bin/systemctl reboot`; reboot only after draining owned work and checking the other owners.
+Preserve any existing custom policy; the installer refuses to replace a differing file. Preflight
+checks the exact NOPASSWD entry before the affected human block, including on a provisioned box.
+No apt or service permission is delegated. This is an explicit safeguard change, not authority for
+an agent to grant any other privileged operation.
 
 ## 1 · Reach it: SSH key login over the tailnet
 
-- **DO log in with an SSH key over the tailnet address** (`ssh <alias>` with an `~/.ssh/config`
-  entry naming the tailnet IP or MagicDNS name, `BatchMode=yes` works).
+- **DO join every remote to the existing tailnet at setup START.** The one-time root script installs
+  the official stable Linux client and applies only `tailscale set --ssh=false`. A supported non-running
+  state uses bare `tailscale up`, which preserves existing preferences and resumes an authenticated
+  stopped profile. A fresh profile inherits the OS hostname; record its actual DNSName. Never reset
+  an existing hostname/routes, logout or rejoin merely because the client is stopped. Unknown states
+  stop for inspection. Preserve existing OpenSSH keys. Open the printed login URL yourself; Simon
+  completes only a required login/consent gate. Apply the authorized key-expiry setting for the exact
+  trusted unattended worker through a resolved capable API or signed-in admin **Machines** UI.
+  No auth key is invented or copied. Revoke the device if lost or retired
+  ([Linux installation](https://tailscale.com/docs/install/linux),
+  [unattended devices](https://tailscale.com/docs/how-to/run-unattended)).
+- **DO verify and register the MagicDNS name**, never the raw DHCP address. Read the joined machine's
+  DNS name from `tailscale status --json`, prove `ssh -o BatchMode=yes <user>@<name> true`, and use
+  that same name in Herdr and the allocator. MagicDNS names survive an underlying LAN address change
+  ([MagicDNS](https://tailscale.com/docs/features/magicdns)). Preserve trusted host-key verification
+  across transport changes; authenticate the host before associating a new route with its key.
+- **DO keep optional SSH transport settings in the private machine registry** as an `ssh_options`
+  object when no approved `~/.ssh/config` route exists. `machine_allocator.ssh_argv` is the shared
+  owner for allocator probes/holds, worker launches, config sync/evidence and cleanup transports.
+  It accepts only `HostKeyAlias`, `UserKnownHostsFile`, `IdentityFile` and `Port`; host-key checks,
+  BatchMode and timeouts remain mandatory. Use an absolute user-owned non-shared-writable regular
+  trust file under the private `~/.config/agents/ssh/` directory, populated only from an already
+  authenticated host key. Do not place durable trust in prunable state or encode options in the
+  `ssh` destination string. The registry and trust file remain untracked
+  ([OpenSSH options](https://man.openbsd.org/ssh_config#HostKeyAlias)).
+  Reject ambiguous registry identifiers and mark only an invalid route unavailable, retaining failed
+  writebacks and checking healthy machines. Never retry without its declared trust options. Evidence
+  listing and rsync copying resolve and reuse the same strict route
+  ([rsync remote shells](https://download.samba.org/pub/rsync/rsync.1#opt--rsh)).
 - **DO turn Tailscale SSH off on the box when its check mode would re-prompt:** `sudo tailscale set
   --ssh=false`, so plain OpenSSH key login runs over the tailnet. Tailscale's check mode re-asks for
   authentication "for the next 12 hours or for a specified check period"
@@ -82,7 +232,8 @@ of `remote-box-login.sh` on a set-up box prints `already logged in` three times 
 - **DO run `bin/remote-box-preflight.sh <user@host> [key]` before anything else.** It checks the key
   is in the agent (a passphrase key that is not fails BatchMode), logs in with BatchMode, and names a
   changed host key (a reinstalled box or a reused IP) with the exact `ssh-keygen -R` line. Agents may
-  not edit `~/.ssh`, so each fix is a line in Simon's block, never an agent step.
+  not edit `~/.ssh`; prepare any required human-owned change in the named window without asking him
+  to paste it or bypassing its native approval.
 - **DO refresh `known_hosts` after any SSH server change** (`ssh-keygen -R <host>` then one
   `ssh -o StrictHostKeyChecking=accept-new <alias> true`). A "Host key verification failed" from a
   tool on top (Herdr) is this.
@@ -144,9 +295,14 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   `simon-lan/t8` after the rename, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
   `hc machine ls`. With no alias, `--via` takes the whole ssh command
-  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<ip>'`), so no
+  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<MagicDNS-name>'`), so no
   `~/.ssh/config` edit is needed. `hc exec --on <name>` stops at about 60 s: run longer steps with
   `hc run --on <name> --bg` or over ssh in the background.
+- **DO enable native Herdr startup after installation:** run
+  `bash ~/.agents/dotfiles/herdr-startup.sh` as the ordinary user and verify
+  `systemctl --user is-enabled agents-herdr-start.service` prints `enabled`. Its oneshot starts the
+  native core without replacing or restarting an already running one. Check user linger from the
+  initial root setup; retain its post-boot start timestamp before probing `hc`.
 - **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
   runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
   /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
@@ -297,9 +453,10 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   `agent_runtime.py subscriptions` on the box flags a missing one. Evidence (2026-12-03): hc-spawned server
   workers could not start codex; then a bare `codex` launcher skipped the hooks, so four Codex-prepped PRs had
   no stage receipts.
-- **DO sign both in on the subscription, never an API key:** hand Simon `dotfiles/remote-box-login.sh`
-  (`claude auth login` and `codex login --device-auth`, each skipped when already done) (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
-  documents for headless machines: [Codex auth](https://developers.openai.com/codex/auth)).
+- **DO sign both in on the subscription, never an API key:** prepare `dotfiles/remote-box-login.sh` in the setup terminal
+  (`claude auth login` and `codex login --device-auth`, each skipped when already done). Keep each
+  authentication store local; never copy `auth.json` or credential directories to avoid a login
+  ([Codex device authentication](https://developers.openai.com/codex/auth)).
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
   prints nothing when both are on the subscription and one fix line per CLI when not. The
   SessionStart hook `hooks/config-status.sh` runs the same check on every session, on every machine.
@@ -315,11 +472,13 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   prompt ([openai/codex#14919](https://github.com/openai/codex/issues/14919)). DON'T turn the sysctl
   off machine-wide. Then run `bash ~/.agents/bin/agents-link.sh repair`, which writes Codex auto mode
   (`references/agent-hosts.md` § Auto mode and hook trust) into `~/.codex/config.toml`.
-- **DO hand Simon one human-only step that lets Claude sessions on the box read across worktrees and
+- **DO prepare one human-only approval that lets Claude sessions on the box read across worktrees and
   `/tmp` without a prompt.** It adds Claude Code's `permissions.additionalDirectories`
   ([Claude Code settings](https://code.claude.com/docs/en/settings)) to the box's untracked machine settings
   file, which `bin/claude-launch.py` passes with `--settings`. Agents never apply it: widening a permission
-  is Simon's own action. Give him exactly this, with the box's worktrees root filled in:
+  is Simon's own action. Stage this reviewable recipe in the appropriate native approval/input surface,
+  with the box's worktrees root filled in; Simon submits it himself. Never auto-submit or apply the
+  widening as an agent, and never ask him to paste the recipe:
   ```
   ! ssh <host> 'umask 077; f=~/.config/agents/claude-settings.local.json; mkdir -p "${f%/*}"; [ -s "$f" ] || echo "{}" > "$f"; jq ".permissions.additionalDirectories = (((.permissions.additionalDirectories // []) + [\"<worktrees root>\", \"/tmp\"]) | unique)" "$f" > "$f.tmp" && mv "$f.tmp" "$f" && jq -c .permissions "$f"'
   ```
@@ -368,10 +527,12 @@ TEST: `git -C ~/.agents rev-parse HEAD` equals the local `origin/main`; `git -C 
 - **DO read each runtime's version from the repo** (`.nvmrc`, `.node-version`, `.dvmrc`,
   `.tool-versions`, `package.json` `engines`) and install that version: Node through `fnm`, Deno
   through its installer with the pinned version.
-- **DO link `node`, `npm` and `npx` into `~/.local/bin` from fnm's default alias**
-  (`~/.local/share/fnm/aliases/default/bin/<name>`; `remote-box-userspace.sh` does it). fnm puts Node on
-  `PATH` only through `fnm env` in a shell's startup files, which Herdr terminals and `hc exec` never read,
-  so helpers there hit `npm: command not found` and fell back to `bash -lc` (asus, 2026-12-11). Verify
+- **DO link `node`, `npm` and `npx` into `~/.local/bin` from the selected repo pin's installed bin**
+  (`process.execPath` resolves its native location; `remote-box-userspace.sh` does it). Do not point
+  these links at the mutable fnm default alias. Link the existing global `bun` and `bunx` executables
+  from `$(npm prefix -g)/bin` into `~/.local/bin` for the same minimal boot PATH. A boot user manager
+  and native child commands can run without fnm's shell initialization, so helpers hit
+  `npm: command not found` despite a working login shell. Verify
   with a non-login shell, one name at a time (dash's `command -v` reports only its first argument):
   `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'` prints five paths.
 - **DO put every `PATH` line in `~/.bashrc` ABOVE its interactive guard** (`case $- in *i*) ;; *)
@@ -408,7 +569,13 @@ Linux simulator work and still probes simulator state on a capable Mac.
   a pr-ci-wait fix that could not land from the server for lack of Pillow and Ruby, 2026-12-03).
   Outside apt: Node Playwright with Chromium
   (`npm install -g playwright && npx playwright install --with-deps chromium`:
-  `test-browser-tabs-stay-labelled-and-swept`), `ffmpeg` (videos), `uv` (the Python Playwright tests).
+  `test-browser-tabs-stay-labelled-and-swept`), `ffmpeg` (videos), `uv` and the Python Playwright
+  binding (browser assertions), plus `libatomic1` for Playwright 1.65+'s bundled Node 26
+  ([Playwright Python installation](https://playwright.dev/python/docs/intro)). The user-space script installs uv from its official installer and
+  populates the matching Python environment through `uv run --with playwright==<Node version>`.
+  The config dashboard criterion uses cached uv dependencies offline and requires browser assertions;
+  a missing Python binding is a setup failure, not a platform skip. An upstream-SHA-verified ripgrep
+  binary in `~/.local/bin` satisfies the native `rg` dependency without root.
 TEST: on the box, `python3 ~/.agents/hooks/config-contract.test.py` ends with 0 fail and each SKIP
 line names a capability above.
 - **DO give a Linux box every capability Linux has: Docker and Android.** iOS alone stays on a Mac.
@@ -433,7 +600,11 @@ TEST: § 7 rows 7b and 7c pass.
 
 ## 7 · Verify before calling it ready
 
-Run each, and hand back one pass table, one row per check:
+Run each as the ordinary user, and hand back one pass table, one row per check. Verify root-owned
+prerequisites by reading their state; do not install packages or restart system services in this stage.
+Initialize the prerequisites of an isolated verification clone before testing them, including
+`core.hooksPath=.githooks` in that standalone clone. Do not rewrite shared Git config from a linked
+worktree or change the live checkout to make a fixture pass.
 1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
 2. **An agent end-to-end check**, in a child terminal on the box (`worker_launch.py --on <box> --setup --needs linux`, § 2): `gh` reads a PR, a throwaway commit passes the
    repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
@@ -442,8 +613,11 @@ Run each, and hand back one pass table, one row per check:
    brief. Start the brief with "no product work, no plan, no PR": the Stop hooks offer the open PR
    queue. `codex exec` from that session needs `AGENT_DELEGATED_WORKER=1` (the launcher's guard), and
    the screenshot uses the global Playwright install.
-3. **Online research proof**, in that interactive child terminal: one WebSearch result URL and one
-   WebFetch page title. DON'T use `claude -p` for it: the Stop hooks replace its final text.
+3. **Online research proof**, in that interactive child terminal: one genuine WebSearch result URL
+   and one WebFetch page title. Check the CLI's supported tool-exposure controls before declaring a
+   tool unavailable; on Claude Code, explicitly select `--tools WebSearch,WebFetch` when needed.
+   This changes tool exposure only, never permission or authentication policy. Preserve the tool-call
+   receipt and response status. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
 4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
    § Host platform.
@@ -460,6 +634,15 @@ Run each, and hand back one pass table, one row per check:
    `agetty`; `grep TMOUT /etc/profile.d/99-console-tmout.sh` prints the scoped line (§ 1b).
 6e. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
    prints five paths, `codex` as `/usr/local/bin/codex` (the launcher; §§ 4, 6).
+   Repeat through native `hc exec` after the authorized boot proof, not only a login shell; also
+   verify `hc` and the runtimes installed for this box's capability profile.
+6f. **Startup risk check:** record the network, encrypted-root and user-service findings. A verified
+   joined tailnet, trusted MagicDNS OpenSSH route and disabled trusted-worker key expiry are required
+   for every remote. A boot-scoped cloud/wired path needs no speculative network change or reboot.
+   For an actual startup risk or a required boot-setting persistence check, record the
+   authorized post-fix reboot receipt: fresh SSH key login, Herdr and agent services return without
+   console/graphical login. A live pre-boot connection is insufficient for that affected class;
+   unresolved user-owned secrets, login-only services or human encryption unlock remain explicit.
 7. **Capabilities it lacks:** `host_platform.py` prints them (`android-emulator=no` means no
    nested virtualisation; `ios-simulator=no` means iOS stays on a Mac). Say which task kinds stay local.
 7b. **Docker and the local stack** (§ Host platform), from a new ssh login: `docker run --rm hello-world`
@@ -471,6 +654,12 @@ Run each, and hand back one pass table, one row per check:
    `BUILD SUCCESSFUL` under a heavy lease; with `/dev/kvm`, `emulator -avd agent -no-window -no-audio
    -no-snapshot` boots until `adb shell getprop sys.boot_completed` prints `1`, then `adb emu kill`.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
+
+DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,
+raw success/failure log and any coverage manifest/bundle. Copy them to a durable user-owned evidence
+directory and record their SHA256 plus path in the pass table. Keep original failures and scoped
+retries. A summary, counts alone or an agent's assertion never replaces a missing raw gate receipt.
+Only clean the scratch checkout after verifying every table link resolves to its preserved evidence.
 
 **DO keep a new machine in `setup` until every row above passes, and give it no regular work before.**
 `register` sets `state: setup`; `place` refuses a setup machine for every task but a `--setup` job

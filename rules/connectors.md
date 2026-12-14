@@ -60,9 +60,8 @@ exact missing action at first need:
 
 Work = the repo's `git origin` matches your work org (workOrgMatch in your identity overlay). Never cross
 resources. The resolver returns only the session boundary's root; a fallback never leaves it.
-- **Credentials:** keep each in its home from `references/connectors-setup.md` § Secret homes (a
-  `chmod 600` file or a Supabase Vault pointer). **Use both, falling back between them, via
-  `connector_registry.py run`** (catalog § Hybrid secrets).
+- **Credentials:** `references/connectors-setup.md` § Secret homes: mode-600 file (`bin/set_secret.py`) or Vault pointer.
+  Use both via `connector_registry.py run`, falling back between them (§ Hybrid secrets).
 - **Model APIs go through `pal` only,** inside its boundary and with Simon's per-call yes; DON'T call
   OpenAI or Gemini from the shell. Detail and TEST: `references/connectors-setup.md` § Model-API keys.
 - **Never** commit a secret, and never write one into `~/.agents` (a pushed git repo). The
