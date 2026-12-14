@@ -141,12 +141,16 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None):
     return row, line, rows, workers
 
 
-def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None):
+def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None, worker_alive=True):
     """Record a done/ready/blocked report, then hand the freed machine its next item. Returns (lines, rows, workers)."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     hit = [r for r in rows if (label and r.get('label') == label) or (not label and worker and r.get('worker') == worker
                                                                       and r.get('state') == 'running')]
+    if status == 'done' and not hit and (worker in workers or not worker_alive):
+        if not worker_alive:
+            workers.pop(worker, None)
+        return [], rows, workers  # Its completion was already consumed.
     lines = []
     for r in hit:
         machine = machine or r.get('to') or r.get('machine')
@@ -156,9 +160,12 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
             r.update(state='waiting-human', on=on, waiting_since=ts)
             lines.append('waiting: %s on Simon: %s' % (r['label'], on))
     machine = machine or machine_of(worker, machines)
-    row, line, rows, workers = take_next(rows, workers, machine, worker, ts, machines)
-    lines.append(line)
-    if row is None and status == 'done' and worker:
+    if not worker_alive:
+        workers.pop(worker,None)
+    row, line, rows, workers = take_next(rows, workers, machine, worker if worker_alive else None, ts, machines)
+    if row is not None or worker_alive:
+        lines.append(line)
+    if row is None and status == 'done' and worker and worker_alive:
         lines.append('end: %s is done with nothing queued for %s; end it after its learning check' % (worker, machine))
     return lines, rows, workers
 
@@ -288,14 +295,15 @@ NUDGE_EVERY = 30 * 60   # one nudge per stalled worker and PR per 30 minutes
 LABEL_READ_BUDGET_S = 2  # aggregate added metadata time within the 10-second prompt hook
 
 
-def agent_terminals(timeout=30):
+def agent_terminals(timeout=30, inventory=None):
     """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] when hc fails or passes `timeout`."""
-    try:
-        out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=timeout)
-        terms = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else []
-    except Exception:  # noqa: BLE001
-        return []
-    terms = [t for t in terms if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
+    if inventory is None:
+        try:
+            out = subprocess.run(['hc', 'ls', '--json'], capture_output=True, text=True, timeout=timeout)
+            inventory = json.loads(out.stdout).get('terminals', []) if out.returncode == 0 else []
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return []
+    terms = [t for t in inventory if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
     # hc ls omits labels; get only the candidates stalled() can act on. Keep private argv/env out of results.
     candidates = [t for t in terms if t.get('status') in ('done', 'idle') and not isinstance(t.get('labels'), dict)]
     deadline = time.monotonic() + LABEL_READ_BUDGET_S
@@ -531,52 +539,45 @@ def hook(payload):
         import obligations
         rows, workers = alloc.read_parked(), read_workers()
         out = []
+        inventory = None
+        checked_inventory = False
+        consumed = False
         for sender, text in obligations.handoffs(str(payload.get('prompt') or '')):
             parsed = parse_report(sender, text)
             if not parsed:
                 continue
             status, on = parsed
-            lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on)
+            if not checked_inventory:
+                import worker_liveness
+                result = worker_liveness.hc_json(['ls'], timeout=min(1, max(.1, deadline-time.monotonic())))
+                inventory=result.get('terminals') if isinstance(result,dict) else None
+                checked_inventory=True
+            alive = obligations.owner_alive(sender, inventory) is not False
+            consumed = True
+            lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on,worker_alive=alive)
             out += ['QUEUE NEXT (%s %s): %s' % (sender, status, ln) for ln in lines]
         prompt = str(payload.get('prompt') or '')
         if '<hc' in prompt and uses_queue(payload):     # Herdr's child-finished note is the event, not a clock
             root = obligations._root(payload.get('cwd'))
             hold = quota_hold()
             if not hold:  # a quota hold exempts every STALLED finding, so skip the slow reads behind them
-                terms = agent_terminals(timeout=max(0.5, deadline - time.monotonic()))
+                terms = agent_terminals(timeout=max(0.5, deadline - time.monotonic()),
+                                        inventory=(inventory or []) if checked_inventory else None)
                 idle = [t for t in terms if t.get('status') in ('done', 'idle') and stalled_prs(t)]
                 prs = open_prs(root, timeout=deadline - time.monotonic()) if idle else []
                 out += stalled(terms, prs, now_ts(), apply=True, deadline=deadline)
-        if out:
+        if consumed or out:
             write(rows, workers)
+        if out:
             out.append('Act on each QUEUE NEXT line in this turn (references/parallelization.md § Keep every machine '
                        'fed from one queue); relay each READY or BLOCKED report to Simon in this reply.')
-        return '\n'.join(out)
-    if ev == 'Stop' and not payload.get('stop_hook_active') and uses_queue(payload):
-        rows, workers = alloc.read_parked(), read_workers()
-        work, loads = None, None
-        if all_done(rows):  # the queue ran out: rebuild it from open work before calling the fleet done
-            import obligations
-            root = obligations._root(payload.get('cwd'))
-            work = open_work(root, str(payload.get('session_id') or ''))
-            if work and workers:
-                try:
-                    loads, _ = alloc.live_loads(alloc.read_registry())
-                except Exception:  # noqa: BLE001 - an unreachable box never blocks the refill
-                    loads = None
-        hold = quota_hold()
-        found, rows, workers = findings(rows, workers, apply=True, work=work, loads=loads,
-                                        active=machine_activity(machines_by_name()), hold=hold)
-        import obligations
-        found += stalled(agent_terminals(), open_prs(obligations._root(payload.get('cwd'))), now_ts(), apply=True,
-                         hold=hold)
-        if found:
-            write(rows, workers)
-            import obligations
-            if obligations._gate_once('work-queue', str(payload.get('session_id') or ''), '\n'.join(found)):
-                return json.dumps({'decision': 'block', 'reason': '\n'.join(found) + '\nApply each fix now; the queue '
-                                   'stays empty only when every item is done or waits on a named human-only step. '
-                                   'Fires once per finding set.'})
+        # Local queue reminders are guidance. Live refill remains an explicit check --apply action.
+        if uses_queue(payload):
+            local, _, _ = findings(rows, workers, apply=False, hold=quota_hold())
+            out += local
+        text = obligations.quiet_context(obligations._root(payload.get('cwd')),
+            str(payload.get('session_id') or ''), 'work-queue', out)
+        return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
     return ''
 
 

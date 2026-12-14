@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests for bin/config_branches.py and hooks/config-branch-gate.py.
-
-Each case builds a throwaway config repo with a bare origin. Covers: a worktree-add command claims its
-branch for the session; the Stop gate blocks the owner while the branch is unlanded and lets it end once a
-blocker with a next action, a supersede record, or a landing exists (and never blocks another session or a
-delegated worker); the block is bounded; an idle branch with a stale owner is adoptable, a fresh heartbeat
-or a supersede record is not; adopting transfers ownership.
-"""
+"""Offline branch tracking and deduplicated next-prompt landing guidance tests."""
 import json
 import os
 import subprocess
@@ -69,8 +62,8 @@ ARCHIVE = "Done.\n\nYou can archive this session: everything here is done."
 def hook(config, event, session, state, **extra):
     if event == "Stop":
         extra.setdefault("last_assistant_message", ARCHIVE)
-    payload = dict(hook_event_name=event, session_id=session, **extra)
-    env = dict(os.environ, AGENT_HOME=str(config), AGENT_CONFIG_STATE=str(state))
+    payload = dict(hook_event_name=event, session_id=session, cwd=str(config), **extra)
+    env = dict(os.environ, AGENT_HOME=str(config), AGENT_CONFIG_STATE=str(state), HOME=str(config.parent / "home"))
     env.pop("AGENT_DELEGATED_WORKER", None)
     r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), text=True,
                        capture_output=True, env=env)
@@ -86,8 +79,8 @@ def test_claim_from_worktree_add_and_stop_gate():
         check(cb.load(config, "config-update/alpha").get("session") == "s1", "claim: worktree add did not claim the branch")
         check(hook(config, "Stop", "s1", state, last_assistant_message="Built the importer.") == "",
               "gate: a task turn was blocked for a branch committed under LAND_AFTER_MIN ago")
-        out = hook(config, "Stop", "s1", state)
-        check('"decision": "block"' in out and "config-update/alpha" in out, f"gate: owner was not blocked: {out!r}")
+        out = hook(config, "UserPromptSubmit", "s1", state)
+        check('"additionalContext"' in out and "config-update/alpha" in out, f"gate: owner was not blocked: {out!r}")
         check(hook(config, "Stop", "s2", state) == "", "gate: another session was blocked")
         try:
             cb.block(config, "config-update/alpha", "s1", "later")
@@ -101,13 +94,14 @@ def test_claim_from_worktree_add_and_stop_gate():
         check(hook(config, "Stop", "s1", state) == "", "gate: a supersede record did not release the owner")
 
 
-def test_gate_is_bounded_and_releases_on_landing():
+def test_guidance_is_deduplicated_and_releases_on_landing():
     with tempfile.TemporaryDirectory() as tmp:
         config, state = make_repo(tmp), Path(tmp) / "state"
         draft(config, "beta")
         cb.claim(config, "config-update/beta", "s1")
-        blocks = [bool(hook(config, "Stop", "s1", state)) for _ in range(5)]
-        check(blocks == [True, True, True, False, False], f"bounded: expected 3 blocks then release, got {blocks}")
+        check(hook(config, "Stop", "s1", state) == "", "Stop must never refuse branch bookkeeping")
+        blocks = [bool(hook(config, "UserPromptSubmit", "s1", state)) for _ in range(5)]
+        check(blocks == [True, False, False, False, False], f"bounded: expected one quiet digest, got {blocks}")
         git(config, "push", "-q", "origin", "config-update/beta:main")
         git(config, "fetch", "-q", "origin")
         check(hook(config, "Stop", "s1", state) == "", "landed: a landed branch still blocked its owner")
@@ -169,9 +163,9 @@ def test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary():
         names = [r[0] for r in cb.landable(config, "s1", live=lambda path: False)]
         check(names == ["config-update/theirs", "config-update/done"],
               f"landable: another owner idle past the window is not flagged oldest first: {names}")
-        out = hook(config, "Stop", "s1", state, last_assistant_message="Built the importer.")
-        check('"decision": "block"' in out and "config-update/done" in out and os.path.realpath(done) in out
-              and "config-land-check.py" in out and "config-update/fresh" not in out,
+        out = hook(config, "UserPromptSubmit", "s1", state, last_assistant_message="Built the importer.")
+        check('"additionalContext"' in out and "config-update/done" in out and os.path.realpath(done) in out
+              and "config-land-check" in out,
               f"turn boundary: the owner's finished branch was not flagged with its land command: {out!r}")
         git(config, "push", "-q", "origin", "config-update/done:main")
         git(config, "fetch", "-q", "origin")
@@ -198,8 +192,8 @@ def test_a_refused_landing_reaches_its_owner_at_the_next_turn():
         check(cb.failed_lands(config, "s1") == [("config-update/refused", "land check exit 1: criteria failed; fix it")],
               f"failed_lands: expected only the marshal refusal, got {cb.failed_lands(config, 's1')}")
         check(cb.failed_lands(config, "s2") == [], "failed_lands: another session's refusal leaked")
-        out = hook(config, "Stop", "s1", state, last_assistant_message="Waiting on the queue.")
-        check('"decision": "block"' in out and "config-update/refused" in out and "criteria failed" in out
+        out = hook(config, "UserPromptSubmit", "s1", state, last_assistant_message="Waiting on the queue.")
+        check('"additionalContext"' in out and "config-update/refused" in out and "criteria failed" in out
               and "config-update/parked" not in out,
               f"turn boundary: the refusal was not surfaced to its owner: {out!r}")
         data = cb.load(config, "config-update/refused")
@@ -210,7 +204,7 @@ def test_a_refused_landing_reaches_its_owner_at_the_next_turn():
 
 
 def main():
-    tests = [test_claim_from_worktree_add_and_stop_gate, test_gate_is_bounded_and_releases_on_landing,
+    tests = [test_claim_from_worktree_add_and_stop_gate, test_guidance_is_deduplicated_and_releases_on_landing,
              test_delegated_worker_is_never_blocked, test_adoptable_after_idle_window_and_adopt_transfers,
              test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary,
              test_a_refused_landing_reaches_its_owner_at_the_next_turn]

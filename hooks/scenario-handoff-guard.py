@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Stop a walk-step handoff whose exact draft has no fresh scenario proof.
-
-The scenario engine owns detection and evidence validation. This adapter reuses
-the existing transcript reader when the host omits last_assistant_message.
-A Stop continuation still checks the proof; withdrawing the walk step releases
-the guard. No marker or agent-written approval string can skip validation.
-"""
+"""Supply missing walk-step evidence as quiet context on the next prompt."""
 import importlib.util
 import json
 from pathlib import Path
@@ -21,7 +15,7 @@ def main():
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart"):
         return 0
     if not isinstance(payload.get("last_assistant_message"), str):
         spec = importlib.util.spec_from_file_location("handoff_transcript_reader", ROOT / "hooks/bare-reference-guard.py")
@@ -29,13 +23,17 @@ def main():
         spec.loader.exec_module(reader)
         payload["last_assistant_message"] = reader.last_message(payload)
     errors = handoff_errors(payload)
-    if errors:
-        print(json.dumps({"decision": "block", "reason":
-              "Do not hand this walk step to Simon. " + "; ".join(errors) +
-              ". Prepare the exact backend state and entry, then run scenario_preconditions.py "
-              "with --handoff-message on this exact draft. Withdraw the step while setup is incomplete."}))
+    import obligations
+    text = obligations.quiet_context(obligations._root(payload.get("cwd")),
+        str(payload.get("session_id") or ""), "scenario-handoff", errors)
+    if text:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"],
+                                               "additionalContext": text}}))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError):
+        sys.exit(0)
