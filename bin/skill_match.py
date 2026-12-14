@@ -189,7 +189,8 @@ def required_line(prompt, worker=False):
     who = "this brief" if worker else "this prompt"
     items = "; ".join("/" + m["skill"] + " (" + m["why"] + ")" for m in found)
     return ("SKILLS REQUIRED for " + who + ": " + items + ". Invoke each before acting (Skill tool, or name it in a "
-            "worker's brief), or write one line `Not using /<skill>: <reason>`; bin/routing_check.py checks at Stop.")
+            "worker's brief), or record a tool-side decision: python3 ~/.agents/bin/skill_event.py decline <skill> '<reason>'. "
+            "Keep routing decisions out of the chat reply; bin/routing_check.py checks at Stop.")
 
 
 # ------------------------------------------------------------------ transcript side
@@ -285,6 +286,8 @@ def _honored(m, later):
         if declined.search(req["text"]):
             return True
         for name, tin, _ in req["uses"]:
+            if m['skill'] in _skill_event().declined(name,tin):
+                return True
             blob = json.dumps(tin)
             # A Skill call or a read of its SKILL.md on either host (bin/skill_event.py) runs it.
             if any(ran.split(":", 1)[-1] == short for ran in _skill_event().invoked(name, tin)):
@@ -345,8 +348,8 @@ def check(path, typed=None):
     if not reqs:
         return auth
     last = len(reqs) - 1
-    out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + "); invoke it or write "
-           "`Not using /" + m["skill"] + ": <reason>`" for i, m, ok in rows if i == last and not ok]
+    out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + "); invoke it or record "
+           "python3 ~/.agents/bin/skill_event.py decline " + m["skill"] + " '<reason>' in tool context" for i, m, ok in rows if i == last and not ok]
     return out + auth
 
 

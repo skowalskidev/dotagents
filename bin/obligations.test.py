@@ -329,7 +329,7 @@ os.environ["CLAUDE_PROJECT_DIR"] = str(rr)
 ob.hook({"hook_event_name": "UserPromptSubmit", "session_id": "r1", "cwd": str(rr),
          "prompt": '<hc from="box/t9">REPORT TO ORCHESTRATOR: #1923 READY: walk link https://walk.test/1923 for Simon</hc>'
                    '<hc from="box/t4">done, preserved: 0fddb7db0</hc>'})
-check([r.get("relay") for r in ob.store_rows(rr)] == [True, False],
+check([r.get("relay") for r in ob.store_rows(rr)] == [True],
       f"a READY report is marked for relay, a plain done is not: {ob.store_rows(rr)}")
 trr = rr / "t.jsonl"
 trr.write_text("\n".join(json.dumps(e) for e in [
@@ -561,6 +561,10 @@ with patch.object(ob, 'refused_config', return_value=[]):
     sched.save(r, [task])
     s = snap(r)
     check(ob.continuation_gate(s, '') == '', f'armed CronList-mirrored cron allows: {ob.continuation_gate(s, "")}')
+    linked_note = {"id":"work","reason":"scheduled: task cron1 runs tomorrow"}
+    check(ob.armed_wake(linked_note,s), "a recorded scheduling note links an armed task")
+    check(not ob.armed_wake({**linked_note, "reason":"scheduled: task cron12 runs tomorrow"},s),
+          "a similar identifier cannot borrow coverage")
     sched.save(r, [{**task, 'listed_session': None}])
     check('work' in ob.continuation_gate(snap(r), ''), 'persisted unmirrored cron refuses')
     sched.on_list(r, {'session_id': 'strict', 'tool_response': {'jobs': [{'id': 'cron1'}]}})
@@ -639,7 +643,7 @@ for ev in ('UserPromptSubmit', 'Stop'):
     with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
         ob.hook({'hook_event_name': ev, 'session_id': 'strict', 'cwd': str(r), 'stop_hook_active': True,
                  'last_assistant_message': 'No action needed'})
-        check(ob.store_state(r)[0]['work']['state'] == 'closed', ev + ' reconciles merged PR')
+        check(ob.store_state(r)[0]['work']['state'] == ('closed' if ev == 'Stop' else 'open'), ev + ' checks PRs only at Stop')
 r = fixture()
 with patch.dict(os.environ, OBLIGATIONS_PR_STATES=json.dumps({'2261': 'MERGED'}), OBLIGATIONS_LIVE='[]'):
     ob.heartbeat(r, 'strict', 't1')
@@ -882,8 +886,19 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
         except SystemExit:
             return True
         return False
-    snap = ob.ObligationSnapshot(root, 'proof', terminal='t1')
-    ob.capture_symptom(snap, report)
+    proof_snapshot = ob.ObligationSnapshot(root, 'proof', terminal='t1')
+    with patch.object(ob.ObligationSnapshot, 'observe', side_effect=AssertionError('remote probe on intake')):
+        for envelope in ('<pasted_content>'+report+'</pasted_content>',
+                         '<hc from="peer">'+report+'</hc>', '<status-update>'+report+'</status-update>',
+                         'Message Type: MESSAGE\nPayload: '+report, '> '+report):
+            ob._hook(dict(hook_event_name='UserPromptSubmit', cwd=directory, session_id='proof', prompt=envelope))
+            transcript = root / 'relay.jsonl'
+            transcript.write_text(json.dumps(dict(type='user', message=dict(content=envelope)))+'\n')
+            check(not ob.current_report(ob.ObligationSnapshot(root, 'proof', transcript=str(transcript))),
+                  'transport envelope cannot corroborate a human report')
+        check(not any(r.get('source') == 'symptom' for r in ob.store_rows(root)),
+              'normal prompt intake ignores peer, paste, status and quoted text')
+        ob._hook(dict(hook_event_name='UserPromptSubmit', cwd=directory, session_id='proof', prompt=report))
     ident = ob.symptom_id('proof', report)
     def item():
         return ob.store_state(root)[0][ident]
@@ -921,13 +936,31 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
     ordinary = command('add', 'archive the note', '--next', 'archive')
     command('close', ordinary['id'], '--evidence', 'archived')
     check(ob.store_state(root)[0][ordinary['id']]['state'] == 'closed', 'ordinary closure unaffected')
-    snap.refresh()
+    proof_snapshot.refresh()
     with patch.object(ob,'_stop_mark',return_value=root/'receipt.json'), patch.object(ob,'refused_config',return_value=[]):
-        snap.current_report = 'archive a note'
-        check(not ob.continuation_gate(snap, 'Done.'), 'unrelated task completion stays quiet')
-        snap.current_report = report
-        check('Live verification' in ob.continuation_gate(snap, 'Fixed.'), 'false fixed claim is refused')
-        check(not ob.continuation_gate(snap, f'{ident} fixed.'), 'unchanged live-proof reminder stays quiet')
+        proof_snapshot.current_report = 'archive a note'
+        check(not ob.continuation_gate(proof_snapshot, 'Done.'), 'unrelated task completion stays quiet')
+        proof_snapshot.current_report = report
+        check('Live verification' in ob.continuation_gate(proof_snapshot, 'Fixed.'), 'false fixed claim is refused')
+        check(not ob.continuation_gate(proof_snapshot, f'{ident} fixed.'), 'unchanged live-proof reminder stays quiet')
+
+# A normal prompt folds the store once and spends no live observation budget.
+r = fixture(pr='')
+with patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
+    ob.hook({"hook_event_name":"UserPromptSubmit","session_id":"strict","cwd":str(r),"prompt":"continue"})
+    check(folds.call_count == 1 and observe.call_count == 0, "ordinary prompt costs one local fold, zero observations")
+
+for body, expected in (("PASS standard checks", False), ("done, preserved: abcdef1", False),
+                       ("REPORT TO ORCHESTRATOR: please review output", True),
+                       ("DATA REQUEST: sample data", True), ("READY: walk link https://example.test/walk", True)):
+    rows = ob.record_handoffs(r, '<hc from="box/t3">'+body+'</hc>', "strict")
+    check(bool(rows) == expected, "classify worker report "+body)
+s = snap(r)
+ob.settle_report_deliveries(s, "> box/t3 is ready")
+check(sum(row.get("source")=="handoff" for row in s.rows)==3,"quoted report never settles delivery")
+ob.settle_report_deliveries(s, "box/t3 delivered its walk link https://example.test/walk")
+check(sum(row.get("source")=="handoff" for row in s.rows)==2 and any(row["id"]=="work" for row in s.rows),
+      "delivering a report preserves underlying work, explicit requests and data requests")
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

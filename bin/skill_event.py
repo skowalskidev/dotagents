@@ -125,3 +125,38 @@ def invoked(tool_name, tool_input):
     if tool_name in SHELLS:
         return list(dict.fromkeys(_shell_reads(str(tin.get("command", tin.get("cmd", ""))))))
     return []
+
+
+def declined(tool_name, tool_input):
+    """A tool-side decline explains a routing decision without recording a skill invocation."""
+    if tool_name not in SHELLS or not isinstance(tool_input, dict):
+        return []
+    command = str(tool_input.get("command", tool_input.get("cmd", "")))
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return []
+    if words and re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(words[0]).name):
+        words = words[1:]
+    if len(words) != 4 or words[1] != "decline":
+        return []
+    script, _, name, reason = words
+    if script not in ("~/.agents/bin/skill_event.py", str(Path.home() / ".agents/bin/skill_event.py")):
+        return []
+    skill = name.lstrip("/")
+    return [skill] if re.fullmatch(r"sk(?:-work)?:[a-z0-9-]+", skill) and reason.strip() else []
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="Record a skill decision in tool context.")
+    parser.add_argument("action", choices=["decline"])
+    parser.add_argument("skill")
+    parser.add_argument("reason")
+    args = parser.parse_args()
+    skill = args.skill.lstrip("/")
+    if not re.fullmatch(r"sk(?:-work)?:[a-z0-9-]+", skill) or not args.reason.strip():
+        parser.error("skill and reason are required")
+    print(json.dumps({"skill": skill, "decision": "declined", "reason": args.reason}))
