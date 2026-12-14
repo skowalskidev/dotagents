@@ -523,6 +523,7 @@ with patch.object(ob, 'refused_config', return_value=[]):
     check(ob.continuation_gate(s, 'Action needed: approve #2261 production write') == '', f'all Simon-only items named allows: {ob.continuation_gate(s, "Action needed: approve #2261 production write")}')
     check(ob.continuation_gate(s, 'Action needed: approvals\n\n1. Approve #2261 production write') == '',
           'CommonMark blank line before the named action list remains inside the block')
+    ob.reset_human_delivery(r, 'strict', 'show me the next step', [])
     check('work' in ob.continuation_gate(s, 'Action needed: approve #9999'), 'unrelated Action needed cannot waive an item')
     check('work' in ob.continuation_gate(s, 'Action needed: approve #9999\n\n#2261 is waiting'), 'naming outside Action needed block refuses')
     ob.store_add(r, {'t': 'open', 'id': 'foreign', 'owner': 't2', 'session': 'another-session',
@@ -741,11 +742,11 @@ with patch.object(ob, 'refused_config', return_value=[]):
     ob.store_add(r, {'t': 'open', 'id': 'new-human', 'session': 'strict', 'owner': 'simon', 'source': 'promise',
                      'item': 'approve new production write', 'next': 'approve it', 'pr': ''})
     s = snap(r)
-    check('new-human' in ob.continuation_gate(s, five_lines), 'new Simon item still requires per-item naming')
+    check(ob.continuation_gate(s, five_lines) == '', 'open pointer delivers the complete new Simon item list')
     named = 'Action needed: approve new-human production write.\n- Older asks: obligations.py open'
     check(ob.continuation_gate(s, named) == '', 'named new item plus older-items pointer allows')
-    check('obligations.py open' in ob.continuation_gate(s, 'Action needed: approve new-human production write'),
-          'new items plus old Simon asks require a pointer for the old group')
+    check(ob.continuation_gate(s, 'Unchanged.') == '',
+          'acknowledged old and new Simon asks need no reprinted block')
     r = fixture(next="waiting on Simon's #2261 phone walk")
     s = snap(r, [IDLE])
     check(ob.continuation_gate(s, 'Action needed: complete the #2261 phone walk') == '',

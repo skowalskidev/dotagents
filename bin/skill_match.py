@@ -131,8 +131,30 @@ def question_only(prompt):
         r"^\s*(fix|add|build|make|change|update|land|ship|run|create|remove|delete|merge|deploy|implement)\b", text, re.I | re.M)
 
 
+def request_text(prompt):
+    """Match requests outside quoted evidence and generated hook/status lines."""
+    lines, fence = [], None
+    for line in (prompt or '').splitlines():
+        marker = re.match(r'^\s*(`{3,}|~{3,})', line)
+        if marker:
+            if fence is None:
+                fence = marker[1][0]
+            elif marker[1][0] == fence:
+                fence = None
+            continue
+        if fence or re.match(r'^\s*>', line):
+            continue
+        if re.match(r'^\s*(?:[-*]\s*)?(?:SKILLS REQUIRED\b|(?:Stop|PreToolUse|PostToolUse|UserPromptSubmit)'
+                    r'(?:[ :].*)?hook\b|Stop hook output\b|PR evidence\s+\d+/\d+\b|'
+                    r'Open work prevents Stop\b|STOP KPI MISS\b|SESSION WAKE\b|HEARTBEAT\b|Block \d+ of \d+)', line, re.I):
+            continue
+        lines.append(line)
+    return '\n'.join(lines)
+
+
 def match(prompt, catalog=None):
     """[{skill, why, signal?}] the prompt requires, strongest source first, one entry per skill."""
+    prompt = request_text(prompt)
     catalog = skills() if catalog is None else catalog
     known = {s["name"] for s in catalog}
     found, seen = [], set()

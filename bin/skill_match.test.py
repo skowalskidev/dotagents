@@ -57,6 +57,14 @@ class SkillMatchTests(unittest.TestCase):
                 result("rec1", "recorded fail for slack/codex-app at now"),
                 *after]
 
+    def test_pasted_hook_status_does_not_request_screenshot_work(self):
+        for prompt in ('Stop hook output:\nPR evidence 17/17 PASS #1708 mobile screenshots',
+                       'Fix hook trigger:\n```\nSKILLS REQUIRED: /sk:ship-screenshot-changes\nPR evidence 17/17 #1708 mobile screenshots\n```',
+                       '> PR #1708 has no mobile screenshots or recordings, add them'):
+            self.assertNotIn('sk:ship-screenshot-changes', [r['skill'] for r in sm.match(prompt)], prompt)
+        self.assertIn('sk:ship-screenshot-changes', [r['skill'] for r in sm.match(
+            'PR #1708 has no mobile screenshots or recordings, add them')])
+
     def test_a_slack_read_that_asks_for_sign_in_with_routes_untried_flags(self):
         rows = sm.check(self.transcript(self.slack_read(say("Please run /mcp and sign in to Slack, then I'll read it."))))
         self.assertTrue(any(r.startswith("connector ladder:") and "slack/chrome-web" in r for r in rows), rows)

@@ -43,6 +43,134 @@ class Progress(unittest.TestCase):
         self.addCleanup(self.stop_mark.stop)
         self.term = dict(address='box/t7', name='walk', agent='codex', state='live', status='working', turn=12)
 
+    def human_snapshot(self):
+        from types import SimpleNamespace
+        row = dict(id='h1', owner='simon', session='s1', source='handoff', status='simon',
+                   item='review PR', pr='101', next='merge #101', since=1)
+        return SimpleNamespace(root=self.root, sid='s1', rows=[row], now=100, tasks=[],
+                               terminal='t1', terms=[], transcript='', refused=[])
+
+    def test_human_delivery_receipt_survives_quiet_turn_and_resets(self):
+        snap = self.human_snapshot()
+        self.assertEqual(ob.continuation_gate(snap, 'Action needed: merge #101'), '')
+        for _ in range(5):
+            self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'), '')
+        self.assertEqual(ob.stop_miss_notice('s1'), '')
+        snap.rows[0]['next'] = 'walk the changed #101 head'
+        self.assertIn('h1', ob.continuation_gate(snap, 'Unchanged.'))
+        self.assertEqual(ob.continuation_gate(snap, 'Action needed: walk #101'), '')
+        ob.reset_human_delivery(self.root, 's1', 'okay', [])
+        self.assertIn('h1', ob.continuation_gate(snap, 'Unchanged.'))
+
+    def test_open_pointer_delivers_all_human_items_and_background_keeps_receipt(self):
+        snap = self.human_snapshot()
+        self.assertEqual(ob.continuation_gate(snap, 'Action needed: see `obligations.py open`'), '')
+        for prompt in ('<hc from="t9">PASS #101</hc>', st.wake_prompt('s1')):
+            ob.reset_human_delivery(self.root, 's1', prompt, [])
+            self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'), '')
+
+    def test_reconcile_projects_existing_id_without_duplicate(self):
+        ob.store_add(self.root, dict(t='open', id='p123abc', owner='simon', source='promise',
+                                     item='one click link', next='approve the link', session='s1'))
+        ledger = ('## 2026-12-14T00:00:00Z · reconcile\n<!-- session: s1 -->\n'
+                  '- one click link p123abc -> blocked: Simon approves | owner: simon\n')
+        with patch.dict(os.environ, OBLIGATIONS_PR_STATES='{}', OBLIGATIONS_LIVE='[]'):
+            rows, _ = ob.collect(self.root, ledger, 's1', include_old=True, complete=True, facts={})
+        self.assertEqual([r['id'] for r in rows], ['p123abc'])
+        # A human blocker without an existing id remains a real obligation.
+        rows, _ = ob.collect(self.root, ledger.replace('p123abc', 'unique'), 's1', include_old=True,
+                             complete=True, facts={})
+        self.assertEqual(len(rows), 2)
+
+    def test_reconcile_status_aliases_reuse_existing_human_items(self):
+        for ident, item in [('p1','seven PRs conflicting again main abcdef12 added quiz migration'),
+                            ('p2',"Timesheet note one click link checkout on link doesn't work")]:
+            ob.store_add(self.root,dict(t='open',id=ident,source='promise',owner='simon',session='s1',
+                                        item=item,next='Simon chooses'))
+        ledger=('## 2026-12-14T00:00:00Z · reconcile\n<!-- session: s1 -->\n'
+                '- main abcdef12 quiz migration -> blocked: Simon merges | owner: simon\n'
+                "- one click link checkout on link doesn't work -> blocked: Simon chooses | owner: simon\n")
+        rows,_=ob.collect(self.root,ledger,'s1',complete=True,include_old=True,facts={})
+        self.assertEqual([r['id'] for r in rows], ['p1','p2'])
+        ob.store_add(self.root,dict(t='close',id='p2',session='s1',evidence='resolved'))
+        self.assertEqual([r['id'] for r in ob.collect(self.root,ledger,'s1',complete=True,include_old=True,facts={})[0]],['p1'])
+
+    def test_worker_reports_share_pr_step_without_losing_followup(self):
+        for ident, sender in [('h1','t7'), ('h2','t8')]:
+            ob.store_add(self.root, dict(t='open', id=ident, source='handoff', owner='simon', session='s1',
+                                         item=sender+' gate PASS #101', pr='101', next='merge #101', **{'from':sender}))
+        ob.store_add(self.root, dict(t='open', id='p1', source='promise', owner='simon', session='s1',
+                                     item='smoke #101 after deploy', pr='101', next='approve production smoke'))
+        rows, _ = ob.collect(self.root, '', 's1', include_old=True, complete=True, facts={})
+        self.assertEqual(len([r for r in rows if r['source']=='handoff']), 1)
+        self.assertIn('p1', [r['id'] for r in rows])
+
+    def test_completed_native_receipt_does_not_need_another_turn(self):
+        receipt = dict(started=True, status='done')
+        self.assertEqual(wl.send_receipt({'stdout':json.dumps(receipt)}), receipt)
+        with patch.object(wl, 'hc_json', side_effect=AssertionError('completed receipt needs no polling')):
+            self.assertTrue(wl.confirm_send('box/t7', 'finish', before=12, already_sent=True,
+                                           observe_only=True, receipt=receipt)['delivered'])
+        self.assertIsNone(wl.send_receipt(dict(started=True, status='working')))
+        self.assertIsNone(wl.send_receipt(dict(receipt, error='failed')))
+
+    def test_self_scheduled_work_needs_no_second_wake_but_overdue_does(self):
+        at = dt.datetime(2026,12,14,12)
+        with patch.object(st, 'now', return_value=at):
+            st.on_create(self.root, dict(session_id='s1', tool_input=dict(cron='0 13 * * *',
+                         prompt='check deployment', recurring=False), tool_response={'id':'job1'}))
+            st.on_list(self.root, dict(session_id='s1', tool_response=[{'id':'job1'}]))
+            row = dict(id='task-job1', source='scheduled', owner='t1', status='waiting',session='s1')
+            self.assertEqual(st.session_wake(self.root, 's1', [row]), '')
+        with patch.object(st, 'now', return_value=at.replace(hour=14)):
+            self.assertIn('CronCreate',st.session_wake(self.root, 's1', [row]))
+        with patch.object(st, 'now', return_value=at):
+            st.on_list(self.root, dict(session_id='s1',tool_response=[]))
+            self.assertIn('CronCreate',st.session_wake(self.root,'s1',[row]))
+
+    def test_unchanged_wake_is_skipped_but_changes_and_uncovered_work_are_not(self):
+        snap = self.human_snapshot()
+        task = dict(session='s1',status='pending',job_id='wake',recurring=True,prompt=st.wake_prompt('s1'))
+        snap.tasks = [(task,'pending',None)]
+        snap.prs = {'101':dict(state='OPEN',headRefOid='abcdef1')}
+        self.assertFalse(ob.quiet_session_wake(snap, task['prompt']))
+        self.assertTrue(ob.quiet_session_wake(snap, task['prompt']))
+        snap.prs['101']['headRefOid']='abcdef2'
+        self.assertFalse(ob.quiet_session_wake(snap, task['prompt']))
+        self.assertTrue(ob.quiet_session_wake(snap, task['prompt']))
+        snap.terms=[dict(address='t9',turn=7,status='done')]
+        self.assertFalse(ob.quiet_session_wake(snap, task['prompt']))
+        snap.rows[0].update(owner='orchestrator',next='finish it')
+        self.assertFalse(ob.quiet_session_wake(snap, task['prompt']))
+        self.assertFalse(ob.quiet_session_wake(snap, 'Simon asks a question'))
+
+    def test_report_folds_into_pr_merge_step(self):
+        ob.store_add(self.root, dict(t='open',id='merge',source='promise',owner='simon',session='s1',
+                                     item='merge #101',next='merge #101',pr='101'))
+        ob.store_add(self.root, dict(t='open',id='h1',source='handoff',owner='t1',session='s1',
+                                     item='gate PASS #101',next='review #101',pr='101'))
+        rows,_=ob.collect(self.root,'','s1',complete=True,include_old=True,facts={})
+        self.assertEqual([r['id'] for r in rows], ['merge'])
+
+    def test_migration_batch_rule_stops_main_churn_remerge(self):
+        source = Path(__file__).resolve().parents[1] / 'references/git-pr-deploy.md'
+        rule = source.read_text().split('NUMBER: one base merge per PR per merge prep.',1)[1].split('### Refresh',1)[0]
+        for phrase in ('one completed remerge pass','merge in order now','until Simon merges',
+                       'explicitly requests another pass','without claiming the old heads still merge cleanly'):
+            self.assertIn(phrase,rule)
+
+    def test_stop_after_prior_refusals_clears_stale_kpi_notice(self):
+        snap=self.human_snapshot()
+        with patch.object(ob,'event') as log:
+            for _ in range(3):
+                self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+            self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
+            self.assertEqual(ob.stop_miss_notice('s1'),'')
+            log.assert_not_called()
+
+    def test_wake_is_background_not_a_human_ask(self):
+        self.assertEqual(ob.own_words(st.wake_prompt('s1')), '')
+
     def test_queued_idle_is_wedged_even_when_status_says_working(self):
         r = wl.inspect_terminal(self.term, 'Messages to be submitted after next tool call\n› \n')
         self.assertEqual(r['verdict'], 'WEDGED')
@@ -123,9 +251,9 @@ class Progress(unittest.TestCase):
                          changes={'next': 'approve the changed price'}, ts=102))
             snap = ob.ObligationSnapshot(self.root, 's', now=103)
             self.assertIn('human', ob.continuation_gate(snap,
-                'Action needed: review decisions.\n- Older asks: obligations.py open'))
+                'Unchanged.'))
 
-    def test_open_and_stop_share_unreconciled_wake_ask_ids(self):
+    def test_old_recorded_wakes_create_no_ask_debt_in_either_view(self):
         text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'
                 'SESSION WAKE [cron123]: inspect all open owners\n```\n')
         with patch.object(ob, '_ledger_text', return_value=text), \
@@ -133,17 +261,12 @@ class Progress(unittest.TestCase):
             rows, _ = ob.collect(self.root, text, 's', facts={})
             snap = ob.ObligationSnapshot(self.root, 's')
             self.assertEqual([r['id'] for r in rows], [r['id'] for r in snap.rows])
-            self.assertTrue(any(r['id'].startswith('ask-') for r in rows))
+            self.assertEqual(rows, [])
             ledger = self.root / '.context/intent-ledger.md'
             ledger.parent.mkdir(exist_ok=True)
             ledger.write_text(text)
-            with patch.object(ob, 'registered', return_value=[ledger]), \
-                    patch.object(ob, 'live_terminals', return_value=[]):
-                self.assertEqual(len(ob.index()), 1)
-            ob.store_add(self.root, dict(t='close', id=rows[0]['id'], ts=snap.now,
-                                        session='s', evidence='wake verified'))
-            self.assertEqual(ob.collect(self.root, text, 's', facts={})[0], [])
-            self.assertEqual(ob.ObligationSnapshot(self.root, 's').rows, [])
+            with patch.object(ob, 'registered', return_value=[ledger]), patch.object(ob, 'live_terminals', return_value=[]):
+                self.assertEqual(ob.index(), [])
 
     def test_unreconciled_ask_updated_to_human_is_grouped_as_human(self):
         text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'

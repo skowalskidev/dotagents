@@ -395,8 +395,10 @@ def store_state(root):
     for r in store_rows(root):
         t = r.get("t")
         if t == "open":
-            for o in items.values():  # a newer hand-back from the same sender on the same PR replaces the old one
-                if o["state"] == "open" and o.get("pr") and o.get("pr") == r.get("pr") and o.get("from") == r.get("from"):
+            for o in items.values():  # reports share one PR next step within their owning session
+                if (o["state"] in ("open", "blocked") and o.get("source") == r.get("source") == "handoff"
+                        and o.get("pr") and o.get("pr") == r.get("pr")
+                        and o.get("session", "") == r.get("session", "")):
                     o["state"] = "superseded"
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
         elif t in ("close", "block", "update"):
@@ -576,6 +578,18 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         return d
 
     for d in rows:
+        # Reconcile is a view of the existing event, not a new work order. Keep unlinked blockers.
+        reference = d["item"] + " " + d.get("next", "")
+        candidates = [o for o in items.values() if not session or not o.get('session')
+                      or session in (o.get('session'), o.get('touched_session'))]
+        direct = [o for o in candidates if _named({'id': o['id']}, reference)]
+        # A status-only human blocker can also cite the same immutable head or quoted ask.
+        words = re.findall(r"[a-z0-9]+", d['item'].lower())
+        aliases = [o for o in candidates if o.get('source') != 'handoff' and d.get('state') == 'blocked' and waits_on_simon(d)
+                   and (set(SHA_RE.findall(d['item'])) & set(SHA_RE.findall(o.get('item', '') + ' ' + o.get('next', '')))
+                        or len(words) >= 4 and ' '.join(words) in ' '.join(re.findall(r"[a-z0-9]+", o.get('item', '').lower())))]
+        if direct or len(aliases) == 1:
+            continue
         if not complete and d["pr"] and prs.get(d["pr"]) in ("MERGED", "CLOSED") and not LONG_RUNNING.search(d["item"] + d["next"]) \
                 and not (d["when"] and d["when"][0] == "time"):
             continue
@@ -667,6 +681,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
               "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
               "since": ask["ts"]}, "waiting")
+    canonical = {(r.get('session', ''), r['pr']) for r in out if r.get('pr') and r.get('source') != 'handoff'
+                 and not LONG_RUNNING.search(r.get('item', '') + ' ' + r.get('next', ''))}
+    out = [r for r in out if not (r.get('source') == 'handoff' and (r.get('session', ''), r.get('pr')) in canonical)]
     return out, old
 
 
@@ -872,7 +889,8 @@ def _wake_armed(snapshot):
 def armed_wake(row, snapshot):
     for t, kind, _ in snapshot.tasks:
         linked = row["id"] == "task-" + str(t.get("id")) or row.get("task_id") in (t.get("id"), t.get("job_id")) and row.get("task_id")
-        if linked and kind == "pending" and t.get("armed_session") == snapshot.sid and t.get("listed_session") == snapshot.sid:
+        import scheduled_tasks
+        if linked and scheduled_tasks.task_covers(row, snapshot.sid, t):
             return True
     wake = row.get("wake") or {}
     if wake.get("kind") == "gh-event" and wake.get("expires", 0) > snapshot.now:
@@ -1019,12 +1037,7 @@ def bounded_stop(snapshot, findings):
     path = _stop_mark(snapshot.sid)
     findings = sorted(set(findings))
     if not findings:
-        old = mark
-        if old.get("pending_notice"):
-            old.update(digest="", n=0, logged=False)
-            atomic_file.write_text(path, json.dumps(old))
-        else:
-            path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
         return ""
     count = mark["n"]
     mark["findings"] = findings
@@ -1067,6 +1080,50 @@ def session_wake_requirement(snapshot):
     return scheduled_tasks.session_wake(snapshot.root, snapshot.sid, snapshot.rows)
 
 
+def quiet_session_wake(snapshot, prompt):
+    """Drop only a proven infrastructure wake with no changed facts and no uncovered agent work."""
+    import hashlib
+    import scheduled_tasks
+    if not any(t.get('session') == snapshot.sid and t.get('status') == 'pending'
+               and t.get('job_id') and t.get('recurring') and t.get('prompt', '').startswith('SESSION WAKE [')
+               and scheduled_tasks.norm(t['prompt']) == scheduled_tasks.norm(prompt or '')
+               for t, _, _ in snapshot.tasks):
+        return False
+    owned = [r for r in snapshot.rows if session_item(r, snapshot.sid)]
+    if (refused_config(snapshot) or any(not waits_on_simon(r) and not armed_wake(r, snapshot) for r in owned)
+            or any(r.get('pr') and str(r['pr']) not in snapshot.prs for r in owned)):
+        return False
+    rows = [{k:r.get(k) for k in ('id','owner','next','state','status','head','reason','report','since')} for r in owned]
+    # Native turn counters and inventory capture unread worker activity without retaining screen text.
+    if snapshot.terms is None:
+        return False
+    workers = [{k:t.get(k) for k in ('address','agent','state','status','turn')} for t in snapshot.terms
+               if t.get('address') != snapshot.terminal]
+    digest = hashlib.sha256(json.dumps([rows, snapshot.prs, workers], sort_keys=True).encode()).hexdigest()
+    path = _stop_mark(snapshot.sid).with_suffix('.wake.json')
+    try:
+        previous = path.read_text()
+    except OSError:
+        previous = ''
+    import atomic_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, digest)
+    return previous == digest
+
+
+def reset_human_delivery(root, sid, prompt, tasks):
+    """A new human message reopens presentation, never authorizes the pending action."""
+    import scheduled_tasks
+    text = (prompt or "").strip()
+    if (not text or text.startswith('SESSION WAKE [') or
+            any(scheduled_tasks.norm(t.get('prompt', '')) == scheduled_tasks.norm(text)
+                for t, _, _ in tasks) or
+            not (own_words(text) or ACK.fullmatch(text))):
+        return
+    _stop_mark(sid).with_suffix('.simon.json').unlink(missing_ok=True)
+    _stop_mark(sid).with_suffix('.wake.json').unlink(missing_ok=True)
+
+
 def continuation_gate(snapshot, said, require_wake=False):
     """Session-owned items need their own next actor or wake, with bounded intervention."""
     begin_stop(snapshot)
@@ -1087,10 +1144,10 @@ def continuation_gate(snapshot, said, require_wake=False):
     def human_key(row):
         # Retain only fingerprints. A receipt acknowledges presentation, never grants permission.
         data = [str(snapshot.root.resolve()), row.get('id'), row.get('item'), row.get('next'),
-                row.get('owner'), row.get('pr'), row.get('head'), row.get('since'), row.get('reason')]
+                row.get('owner'), row.get('pr'), row.get('head'), row.get('since'), row.get('reason'), row.get('state'), row.get('status')]
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
     human_keys = {str(r['id']): human_key(r) for r in snapshot.rows
-                  if session_item(r, snapshot.sid) and waits_on_simon(r)}
+                  if waits_on_simon(r)}
     acknowledged = {k: v for k, v in acknowledged.items() if human_keys.get(k) == v}
     old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
     own_simon = False
@@ -1100,11 +1157,10 @@ def continuation_gate(snapshot, said, require_wake=False):
         label = f"{r['id']} ({r['item']})"
         if waits_on_simon(r):
             own_simon = True
-            if _named(r, action) and action_surfaced(action):
+            if action_surfaced(action) and (_named(r, action) or "obligations.py open" in action):
                 acknowledged[str(r['id'])] = human_key(r)
                 continue
-            if (acknowledged.get(str(r['id'])) == human_key(r) and action_surfaced(action)
-                    and "obligations.py open" in action):
+            if acknowledged.get(str(r['id'])) == human_key(r):
                 continue
             findings.append(f"{label}: next: name Simon's exact step in the Action needed block")
             continue
@@ -1137,7 +1193,9 @@ def continuation_gate(snapshot, said, require_wake=False):
         if eta and sub and sub.get("verdict") == "RUNNING" and (_local(sub.get("last_at")) or 0) >= (start or snapshot.now):
             continue
         findings.append(f"{label}: next: {r.get('next') or 'do the step'}; prove a busy owner with ETA or arm its wake")
-    if own_simon and old_simon and "obligations.py open" not in action:
+    if "obligations.py open" in action and action_surfaced(action):
+        acknowledged.update(human_keys)
+    elif own_simon and any(acknowledged.get(str(r['id'])) != human_key(r) for r in old_simon):
         findings.append("Unchanged Simon asks: next: add an obligations.py open pointer in Action needed for the older items")
     import atomic_file
     ack_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1412,7 +1470,7 @@ ASK_KIND = re.compile(
     r"\b(?:prod(?:uction)?|live users?|paid|billable|credits?|spend|uninstall\w*|delet\w+|eras\w+|wip\w+|drop|force[- ]push"
     r"|passwords?|2fa|credentials?|sign[- ]?in|log[- ]?in|send|post|dm|e-?mail|publish|submit for review|teammate'?s?"
     r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
-BACKGROUND_PROMPT = ("<hc", "<task-notification")
+BACKGROUND_PROMPT = ("<hc", "<task-notification", "SESSION WAKE [")
 
 
 def _strip_quoted(text):
@@ -1686,6 +1744,8 @@ def hook(payload):
         if ev == "Stop":
             mark = begin_stop(snapshot)
             if mark["n"] > HEARTBEAT_MAX_BLOCKS:
+                if not refused_config(snapshot) and all(waits_on_simon(r) for r in snapshot.rows):
+                    return continuation_gate(snapshot, str(payload.get('last_assistant_message') or ''))
                 bounded_stop(snapshot, mark["findings"] or mark["ids"])
                 return ""  # A remote timeout cannot prevent the fourth attempt from allowing Stop.
         snapshot.observe()
@@ -1697,6 +1757,10 @@ def hook(payload):
         if reason:
             return json.dumps({"decision": "block", "reason": reason})
     if ev == "UserPromptSubmit":
+        reset_human_delivery(root, sid, str(payload.get("prompt") or ""), snapshot.tasks)
+        if quiet_session_wake(snapshot, str(payload.get("prompt") or "")):
+            return json.dumps({"decision": "block", "reason": "", "suppressOutput": True,
+                               "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}})
         record_handoffs(root, str(payload.get("prompt") or ""), sid)
         rows = snapshot.rows
         text = overdue_text(rows)
@@ -1927,7 +1991,7 @@ STOP = set("the and for that this with you your are was but not have has had its
 def own_words(text):
     """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
     s = NOT_SIMON.sub("", text or "").strip()
-    return "" if not s or PEER_OPENER.search(s) or ACK.match(s) else s
+    return "" if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or ACK.match(s) else s
 
 
 LIST_MAX = 1200  # a longer prompt with a list is a pasted document (a handoff, a report), one row

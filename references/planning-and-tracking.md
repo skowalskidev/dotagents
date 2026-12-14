@@ -322,13 +322,23 @@ probe proves neither completion nor a dead owner. Manual close remains for judge
 DO check Stop, including `stop_hook_active`, against items this session created, re-owned or touched.
 An untagged legacy row stays outside this session's gate until a session-tagged update or named worker
 report touches it. Each in-scope item needs one of:
-- A Simon-only ask created or re-dated this session, named in the final reply's `Action needed:` block.
-  Group unchanged older asks behind an `obligations.py open` pointer. A terminal idle while blocked
-  on Simon, or whose next step names Simon, is a human wait rather than actionable idle work.
+- A Simon-only ask delivered once in `Action needed:`, either named or through `obligations.py open`.
+  Keep its presentation receipt until its state, owner, next step or head changes, or Simon sends a
+  message. An unchanged background turn ends with one line or no reply; it requires no repeated block.
+  A terminal idle while blocked on Simon is a human wait rather than actionable idle work.
 - A live owner proven busy now by `bin/worker_liveness.py` and a non-idle Herdr screen, with an ETA
   on the item's line. The orchestrator's own working turn cannot count as its future worker.
 - A matching armed wake: CronCreate followed by CronList, a live background `gh event listen`, or
   the session's pending quota checkpoint and native timer. A saved promise alone supplies no wake.
+
+DO project a reconcile line referencing an existing obligation id onto that item; keep a new
+unlinked human blocker visible. Fold worker reports into the PR's existing merge/review step, one
+report thread per PR and session, while retaining separate post-deploy checks.
+DO require a session wake only for agent work without its own verified future cron. An overdue,
+unlisted, cancelled or fired-without-result job supplies no coverage. Skip an unchanged infrastructure
+wake after checking PR heads, worker activity and obligations; unknown probes keep the wake active.
+TEST: `bin/observed_progress.test.py` replays delivery, changed facts, duplicate reports, linked
+reconciles, cron coverage and unchanged wakes; infrastructure wakes create no human ask debt.
 
 DO link timed follow-ups with `obligations.py add "<item>" --next "<action>" --task <task-id>`;
 ledger clauses use `when: task:<task-id>`. Bind an existing event wait with

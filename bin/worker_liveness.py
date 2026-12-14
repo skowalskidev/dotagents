@@ -318,6 +318,10 @@ def confirm_send(address, text, run=subprocess.run, sleep=time.sleep, polls=2, b
     for attempt in range(1 if observe_only else 2):
         if not (already_sent and attempt == 0):
             receipt = query(["send", *send_options, address, text], 3)
+        receipt = send_receipt(receipt)
+        if receipt and receipt.get('started') is True and receipt.get('status') == 'done':
+            return {"delivered": True, "address": address, "turn": receipt.get('turn', baseline),
+                    "receipt": receipt, "completed": True}
         accepted = isinstance(receipt, dict) and isinstance(receipt.get('turn'), int) and not receipt.get('error')
         send_turn = receipt['turn'] if accepted else None
         for _ in range(polls):
@@ -372,12 +376,13 @@ def dispatch(address, text, **kwargs):
 
 
 def send_receipt(value):
-    """Only an actual accepted SendResult is evidence, never started:true or a tool exit alone."""
+    """Accept native completion or a turn receipt; started:true alone is never completion."""
     if isinstance(value, dict):
-        if isinstance(value.get('turn'), int) and not value.get('error'):
-            return value
         if value.get('error') or value.get('exit_code', value.get('exitCode', 0)):
             return None
+        if (isinstance(value.get('turn'), int) or
+                value.get('started') is True and value.get('status') == 'done'):
+            return value
         for key in ('stdout', 'output', 'text'):
             if key in value:
                 return send_receipt(value[key])

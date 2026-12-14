@@ -54,32 +54,49 @@ WAKE_CRON = '*/30 * * * *'
 def wake_prompt(sid):
     return (f'SESSION WAKE [{sid}]: reconcile all open obligations, workers, PRs and the land queue. '
             'Read worker screens and unread reports; relaunch WEDGED owners; continue every agent-owned item. '
-            'Remove this recurring wake with CronDelete only when no agent-owned item remains.')
+            'Remove this recurring wake with CronDelete when no uncovered agent-owned item remains; a verified future cron covers its own item. Finish unchanged wakes silently.')
+
+
+def is_wake_prompt(prompt, sid):
+    """The session marker identifies infrastructure independently of editable prompt wording."""
+    return bool(sid and str(prompt or '').startswith(f'SESSION WAKE [{sid}]:'))
 
 
 def wake_armed(root, sid, tasks=None):
     """This session's recurring SESSION WAKE cron is armed by an actual CronCreate receipt and still due."""
     tasks = load(Path(root)) if tasks is None else tasks
-    return any(t.get('session') == sid and t.get('status') == 'pending' and t.get('prompt') == wake_prompt(sid)
+    return any(t.get('session') == sid and t.get('status') == 'pending' and is_wake_prompt(t.get('prompt'), sid)
                and t.get('armed_session') == sid and t.get('job_id') and t.get('cron') == WAKE_CRON
                and t.get('recurring') and state(t, now())[0] in ('pending', 'overdue') for t in tasks)
+
+
+def task_covers(row, sid, task, at=None):
+    """A future same-session job covers its item only while native CronList proves it exists."""
+    linked = row.get('id') == 'task-' + str(task.get('id')) or bool(
+        row.get('task_id') and row['task_id'] in (task.get('id'), task.get('job_id')))
+    return bool(linked and task.get('status') == 'pending' and task.get('session') == sid
+                and task.get('armed_session') == sid and task.get('listed_session') == sid
+                and task.get('job_id') and state(task, at or now())[0] == 'pending'
+                and not (task.get('last_fired') and not task.get('result')))
 
 
 def session_wake(root, sid, rows):
     """Require an actual same-session CronCreate receipt; never fabricate a job from a saved intention."""
     if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         return ''
-    tasks = [t for t in load(Path(root)) if t.get('session') == sid and t.get('status') == 'pending'
-             and t.get('prompt') == wake_prompt(sid)]
+    all_tasks = load(Path(root))
+    tasks = [t for t in all_tasks if t.get('session') == sid and t.get('status') == 'pending'
+             and is_wake_prompt(t.get('prompt'), sid)]
     active = [r for r in rows if sid in (r.get('session'), r.get('touched_session')) and r.get('owner', '').lower() != 'simon'
               and r.get('status') not in ('simon', 'done', 'closed')
-              and not (r.get('source') == 'scheduled' and r.get('item', '').startswith('SESSION WAKE ['))]
+              and not (r.get('source') == 'scheduled' and r.get('item', '').startswith('SESSION WAKE ['))
+              and not any(task_covers(r, sid, t) for t in all_tasks)]
     if active:
         if wake_armed(root, sid, tasks):
             return ''
         return 'SESSION WAKE MISSING: run CronCreate ' + json.dumps(dict(cron=WAKE_CRON, prompt=wake_prompt(sid), recurring=True))
     if tasks:
-        return 'SESSION WAKE COMPLETE: no agent-owned items remain; run CronDelete for ' + ', '.join(str(t['job_id']) for t in tasks)
+        return 'SESSION WAKE COMPLETE: remaining items are human-owned or have their own armed cron; run CronDelete for ' + ', '.join(str(t['job_id']) for t in tasks)
     return ''
 
 
@@ -319,7 +336,8 @@ def on_prompt(root: Path, payload: dict) -> str:
             if not t.get("recurring"):
                 t["status"] = "done"
             changed = True
-            fired.append(str(t["id"]))
+            if not t['prompt'].startswith('SESSION WAKE ['):
+                fired.append(str(t["id"]))
     if changed:
         save(root, tasks)
     result_notice = ("Scheduled task fired: " + ", ".join(fired) +

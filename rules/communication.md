@@ -4,7 +4,8 @@
 
 Every message sent for Simon. Detail: `references/tldr-report-formats.md`.
 **DO make line 1 `Action needed: <the exact thing>` whenever ANYTHING waits on Simon, even on a status-only message;
-repeat it in every reply to Simon. `No action needed` only when nothing at all waits on him.
+repeat it on Simon's messages or changed outcomes. Delivered background waits follow
+`references/planning-and-tracking.md` § Open obligations. `No action needed` only when nothing waits on him.
 Above it goes the `Priority:` line while a priority is open (that file's § Priority line).
 Then one bullet per distinct issue or outcome, then ONE end block
 (`Questions` or `Your call`) with each ask as a numbered step naming the exact thing and its

@@ -1121,6 +1121,10 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         check(invoke("stop") == "", "An unchanged ledger repeatedly blocked Stop.")
         note("reconcile", "A verified; B and C remain open with next actions in the plan.")
         check(invoke("stop") == "", "A fresh reconciliation was rejected.")
+        before_wake = ledger.read_text()
+        check(invoke("submit", "SESSION WAKE [s1]: inspect all open work") == "",
+              "Infrastructure wake created reconciliation debt.")
+        check(ledger.read_text() == before_wake, "Infrastructure wake was recorded as Simon's ask.")
 
         out = invoke("submit", "Add D while B runs; retain C.")
         check("GAUNTLET UPDATE" in out, "A later request received no update reminder.")

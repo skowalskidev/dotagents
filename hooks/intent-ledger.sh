@@ -1025,6 +1025,8 @@ submit)
   [ "$nul" = "false" ] || { mark_unrecorded; exit 0; }
   prompt="$(jf '.prompt')" || { mark_unrecorded; exit 0; }
   [ -n "$prompt" ] || exit 0
+  # Infrastructure wakes are not Simon's asks and carry no new reconciliation debt.
+  case "$prompt" in "SESSION WAKE ["*) exit 0 ;; esac
 
   # Harness-injected prompts are not Simon's asks: a background-task completion arrives as a
   # UserPromptSubmit whose entire body is a <task-notification> block, and some prompts are only a

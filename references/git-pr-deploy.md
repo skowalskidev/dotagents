@@ -258,8 +258,14 @@ change the fix needs, and say which. Until merge prep, check the assembly with a
 writes nothing (`git merge-tree --write-tree --name-only origin/<default> HEAD`); a BEHIND merge state,
 a SessionStart "N behind" note or a migration number below the base's newest is never a reason to
 merge (renumber migrations only in the merge-prep merge).
-NUMBER: one base merge per PR per merge prep; a second only when the base moved again before the merge
-itself, then merge prep repeats on that head alone.
+NUMBER: one base merge per PR per merge prep. After one completed remerge pass over a migration
+batch, hand back "merge in order now" with the PR order and the heads checked. Hold further remerge
+passes until Simon merges that batch or explicitly requests another pass. A new main migration alone
+never restarts the batch, even when its ordering manifest conflicts again; report that changed fact
+without claiming the old heads still merge cleanly. Resume for a new regression or needed code change
+with its evidence, then check only the affected PRs.
+TEST: a second main migration after the hand-back produces no automatic remerge dispatch (the fix for
+an hourly migration change invalidating every prepared PR before the previous batch was merged).
 TEST: no PR in a run has a base merge between two review rounds without a named conflict or needed
 change (the fix for a two-PR stack whose base, 13 merges in a day with 6 new migrations, was merged
 in four times mid-review, each time renumbering migrations and rerunning all nine stages and CI on a
