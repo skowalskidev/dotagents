@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression tests for completion, concurrent updates and portable evidence."""
 import copy
+import base64
 from contextlib import contextmanager
 import importlib.util
 import json
@@ -29,6 +30,9 @@ try:
     HAVE_PLAYWRIGHT = True
 except ImportError:
     HAVE_PLAYWRIGHT = False
+    if os.environ.get('AGENT_REQUIRE_BROWSER_TESTS') == '1':
+        raise SystemExit('SETUP: Python Playwright is required for dashboard browser coverage; '
+                         'run remote-box-userspace.sh or uv run --with playwright python3 bin/workflow-dashboard.test.py')
 
 
 @contextmanager
@@ -1268,18 +1272,18 @@ class DashboardTests(unittest.TestCase):
         with workspace_fixture() as tmp:
             base = Path(tmp)
             png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
-            state = fixture()
+            state = passed()
             first = state['sections'][0]
-            first.update(id='one', title='One', status='done')
-            first['criteria'][0].update(passed=True, evidence='done')
+            first.update(id='one', title='One')
             second = copy.deepcopy(first)
             second.update(id='two', title='Two', status='todo')
             second['criteria'][0].update(passed=False, evidence='')
-            third = copy.deepcopy(first)
+            second['judge'] = {'verdict': 'pending'}
+            third = copy.deepcopy(second)
             third.update(id='three', title='Three', status='review')
-            third['criteria'][0].update(passed=False, evidence='')
-            third['target'] = {'kind': 'image', 'label': 'Proposal', 'data': 'data:image/png;base64,' + png}
-            third['current'] = {'kind': 'image', 'label': 'Current capture', 'data': 'data:image/png;base64,' + png}
+            (base / 'proposal.png').write_bytes(base64.b64decode(png))
+            third['target'] = {'kind': 'image', 'label': 'Proposal', 'path': 'proposal.png', 'source': 'Fixture'}
+            third['current'] = {'kind': 'image', 'label': 'Current capture', 'path': 'proposal.png', 'source': 'Fixture'}
             state['sections'] = [first, second, third]
             plan = base / 'task-plan.md'
             plan.write_text('```dashboard-state\n' + json.dumps(state) + '\n```\n')

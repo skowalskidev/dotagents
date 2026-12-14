@@ -530,8 +530,9 @@ def remote_suite(root, host, extra, timeout):
     """Run the suite for root's HEAD on host: a git bundle of the commits the host lacks goes over ssh into
     ~/.agents there, a detached worktree runs it, then both are removed. None when the host cannot be used."""
     try:
-        theirs = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host,
-                                 "git -C ~/.agents rev-parse HEAD"], capture_output=True, text=True, timeout=20)
+        import machine_allocator
+        theirs = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) +
+                                ["git -C ~/.agents rev-parse HEAD"], capture_output=True, text=True, timeout=20)
         base = theirs.stdout.strip() if theirs.returncode == 0 else ""
         if theirs.returncode == 255:
             return None
@@ -544,13 +545,13 @@ def remote_suite(root, host, extra, timeout):
                   "&& w=$(mktemp -d) && git worktree add -q --detach \"$w\" refs/land/suite "
                   f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
                   "git worktree remove --force \"$w\" 2>/dev/null; git update-ref -d refs/land/suite; rm -f \"$b\"; exit $rc")
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, script], input=bundle,
+        r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
                            capture_output=True, timeout=timeout)
         if r.returncode == 255:
             return None
         out, err = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
         return subprocess.CompletedProcess(["ssh", host], r.returncode, out, err)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
@@ -612,7 +613,7 @@ def _suite_under_lock(root, extra, timeout):
         if remote is None:
             return local_suite(root, *extra, timeout=timeout)
         skipped = SKIP_LINE.findall(remote.stdout)
-        failed = failed_criteria(remote)
+        failed = failed_criteria(remote, root)
         if remote.returncode and not failed:
             return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
         here = list(dict.fromkeys(skipped + failed))
@@ -627,7 +628,7 @@ def _suite_under_lock(root, extra, timeout):
                 runs.append(early_run.result())
             except subprocess.TimeoutExpired:
                 pass
-        decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + failed_criteria(r)}
+        decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + failed_criteria(r, root)}
         rest = [c for c in here if c not in decided]
         if rest:
             runs.append(local_suite(root, *[a for c in rest for a in ("--only", c)], timeout=timeout))
@@ -699,7 +700,9 @@ def rerun_failed_once(root, suite, what, budget):
     """Rerun only the criteria a pre-land run named as failed, once, as post-merge does: a load flake passes,
     a real break fails again. Passes only when every one of them reports PASS on the rerun (2026-12-03: three
     landings in a row failed on timing tests in criteria their diffs did not touch, under Mac load)."""
-    failed = failed_criteria(suite)
+    failed = failed_criteria(suite, root)
+    if not failed:
+        return suite  # an unattributed failure never turns into an empty or broad retry
     note(f"{what} failed {', '.join(failed)}; rerunning those once")
     try:
         again = run_suite(root, *[a for c in failed for a in ("--only", c)], timeout=budget)
@@ -747,7 +750,7 @@ def contract_suite(root, tree, affected=None):
             suite = run_suite(root, "--last-failed", timeout=budget)
         except subprocess.TimeoutExpired:
             fail(f"the retry of {what}'s timed-out criteria timed out under load")
-    if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and failed_criteria(suite):
+    if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and failed_criteria(suite, root):
         suite = rerun_failed_once(root, suite, what, budget)
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
@@ -1025,9 +1028,29 @@ def report(root, row, text):
         subprocess.run(["hc", "send", terminal, text], capture_output=True, text=True, timeout=30)
 
 
-def failed_criteria(suite):
-    """Every exact criterion FAIL from either captured stream, in first-seen order."""
-    return list(dict.fromkeys(FAIL_LINE.findall(suite.stdout + "\n" + suite.stderr)))
+def failed_criteria(suite, root=None):
+    """Exact criterion failures, checked against the target suite's catalog when available.
+
+    Nested test diagnostics such as FAIL cap are not criterion IDs. Tiny legacy test suites
+    without a CRITERIA catalog retain the exact-line protocol, never substring extraction.
+    """
+    names = list(dict.fromkeys(FAIL_LINE.findall(suite.stdout + "\n" + suite.stderr)))
+    if root is None or not names:
+        return names
+    import ast
+    from pathlib import Path
+    path = Path(root) / 'hooks' / 'config-contract.test.py'
+    try:
+        tree = ast.parse(path.read_text())
+        catalog = None
+        for node in tree.body:
+            target = node.target if isinstance(node, ast.AnnAssign) else None
+            if isinstance(target, ast.Name) and target.id == 'CRITERIA':
+                catalog = {row[0] for row in ast.literal_eval(node.value)}
+                break
+    except (OSError, SyntaxError, ValueError, TypeError):
+        catalog = None
+    return [name for name in names if catalog is None or name in catalog]
 
 
 @contextlib.contextmanager
@@ -1050,9 +1073,8 @@ def full_suite_at(root, sha):
             suite = run_suite(work, timeout=suite_timeout(*host_load()))
             if suite.returncode == EXIT_LOAD_TIMEOUT:
                 suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
-            elif suite.returncode and failed_criteria(suite):
-                print(f"post-merge suite on {sha[:12]} failed {', '.join(failed_criteria(suite))}; rerunning those once")
-                suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
+            elif suite.returncode:
+                suite = rerun_failed_once(work, suite, f"post-merge suite on {sha[:12]}", suite_timeout(*host_load()))
         except subprocess.TimeoutExpired:
             suite = subprocess.CompletedProcess([], EXIT_LOAD_TIMEOUT, "", "timed out under load")
     return suite
@@ -1072,7 +1094,7 @@ def failing_at(root, sha, criteria):
                 suite = run_suite(work, *[a for c in wanted for a in ("--only", c)], timeout=suite_timeout(*host_load()))
             except subprocess.TimeoutExpired:
                 raise Unattributed(f"--only run on {sha[:12]} timed out under load")
-            failed = [c for c in failed_criteria(suite) if c in wanted]
+            failed = [c for c in failed_criteria(suite, work) if c in wanted]
             if suite.returncode and not failed:
                 raise Unattributed(f"--only run on {sha[:12]} exited {suite.returncode} naming no criterion")
             if not failed:
@@ -1119,7 +1141,7 @@ def verify_landings(root, remote, batch, lock_wait):
         report(root, {"sha": newest, "result": "unknown", "why": "timed out under load", "range": shas},
                f"post-merge suite on {newest[:12]} timed out under load twice; not reverted. Rerun: {rerun}")
         return 75
-    failing = failed_criteria(suite)
+    failing = failed_criteria(suite, root)
     # The suite's own output, so a failure can be read from the log rather than guessed.
     print("\n".join((suite.stdout + suite.stderr).splitlines()[-40:]))
     if not failing:

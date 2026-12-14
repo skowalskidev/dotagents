@@ -7,6 +7,9 @@ Worker briefs, relays and known vendor dashboards share a connector-first check.
 requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
 human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
 
+Existing-stack phone previews run in the orchestrator turn with one bounded helper, using private
+Tailscale Serve routes and a Next-only restart. Scoped teardown restores the local API URL.
+
 PR status requests cover all authored open PRs in the repository, requested reviews and session pushes.
 One paginated inventory supplies each row; the final answer is checked for missing or repeated PRs.
 
