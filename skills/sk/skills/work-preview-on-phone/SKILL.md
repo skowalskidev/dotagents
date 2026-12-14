@@ -18,6 +18,29 @@ data and no rate limiting, so Funnel puts all of it on the internet. This skill 
 that reason — a public tunnel (zrok `share public`, ngrok) hits the identical three traps below AND
 exposes the box.
 
+## Existing stack: orchestrator quick path
+
+**DO do an already-running stack's phone preview yourself in the same turn. Target under 2 minutes;
+never relay it to a worker or restart the whole stack.** Read the existing port claims, Next dev
+parent PID, web cwd, public API URL variable, local API URL and health path, then run one command:
+
+```bash
+python3 ~/.agents/bin/phone_preview.py --web-cwd <web-dir> --web-port <web-port> --api-port <api-port> --api-env <NEXT_PUBLIC_API_VAR> --next-pid <next-dev-parent-pid> --restore-api-url <existing-local-api-url> --api-health <health-path> --state <private-state-file> --log <private-next-log>
+```
+
+Resolve the project's Tailscale route first. Keep state/logs under `~/.agents/state/phone-preview/`,
+outside the project. The helper chooses unused tailnet ports, uses Serve for web and API, verifies
+loopback, workspace ownership and Next dev process birth, checks Next's host matcher, restarts only
+Next with the tailnet API URL, then curl-verifies both endpoints and prints the URL. A standard Node
+parent is proved by Next's development lock; pass `--dev-lock` for a custom `distDir`. It preserves
+other routes and the API process, records its PID and teardown command, and restores the local Next
+API URL if verification fails. Setup has a 110-second budget. A reused working share needs no restart.
+Read the printed URL and return it immediately; transport verification does not prove phone login.
+If a precondition needs repair, keep the work in this orchestrator turn and use the relevant step
+below; ask only for a verified human-only gate. Once done, execute the printed teardown command
+yourself; teardown restores the local API URL in Next. TEST: `bin/phone_preview.test.py` covers both routes, no API signal, PID reuse, recovery,
+changed-route preservation and no worker/Funnel/reset command.
+
 ## Step 1 · Bind the dev server to loopback, THEN serve it
 
 **DO bind the dev server to `127.0.0.1` before sharing it.** Most dev servers bind every interface by

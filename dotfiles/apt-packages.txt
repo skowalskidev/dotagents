@@ -7,3 +7,4 @@ python3-pil   # Pillow for the system python3 (pr-evidence-template-stacks-bands
 ffmpeg        # PR evidence videos
 zsh           # the zsh snippet contracts (node24-shell-runtime, agent-setups-preserve-provider-choice)
 bubblewrap    # the Codex sandbox on Ubuntu 24.04+ (AppArmor userns restriction)
+libatomic1    # Playwright 1.65+ bundles Node 26 for Python; install once before browser verification

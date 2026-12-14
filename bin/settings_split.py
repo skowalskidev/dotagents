@@ -161,7 +161,7 @@ def remotes(run=subprocess.run):
     out = []
     for m in machines:
         try:
-            r = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", m["ssh"], script],
+            r = run(machine_allocator.ssh_argv(m, timeout=10) + [script],
                     capture_output=True, text=True, timeout=90)
             line = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else \
                 f"not updated: {(r.stderr or r.stdout).strip()[:160]}"
