@@ -118,7 +118,8 @@ def entries(root):
     # Old queued entries are classified lazily too, so a deployment changes their order immediately.
     for e in rows:
         if e.get('priority_head') != e.get('head') or 'priority' not in e:
-            e.update(derive_priority(e['root']))
+            e.update(derive_priority(e['root']) if e.get('root') else
+                     dict(priority=3, priority_reason='legacy entry without checkout metadata', priority_head=e.get('head')))
     now = time.time()
     retry = float(os.environ.get('AGENT_MARSHAL_RETRY_AFTER_S', RETRY_AFTER_S))
     return sorted(rows, key=lambda e: (bool(e.get('attempts') and e.get('not_before', 0) + retry > now),

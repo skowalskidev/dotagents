@@ -350,6 +350,11 @@ def test_later_p1_lands_before_earlier_p3(tmp):
         data.pop(key)
     q.write_json(entry, data)
     check(q.entries(config)[0]['priority'] == 1, 'legacy entries were not classified')
+    sparse = q.qdir(config)/'legacy-sparse.json'
+    q.write_json(sparse,dict(branch='config-update/legacy',head='c'*40,enqueued_at=0))
+    check(any(e['branch']=='config-update/legacy' and e['priority']==3 for e in q.entries(config)),
+          'sparse legacy queue metadata disappeared instead of remaining visible at P3')
+    sparse.unlink()
     os.environ['AGENT_MARSHAL_LAND_CMD'] = fake_lander(tmp)
     q.marshal(config)
     check([e['branch'] for e in q.history(config)] == ['config-update/pipefix', 'config-update/plain'],
