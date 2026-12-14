@@ -622,10 +622,12 @@ worktree or change the live checkout to make a fixture pass.
 4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
    § Host platform.
 5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
-6. **Load benchmark:** run three full test suites at once with `vmstat 5` logging; keep the box
-   when average CPU steal is under 10%, ask for a refund over 15% sustained. Stop `vmstat` after. On a
-   burstable VPS, a steal spike after hours at full load is the credit throttle, not a bad host
-   (§ CPU budget on a burstable VPS); check the provider's usage page before asking for a refund.
+6. **CPU speed:** run the read-only `machine_allocator.py audit --name <machine>` and cache its exact
+   CPU model's published Geekbench 6 single-core score/source with `cpu-score` (the scoring procedure in
+   `references/parallelization.md` § Place tasks across machines). Verify physical cores versus SMT
+   threads and guest vCPUs. Default setup needs no benchmark, install or sudo for CPU scoring. Only a
+   suspect remote (sustained >10% steal or observed slow work) gets the opt-in existing-Python probe;
+   record its evidence and discount separately from the published score.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
 6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
    `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).

@@ -290,10 +290,10 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** takes the least-loaded eligible machine, the orchestrator included, ahead of the worker-first
+  - **high** takes the fastest published per-core CPU with headroom, the orchestrator included, ahead of the worker-first
     tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
     cap does not stop high work there) and `place` prints a `yield:` line for it.
-  - **low** takes a worker, a full one before the orchestrator (tier 5, last). It takes the orchestrator
+  - **low** fills slower workers first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
     only under its busy line, and never while high work is held there or held on a machine past its busy
     line: it waits (exit 75) instead, and that high work gets the orchestrator first.
   - **normal** fills whatever is free (the worker-first tiers).
@@ -557,15 +557,33 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   over 15%, or available RAM under 4 GiB. The load average decides only where idle is unmeasured: it lags on
   Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
   at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
-- **Score inside a tier:** `headroom()`, the scarcest resource: CPU (idle share, Linux PSI cpu) against memory (available
-  share, paging against twice the thrash line, Linux PSI memory); the least relatively loaded machine wins,
-  ties go to the stronger one. Each placement books 1 core (idle down, load up) and 4 GiB first (`charge()`), so `--count N`
-  spreads in proportion to capacity (a 16-core box takes about 4 of every 5 against a 4-core box).
-  Strength comes from the audited hardware (cores and RAM, equal weights), never from how slow a
-  machine runs today, so an overloaded Mac keeps its real capacity in the registry.
-- **Big or long tasks go to a strong machine** (at least half the strongest eligible machine's cores
-  and RAM score). A weak machine takes a big task only when every strong eligible machine is busy; the
-  answer then prints `fallback:` and the report says so.
+- **Score inside a tier:** scarcest live headroom times normalized CPU capacity. Capacity is
+  published Geekbench **6** single-core score x OS physical cores, not logical SMT threads. In a VM use
+  guest topology (allocated cores), never the full host CPU's advertised core count. Strength weighs
+  capacity and RAM equally; physical CPU/RAM reservations and all admission gates remain binding.
+  Big tasks keep strength >=0.5 before speed preference. High/live work uses the fastest per-core score
+  with headroom (including on dedicated workers); low work fills slower workers. `fill` uses the same
+  speed order for unpinned queued work.
+- **DO read model, physical/logical cores and maximum MHz at setup/audit** (`lscpu -J` / macOS `sysctl`).
+  Look up the CPU model once in Geekbench Browser, verify **Geekbench 6**, and cache its single-core
+  score and source URL with `machine_allocator.py cpu-score --model <model> --single-core-score <N>
+  --source-url <GB6 URL> [--max-mhz <MHz>]`. `cpu_models` in the private registry is the sole model cache.
+  Prefer a processor aggregate; when unavailable or zero, use a cited GB6 result for that exact model.
+  Default `audit`/`status`/`place` never runs benchmarks or installs packages. Status prints speed/source.
+  Clock x physical cores is the last fallback, labelled estimated: convert MHz using cached GB6 models'
+  median points/MHz. Without a conversion reference, retain unknown speed beside GB6 hosts;
+  use raw clock units only when the entire cache lacks GB6 scores. Similar GHz across CPU generations do not
+  imply similar performance; the i7-7500U and EPYC 9355P differ in per-cycle work.
+- **DO probe a remote only after sustained VM steal >10% or observed placements materially slower than
+  its published score predicts:** `audit --name <remote> --suspect-speed '<measured evidence>'`.
+  This opt-in path runs a 2-second existing-Python loop per allocated CPU under an immediate compute
+  lease, records loop throughput and CPU-time/wall-time, and discounts the published score by that
+  observed CPU duty fraction for 24 hours. It measures schedulable CPU share, not a fresh GB6 score;
+  raw loop rates are never mixed with GB6 units. Failed/deferred probes retain the previous valid
+  observation; model changes invalidate it. No default/periodic benchmark, install or sudo is needed.
+  Sources: [Nomad CPU fingerprint](https://developer.hashicorp.com/nomad/docs/architecture/cpu),
+  [Geekbench Browser](https://browser.geekbench.com/processor-benchmarks),
+  [HTCondor idle-host benchmark policy](https://htcondor.readthedocs.io/en/24.0/admin-manual/ep-policy-configuration.html).
 - **Every placement is reserved for 10 minutes** (`reservations.json` beside the registry, under a
   file lock) until the new session shows in the 1-minute load average, so two `place` calls never
   claim the same last slot. `--dry-run` answers without reserving.

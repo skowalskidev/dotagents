@@ -14,7 +14,8 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   set-state --name N --state setup|ready [--pass-table FILE]
                               a registered machine starts in setup and takes only place --setup jobs; ready needs
                               the verify pass table with every row PASS
-  audit [--name N]            capability audit (platform + hardware) into the registry
+  audit [--name N] [--suspect-speed REASON]  read-only hardware audit; suspect remote only: bounded CPU-duty probe
+  cpu-score --model MODEL --single-core-score N --source-url GB6_URL  cache a published GB6 model score
   status [--json]             live load of every machine, busy or free, slots
   place --boundary B [--kind general|ios|android] [--stage all|code|native] [--size small|big] [--agent claude|codex]
         [--prefer MACHINE] [--priority live|high|normal|low] [--measure [--quiet]] [--count N] [--json]  THE entry point for every caller (skills, orchestrators): which
@@ -59,12 +60,11 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    available RAM under SLOT_RAM_GIB. A busy machine takes no new task. A machine with a provider CPU budget
    (`cpu_budget` below 1) takes nothing once its 15-minute load per core reaches the budget. A Linux worker with
    budget 1 uses full CPU capacity and backs off on measured steal over 10% or memory/swap pressure.
-3. Score = the smaller of the CPU free share (1 - load_per_core / busy line) and the RAM free share
-   (available / total, CPU only on macOS) (Kubernetes LeastAllocated: the least relatively loaded
-   machine wins), ties to the stronger machine. Each placement adds its expected
-   load (SLOT_CORES / cores), so a 16-core machine absorbs 4x the placements of a 4-core one before
-   their free shares meet. Strength comes from HARDWARE (cores and RAM, equal weights, the
-   NodeResourcesFit default), never from how slow the machine is right now.
+3. Score inside a tier = scarcest live headroom x normalized CPU capacity (LeastAllocated with
+   heterogeneous CPU bandwidth). Capacity = physical cores x published Geekbench 6 single-core score;
+   clock is the last fallback. Strength weighs capacity and RAM equally. Unknown speed is explicit.
+   High/live work takes the fastest per-core CPU with headroom, aggregate capacity breaking ties;
+   low work fills slower workers first. Placements still book logical CPU threads and RAM.
 4. Big tasks go to a strong machine (strength >= STRONG_STRENGTH). A weak machine gets a big task only
    when every strong eligible machine is busy, and the answer says so.
 5. --count N places one at a time, adding each placement's expected load before the next, so N tasks
@@ -79,6 +79,7 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
 import argparse
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -184,7 +185,7 @@ PRIORITY_HOLD_MINUTES = 120
 # LIVE_ACK_S or re-routed to the orchestrator itself (live_overdue).
 PRIORITIES = ('live', 'high', 'normal', 'low')
 LEVEL_ORDER = {'live': -1, 'high': 0, 'normal': 1, 'low': 2}
-URGENT = ('live', 'high')  # the levels that take the least-loaded machine first and make held low work yield
+URGENT = ('live', 'high')  # the levels that take the fastest eligible machine first and make held low work yield
 LIVE_ACK_S = 120  # Simon 2026-12-09: a live fix sat 68 min behind a worker's 9-minute build loop
 
 
@@ -290,7 +291,10 @@ def timing_path():
 
 def read_registry():
     try:
-        return json.loads(registry_path().read_text())
+        data=json.loads(registry_path().read_text())
+        for machine in data.get('machines',[]):
+            machine['_cpu_models']=data.get('cpu_models',{})
+        return data
     except FileNotFoundError:
         return {'machines': []}
 
@@ -298,7 +302,8 @@ def read_registry():
 def write_registry(data):
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_file.write_text(path, json.dumps(data, indent=2, sort_keys=True) + '\n', mode=0o600)
+    atomic_file.write_text(path, json.dumps(dict(data,machines=[{k:v for k,v in m.items() if k != '_cpu_models'}
+                                               for m in data.get('machines',[])]), indent=2, sort_keys=True) + '\n', mode=0o600)
 
 
 # Each machine's role lives in this registry (one untracked 0600 file per machine, like chezmoi's machine data):
@@ -388,7 +393,7 @@ def ssh_argv(machine, timeout=6):
 def _remote(machine, flag):
     try:
         out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
-                             capture_output=True, text=True, timeout=20, check=False)
+                             capture_output=True, text=True, timeout=45 if flag == '--audit-suspect-json' else 20, check=False)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
@@ -451,14 +456,15 @@ def sync_herdr_names(data, listing=None):
     return lines
 
 
-def probe_audit(machine):
+def probe_audit(machine, suspect=False):
     value, fixed = _fixture(machine, 'audit')
     if fixed:
         return value
     if machine.get('local'):
-        return dict(host_platform.probe(), hardware=host_platform.hardware(), inventory=host_platform.inventory(),
-                    audit_version=host_platform.AUDIT_VERSION)
-    return _remote(machine, '--audit-json')
+        result = dict(host_platform.probe(), hardware=host_platform.hardware(), inventory=host_platform.inventory(),
+                      audit_version=host_platform.AUDIT_VERSION)
+        return result
+    return _remote(machine, '--audit-suspect-json' if suspect else '--audit-json')
 
 
 def probe_load(machine):
@@ -485,16 +491,92 @@ def audit_stale(machine, now_ts=None):
     return age > AUDIT_MAX_AGE_S or (old and age > STALE_RETRY_S)
 
 
-def audit(machine):
-    result = probe_audit(machine)
+def audit(machine, suspect=None):
+    result=probe_audit(machine,suspect=True) if suspect else probe_audit(machine)
     if result is None:
         return False
-    machine['audit'] = result
-    machine['audited_at'] = now()
+    if suspect:
+        observation=result.pop('cpu_observation',{'error':'remote config lacks suspect probe'})
+        if not observation.get('error'):
+            machine['speed_override']=dict(observation,reason=suspect,
+                cpu_model=result.get('hardware',{}).get('cpu_model'),measured_at=now())
+        else:
+            result['speed_audit_error']=observation['error']
+    machine['audit']=result
+    machine['audited_at']=now()
     return True
 
 
 # ---------- the placement engine (pure functions over machine dicts) ----------
+
+# Geekbench 6 only: per-model published score, never a mixture of benchmark versions.
+CPU_SPEED_UNIT = 1000.0
+
+
+def cpu_model_key(model):
+    text=(model or '').lower().replace('(r)','').replace('(tm)','')
+    text=re.sub(r'\s+(?:cpu\s*)?@.*$', '', text)
+    text=re.sub(r'\s+\d+-core processor$', '', text)
+    return ' '.join(text.split())
+
+
+def valid_cpu_score(row):
+    score=row.get('single_core_score')
+    url=row.get('source_url','')
+    return (row.get('suite') == 'geekbench6' and isinstance(score,(int,float)) and not isinstance(score,bool)
+            and math.isfinite(score) and score > 0 and isinstance(url,str)
+            and bool(re.fullmatch(r'https://browser\.geekbench\.com/(?:v6/cpu/\d+|processors/[a-z0-9-]+|macs/[a-z0-9-]+)/?',url)))
+
+
+def cpu_speed(machine):
+    """Published GB6 single-core x guest-visible physical cores; clock is a labelled last fallback.
+
+    Similar GHz do not mean similar IPC across generations (i7-7500U versus EPYC 9355P).
+    Clock estimates use the cached models' median GB6 points/MHz. Raw MHz units apply only
+    when the cache contains no GB6 score; a mixed fleet without a clock reference stays unknown.
+    A suspect-only CPU duty observation discounts the score; it never claims to be a GB6 run.
+    """
+    hw=(machine.get('audit') or {}).get('hardware') or {}
+    model=cpu_model_key(hw.get('cpu_model'))
+    models=machine.get('_cpu_models',{})
+    row=models.get(model,{})
+    physical=hw.get('physical_cores')
+    if not isinstance(physical,(int,float)) or physical <= 0:
+        return None
+    physical=min(physical,hw.get('cores') or physical)
+    estimated=not valid_cpu_score(row)
+    if not estimated:
+        single=row['single_core_score']
+        source=row['source_url']
+        method='geekbench6-published'
+    else:
+        mhz=hw.get('max_mhz')
+        if not isinstance(mhz,(int,float)) or not math.isfinite(mhz) or mhz <= 0:
+            return None
+        rates=[r['single_core_score']/r['max_mhz'] for r in models.values()
+               if valid_cpu_score(r) and isinstance(r.get('max_mhz'),(int,float)) and r['max_mhz'] > 0]
+        if not rates and any(valid_cpu_score(r) for r in models.values()):
+            return None  # GHz and GB6 are different units without a cached conversion reference.
+        single=mhz*(statistics.median(rates) if rates else 1)
+        source='OS clock; median cached GB6 points/MHz' if rates else 'OS clock; 1 point/MHz fallback'
+        method='clock-estimate'
+    override=machine.get('speed_override') or {}
+    factor=override.get('cpu_fraction')
+    if (not machine.get('local') and override.get('method') == 'python-cpu-duty-v1'
+            and override.get('reason') and cpu_model_key(override.get('cpu_model')) == model
+            and isinstance(factor,(int,float)) and math.isfinite(factor) and 0 < factor <= 1):
+        try:
+            age=(datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(
+                override['measured_at'].replace('Z','+00:00'))).total_seconds()
+        except (KeyError,ValueError,TypeError):
+            age=-1
+        if 0 <= age <= AUDIT_MAX_AGE_S:
+            single*=factor
+            method+=' + observed CPU duty'
+    return dict(single=single/CPU_SPEED_UNIT,per_core=single/CPU_SPEED_UNIT,
+                capacity=single*physical/CPU_SPEED_UNIT,physical_cores=physical,
+                source=source,method=method,estimated=estimated)
+
 
 def slots(hw, machine=None):
     """Agent sessions a machine takes at once: one per SLOT_CORES and per SLOT_RAM_GIB; a dedicated machine
@@ -890,6 +972,19 @@ def headroom(load, hw, limit):
     return min(min(cpu), min(ram) if ram else 1.0)
 
 
+def priority_busy_reason(machine, load):
+    """Dedicated CPU admission may fill the box; urgent speed preference still needs actual CPU room."""
+    reason = busy_reason(machine, load)
+    if reason:
+        return reason
+    idle = load.get('cpu_idle_percent')
+    if idle is not None and idle < thresholds()['busy_idle_percent']:
+        return 'priority needs CPU headroom (idle %.1f%%)' % idle
+    if headroom(load, machine['audit']['hardware'], BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1)) <= 0:
+        return 'priority needs measured headroom'
+    return None
+
+
 def saturated(machine, load):
     """Busy now (busy_reason) AND the 5-minute average over the busy line: a sustained squeeze, not a burst."""
     limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
@@ -1089,7 +1184,15 @@ def place(machines, loads, task, count=1, held=()):
     wait_workers = [m for m in machines if not is_orchestrator(m, machines)
                     and hard_filter(dict(m, state='ready'), task) is None
                     and needs_filter(m, task, machines, loads)[0] is None]
-    max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
+    measured = any(cpu_speed(m) for m, _ in eligible)
+    speeds = [cpu_speed(m) for m, _ in eligible if cpu_speed(m)]
+    median_single = statistics.median(s['single'] for s in speeds) if speeds else 1
+    median_per_core = statistics.median(s['per_core'] for s in speeds) if speeds else 1
+    def capacity_of(machine):
+        speed = cpu_speed(machine)
+        hw = machine['audit']['hardware']
+        return speed['capacity'] if speed else (hw.get('physical_cores') or hw['cores']) * median_per_core
+    max_capacity = max(capacity_of(m) for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
     # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
     # 0 a strong worker under worker_full_idle_percent; 1 a weak worker for a big task (fallback); 2 the orchestrator
@@ -1101,7 +1204,7 @@ def place(machines, loads, task, count=1, held=()):
     # Three task fields bend this (references/parallelization.md § Place tasks across machines):
     # prefer: Simon's placement word ("on remote", "on this machine") names the first choice, never a cap: it wins
     #   while under its busy line and spills to a machine under its own line once it is not (spilled_from).
-    # priority 'high': first claim on the least-loaded machine, orchestrator included; the worker-first tiers apply
+    # priority 'high': first claim on the fastest machine with headroom, orchestrator included; the worker-first tiers apply
     #   to ordinary work only. ORCHESTRATOR_MAX_LOAD_PER_CORE, thrash and budget still hold.
     # measure: a timing or performance run places like normal work on the least-loaded eligible machine and runs its
     #   arms INTERLEAVED (ab_plan), so shared load hits both arms alike; only --quiet (an absolute number, never an
@@ -1144,11 +1247,13 @@ def place(machines, loads, task, count=1, held=()):
                 if gate:
                     busy[machine['name']] = 'low priority stays off the orchestrator: ' + gate
                     continue
-            full = busy_reason(machine, load) if (lead or high or measure) else worker_full_reason(machine, load)
+            full = (priority_busy_reason(machine, load) if high else
+                    busy_reason(machine, load) if (lead or measure) else worker_full_reason(machine, load))
             if full and quiet:
                 busy[machine['name']] = full + '; a --quiet timing run waits for a machine under its busy line'
                 continue
-            strength = 0.5 * hw['cores'] / max_cores + 0.5 * (hw['ram_gib'] or 0) / max_ram
+            capacity = capacity_of(machine)
+            strength = 0.5 * capacity / max_capacity + 0.5 * (hw['ram_gib'] or 0) / max_ram
             strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
             if full:
                 busy[machine['name']] = full
@@ -1163,11 +1268,26 @@ def place(machines, loads, task, count=1, held=()):
             if low and lead and any_worker:
                 tier = 5  # after every worker, full ones included
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
-            ranked.append((tier, headroom(load, hw, limit), strength, machine, load))
+            score = headroom(load, hw, limit)
+            if measured:
+                score *= capacity / max_capacity
+            ranked.append((tier, score, strength, machine, load))
         if not ranked:
             break
-        order = lambda e: (e[0], -e[1], -e[2], e[3]['name'])  # noqa: E731
-        under = [e for e in ranked if busy_reason(e[3], e[4]) is None]
+        def order(e):
+            speed = cpu_speed(e[3])
+            if e[0] >= 4:
+                hw = e[3]['audit']['hardware']
+                limit = BUSY_LOAD_PER_CORE.get(e[3]['audit'].get('os'), 1.0)
+                return (e[0], -headroom(e[4], hw, limit), -e[2], e[3]['name'])
+            if high and measured:
+                # Headroom is an admission condition. Once admitted, priority work uses the fastest CPU.
+                return (e[0], -(speed['single'] if speed else median_single), speed is None,
+                        -capacity_of(e[3]), -e[1], e[3]['name'])
+            if low and measured:
+                return (e[0], speed is None, (speed or {}).get('single', 0), -e[1], e[3]['name'])
+            return (e[0], -e[1], -e[2], e[3]['name'])
+        under = [e for e in ranked if (priority_busy_reason(e[3], e[4]) if high else busy_reason(e[3], e[4])) is None]
         pick = ([e for e in under if e[3]['name'] == prefer] or under or ranked) if prefer else ranked
         tier, score, strength, machine, load = min(pick, key=order)
         if prefer and machine['name'] != prefer:
@@ -1183,7 +1303,9 @@ def place(machines, loads, task, count=1, held=()):
             result['spill'] = True
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
-                                     'strength': round(strength, 3),
+                                     'strength': round(strength, 3), 'cpu_speed': cpu_speed(machine),
+                                     'cpu_capacity': capacity_of(machine),
+                                     'speed_estimated': (cpu_speed(machine) or {}).get('estimated', True),
                                      'load_per_core': load['load_per_core'],  # the live reading it was picked at
                                      'cpu_idle_percent': load.get('cpu_idle_percent'),
                                      'orchestrator': is_orchestrator(machine, names), 'tier': tier,
@@ -1313,19 +1435,32 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         ready.append(name)
     queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     high_on = {r['name'] for r in held if urgent((r.get('task') or {}).get('priority'))}
-    taken = set()
+    used = set()
     by_name = {m['name']: m for m in machines}
-    for name in ready:
-        for row in queue:
-            if id(row) in taken or row.get('state', 'queued') not in FILLABLE or queue_fits(row, by_name[name]):
+    for row in queue:
+        def resume_rank(name):
+            machine = by_name[name]
+            speed = cpu_speed(machine)
+            if urgent(row.get('priority')):
+                return (speed is None, -(speed or {}).get('single', 0), -(speed or {}).get('capacity', 0))
+            if row.get('priority') == 'low':
+                return (is_orchestrator(machine, machines), speed is None, (speed or {}).get('single', 0))
+            return (0,)
+        for name in sorted(ready, key=resume_rank):
+            if name in used:
+                continue
+            if row.get('state', 'queued') not in FILLABLE or queue_fits(row, by_name[name]):
+                continue
+            if urgent(row.get('priority')) and priority_busy_reason(by_name[name], loads[name]):
                 continue
             if row.get('priority') == 'low' and name in high_on:
                 continue
-            taken.add(id(row))
+            used.add(name)
             picks.append(dict(row, to=name))
             window.pop(name, None)  # restart the window: the next start needs a fresh sustained-free reading
             break
-        else:
+    for name in ready:
+        if name not in used:
             notes[name] = 'free, nothing parked for it'
     return picks, notes, window
 
@@ -1892,14 +2027,31 @@ def cmd_cpu_slice(args):
     return 0
 
 
+def cmd_cpu_score(args):
+    row=dict(suite='geekbench6',single_core_score=args.single_core_score,source_url=args.source_url,
+             max_mhz=args.max_mhz,looked_up_at=now())
+    if not valid_cpu_score(row):
+        raise SystemExit('score needs positive Geekbench 6 single-core score and a Geekbench 6 source URL')
+    data=read_registry()
+    data.setdefault('cpu_models',{})[cpu_model_key(args.model)]=row
+    write_registry(data)
+    print('cached GB6 score for '+cpu_model_key(args.model))
+    return 0
+
+
 def cmd_audit(args):
-    data = read_registry()
-    targets = [find(data, args.name)] if args.name else data['machines']
-    rc = 0
+    data=read_registry()
+    targets=[find(data,args.name)] if args.name else data['machines']
+    suspect=getattr(args,'suspect_speed',None)
+    if suspect and (not args.name or targets[0].get('local')):
+        raise SystemExit('--suspect-speed needs one remote --name and an observed slowdown/steal reason')
+    rc=0
     for machine in targets:
-        ok = audit(machine)
-        rc |= 0 if ok else 1
-        print('%s: %s' % (machine['name'], 'audited' if ok else 'unreachable'))
+        ok=audit(machine,suspect=suspect) if suspect else audit(machine)
+        speed=cpu_speed(machine)
+        error=(machine.get('audit') or {}).get('speed_audit_error')
+        rc |= 0 if ok and not error else 1
+        print('%s: %s; speed=%s' % (machine['name'],'audited' if ok else 'audit unavailable',error or speed or 'unknown CPU model/clock; add a published GB6 score'))
     write_registry(data)
     return rc
 
@@ -1978,7 +2130,8 @@ def cmd_status(args):
         load = loads[machine['name']]
         hw = (machine.get('audit') or {}).get('hardware') or {}
         rows.append({'name': machine['name'], 'boundary': machine['boundary'], 'load': load,
-                     'slots': slots(hw, machine) if hw else None,
+                     'slots': slots(hw, machine) if hw else None, 'cpu_speed': cpu_speed(machine),
+                     'speed_audit_error': (machine.get('audit') or {}).get('speed_audit_error'),
                      'busy': (busy_reason(machine, load) if load and machine.get('audit') else 'unreachable'),
                      'reaudited': machine['name'] in changed})
     log_rows(capacity_rows(data['machines'], loads, read_parked()))
@@ -1987,8 +2140,10 @@ def cmd_status(args):
     else:
         for row in rows:
             load = row['load'] or {}
-            print('%-16s %-8s slots=%s idle=%s%% swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (
-                row['name'], row['boundary'], row['slots'], load.get('cpu_idle_percent'), load.get('swap_io_mib_s'),
+            print('%-16s %-8s slots=%s speed=%s idle=%s%% swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (
+                row['name'], row['boundary'], row['slots'],
+                ('%.2fx single / %.2f capacity (%s)' % (row['cpu_speed']['single'], row['cpu_speed']['capacity'], row['cpu_speed']['method'])
+                 if row['cpu_speed'] else 'unknown (audit or cpu-score)'), load.get('cpu_idle_percent'), load.get('swap_io_mib_s'),
                 load.get('load_per_core'), load.get('steal_percent'), load.get('agents'), row['busy'] or 'free'))
     return 0
 
@@ -2500,8 +2655,15 @@ def main(argv=None):
     p = sub.add_parser('cpu-slice', help="print, or with --apply set, this machine's user-slice CPUQuota from its cpu_budget")
     p.add_argument('--apply', action='store_true')
     p.set_defaults(fn=cmd_cpu_slice)
+    p = sub.add_parser('cpu-score', help='cache a published Geekbench 6 single-core score once per CPU model')
+    p.add_argument('--model',required=True)
+    p.add_argument('--single-core-score',type=float,required=True)
+    p.add_argument('--source-url',required=True)
+    p.add_argument('--max-mhz',type=float)
+    p.set_defaults(fn=cmd_cpu_score)
     p = sub.add_parser('audit')
     p.add_argument('--name')
+    p.add_argument('--suspect-speed',help='observed remote slowdown or sustained >10%% VM steal; opt-in 2s existing-Python probe')
     p.set_defaults(fn=cmd_audit)
     p = sub.add_parser('show', help='every machine with its role; exit 1 unless exactly one is the orchestrator')
     p.set_defaults(fn=cmd_show)

@@ -16,6 +16,45 @@ DARWIN = {'os': 'macos', 'machine': 'arm64', 'capabilities': {
 LINUX = {'os': 'linux', 'machine': 'x86_64', 'capabilities': {'apt': True}}
 
 
+class CpuHardwareTests(unittest.TestCase):
+    def test_linux_reads_physical_cores_and_clock_without_running_workload(self):
+        import host_platform as hp
+        from unittest.mock import Mock
+        rows=[('Model name:','Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz'),('CPU(s):','4'),
+              ('Core(s) per socket:','2'),('Socket(s):','1'),('CPU max MHz:','3500')]
+        run=Mock(return_value=subprocess.CompletedProcess([],0,json.dumps({'lscpu':[dict(field=k,data=v) for k,v in rows]}),''))
+        with patch.object(hp.platform,'system',return_value='Linux'):
+            row=hp.cpu_hardware(runner=run)
+        self.assertEqual(row['physical_cores'],2);self.assertEqual(row['logical_cores'],4)
+        self.assertEqual(row['max_mhz'],3500);run.assert_called_once()
+        self.assertEqual(run.call_args.args[0],['lscpu','-J'])
+
+    def test_vm_uses_allocated_topology_not_32_core_model_name(self):
+        import host_platform as hp
+        rows=[('Model name:','AMD EPYC 9355P 32-Core Processor'),('CPU(s):','4'),('Core(s) per socket:','4'),('Socket(s):','1')]
+        with patch.object(hp.platform,'system',return_value='Linux'):
+            row=hp.cpu_hardware(runner=lambda *a,**k:subprocess.CompletedProcess([],0,json.dumps({'lscpu':[dict(field=k,data=v) for k,v in rows]}),''))
+        self.assertEqual(row['physical_cores'],4);self.assertIsNone(row['max_mhz'])
+
+    def test_mac_reads_model_physical_and_logical_counts(self):
+        import host_platform as hp
+        values={'machdep.cpu.brand_string':'Apple M2','hw.physicalcpu':'8','hw.logicalcpu':'8','hw.cpufrequency_max':''}
+        with patch.object(hp.platform,'system',return_value='Darwin'):
+            row=hp.cpu_hardware(runner=lambda cmd,**kw:subprocess.CompletedProcess(cmd,0,values[cmd[-1]],''))
+        self.assertEqual(row['cpu_model'],'Apple M2');self.assertEqual(row['physical_cores'],8)
+        self.assertIsNone(row['max_mhz'])
+
+
+    def test_default_audit_never_runs_the_suspect_probe(self):
+        import host_platform as hp
+        import contextlib,io
+        with patch.object(hp,'probe',return_value={}),patch.object(hp,'hardware',return_value={}), \
+                patch.object(hp,'inventory',return_value={}),patch.object(hp.subprocess,'run') as run, \
+                patch.object(hp,'cpu_observation') as observe,contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hp.main(['--audit-json']),0)
+        run.assert_not_called();observe.assert_not_called()
+
+
 class HostPlatformTests(unittest.TestCase):
     def test_tonight_cpu_uses_latest_ten_minute_average_not_instant(self):
         import host_platform as hp
