@@ -31,6 +31,27 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "hooks/prompt-intake.sh": {
+        "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
+        "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
+        "criteria": ["Sync admission includes startup and process cleanup. Deferred workers do not keep host pipes open."],
+    },
+    "bin/prompt_hook.py": {
+        "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
+        "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
+        "criteria": ["Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
+                     "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py."],
+    },
+    "bin/intent_intake.py": {
+        "mission": "Simon's typed instructions survive a slow prompt turn and reach their scoped work ledger.",
+        "purpose": "Capture the current input with bounded synchronous work and resume pending intake.",
+        "criteria": ["Durable intake identifies the native event before deferred reconciliation; persisted recovery pointers exclude raw prompt content and credentials."],
+    },
+    "contracts/prompt_hooks.json": {
+        "mission": "Every registered producer keeps an explicit prompt-intake mode.",
+        "purpose": "List foreground and deferred prompt callbacks for both native hosts.",
+        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable."],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
@@ -316,7 +337,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
             "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
-            "With no --on, reserve machine_allocator.place's platform-, boundary- and load-aware choice; infer macOS from native/home-config briefs or accept --needs macos|linux|any. Print one placement reason; --on here stays local; ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap still holds (bin/worker_launch.test.py).",
+            "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Infer macOS for native/home-config briefs; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
             "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches; preserve native permission review for the visible worker_launch.py relaunch command, verify terminal birth and parent before recovery, and carry the original task and newest instruction (bin/observed_progress.test.py).",
@@ -1952,6 +1973,15 @@ CONTRACTS: dict[str, dict] = {
             "A verify-online or best-most-popular-practice ask, typed with typos or reordered, raises the best-practice-check signal for /sk:meta-verify-best-most-popular-approaches-online even as a question or with no edit or shell call; a Skill run of it or a WebSearch or WebFetch call honours it, and look-at-the-logs or is-the-build-online asks never match (bin/skill_match.test.py test_e).",
         ],
     },
+    "bin/phone_preview.py": {
+        "mission": "Simon gets an existing local stack's phone URL in the orchestrator turn without waiting for another worker.",
+        "purpose": "Bounded Serve setup for web and API with a Next-only restart, endpoint verification and scoped recovery.",
+        "criteria": [
+            "Pick unused tailnet ports using Serve config and workspace port claims; never replace another route or use Funnel/reset. Verify loopback and workspace ownership before sharing.",
+            "Verify the Next dev parent, cwd, UID, process birth and development lock before signalling; exclude the API from its family. Restart only Next with the tailnet public API URL and restore its local URL on verification failure.",
+            "Curl-verify web and API, return measured setup time and the actual URL within a 110-second setup budget, record private state/log/PID and a scoped teardown command. Reuse a working share without restart (bin/phone_preview.test.py).",
+        ],
+    },
     "bin/pr_status.py": {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
@@ -1992,6 +2022,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "A verified setup-to-ready event immediately hands the machine its next fitting queued item via ready_machine, retaining quota and capacity checks; setup or missing-state machines cannot consume ordinary tasks (bin/work_queue.test.py ReadyMachine).",
             "next picks the worker's own follow-up first (owner), then highest priority, then oldest, among queued or paused rows that machine_allocator.queue_fits allows: a Mac-only row (where mac) never goes to a non-macOS machine; no capacity window applies; it prints one send:, resume: or launch: line and exits 1 when nothing fits (bin/work_queue.test.py FinishPullsNext).",
             "A worker finishing with two items queued gets the higher-priority one at once and the other stays queued; a server with only Mac-only items left records its slot idle (bin/work_queue.test.py FinishPullsNext).",
             "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
@@ -2857,6 +2888,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Serves a local dev port to the tailnet and clears the three blockers that each "
                    "render a page which looks fine and is not, in any repo.",
         "criteria": [
+            "An existing running stack takes the orchestrator quick path in the same turn, using bin/phone_preview.py with a target under two minutes, no worker relay and no whole-stack restart. testing-strategy.md Quick path routes this case here.",
             "Beats the phone's page cache with a normal tab and a ?v=<n> query for any multi-load walk; a private tab is for a one-load check, because it loses its storage when the app is switched away.",
             "Verifies the share and its teardown by fetching every printed hostname on every tailscale "
             "node, never by `tailscale serve status`, which can read empty while the share is live.",
@@ -3952,6 +3984,7 @@ CONTRACTS: dict[str, dict] = {
             "balance-audit prints each machine's role, capabilities, logins, connector count and state, and flags MISPLACED (a Linux-capable process name on the orchestrator while a worker has room, by ps name only), IMBALANCED (the orchestrator full while a worker has room) and MOVE QUEUED (an orchestrator reservation a worker could take); exit 1 when it flags anything (bin/machine_allocator.test.py).",
             "Inside a tier a machine with more headroom wins; a CPU-saturated machine (idle under busy_idle_percent, load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured, or steal over 15%) still takes work when every eligible machine is saturated (saturated: true); a thrashing machine (swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, under 4 GiB available RAM) takes none; a saturated Mac and an idle server send the next 3 placements to the server; all eligible thrashing exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged 1 core and 4 GiB so concurrent calls never claim one slot.",
             "A machine whose registry state is not ready (register sets setup; an entry with no state counts as setup) takes only place --setup jobs, every other task is refused with 'machine in setup'; set-state ready refuses a pass table with any FAIL, PARTIAL or other non-PASS verdict row, no table, or no capability audit (bin/machine_allocator.test.py SetupBeforeWork, Cli).",
+            "After a verified transition to ready, hand the existing queue its next fitting task immediately, without a worker-finish event; retain quota and capacity checks. Setup and missing-state machines leave ordinary queue rows parked (bin/work_queue.test.py and allocator Cli).",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
             "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",

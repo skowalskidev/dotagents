@@ -62,6 +62,16 @@ def args(on='here', boundary=None):
                               boundary=boundary, wait_min=0)
 
 
+real_place_worker = worker_launch.place_worker
+
+def transport_placement(request, boundary):
+    # Transport/profile cases isolate scheduling; the real placement matrix below covers admission.
+    target = getattr(request, 'placement_on', request.on)
+    return 0, {'name': 'mac' if target in (None, 'here') else target,
+               'local': target in (None, 'here')}, 'transport fixture'
+
+worker_launch.place_worker = transport_placement
+
 home = tempfile.mkdtemp()
 ident = Path(home) / 'identity.local.json'
 IDENT = {'workerProviderOrder': ['openai', 'anthropic'], 'workOrgMatch': 'AcmeCorp',
@@ -177,7 +187,8 @@ for brief, want in (('Codex only. Fix the sweep.', ['openai']), ('Mode: draft\nP
                     ('Codex only or Claude only, whichever is free', ['anthropic', 'openai'])):
     check(worker_launch.order(brief) == want, f'named provider: {brief!r} -> {worker_launch.order(brief)}, want {want}')
 
-# Omitted --on invokes the real allocator, with only live probes and files isolated.
+# Every --on mode invokes the real allocator, with live probes and files isolated.
+worker_launch.place_worker = real_place_worker
 ident.write_text(json.dumps(IDENT))
 def placement_machine(name, platform, local=False, boundary='personal'):
     return {'name': name, 'local': local, 'ssh': None if local else name,
@@ -197,7 +208,6 @@ alloc = worker_launch.machine_allocator
 for on, needs, brief, want in (
         (None, 'any', 'Review the patch.', 'server'),
         (None, 'macos', 'Run native checks.', 'here'),
-        ('here', 'any', 'Review the patch.', 'here'),
         (None, None, 'Run the iOS build with Xcode.', 'here'),
         (None, None, 'Fix home-machine config.', 'here'),
         (None, 'linux', 'Review the patch.', 'server')):
@@ -212,7 +222,7 @@ for on, needs, brief, want in (
     check(rc == 0 and result.get('on') == want, f'placement {on}/{needs}/{brief}: {result}')
     launched = state['runs'][0] if state['runs'] else []
     check(bool('--on' in launched) == (want == 'server'), f'placement launch path: {launched}')
-    check(reserved.call_count == (0 if on else 1), f'placement reservations: {reserved.call_args_list}')
+    check(reserved.call_count == 1, f'placement reservations: {reserved.call_args_list}')
     lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
     check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
 
@@ -274,6 +284,8 @@ for absent in ([], [placement_machine('work-only', 'linux', boundary='work')]):
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
     check(rc != 0 and not state['runs'], f'placement refusal launched locally: {result}')
 
+worker_launch.place_worker = transport_placement
+
 # Profiles: a CLIENT repo starts its agent on the client's own login home and carries a profile label, and the
 # login must be one of that profile's accounts (2026-12-13: a client repo resolved as "personal" and ran on the
 # personal subscription because the boundary was binary).
@@ -312,6 +324,67 @@ state, run = fake_hc(codex_starts=False, origin=CLIENT, email='me@client.test')
 rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
 check(rc == 0 and result['provider'] == 'anthropic', f'profile: a prepared Claude home was refused: {result}')
 ident.write_text(json.dumps(IDENT))
+
+# Replay 2026-12-14: eleven Mac agents, 13.3 MiB/s paging; a nearly full VPS and an idle ready laptop.
+worker_launch.place_worker = real_place_worker
+fleet = [placement_machine('mac', 'macos', True), placement_machine('vps', 'linux'),
+         placement_machine('laptop', 'linux')]
+loads = {'mac': {'load_per_core': 3.3, 'cpu_idle_percent': 10, 'mem_available_gib': None,
+                 'agents': 11, 'swap_io_mib_s': 13.3},
+         'vps': {'load_per_core': 0.995, 'cpu_idle_percent': 0.5, 'mem_available_gib': 24, 'agents': 3},
+         'laptop': {'load_per_core': 0.001, 'cpu_idle_percent': 99.9, 'mem_available_gib': 24, 'agents': 0}}
+registry.write_text(json.dumps({'machines': fleet}))
+for on, needs, reason, want in ((None, 'any', None, 'laptop'), ('here', 'any', None, None),
+                                ('vps', 'any', None, None), ('vps', 'any', 'faster', None),
+                                ('here', 'any', 'credential boundary on Mac', None),
+                                ('vps', 'linux', None, 'vps')):
+    state, run = fake_hc(True)
+    request = args(on)
+    request.needs, request.reason = needs, reason
+    with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(loads)), [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            mock.patch.object(alloc, 'reserve') as reserved:
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+    check((rc == 0 and result.get('on') == want) if want else (rc != 0 and not state['runs']),
+          f'load-balance bypass {on}/{needs}/{reason}: {result}')
+    check(reserved.call_count == (1 if want else 0), f'refused launch reserved capacity: {result}')
+entries = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+check(any(e.get('kind') == 'placement-override' and e.get('from') == 'laptop' and e.get('to') == 'vps'
+          and e.get('reason') == '--needs linux' for e in entries), 'valid platform override was not logged')
+state, run = fake_hc(True)
+request = args('vps')
+request.needs = 'linux'
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve') as reserved, mock.patch.object(worker_launch, 'record', return_value=False):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+check(rc != 0 and not state['runs'] and not reserved.called, 'an unlogged placement override started a worker')
+claude_vps = dict(fleet[1], subscriptions=[{'agent': 'claude', 'boundary': 'personal'}])
+registry.write_text(json.dumps({'machines': [fleet[0], claude_vps, fleet[2]]}))
+state, run = fake_hc(True)
+request = args('vps')
+request.needs = 'linux'
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve'):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+check(rc == 0 and result.get('provider') == 'anthropic', f'valid target lost its provider fallback: {result}')
+registry.write_text(json.dumps({'machines': [fleet[0], dict(fleet[2], state='setup')]}))
+state, run = fake_hc(True)
+request = args(None)
+request.needs = 'any'
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+check(rc != 0 and not state['runs'], 'setup laptop made a thrashing Mac accept a portable task')
+state, run = fake_hc(True)
+request = args('laptop')
+request.needs, request.setup = 'linux', True
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve'):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+check(rc == 0 and result.get('on') == 'laptop', f'setup verification cannot start before ready: {result}')
 
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
