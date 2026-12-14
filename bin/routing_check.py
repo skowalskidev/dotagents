@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Stop-time check that a change ask ran the skill its route requires (/sk:meta-dotagents-copilot-start-here-for-any-task
+"""Quiet next-prompt check that a change ask ran the skill its route requires (/sk:meta-dotagents-copilot-start-here-for-any-task
 routes every ask through references/skill-stack.md; this checks the one route a transcript proves on its own).
 
-  routing_check.py <transcript.jsonl>   prints one line per missed route and exits 1; exits 0 when none
+  routing_check.py hook                prints new routing findings as prompt additionalContext
+  routing_check.py <transcript.jsonl>   lists findings for local diagnostics
 
 The route checked: an edit to Simon's config repo (~/.agents, its worktrees included) goes through
 /sk:agent-config-update (rules/config-repo.md). A session that wrote there with no invocation of that skill (the
@@ -101,7 +102,7 @@ def _routing_step(state, entry, _streams):
 
 
 def missed(path):
-    """Read incrementally from the session's transcript index (bin/transcript_index.py): a Stop costs only the
+    """Read incrementally from the session's transcript index (bin/transcript_index.py): the prompt reads only the
     entries appended since the last one, not the whole multi-day transcript."""
     ti = _index()
     try:
@@ -120,19 +121,64 @@ def missed(path):
             "(/sk:meta-dotagents-copilot-start-here-for-any-task routes every ask)"]
 
 
-def skill_misses(path):
+def skill_misses(path, current_prompt=""):
     """bin/skill_match.py: matched skills the last request neither ran nor declined, and connector-ladder gaps."""
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("_skill_match", Path(__file__).resolve().parent / "skill_match.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        if current_prompt:
+            typed = mod._typed()
+            # Some hosts append the new user frame before invoking UserPromptSubmit.
+            # Ignore that one frame when checking the preceding request's completed work.
+            for raw in _index().reverse_lines(path):
+                if b'"assistant"' not in raw and b'"user"' not in raw and b'"queued_command"' not in raw:
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(entry,dict):
+                    continue
+                if entry.get("type")=="assistant":
+                    break
+                prompt = typed(entry)
+                if prompt:
+                    if prompt.strip()==current_prompt.strip():
+                        return mod.check(path,typed=lambda e: "" if e==entry else typed(e))
+                    break
         return mod.check(path)
-    except Exception:  # a broken matcher never blocks a Stop
+    except Exception:  # Route findings are advisory.
         return []
 
 
+def prompt_context(root, sid, path, current_prompt=""):
+    from obligations import quiet_context
+    if not sid or not path:
+        return ""
+    return quiet_context(root,sid,"routing",missed(path)+skill_misses(path,current_prompt))
+
+
+def main(argv):
+    if argv==["hook"]:
+        try:
+            payload = json.load(sys.stdin)
+            event = payload.get("hook_event_name")
+            if event not in ("UserPromptSubmit","SessionStart") or os.environ.get("AGENT_DELEGATED_WORKER")=="1":
+                return 0
+            from decision_ledger import root_of
+            out = prompt_context(root_of(payload.get("cwd")),payload.get("session_id"),
+                                 payload.get("transcript_path"),payload.get("prompt") or "")
+            if out:
+                print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
+        except (OSError,TypeError,ValueError):
+            pass
+    elif argv:
+        for row in missed(argv[0])+skill_misses(argv[0]):
+            print(row)
+    return 0
+
+
 if __name__ == "__main__":
-    rows = (missed(sys.argv[1]) + skill_misses(sys.argv[1])) if len(sys.argv) > 1 else []
-    print("\n".join(rows))
-    sys.exit(1 if rows else 0)
+    sys.exit(main(sys.argv[1:]))

@@ -365,22 +365,7 @@ def test_intent_ledger() -> None:
     check(note("learning", "session learning: done").returncode == 0,
           "with no verdict a bare go was refused: the keyword fallback must still pass it")
 
-    # Stop: a status question after a reconcile ends the turn; new work or no verdict still blocks.
-    stub({"status-only:rename": {"ok": False, "reason": "new work"},
-          "status-only:whats the status": {"ok": True, "reason": "a status question"},
-          "status-only": {"ok": False, "reason": "new work"}})
-    note("reconcile", "\n".join(f"- ask {i}: done, verified" for i in range(1, 9)))
-    time.sleep(1.1)
-    invoke("submit", "whats the status of the PR?")
-    check('"block"' not in invoke("stop"), "a pure status question re-fired the reconciliation block")
-    time.sleep(1.1)
-    invoke("submit", "also rename the export button to Save")
-    check('"block"' in invoke("stop"), "a new work ask did not get the reconciliation block")
-    note("reconcile", "- Renamed.\n- each other ask: done, verified\n- remaining asks: none open")
-    time.sleep(1.1)
-    stub({"status-only": "error"})
-    invoke("submit", "whats the status now?")
-    check('"block"' in invoke("stop"), "with no verdict the reconciliation block did not keep its old behaviour")
+    check('"block"' not in invoke("stop"), "ledger Stop must be silent")
 
 
 def main() -> int:
