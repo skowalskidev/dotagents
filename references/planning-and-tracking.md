@@ -239,7 +239,8 @@ TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start 
 (listed as overdue).
 
 A completed native final reply accounts for the input it answers, including queued questions.
-The single Stop hook uses a receipt that links the typed input and exact reply. An empty final, tool
+On the next input, accounting uses a receipt linking the typed input and exact reply. Stop checks
+only for a nonempty native final on the current human turn. An empty final, tool
 progress or peer reply cannot cover a human question. PRs, worker assignments and blocked actions
 keep their own evidence requirements. A substantive request with no tracked work receives an owned
 work item. No separate reconciliation note is needed merely to acknowledge the input.
