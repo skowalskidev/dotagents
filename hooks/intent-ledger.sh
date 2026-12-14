@@ -111,7 +111,7 @@ REL=".context/intent-ledger.md"
 STATE="$HOME/.agents/.intent-ledger"
 CFG_ROOT="${AGENT_HOME:-$HOME/.agents}"
 LOGDIR="$HOME/.agents/logs"
-LOCK_TRIES=20   # x 50ms = a 1s ceiling, because this sits on the user-prompt path
+LOCK_TRIES=1    # one 50ms retry; then use the existing per-session spill
 # note, gate and receipt run off the prompt path and lose their record on a refusal: 10 s rides out
 # heavy disk I/O (2026-12-03: parallel suites made the 1 s ceiling refuse them).
 AGENT_LOCK_TRIES=200
@@ -1116,6 +1116,13 @@ submit)
     redacted=1
   fi
 
+  pointer=""
+  if [[ "$INPUT" == *'"_intent_pointer"'* ]]; then
+    candidate="$(jf '._intent_pointer')"
+    if [[ "$candidate" =~ ^[0-9]{20}-[0-9a-f]{32}\.json$ ]] && [ -f "$STATE/pending/$SID/$candidate" ]; then
+      pointer="$candidate"
+    fi
+  fi
   target="$LEDGER"
   if ! acquire "$LEDGER"; then
     target="${LEDGER%.md}.$SID.md"   # never lose a prompt to contention
@@ -1124,20 +1131,26 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
   fi
 
   header_if_new "$target"
-  if [ -n "$history" ]; then
-    history="$(printf '%s' "$history" | sed -E "s/$CRED_RE/[REDACTED CREDENTIAL]/g")"
-    history_fence="$(fence_for "$history")"
-    printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID" \
-      "$history_fence" "$history" "$history_fence" >> "$target" || { mark_unrecorded; exit 0; }
-  fi
-  fence="$(fence_for "$prompt")"
-  {
+  render_input() {
+    if [ -n "$history" ]; then
+      history="$(printf '%s' "$history" | sed -E "s/$CRED_RE/[REDACTED CREDENTIAL]/g")"
+      history_fence="$(fence_for "$history")"
+      printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID" "$history_fence" "$history" "$history_fence"
+    fi
+    fence="$(fence_for "$prompt")"
     printf '\n## %s · %s · session %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$SID"
     [ "$redacted" -eq 1 ] && printf '> A credential-shaped value was REDACTED from this record.\n\n'
     printf '%s\n%s\n%s\n' "$fence" "$prompt" "$fence"
-  } >> "$target" 2>/dev/null || {
-    mark_unrecorded; exit 0; }
-  [ "$kind" = peer ] && exit 0  # Retain the report as data, without human-ask or reconcile debt.
+  }
+  if [ -n "$pointer" ]; then
+    render_input | python3 "$CFG_ROOT/bin/intent_intake.py" write "$SID" "$pointer" "$target" || { mark_unrecorded; exit 0; }
+  else
+    render_input >> "$target" 2>/dev/null || { mark_unrecorded; exit 0; }
+  fi
+  if [ "$kind" = peer ]; then
+    [ -z "$pointer" ] || rm -f "$STATE/pending/$SID/$pointer"
+    exit 0
+  fi
 
   # A typed /sk:<stage> command runs that stage skill, so it earns the receipt a skill run does.
   # Only the leading command counts; the rest of the line is its arguments.
@@ -1151,6 +1164,12 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
     esac
   fi
 
+  [ -z "$pointer" ] || rm -f "$STATE/pending/$SID/$pointer"
+  # The durable append and any typed stage receipt are complete. Release the lock
+  # before producing context so a slow reader cannot delay another session's intake.
+  if [ -n "$LOCK" ]; then
+    rmdir "$LOCK" 2>/dev/null && LOCK=""
+  fi
   [ "$redacted" -eq 1 ] && emit_once redacted "INTENT LEDGER: a credential-shaped value was redacted \
 from a recorded prompt. Never re-paste it into a PR body, ticket, commit or log."
   [ "$REDIRECTED" -eq 1 ] && emit_once redirect "INTENT LEDGER: this worktree is inside the ~/.agents \
@@ -1185,7 +1204,9 @@ Chrome when it needs Simon's login; also every link inside a file this message p
 open as a blocker in your first reply):" \
       '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:($c + "\n" + $l)}}'
   fi
-  ledger_context
+  if [ "${AGENT_PROMPT_DISPATCH:-}" != "1" ]; then
+    printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/prompt_hook.py" --defer -- "$0" context
+  fi
   jq -cn --arg c "GAUNTLET UPDATE: read the new ask in $target and the existing living plan. Apply \
 references/workflow-loops.md section Continuous request reconciliation before continuing: capture \
 every added requirement, preserve unfinished items and the return point, then refresh the dashboard. \
@@ -1628,6 +1649,9 @@ stop)
   ;;
 
 context)
+  if [ -d "$STATE/pending/$SID" ]; then
+    printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/intent_intake.py"
+  fi
   resolve || exit 0
   [ -f "$LEDGER" ] || exit 0
   ledger_context
@@ -1637,6 +1661,9 @@ latest-ask)
   # This session's recorded asks, verbatim. Same resolution as `submit`, silent, read-only; no ledger
   # or no ask for this session prints nothing. `--since <ts>` returns every ask from that second on.
   QUIET=1
+  for pointer in "$STATE/pending/$SID"/*.json; do
+    [ -e "$pointer" ] && exit 4  # a current human input is still being committed
+  done
   since=""; stamped=0
   if [ "${2:-}" = "--stamped" ]; then stamped=1; shift; fi
   if [ "${2:-}" = "--since" ]; then

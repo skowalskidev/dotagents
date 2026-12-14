@@ -50,6 +50,7 @@ def tool_uses(path):
     return out
 
 
+@functools.lru_cache(maxsize=1)
 def _index():
     import importlib.util
     spec = importlib.util.spec_from_file_location("_transcript_index", Path(__file__).resolve().parent / "transcript_index.py")
@@ -106,10 +107,13 @@ def missed(path):
     entries appended since the last one, not the whole multi-day transcript."""
     ti = _index()
     try:
-        state, _ = ti.fold(path, "routing", f"{ROUTING_V}:{CONFIG}", _routing_init, _routing_step)
+        options = {"checkpoint_bytes":4<<20} if os.environ.get("AGENT_PROMPT_BACKGROUND")=="1" else {}
+        state, _ = ti.fold(path, "routing", f"{ROUTING_V}:{CONFIG}", _routing_init, _routing_step, **options)
     except OSError:
         return []
     except Exception:
+        if os.environ.get("AGENT_PROMPT_BACKGROUND")=="1":
+            raise
         state, _ = ti.fold_memory(path, _routing_init, _routing_step)
     rows = []
     if state.get("plan_edit") and not state.get("gated"):
@@ -149,7 +153,9 @@ def skill_misses(path, current_prompt=""):
                         return mod.check(path,typed=lambda e: "" if e==entry else typed(e))
                     break
         return mod.check(path)
-    except Exception:  # Route findings are advisory.
+    except Exception:  # A deferred reader must preserve previously known findings.
+        if os.environ.get("AGENT_PROMPT_BACKGROUND")=="1":
+            raise
         return []
 
 
@@ -161,11 +167,14 @@ def prompt_context(root, sid, path, current_prompt=""):
 
 
 def main(argv):
-    if argv==["hook"]:
+    if argv in (["hook"], ["refresh"]):
         try:
             payload = json.load(sys.stdin)
             event = payload.get("hook_event_name")
             if event not in ("UserPromptSubmit","SessionStart") or os.environ.get("AGENT_DELEGATED_WORKER")=="1":
+                return 0
+            if argv == ["hook"]:
+                # The shared dispatcher owns the single background maintenance pass.
                 return 0
             from decision_ledger import root_of
             out = prompt_context(root_of(payload.get("cwd")),payload.get("session_id"),

@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
@@ -330,6 +331,9 @@ CRITERIA: list[tuple[str, str]] = [
      "test fixtures isolate caller worker/resume context; explicit worker and resumed cases stay covered."),
 
     # --- Hooks in general -------------------------------------------------------------
+    ("prompt-dispatch-is-bounded",
+     "Both hosts use one prompt intake entry. An isolated catalog replay measures foreground latency, "
+     "keeps the original producer inventory and verifies deferred context and lock behavior."),
     ("hooks-all-wired-and-executable",
      "Every registered hook exists and is executable. A script in hooks/ must have a registered event "
      "or a declared manual check that runs independently and stays outside automatic hook routing."),
@@ -615,6 +619,16 @@ def settings() -> dict:
     return json.loads(read("settings.json"))
 
 
+def effective_hooks() -> dict:
+    """Handlers routed by native settings, expanding the registered prompt dispatcher."""
+    groups = settings()["hooks"]
+    commands = [h["command"] for g in groups["UserPromptSubmit"] for h in g["hooks"]]
+    check(commands == ["$HOME/.agents/hooks/prompt-intake.sh"], "Prompt intake must have one shell entry.")
+    if commands == ["$HOME/.agents/hooks/prompt-intake.sh"]:
+        groups["UserPromptSubmit"] = [{"hooks": json.loads(read("contracts/prompt_hooks.json"))["handlers"]}]
+    return groups
+
+
 def hook_commands() -> list[str]:
     out: list[str] = []
 
@@ -629,6 +643,7 @@ def hook_commands() -> list[str]:
                 walk(v)
 
     walk(settings().get("hooks", {}))
+    walk(effective_hooks()["UserPromptSubmit"])
     return out
 
 
@@ -1015,7 +1030,7 @@ def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
     import resource
     hook = ROOT / "hooks" / "intent-ledger.sh"
     timeout_s = None
-    for h in json.loads((ROOT / "settings.json").read_text())["hooks"]["UserPromptSubmit"]:
+    for h in effective_hooks()["UserPromptSubmit"]:
         for x in h["hooks"]:
             if "intent-ledger.sh submit" in x["command"]:
                 timeout_s = x.get("timeout")
@@ -1274,7 +1289,7 @@ def check_intake_never_blocks_tools() -> None:
 
 
 def check_intake_needs_no_answer_tool() -> None:
-    for event, groups in json.loads(read("settings.json")).get("hooks", {}).items():
+    for event, groups in effective_hooks().items():
         for group in groups:
             for hook in group.get("hooks", []):
                 command = hook.get("command", "")
@@ -1370,6 +1385,18 @@ def check_refresh_merges_replay_stack_churn() -> None:
     for rel in ("references/git-pr-deploy.md", "references/parallelization.md",
                 "skills/sk/skills/ship-check-merge-readiness/SKILL.md"):
         check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
+
+
+def check_pr_status_covers_all_authored_open_prs() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
+    check(result.returncode == 0, "bin/pr_status.test.py failed:\n" + result.stdout + result.stderr)
+    rule = read("rules/communication.md")
+    check("PR status asks across ALL" in rule and "for non-PR status" in rule,
+          "communication.md again narrows PR status to session scope.")
+    ref = read("references/tldr-report-formats.md")
+    for phrase in ("## PR inventory", "every open PR authored", "--verify-answer", "no `+N more`",
+                   "a non-PR status or progress check", "--session-pr"):
+        check(phrase in ref, "PR status instructions lack " + phrase)
 
 
 def check_asks_resurface_and_roles_route() -> None:
@@ -1590,6 +1617,11 @@ def check_delegated_worker_leaves_supervisor_record_alone() -> None:
             check(result.returncode == 0, "Ledger hook failed for a delegated worker: " + result.stderr)
         check(not any(o.strip() for o in outputs), "The intent ledger spoke to a delegated worker: " + " | ".join(outputs)[:300])
         check(not (repo / ".context").exists(), "The intent ledger wrote a record for a delegated worker.")
+
+
+def check_prompt_dispatch_is_bounded() -> None:
+    result = run([sys.executable, str(ROOT / "bin/prompt_hook.test.py")], timeout=30)
+    check(result.returncode == 0, "Prompt latency regression:\n" + result.stdout + result.stderr)
 
 
 def check_hooks_all_wired_and_executable() -> None:
@@ -1966,7 +1998,7 @@ def check_routing_no_undeclared_trigger_collisions() -> None:
 
 def check_routing_hooks_fire_for_the_tools_they_target() -> None:
     _, hook_routing = _routing()
-    hooks_cfg = settings().get("hooks", {})
+    hooks_cfg = effective_hooks()
     session_commands = [h.get("command") for group in hooks_cfg.get("SessionStart", [])
                         for h in group.get("hooks", [])]
     check('$HOME/.agents/bin/agent_runtime.py policy-hook' in session_commands,
@@ -2084,7 +2116,7 @@ def _declared_config_parts() -> set[str]:
     are excluded too: a per-user overlay (e.g. a real connectors/<project>.json created from the
     example) is not tracked config and carries no contract — only the tracked template does.
     """
-    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md"}
+    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
     for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
                     "dotfiles/remote-box-*.sh"):
@@ -2846,7 +2878,7 @@ def check_capacity_timeout_guard_covers_background_queues_both_ways() -> None:
 
 
 def check_orchestrator_never_waits_in_the_foreground() -> None:
-    hooks = settings().get("hooks", {})
+    hooks = effective_hooks()
 
     def wired(event, matcher):
         return any(h.get("command", "").endswith("hooks/foreground-wait-guard.py")
@@ -3781,7 +3813,7 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
     cfg = settings()
     check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
           "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
-    hooks_cfg = cfg.get("hooks", {})
+    hooks_cfg = effective_hooks()
     for event, matcher in (("PreToolUse", "Agent|Task|Bash"), ("PostToolUse", None), ("UserPromptSubmit", None),
                            ("SessionStart", None), ("StopFailure", "rate_limit")):
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher

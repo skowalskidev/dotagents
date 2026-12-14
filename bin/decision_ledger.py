@@ -456,6 +456,12 @@ def now() -> str:
     return os.environ.get("DECISION_LEDGER_NOW") or dt.datetime.now().replace(microsecond=0).isoformat()
 
 
+def intake_root(cwd):
+    """Match git's worktree root without starting a subprocess on prompt submission."""
+    path = Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()).resolve()
+    return next((parent for parent in (path,*path.parents) if (parent/".git").exists()),path)
+
+
 def root_of(cwd: str | None) -> Path:
     import scheduled_tasks
     return scheduled_tasks.root_of(cwd)
@@ -469,9 +475,14 @@ def _key() -> bytes:
         return path.read_bytes()
     except OSError:
         home.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(os.urandom(32))
+        import tempfile
+        with tempfile.NamedTemporaryFile(dir=home) as key:
+            key.write(os.urandom(32))
+            key.flush()
+            try:
+                os.link(key.name,path)
+            except FileExistsError:
+                pass
         return path.read_bytes()
 
 
@@ -490,7 +501,14 @@ def store_lock(root: Path):
         yield
 
 
+_intake_batch = None
+
+
 def append(root: Path, entry: dict) -> None:
+    if _intake_batch is not None and root == _intake_batch["root"]:
+        entry = {**entry, "ts": entry.get("ts") or _intake_batch["ts"]}
+        _intake_batch["rows"].append(entry)
+        return
     with store_lock(root):
         _append_locked(root,entry)
 
@@ -525,12 +543,15 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     try:
         lines = (root / STORE).read_text(encoding="utf-8").splitlines()
     except OSError:
-        return out
+        lines = []
+    if _intake_batch is not None and root == _intake_batch["root"]:
+        lines.extend(json.dumps({**r,"sig":_sig(r)}) for r in _intake_batch["rows"])
+    key = _key() if lines else None
     policies, shown, converted = [], [], []
     for line in lines:
         try:
             e = json.loads(line)
-            if not isinstance(e, dict) or not hmac.compare_digest(str(e.get("sig", "")), _sig(e)):
+            if not isinstance(e, dict) or not hmac.compare_digest(str(e.get("sig", "")), _sig(e,key)):
                 continue
         except Exception:
             continue
@@ -1458,7 +1479,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         return
     pending = [{k: d.get(k) for k in ("id", "action", "target", "target_text")}
                for d in state.values() if d["status"] == "pending"]
-    previous = last_assistant_text(str(payload.get("transcript_path") or ""))
+    previous = payload.get("prior_reply") if "prior_reply" in payload else last_assistant_text(str(payload.get("transcript_path") or ""))
     asked_merge = bool(MERGE_QUESTION.search(previous))
     data = {"message": prompt[:2000], "previous_assistant": previous,
             "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs], "pending": pending}
@@ -1772,12 +1793,187 @@ def order_quote(root: Path, decision_id: str) -> str:
     return found
 
 
+def foreground_intake(payload):
+    """Persist this human input for the existing refresh worker; perform no remote or model work."""
+    if (os.environ.get("AGENT_DELEGATED_WORKER")!="1"
+            and payload.get("hook_event_name")=="UserPromptSubmit"):
+        capture_intake(intake_root(payload.get("cwd")),payload)
+
+
+def capture_intake(root, payload):
+    """Store a signed input receipt. A receipt never enters the decision replay or grants approval."""
+    prompt = payload.get("prompt") or ""
+    if not isinstance(prompt,str) or not prompt.strip():
+        return
+    sid = str(payload.get("session_id") or "")
+    if not sid:
+        return
+    directory = root/".context"/"decision-intake"
+    # Non-decision follow-ups can clarify an earlier unbound order. A fresh project
+    # with no decisions has no reason to persist unrelated conversation.
+    if not DECISION_WORDS.search(prompt) and not re.search(r"\b(?:always|never|all|remember|hold|cancel)\b",prompt,re.I):
+        # A pre-existing journal may contain unbound legacy orders before the
+        # first worker creates its summary. Only a live or queued referent needs clarification.
+        try:
+            marker = json.loads((directory/"unbound").read_text())
+            journal = root/STORE
+            size = journal.stat().st_size if journal.exists() else 0
+            if marker==[size,False] and not any(p.name.endswith(".json") for p in directory.iterdir()):
+                return
+        except (FileNotFoundError, ValueError):
+            if not (root/STORE).exists() and not directory.exists():
+                return
+    path = str(payload.get("transcript_path") or "")
+    end = None
+    try:
+        if path:
+            st = os.stat(path)
+            end = [st.st_dev,st.st_ino,st.st_size]
+    except OSError:
+        pass
+    ident = f"{time.time_ns():020d}-{uuid.uuid4().hex}"
+    # Retain just the typed decision candidate, never a whole hook payload,
+    # attachment or truncated directive whose missing tail might restrict it.
+    words = typed_only(prompt)
+    if not words:
+        return
+    # Do not copy or hash credential-bearing prose into a project-side receipt.
+    from config_events import SCRUB
+    if (any("[secret]" in mask and pattern.search(words) for pattern,mask in SCRUB)
+            or re.search(r"\b(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+",words,re.I)):
+        return
+    receipt = dict(id=ident,ts=now(),root=str(root.resolve()),session_id=sid,transcript_path=path,end=end)
+    if len(words)>32768 and end:
+        receipt["prompt_digest"] = hashlib.sha256(words.encode()).hexdigest()
+    else:
+        receipt["prompt"] = words
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    atomic_file.write_text(directory/(ident+".json"),json.dumps({**receipt,"sig":_sig(receipt)}),mode=0o600)
+
+
+def receipt_words(receipt):
+    if "prompt" in receipt:
+        return receipt["prompt"]
+    path, end = receipt["transcript_path"],receipt["end"]
+    try:
+        with open(path,"rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if [stat.st_dev,stat.st_ino]!=end[:2]:
+                return ""
+            # Native hosts may append the exact typed frame before or just after intake.
+            start = max(0,end[2]-4*1024*1024)
+            stream.seek(start)
+            lines = stream.read(end[2]-start+4*1024*1024).splitlines()
+        for line in lines[1:] if start else lines:
+            if b'"user"' not in line and b'"queued_command"' not in line:
+                continue
+            try:
+                e=json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e,dict) or e.get("sessionId")!=receipt["session_id"] or e.get("isMeta") or e.get("isSidechain"):
+                continue
+            content = (e.get("message") or {}).get("content")
+            attachment = e.get("attachment") or {}
+            if e.get("type")=="attachment" and attachment.get("type")=="queued_command" and not attachment.get("isMeta"):
+                if (attachment.get("origin") or {}).get("kind") not in (None,"human") or attachment.get("commandMode") not in (None,"prompt"):
+                    continue
+                content = attachment.get("prompt")
+            elif e.get("type")!="user" or not _guard().typed_origin(e):
+                continue
+            if isinstance(content,list) and any(isinstance(block,dict) and block.get("type")=="tool_result" for block in content):
+                continue
+            words = typed_only(_guard()._content_text(content))
+            if hashlib.sha256(words.encode()).hexdigest()==receipt["prompt_digest"]:
+                return words
+    except OSError:
+        pass
+    return ""
+
+
+def prior_reply(receipt):
+    """Only a reply already present at intake can explain a referent in that input."""
+    end = receipt.get("end")
+    if not end:
+        return ""
+    import transcript_index
+    try:
+        with open(receipt["transcript_path"],"rb") as stream:
+            st = os.fstat(stream.fileno())
+            if [st.st_dev,st.st_ino]!=end[:2] or st.st_size<end[2]:
+                return ""
+            start = max(0,end[2]-(1<<20))
+            stream.seek(start)
+            lines = stream.read(end[2]-start).splitlines()
+        for line in reversed(lines[1:] if start else lines):
+            if b'"assistant"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event,dict) and event.get("type")=="assistant" and not event.get("isSidechain"):
+                text = transcript_index.content_text((event.get("message") or {}).get("content"))
+                if text.strip():
+                    return text[-1500:]
+    except OSError:
+        pass
+    return ""
+
+
+def drain_intakes(root, prs):
+    """Process accepted inputs in order, serially per project, independently of which session woke the worker."""
+    global _intake_batch
+    directory = root/".context"/"decision-intake"
+    if not directory.is_dir():
+        return
+    with (directory/".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        for path in sorted(directory.glob("*.json")):
+            try:
+                receipt = json.loads(path.read_text())
+                signature = receipt.pop("sig")
+                if (not hmac.compare_digest(signature,_sig(receipt)) or path.stem!=receipt["id"]
+                        or receipt.get("root")!=str(root.resolve())):
+                    continue
+            except (OSError,ValueError,TypeError,KeyError):
+                continue
+            # A killed worker can leave the receipt after its batch was appended.
+            marker = {"t":"intake-done","id":receipt["id"],"ts":receipt["ts"]}
+            marker["sig"] = _sig(marker)
+            journal = root/STORE
+            if journal.exists() and marker["sig"] in journal.read_text():
+                path.unlink()
+                continue
+            words = receipt_words(receipt)
+            if not words:
+                continue
+            batch = {"root":root,"ts":receipt["ts"],"rows":[]}
+            _intake_batch = batch
+            try:
+                # A head read later is not evidence of the head when the human spoke.
+                record(root,{**receipt,"prompt":words,"prior_reply":prior_reply(receipt)},[{**p,"head":""} for p in prs])
+            finally:
+                _intake_batch = None
+            with store_lock(root):
+                rows = [json.dumps({**r,"sig":_sig(r)},ensure_ascii=False) for r in batch["rows"]]
+                if rows:
+                    rows.append(json.dumps(marker))
+                with journal.open("a",encoding="utf-8") as dest:
+                    if rows:
+                        dest.write("\n".join(rows)+"\n")
+            path.unlink()
+
+
 # ------------------------------------------------------------------ hook
 def main(argv: list) -> int:
     if not argv:
         print(__doc__)
         return 2
-    if argv[0] == "hook":
+    if argv[0] in ("hook","refresh"):
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
@@ -1787,6 +1983,9 @@ def main(argv: list) -> int:
             event = payload.get("hook_event_name")
             if event not in ("UserPromptSubmit","SessionStart","PostToolUse"):
                 return 0
+            if argv[0]=="hook" and event in ("UserPromptSubmit","SessionStart"):
+                foreground_intake(payload)
+                return 0
             root = root_of(payload.get("cwd"))
             if event in ("UserPromptSubmit","SessionStart"):
                 _HOOK_DEADLINE = time.monotonic()+11
@@ -1794,8 +1993,7 @@ def main(argv: list) -> int:
                 deadline = min(_HOOK_DEADLINE,time.monotonic()+6)
                 prs = open_prs(root,deadline)
                 retry_unextracted(root,budget_s=max(0,deadline-time.monotonic()))
-                if event=="UserPromptSubmit":
-                    record(root, payload, prs, captured=True)
+                drain_intakes(root,prs)
                 retire(root, {p["number"] for p in prs})
                 carry_sweep(root)
                 bind(root, prs) if any(
@@ -1805,7 +2003,13 @@ def main(argv: list) -> int:
                 sid = str(payload.get("session_id") or "")
                 follow_queue(root,sid,prs,deadline)
                 lost = []
+                journal = root/STORE
+                state_size = journal.stat().st_size if journal.exists() else 0
                 state = replay(root, lost_notices=lost)
+                directory = root/".context"/"decision-intake"
+                if directory.is_dir():
+                    unbound = any(d["status"]=="pending" and d["action"]=="merge" and not d["pr"] for d in state.values())
+                    atomic_file.write_text(directory/"unbound",json.dumps([state_size,unbound]),mode=0o600)
                 mine = observed_queue(root, prs, sid, state)
                 rows = [(d["id"],surface_text([d])) for d in mine]
                 rows.extend((e["id"], "Review the original merge request. Extraction timed out: " + e["message"])
