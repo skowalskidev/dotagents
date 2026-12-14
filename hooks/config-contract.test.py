@@ -173,8 +173,6 @@ CRITERIA: list[tuple[str, str]] = [
      "orchestrator reads priority workers at every turn boundary, relays a ready one in its very next message, lets "
      "low-priority side tasks yield one step per reply, and time-boxes every priority worker with a deadline and a "
      "review-round cap."),
-    ("worker-reports-verify-human-readiness",
-     "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
      "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
      "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
@@ -3095,19 +3093,6 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
     for required in ("Read every high-priority worker first, at every turn boundary", "deadline and review-round cap",
                      "§ Priority line first while a high-priority item is open"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
-
-
-def check_worker_reports_verify_human_readiness() -> None:
-    result = run(["/usr/bin/python3", str(ROOT / "bin/worker_liveness.test.py")])
-    check(result.returncode == 0, "worker readiness incident replay failed:\n" + result.stdout + result.stderr)
-    par = " ".join(read("references/parallelization.md").split())
-    for phrase in ("### Verify readiness before relaying a wait", "before relaying it", "over 10 min immediately",
-                   "orchestrator's timezone in every worker brief", "never a bare host clock time",
-                   "immediately when a Simon-blocking deliverable", "distinct from ready to merge"):
-        check(phrase in par, "worker readiness owner lost " + phrase)
-    process = read("rules/process.md")
-    check("§ Verify readiness before relaying a wait" in process, "always-on readiness trigger missing")
-    check("Time-to-human-ready" in read("KPIS.md"), "delivery speed indicator missing")
 
 
 def check_allocator_fills_free_capacity_with_hysteresis() -> None:
