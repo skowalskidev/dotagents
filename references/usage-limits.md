@@ -38,7 +38,7 @@ DON'T switch a session or worker to API billing or another paid route to keep go
 NUMBER: 95 percent of either window (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
 until that window's reset. The weekly window and a "Heads up" pace warning count the same.
 The hooks enforce it, so no session polls the meter:
-- The first tool result past the threshold tells the session once: finish the current atomic step,
+- A fresh meter below the threshold takes no background work. When a check is due after a tool result, a bounded worker prepares one notice per session and reset window. The next tool result or prompt delivers it: finish the current atomic step,
   commit and push it, write the return point into the living plan, run
   `python3 ~/.agents/bin/quota_resume.py checkpoint --next "<first action after the reset>"`, end the
   turn. `checkpoint` refuses a dirty tracked tree (no half-written commits) and records session,

@@ -98,6 +98,18 @@ class PromptBudget(unittest.TestCase):
         self.assertEqual(prompt_hook._take(folder), "")
         self.assertFalse(any(b"Synthetic prompt" in p.read_bytes() for p in folder.iterdir() if p.is_file()))
 
+    def test_quota_notice_does_not_consume_other_prompt_context(self):
+        bundle = prompt_hook._directory('advisory-bundle',self.payload)
+        quota = prompt_hook._directory('quota-post',self.payload)
+        prompt_hook._save(bundle,'other notice')
+        prompt_hook._save(quota,f'{time.time()+300}\nquota notice')
+        def ready_bundle(producer,payload,*args,**kwargs):
+            return prompt_hook.take_ready(producer,payload)
+        with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',ready_bundle):
+            text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+            self.assertEqual(text, 'other notice\n\nquota notice')
+            self.assertEqual(prompt_hook.dispatch(self.payload), '')
+
     def test_large_context_is_delivered_across_two_prompts(self):
         folder = prompt_hook._directory("fixture", self.payload)
         messages = [letter * (150 * 1024) for letter in ("a", "b")]

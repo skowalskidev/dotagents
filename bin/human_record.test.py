@@ -78,6 +78,37 @@ class NativeStandingTest(unittest.TestCase):
                 with patch.object(hr.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir="/different")), \
                         patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": str(home)}):
                     self.assertFalse(hr.verify_standing_event(event, project))
+                queued = frame("unused")
+                for key in ("message","origin","promptSource","turnOrigin"):
+                    queued.pop(key)
+                queued.update(type="attachment", attachment={"type":"queued_command","origin":{"kind":"human"},
+                              "humanTurn":True,"commandMode":"prompt","prompt":"hold #42","timestamp":queued["timestamp"]})
+                queue_raw = (json.dumps(queued)+"\n").encode()
+                self.assertTrue(hr.source_tail_pending(queue_raw))
+                peer = {**queued, "attachment": {**queued["attachment"],"humanTurn":False,"origin":{"kind":"peer"}}}
+                self.assertFalse(hr.source_tail_pending((json.dumps(peer)+"\n").encode()))
+                self.assertTrue(hr.source_tail_pending(json.dumps(peer).encode()))
+                old = path.stat().st_size
+                with path.open("ab") as stream:
+                    stream.write(queue_raw)
+                rows, _ = hr.standing_page(path,sid,project,cursor=cursor)
+                event = next(e for e in rows if e["event_id"]==queued["uuid"])
+                self.assertEqual((event["source_offset"],event["source_length"]),(old,len(queue_raw)))
+                self.assertTrue(hr.verify_standing_event(event,project))
+                repeated = frame("hold #42")
+                repeated["timestamp"] = "2026-12-01T01:00:00Z"
+                with path.open("ab") as stream:
+                    stream.write((json.dumps(repeated)+"\n").encode())
+                repeats = [v for v in hr.standing_events(path,sid,project) if v["message"]=="hold #42"]
+                self.assertEqual([(v["event_id"],v["ts"]) for v in repeats],
+                                 [(queued["uuid"],queued["timestamp"]),(repeated["uuid"],repeated["timestamp"])])
+                self.assertFalse(hr.verify_standing_event({**event,"source_length":len(queue_raw)-1},project))
+                migrated, _ = hr.standing_page(path,sid,project,cursor={**cursor,"schema":1,"offset":old})
+                self.assertEqual(migrated[0]["event_id"],first["event_id"])
+                for changes in ({"origin":{"kind":"peer"}},{"humanTurn":False},{"commandMode":"system"},
+                                {"isMeta":True},{"via":"relay"},{"timestamp":"wrong"}):
+                    bad = {**queued,"attachment":{**queued["attachment"],**changes}}
+                    self.assertIsNone(hr._standing_frame(json.dumps(bad).encode(),path,sid,project,old,{}))
                 path.unlink()
                 self.assertFalse(hr.verify_standing_event(event, project))
 
