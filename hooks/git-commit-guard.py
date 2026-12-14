@@ -2056,6 +2056,13 @@ def worker_ship_gate_at_head(payload, spec, slug, branch, head):
     """The newest real gate across local and every declared owner, with later vetoes preserved."""
     if session_id(payload) == "unknown" or _delegated(payload):
         return "the worker merge needs a parent session with readable gate records"
+    return all_owner_ship_gate_at_head(payload, spec, slug, branch, head)
+
+
+def all_owner_ship_gate_at_head(payload, spec, slug, branch, head):
+    """Gate facts only. The calling authority path decides whether its actor may enqueue."""
+    if session_id(payload) == "unknown":
+        return "the session id is missing"
     ok, gates = _session_gates(payload)
     if not ok:
         return "this session's ledger could not be read"
@@ -3641,16 +3648,46 @@ def guarded_rollback_hold(payload, where, slug, number, pr, record):
     import decision_ledger
     scope = gr.scope_of(record)
     original = str(scope.get("original_pr"))
+    labels = pr.get("labels") if isinstance(pr, dict) else None
+    if not isinstance(labels, list) or not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels):
+        return "the PR's hold labels could not be read"
+    if any(HOLD_LABEL_RE.search(label["name"]) for label in labels):
+        return "the PR carries a hold label"
     root = policy_checkout(where, slug)
     if root is None:
         return "the repository's policy checkout is unknown"
     state = decision_ledger.policy_states(root, slug)
     original_sources = [r for r in gr.signed_rows(gr.MERGES)
                         if r.get("session_id") == (scope.get("session_id") or record.get("session_id"))
-                        and (str(r.get("pr")) == original or r.get("head") == scope.get("original_merge_sha"))
+                        and (str(r.get("pr")) == original or r.get("head") == scope.get("original_merge_sha")
+                             or r.get("t") == "guarded-native-deploy")
                         and str(r.get("repo", "")).lower() == slug.lower()]
     sources = [payload] + [dict(transcript_path=r["transcript"], session_id=r["session_id"]) for r in original_sources]
+    if any(not gr.native_path(str(source.get("transcript_path") or ""), str(source.get("session_id") or ""))
+           for source in sources[1:]):
+        return "the owning native hold history is unreadable"
     for source in sources:
+        path, sid = str(source.get("transcript_path") or ""), str(source.get("session_id") or "")
+        if path and gr.native_path(path, sid):
+            import human_record
+            try:
+                codex = human_record._is_codex(path)
+            except OSError:
+                return "the owning native hold history is unreadable"
+            if codex:
+                try:
+                    typed = human_record._codex_typed(path)
+                except (OSError, ValueError):
+                    return "the owning Codex hold history is unreadable"
+                if not typed:
+                    return "the owning Codex hold history is empty or incomplete"
+                for target in (number, original):
+                    for text in reversed(typed):
+                        if explicit_order(text, target):
+                            break
+                        if holds(text, target) and _hold_scope_covers(text, set(), target):
+                            return "a native Codex hold supersedes guarded rollback"
+                continue
         for target in (number, original):
             control = policy_native_control(source, root, slug, target, state, pr=pr)
             if control and not control[1]:
@@ -3658,7 +3695,7 @@ def guarded_rollback_hold(payload, where, slug, number, pr, record):
     return ""
 
 
-def guarded_rollback_merge(payload, command, words, where, slug, number, receipt=None):
+def guarded_rollback_merge(payload, command, words, where, slug, number, receipt=None, outcome=None):
     """Standing rollback scope, proved by native ownership and signed home measurements.
 
     None means no applicable watch. False is a failed rollback bar, never a request for another
@@ -3684,12 +3721,12 @@ def guarded_rollback_merge(payload, command, words, where, slug, number, receipt
                 and str(gr.scope_of(r).get("original_merge_sha") or "").startswith(match[2])]
     if not matching:
         return None if receipt is None else (False, "no matching signed watch evidence")
-    record = matching[-1]
-    if not gr.verified(record) or gr.action(record) != "revert":
+    record = next((r for r in reversed(matching) if gr.verified(r) and gr.action(r) == "revert"), None)
+    if record is None:
         return False, "watch evidence is stale, incomplete, soft, shared, or still requires switch-off"
     gh = lambda args: _gh_json(args, where, "")
     if not gr.owned_merge(record, where, gh):
-        return False, "the original PR is not proved merged by the owning native session"
+        return False, "the original PR has no proved native merge or production deploy by the owning session"
     scope = gr.scope_of(record)
     held = guarded_rollback_hold(payload, where, slug, number, pr, record)
     if held:
@@ -3698,7 +3735,20 @@ def guarded_rollback_merge(payload, command, words, where, slug, number, receipt
         return False, "the revert head moved after verification"
     not_ready = monitoring_not_ready(pr, [], monitoring_default_branch(slug))
     if not_ready:
+        if outcome is not None:
+            outcome["verification"] = True
         return False, not_ready
+    # Read GitHub's actual required checks rather than borrowing a monitoring bot's path-specific jobs.
+    checks = _run(["gh", "pr", "checks", number, "--repo", slug, "--required", "--json", "bucket,name,state"],
+                  capture_output=True, text=True, timeout=min(8, time_left()), env=_gh_env())
+    try:
+        required = json.loads(checks.stdout) if checks.returncode in (0, 1, 8) else None
+    except ValueError:
+        required = None
+    if not isinstance(required, list) or any(not isinstance(c, dict) or c.get("bucket") != "pass" for c in required):
+        if outcome is not None:
+            outcome["verification"] = True
+        return False, "required CI is not confirmed green on the current head"
     me = _own_login(where)
     if not me or str((pr.get("author") or {}).get("login") or "").lower() != me.lower() or pr.get("isCrossRepository") is not False:
         return False, "the revert is not the session's same-repository PR"
@@ -3706,18 +3756,22 @@ def guarded_rollback_merge(payload, command, words, where, slug, number, receipt
     if any(HOLD_LABEL_RE.search(str(label.get("name") or "")) for label in raw.get("labels") or [] if isinstance(label, dict)):
         return False, "the revert carries a hold label"
     base = (raw.get("base") or {}).get("sha") if isinstance(raw, dict) else ""
-    if not gr.exact_inverse(where, scope["original_merge_sha"], base, head):
+    original = gh(["api", f"repos/{slug}/pulls/{scope['original_pr']}"])
+    original_labels = original.get("labels") if isinstance(original, dict) else None
+    if (not isinstance(original_labels, list)
+            or not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in original_labels)
+            or any(HOLD_LABEL_RE.search(label["name"]) for label in original_labels)):
+        return False, "the original PR's hold labels are held or unreadable"
+    if not gr.complete_landed_delta(where, original) or not gr.exact_inverse(where, scope["original_merge_sha"], base, head):
         return False, "the revert is not the exact inverse of the original change on the current base"
-    ok, gates = _session_gates(payload)
-    local = [g for g in gates if g[0] == branch and g[1] == head]
-    committed = _head_committed_at(slug, head)
-    if not (ok and local and local[-1][2] == "PASS" and local[-1][3] in TIER_RANK
-            and committed and local[-1][5] >= committed):
-        spec, _ = _monitoring_module().spec_for(slug)
-        allowed, cause = _remote_gate({"gateOwners": (spec or {}).get("gateOwners") or []},
-                                      slug, branch, head, gates, "hotfix", waiver_ok=False)
-        if not allowed:
-            return False, cause or "the revert lacks a current-head landing-gate PASS"
+    spec, error = _monitoring_module().spec_for(slug)
+    if error:
+        return False, error
+    gate = all_owner_ship_gate_at_head(payload, spec or {}, slug, branch, head)
+    if gate:
+        if outcome is not None:
+            outcome["verification"] = True
+        return False, gate
     method = monitoring_merge_method(slug, str(pr.get("baseRefName") or ""), command)
     if method:
         return False, method
@@ -3963,6 +4017,12 @@ def main() -> int:
             why = merge_denial(payload, action[1], action[2], scan)
             if why:
                 return deny(why)
+            try:
+                sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
+                import guarded_rollback
+                guarded_rollback.capture_before(payload)
+            except Exception:
+                pass  # Original authorization stands; missing transition proof declines only future rollback.
     return 0
 
 

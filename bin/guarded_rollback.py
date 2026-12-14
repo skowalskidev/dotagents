@@ -8,6 +8,7 @@ the landing gate and the normal merge queue. This process creates no daemon or s
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hmac
 import json
@@ -26,7 +27,9 @@ import transcript_index
 
 STATE = Path(__file__).resolve().parents[1] / "state"
 MERGES = STATE / "guarded-rollout-merges.jsonl"
+BEFORE = STATE / "guarded-rollout-before.jsonl"
 EVIDENCE = STATE / "data-requests.jsonl"
+ACTIONS = STATE / "guarded-rollback-actions.jsonl"
 SHA = re.compile(r"[0-9a-f]{40}")
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_AGE = 3600
@@ -73,7 +76,7 @@ def merge_command(command):
 
 
 def deployment_command(command):
-    """A native GitHub deploy-workflow dispatch pinned to an immutable commit."""
+    """A native dispatch whose returned run must prove the immutable deployed commit."""
     try:
         words = shlex.split(command)
     except ValueError:
@@ -97,8 +100,8 @@ def deployment_command(command):
             workflow = word
         else:
             return None
-    if workflow and SLUG.fullmatch(repo) and SHA.fullmatch(head):
-        return dict(workflow=workflow, repo=repo, head=head)
+    if workflow and SLUG.fullmatch(repo) and re.fullmatch(r"[A-Za-z0-9_.\-/]+", head) and ".." not in head:
+        return dict(workflow=workflow, repo=repo, ref=head)
     return None
 
 
@@ -134,7 +137,11 @@ def native_merges(path):
             elif item.get("type") == "tool_result":
                 ident = item.get("tool_use_id")
                 scope = state["pending"].pop(ident, None)
-                if scope and item.get("is_error") is False:
+                text = item.get("content") or ""
+                if isinstance(text, list):
+                    text = "\n".join(str(p.get("text") or "") for p in text if isinstance(p, dict))
+                if scope and item.get("is_error") is False and not re.search(r"already (?:merged|queued|in (?:the )?merge queue)", str(text), re.I):
+                    scope = dict(scope, transition=transition_output(scope, str(text)), native_at=row.get("timestamp"))
                     state["done"][ident] = scope
         item = row.get("payload") or {}
         if item.get("type") == "function_call" and item.get("name") in ("exec_command", "functions.exec_command"):
@@ -154,12 +161,53 @@ def native_merges(path):
                 success = json.loads(output).get("exit_code") == 0
             except (ValueError, TypeError, AttributeError):
                 success = bool(re.search(r"Process exited with code\s+0\b", str(output)))
-            if scope and success:
-                state["done"][ident] = scope
+            if scope and success and not re.search(r"already (?:merged|queued|in (?:the )?merge queue)", str(output), re.I):
+                state["done"][ident] = dict(scope, transition=transition_output(scope, str(output)), native_at=row.get("timestamp"))
         return state
-    state, _ = transcript_index.fold(path, "guarded-merges", 2,
-                                     lambda: {"pending": {}, "done": {}}, step)
+    state, _ = transcript_index.fold(path, "guarded-merges", 3,
+                                     lambda: {"pending": {}, "done": {}}, step,
+                                     checkpoint_bytes=4 * transcript_index.CHUNK)
     return state["done"]
+
+
+def transition_output(scope, output):
+    if scope.get("workflow"):
+        found = re.search(r"https://github\.com/" + re.escape(scope["repo"]) + r"/actions/runs/(\d+)", output)
+        return found[1] if found else None
+    target = re.escape(scope["repo"] + "#" + scope["pr"])
+    if re.search(r"(?i)(?:squashed and |rebased and )?merged pull request " + target + r"\b", output):
+        return "merged"
+    if re.search(r"(?i)pull request " + target + r" will be added to the merge queue", output):
+        return "queued"
+    return None
+
+
+def append_receipt(path, row):
+    row = dict(row)
+    row["sig"] = dl._sig(row)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as stream:
+        stream.write(json.dumps(row) + "\n")
+
+
+def capture_before(payload):
+    """A future native merge's open/not-queued pre-state, recorded only after its ordinary guard allows it."""
+    session, source = str(payload.get("session_id") or ""), str(payload.get("transcript_path") or "")
+    ident = payload.get("tool_use_id") or payload.get("tool_call_id")
+    scope = merge_command(str((payload.get("tool_input") or {}).get("command") or ""))
+    if not ident or not scope or not native_path(source, session):
+        return
+    gh = github(payload.get("cwd") or os.getcwd())
+    owner, name = scope["repo"].split("/")
+    query = "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){state headRefOid baseRefOid mergeQueueEntry{id}}}}"
+    got = gh(["api", "graphql", "-f", "query=" + query, "-f", "o=" + owner, "-f", "n=" + name, "-F", "p=" + scope["pr"]])
+    pr = (((got or {}).get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    if (pr.get("state") == "OPEN" and pr.get("headRefOid") == scope["head"]
+            and pr.get("mergeQueueEntry") is None and SHA.fullmatch(str(pr.get("baseRefOid")))):
+        append_receipt(BEFORE, dict(t="guarded-native-before", session_id=session, native_id=ident,
+            transcript=source, source_base_sha=pr["baseRefOid"],
+            at=dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), **scope))
 
 
 def signed_rows(path):
@@ -206,7 +254,13 @@ def assess(receipt):
     rows = receipt.get("result")
     if not isinstance(rows, list):
         return "none"
-    thresholds = (receipt.get("template") or {}).get("thresholds") or {}
+    template = receipt.get("template")
+    thresholds = template.get("thresholds") if isinstance(template, dict) else None
+    if not isinstance(thresholds, dict):
+        return "none"
+    nested = nested_srm(receipt)
+    if nested:
+        return "srm"
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -234,7 +288,10 @@ def assess(receipt):
                 n, c, fraction, alpha = vals
                 if fraction != thresholds.get("expected_new_fraction") or alpha != thresholds.get("srm_alpha"):
                     continue
-                if not (n >= 0 and c >= 0 and n + c > 0 and 0 < fraction < 1 and 0 < alpha <= .01):
+                minimum = thresholds.get("srm_min_samples")
+                if (type(n) is not int or type(c) is not int or type(minimum) is not int
+                        or minimum < 200 or n + c < minimum
+                        or not (n >= 0 and c >= 0 and 0 < fraction < 1 and 0 < alpha <= .001)):
                     continue
                 en, ec = (n + c) * fraction, (n + c) * (1 - fraction)
                 if min(en, ec) < 5:
@@ -248,7 +305,102 @@ def assess(receipt):
 
 
 def scope_of(receipt):
-    return receipt.get("scope") or {}
+    scope = receipt.get("scope")
+    return scope if isinstance(scope, dict) else {}
+
+
+def source_window(receipt):
+    windows = []
+    for row in receipt.get("result") or []:
+        if not isinstance(row, dict):
+            return None
+        checkpoint = row.get("checkpoint")
+        data = checkpoint.get("window") if isinstance(checkpoint, dict) else row
+        start = instant((data or {}).get("t0") or (data or {}).get("window_start"))
+        end = instant((data or {}).get("t1") or (data or {}).get("window_end"))
+        if not start or not end or start >= end:
+            return None
+        windows.append((start, end))
+    return (min(w[0] for w in windows), max(w[1] for w in windows)) if windows else None
+
+
+def nested_srm(receipt):
+    """Source-shaped checkpoint adapter; recompute three-arm assignment mismatch, never trust fails."""
+    template = receipt.get("template") or {}
+    thresholds = template.get("thresholds") or {}
+    allocation = thresholds.get("allocation")
+    if not isinstance(allocation, dict) or len(allocation) != 3:
+        return False
+    if any(type(p) not in (int, float) or not 0 < p < 1 for p in allocation.values()) or not math.isclose(sum(allocation.values()), 1):
+        return False
+    floor, alpha = thresholds.get("srm_min_samples"), thresholds.get("srm_alpha")
+    if type(floor) is not int or floor < 200 or type(alpha) not in (int, float) or not 0 < alpha <= .001:
+        return False
+    for row in receipt.get("result") or []:
+        checkpoint = row.get("checkpoint") if isinstance(row, dict) else None
+        if not isinstance(checkpoint, dict) or checkpoint.get("traffic_test_reasons_execute") is not True:
+            continue
+        if checkpoint.get("other_config_changes") != [] or not isinstance(checkpoint.get("arms"), list):
+            continue
+        switch = checkpoint.get("switch") or {}
+        window = source_window(dict(receipt, result=[row]))
+        changed = instant(switch.get("updated_at"))
+        expected_percent = 100 * (1 - allocation.get("control", 1))
+        if (not window or changed is None or changed > window[0] or expected_percent <= 0
+                or switch.get("percent") != expected_percent):
+            continue
+        srm = checkpoint.get("srm") or {}
+        counts = [srm.get(k) for k in allocation]
+        n = srm.get("n")
+        if (type(n) is not int or n < floor or any(type(v) is not int or v < 0 for v in counts)
+                or sum(counts) != n or srm.get("duplicate_platform_rows") != 0):
+            continue
+        totals = dict.fromkeys(allocation, 0)
+        valid_arms = True
+        for arm in checkpoint["arms"]:
+            if not isinstance(arm, dict) or arm.get("day") != 0:
+                continue
+            label, dealt = arm.get("arm"), arm.get("dealt")
+            if label not in allocation or type(dealt) is not int or dealt < 0:
+                valid_arms = False
+                break
+            totals[label] += dealt
+        if not valid_arms or any(totals[k] != srm[k] for k in allocation):
+            continue
+        if any(n * p < 5 for p in allocation.values()):
+            continue
+        statistic = sum((srm[k] - n * p) ** 2 / (n * p) for k, p in allocation.items())
+        # With 3 categories, df=2 has this exact chi-square survival function.
+        if math.exp(-statistic / 2) < alpha:
+            return True
+    return False
+
+
+def same_rollout(a, b):
+    left, right = scope_of(a), scope_of(b)
+    return all(left.get(k) == right.get(k) for k in ("repo", "original_pr", "original_merge_sha", "exposed_at", "session_id", "switch"))
+
+
+def newest(receipt, path=EVIDENCE):
+    import data_broker
+    assessment = receipt.get("template_id") or (receipt.get("template") or {}).get("id")
+    if not assessment:
+        return False
+    rows = [r for r in signed_rows(path) if r.get("t") == "data-broker-result" and same_rollout(receipt, r)
+            and (r.get("template_id") or (r.get("template") or {}).get("id")) == assessment
+            and data_broker.verify_result_receipt(r) and instant(r.get("at"))]
+    if not rows:
+        return False
+    def order(item):
+        index, row = item
+        fetched = instant(row["at"])
+        window = source_window(row)
+        exposed = instant(scope_of(row).get("exposed_at"))
+        # A malformed newest assessment is a conservative veto, not a reason to reuse older harm.
+        measured = window[1] if window and exposed and exposed <= window[0] < window[1] <= fetched else fetched
+        return measured, fetched, index
+    latest = max(enumerate(rows), key=order)[1]
+    return latest.get("sig") == receipt.get("sig")
 
 
 def owned_merge(receipt, cwd, gh, path=MERGES):
@@ -264,25 +416,50 @@ def owned_merge(receipt, cwd, gh, path=MERGES):
         return False
     head = (original.get("head") or {}).get("sha")
     for row in signed_rows(path):
+        native = native_merges(row["transcript"]).get(row.get("native_id")) if native_path(row.get("transcript", ""), session) else None
+        basic = {k: native.get(k) for k in ("pr", "repo", "head")} if isinstance(native, dict) else {}
+        before = [r for r in signed_rows(BEFORE) if all(r.get(k) == row.get(k) for k in
+                  ("session_id", "transcript", "native_id", "repo", "pr", "head"))]
+        merged_at = instant(original.get("merged_at"))
+        causal = bool(native and native.get("transition") in ("merged", "queued"))
+        if before and merged_at:
+            causal = causal or any(instant(r.get("at")) and instant(r["at"]) <= merged_at for r in before)
         if (row.get("t") == "guarded-native-merge" and row.get("session_id") == session
                 and str(row.get("repo", "")).lower() == repo.lower() and row.get("pr") == pr
-                and row.get("head") == head and native_path(row.get("transcript", ""), session)
-                and native_merges(row["transcript"]).get(row.get("native_id"))
-                    == dict(pr=pr, repo=row["repo"], head=head)):
+                and row.get("head") == head and causal
+                and basic == dict(pr=pr, repo=row["repo"], head=head)):
             return True
         if (row.get("t") == "guarded-native-deploy" and row.get("session_id") == session
-                and str(row.get("repo", "")).lower() == repo.lower() and row.get("head") == sha
-                and native_path(row.get("transcript", ""), session)
-                and native_merges(row["transcript"]).get(row.get("native_id"))
-                    == dict(workflow=row.get("workflow"), repo=row["repo"], head=sha)):
-            run_id = str(scope.get("deployment_run_id") or "")
-            if not run_id.isdecimal():
+                and str(row.get("repo", "")).lower() == repo.lower() and native
+                and native.get("workflow") == row.get("workflow")):
+            deployment = scope.get("production_deployment") or {}
+            run_id = str(native.get("transition") or "")
+            if not run_id.isdecimal() or deployment.get("workflow") != row.get("workflow") or not deployment.get("environment"):
                 continue
             run = gh(["api", f"repos/{repo}/actions/runs/{run_id}"])
             if (isinstance(run, dict) and run.get("head_sha") == sha and run.get("status") == "completed"
                     and run.get("conclusion") == "success"
-                    and run.get("path") == ".github/workflows/" + row["workflow"]):
+                    and run.get("event") == "workflow_dispatch"
+                    and run.get("path") == ".github/workflows/" + row["workflow"]
+                    and successful_deployment(gh, repo, sha, run_id, deployment["environment"])):
                 return True
+    return False
+
+
+def successful_deployment(gh, repo, sha, run_id, environment):
+    from urllib.parse import quote
+    rows = gh(["api", f"repos/{repo}/deployments?sha={sha}&environment={quote(environment, safe='')}&per_page=100"])
+    if not isinstance(rows, list) or len(rows) >= 100:
+        return False
+    for deployment in rows:
+        if deployment.get("sha") != sha or deployment.get("environment") != environment:
+            continue
+        statuses = gh(["api", f"repos/{repo}/deployments/{deployment['id']}/statuses?per_page=100"])
+        if not isinstance(statuses, list) or not statuses or len(statuses) >= 100:
+            continue
+        current = statuses[0]
+        if current.get("state") == "success" and re.search(r"/actions/runs/" + run_id + r"(?:/|$)", str(current.get("log_url") or "")):
+            return True
     return False
 
 
@@ -290,8 +467,12 @@ def verified(receipt, now=None):
     import data_broker
     at = instant(receipt.get("at"))
     now = now or dt.datetime.now(dt.timezone.utc)
+    window = source_window(receipt)
+    exposed = instant(scope_of(receipt).get("exposed_at"))
     return (receipt.get("t") == "data-broker-result" and data_broker.verify_result_receipt(receipt)
-            and at is not None and 0 <= (now - at).total_seconds() <= MAX_AGE)
+            and at is not None and window is not None and exposed is not None
+            and exposed <= window[0] < window[1] <= at <= now
+            and 0 <= (now - window[1]).total_seconds() <= MAX_AGE and newest(receipt))
 
 
 def action(receipt):
@@ -301,11 +482,31 @@ def action(receipt):
     scope = scope_of(receipt)
     if "switch" not in scope:
         return "none"
-    if scope.get("switch"):
-        if not any(r.get("switch_state") == "zero" and r.get("still_broken") is True
-                   for r in rows if isinstance(r, dict)):
-            return "switch-off"
-    return "revert"
+    switch = scope["switch"]
+    if switch is None:
+        return "revert"
+    if not isinstance(switch, dict) or not switch or switch.get("adapter") != "supabase-flag":
+        return "none"
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        # The qualifying failure and the post-zero state belong to the SAME source window.
+        if assess(dict(receipt, result=[row])) not in ("hard", "srm"):
+            continue
+        checkpoint = row.get("checkpoint")
+        state = checkpoint.get("switch") if isinstance(checkpoint, dict) else row
+        zero_at = zero_time(receipt)
+        window = source_window(dict(receipt, result=[row]))
+        zero = state.get("percent") == 0 if isinstance(checkpoint, dict) else state.get("switch_state") == "zero"
+        if zero and zero_at and window and zero_at <= window[0]:
+            return "revert"
+    return "switch-off"
+
+
+def zero_time(receipt):
+    rows = [r for r in signed_rows(ACTIONS) if r.get("t") == "guarded-switch-zero"
+            and same_rollout(receipt, r) and r.get("matched_rows") == 1 and instant(r.get("at"))]
+    return max((instant(r["at"]) for r in rows), default=None)
 
 
 def exact_inverse(cwd, original, base, head):
@@ -332,24 +533,117 @@ def exact_inverse(cwd, original, base, head):
         return False
 
 
+def complete_landed_delta(cwd, original):
+    """Prove the landed commit's whole delta equals this PR's whole source delta.
+
+    A rebase merge whose merge SHA is merely the final source commit fails this comparison.
+    Queue merge-group commits containing other PRs fail too; neither becomes a partial revert.
+    """
+    if not isinstance(original, dict):
+        return False
+    sha, head = original.get("merge_commit_sha"), (original.get("head") or {}).get("sha")
+    if not all(SHA.fullmatch(str(v)) for v in (sha, head)):
+        return False
+    def git(*args):
+        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=15)
+        if p.returncode:
+            raise RuntimeError("landed delta unavailable")
+        return p.stdout.strip()
+    def changed(patch):
+        return [line for line in patch.splitlines() if line.startswith(("diff --git ", "rename from ", "rename to ",
+            "new file mode ", "deleted file mode ", "old mode ", "new mode ", "Binary files ", "GIT binary patch"))
+            or line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+    try:
+        for commit in (sha, head):
+            try:
+                git("cat-file", "-e", commit + "^{commit}")
+            except RuntimeError:
+                git("fetch", "--quiet", "--no-tags", "origin", commit)
+        parent = git("rev-parse", sha + "^1")
+        repo = str(((original.get("base") or {}).get("repo") or {}).get("full_name") or "")
+        sources = [r for r in signed_rows(BEFORE) if r.get("t") == "guarded-native-before"
+                   and str(r.get("repo", "")).lower() == repo.lower()
+                   and str(r.get("pr")) == str(original.get("number")) and r.get("head") == head
+                   and SHA.fullmatch(str(r.get("source_base_sha")))]
+        if sources:
+            source_base = sources[-1]["source_base_sha"]
+        elif original.get("commits") == 1:
+            source_base = git("rev-parse", head + "^1")
+        else:
+            return False  # A final rebase SHA does not reveal the entire PR's original base.
+        fork = git("merge-base", source_base, head)
+        landed, source = git("diff", "--binary", parent, sha), git("diff", "--binary", fork, head)
+        if "GIT binary patch" in landed or "GIT binary patch" in source:
+            return landed == source  # No truncated binary-content inference.
+        return bool(landed) and changed(landed) == changed(source)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return False
+
+
 def github(cwd):
     import connector_registry as cr
-    routes, _, _ = cr.resolve("github.read", cwd)
-    if not any(not r.get("blocker") for r in routes):
-        raise RuntimeError("no authorized GitHub route")
-    env = dict(os.environ, GH_HOST="github.com")
-    profile = cr.cli_profile("gh", cwd)
-    if profile:
-        env["GH_CONFIG_DIR"] = str(Path(profile).expanduser())
-    def run(args):
-        got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
-        if got.returncode:
-            raise RuntimeError("GitHub operation failed")
+    routes, _, _ = cr.resolve("github.write", cwd)
+    blocked = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR"}
+    base = {k: v for k, v in os.environ.items() if k not in blocked}
+    base["GH_HOST"] = "github.com"
+    for candidate in routes:
+        if candidate.get("blocker") or candidate.get("readOnly") is True:
+            continue
+        provider, route_id = candidate["provider"], candidate["route"]
+        _, raw, _ = cr.locate(provider, route_id, cwd)
+        cli = raw.get("cli") or {}
+        profile = cli.get("profile")
+        if cli.get("name") != "gh" or not profile:
+            continue
+        # Named profile is a GitHub login, not GH_CONFIG_DIR. Consume its key without echoing it.
+        token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", profile],
+                               env=base, capture_output=True, text=True, timeout=15)
+        if token.returncode or not token.stdout.strip():
+            cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: named GitHub login unavailable")
+            continue
+        env = dict(base, GH_TOKEN=token.stdout.strip())
+        identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=15)
         try:
-            return json.loads(got.stdout)
+            login = json.loads(identity.stdout).get("login") if identity.returncode == 0 else None
         except ValueError:
-            return got.stdout.strip()
-    return run
+            login = None
+        if not login or login.lower() != profile.lower():
+            cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: GitHub identity mismatch")
+            continue
+        def run(args, env=env, provider=provider, route_id=route_id):
+            got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+            cr.record(provider, route_id, "fail" if got.returncode else "ok", cwd,
+                      reason="guarded rollback: scoped GitHub operation " + ("failed" if got.returncode else "succeeded"))
+            if got.returncode:
+                raise RuntimeError("GitHub operation failed")
+            try:
+                return json.loads(got.stdout)
+            except ValueError:
+                return got.stdout.strip()
+        run.environment = env
+        return run
+    raise RuntimeError("no verified write-capable GitHub route")
+
+
+@contextlib.contextmanager
+def github_identity(gh):
+    keys = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR")
+    prior = {key: os.environ.get(key) for key in keys}
+    selected = getattr(gh, "environment", {})
+    selected = selected if isinstance(selected, dict) else {}
+    try:
+        for key in keys:
+            if key in selected:
+                os.environ[key] = selected[key]
+            else:
+                os.environ.pop(key, None)
+        yield
+    finally:
+        for key, value in prior.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def repository_matches(cwd, repo):
@@ -360,6 +654,30 @@ def repository_matches(cwd, repo):
 
 
 def dispatch_result(receipt, cwd):
+    """Return and record one sanitized outcome; deliver mitigation progress to the worker directly."""
+    if not scope_of(receipt).get("original_pr"):
+        return "guarded rollback: not a rollout observation"
+    import data_broker
+    trusted = data_broker.verify_result_receipt(receipt)
+    try:
+        result = dispatch_checked(receipt, cwd)
+    except Exception as exc:
+        result = "guarded rollback: blocked by " + type(exc).__name__ + "; inspect the task's source evidence"
+    if trusted and assess(receipt) in ("hard", "srm"):
+        seen = [r for r in signed_rows(ACTIONS) if r.get("t") == "guarded-rollback-outcome"
+                and r.get("receipt_sig") == receipt.get("sig") and r.get("summary") == result]
+        if not seen:
+            append_receipt(ACTIONS, dict(t="guarded-rollback-outcome", scope=scope_of(receipt),
+                at=dt.datetime.now(dt.timezone.utc).isoformat(), receipt_sig=receipt.get("sig"), summary=result))
+            import worker_liveness
+            terminal = receipt.get("terminal")
+            target = worker_liveness.hc_json(["get", terminal]) if terminal else {}
+            if target.get("created_ms") == receipt.get("terminal_birth") and target.get("created_ms") is not None:
+                data_broker.reply(receipt.get("task", "guarded-rollout"), terminal, result)
+    return result
+
+
+def dispatch_checked(receipt, cwd):
     """Home-runner entry; ordinary read results are no-ops. Every write rechecks its evidence."""
     scope = scope_of(receipt)
     if not scope.get("original_pr"):
@@ -372,18 +690,24 @@ def dispatch_result(receipt, cwd):
     if decision == "none":
         return "guarded rollback: no action (soft, incomplete or shared signal)"
     gh = github(cwd)
-    if not owned_merge(receipt, cwd, gh):
-        return "guarded rollback: refused; original native merge ownership unproved"
-    guard = dl._guard()
-    owner = scope.get("session_id") or receipt.get("session_id")
-    original = str(scope["original_pr"])
-    held = guard.guarded_rollback_hold(dict(cwd=str(cwd), session_id=owner), cwd,
-                                      scope["repo"], original, guard.monitoring_pr(original, scope["repo"]), receipt)
-    if held:
-        return "guarded rollback: held: " + held
-    if decision == "switch-off":
-        return zero_switch(receipt, cwd)
-    return queue_revert(receipt, cwd, gh)
+    with github_identity(gh):
+        if not owned_merge(receipt, cwd, gh):
+            return "guarded rollback: refused; original native merge/deploy ownership unproved"
+        guard = dl._guard()
+        owner = scope.get("session_id") or receipt.get("session_id")
+        original = str(scope["original_pr"])
+        held = guard.guarded_rollback_hold(dict(cwd=str(cwd), session_id=owner), cwd,
+                                          scope["repo"], original, guard.monitoring_pr(original, scope["repo"]), receipt)
+        if held:
+            return "guarded rollback: held: " + held
+        if not verified(receipt):
+            return "guarded rollback: newer evidence superseded this checkpoint before mitigation"
+        if decision == "switch-off":
+            zero_at, window = zero_time(receipt), source_window(receipt)
+            if zero_at and window and window[0] < zero_at:
+                return "guarded rollback: switch already zeroed; await a fresh recovery window after its signed zero time"
+            return zero_switch(receipt, cwd)
+        return queue_revert(receipt, cwd, gh)
 
 
 def zero_switch(receipt, cwd):
@@ -394,7 +718,8 @@ def zero_switch(receipt, cwd):
     spec = scope_of(receipt).get("switch") or {}
     if spec.get("adapter") != "supabase-flag":
         return "guarded rollback: blocked; unsupported switch adapter"
-    table, field, key, value = [str(spec.get(k) or "") for k in ("table", "field", "key", "value")]
+    table, field, key = [str(spec.get(k) or "") for k in ("table", "field", "key")]
+    value = canonical_scalar(spec.get("value"))
     if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v) for v in (table, field, key)) or not value:
         return "guarded rollback: blocked; invalid switch scope"
     provider, route_id = spec.get("provider"), spec.get("route")
@@ -430,10 +755,17 @@ def zero_switch(receipt, cwd):
     before = urllib.request.Request(url + "&select=" + key + "," + field, headers=headers, method="GET")
     with opener.open(before, timeout=15) as response:
         matches = json.load(response)
-    if not isinstance(matches, list) or len(matches) != 1 or str(matches[0].get(key)) != value:
+    if not isinstance(matches, list) or len(matches) != 1 or canonical_scalar(matches[0].get(key)) != value:
         return "guarded rollback: refused; named switch does not resolve to exactly one row"
+    if matches[0].get(field) == zero:
+        if not zero_time(receipt):
+            append_receipt(ACTIONS, dict(t="guarded-switch-zero", at=dt.datetime.now(dt.timezone.utc).isoformat(),
+                scope=scope_of(receipt), receipt_sig=receipt.get("sig"), matched_rows=1, observed_only=True))
+        return "guarded rollback: switch already at 0; await signed recovery evidence after its zero time"
     if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
         return "guarded rollback: deferred by connector quiet window"
+    if not verified(receipt):
+        return "guarded rollback: newer evidence superseded this checkpoint before switch-off"
     request = urllib.request.Request(url, data=json.dumps({field: zero}).encode(), headers=headers, method="PATCH")
     try:
         with opener.open(request, timeout=15) as response:
@@ -444,7 +776,19 @@ def zero_switch(receipt, cwd):
     if not isinstance(rows, list) or len(rows) != 1 or rows[0].get(field) != zero:
         return "guarded rollback: switch write did not prove exactly one zeroed row; inspect immediately"
     cr.record(provider, route_id, "ok", cwd, reason="guarded rollback: named switch set to zero")
+    append_receipt(ACTIONS, dict(t="guarded-switch-zero", at=dt.datetime.now(dt.timezone.utc).isoformat(),
+        scope=scope_of(receipt), receipt_sig=receipt.get("sig"), matched_rows=1))
     return "guarded rollback: named switch set to 0; await signed request-path recovery check"
+
+
+def canonical_scalar(value):
+    if value is True or value is False:
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value.lower() if value.lower() in ("true", "false") else value
+    if type(value) in (int, float) and math.isfinite(value):
+        return str(value)
+    return ""
 
 
 def queue_revert(receipt, cwd, gh):
@@ -452,11 +796,14 @@ def queue_revert(receipt, cwd, gh):
     scope = scope_of(receipt)
     repo, original, sha = scope["repo"], str(scope["original_pr"]), scope["original_merge_sha"]
     branch = "guarded-revert/" + original + "-" + sha[:12]
+    original_pr = gh(["api", f"repos/{repo}/pulls/{original}"])
+    if not complete_landed_delta(cwd, original_pr):
+        return "guarded rollback: blocked; complete landed PR delta is not proved"
     found = gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,state,headRefOid"])
     if not isinstance(found, list):
         return "guarded rollback: blocked; revert inventory unreadable"
     if found and found[0].get("state") == "MERGED":
-        return "guarded rollback: revert already merged; verify recovery"
+        return start_verifier(receipt, cwd, repo, original, branch, found[0], "recovery verification and cleanup")
     if not found:
         def git(*args):
             p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=30)
@@ -468,18 +815,29 @@ def queue_revert(receipt, cwd, gh):
         tree = Path.home() / ".herdr" / "worktrees" / repo.split("/")[1] / branch.replace("/", "-")
         tree.parent.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "-b", branch, str(tree), "origin/" + default)
-        pushed = False
         try:
             parents = git("show", "-s", "--format=%P", sha).split()
-            subprocess.run(["git", "-C", str(tree), "revert", "--no-edit",
+            subprocess.run(["git", "-C", str(tree), "revert", "--no-commit",
                 *(["-m", "1"] if len(parents) > 1 else []), sha], check=True,
                 capture_output=True, text=True, timeout=30)
+            message = tree / ".git-guarded-revert-message"
+            message.write_text("revert(rollout): revert PR #" + original + " after confirmed regression\n")
+            try:
+                subprocess.run(["git", "-C", str(tree), "commit", "-F", str(message)],
+                               check=True, capture_output=True, text=True, timeout=30)
+            finally:
+                message.unlink(missing_ok=True)
+            candidate = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"],
+                                       check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+            base = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD^1"],
+                                  check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+            if not exact_inverse(tree, sha, base, candidate):
+                raise RuntimeError("candidate is not the complete exact reverse tree")
             subprocess.run(["git", "-C", str(tree), "push", "origin", "HEAD:" + branch],
                            check=True, capture_output=True, text=True, timeout=30)
-            pushed = True
             body = "Guarded rollback of #" + original + ". Confirmed " + assess(receipt) + "; signed home evidence retained."
             gh(["pr", "create", "--repo", repo, "--base", default, "--head", branch,
-                "--title", "Revert #" + original + " after confirmed rollout failure", "--body", body])
+                "--title", "Revert " + str(original_pr.get("title") or ("#" + original)), "--body", body])
         except Exception:
             # Preserve failed/conflicted unique work for the task owner, never delete a partial revert.
             raise RuntimeError("guarded revert creation failed; preserved its recovery worktree") from None
@@ -492,14 +850,19 @@ def queue_revert(receipt, cwd, gh):
     guard = dl._guard()
     payload = {"cwd": str(cwd), "session_id": scope.get("session_id") or receipt["session_id"],
                "tool_input": {"command": command}}
-    ok, reason = guard.guarded_rollback_merge(payload, command, command.split(), cwd, repo,
-                                             str(pr["number"]), receipt=receipt)
+    outcome = {}
+    with github_identity(gh):
+        ok, reason = guard.guarded_rollback_merge(payload, command, command.split(), cwd, repo,
+                                                 str(pr["number"]), receipt=receipt, outcome=outcome)
     if not ok:
-        if any(term in reason for term in ("landing-gate", "check", "merge state", "mergeable")):
+        if outcome.get("verification"):
             return start_verifier(receipt, cwd, repo, original, branch, pr, reason)
         return "guarded rollback: revert #" + str(pr["number"]) + " pending: " + reason
+    if not verified(receipt):
+        return "guarded rollback: newer evidence superseded this checkpoint before enqueue"
     gh(shlex.split(command)[1:])
-    return "guarded rollback: revert #" + str(pr["number"]) + " queued at " + pr["headRefOid"][:12]
+    owner = start_verifier(receipt, cwd, repo, original, branch, pr, "queued; verify deploy recovery and clean up")
+    return "guarded rollback: revert #" + str(pr["number"]) + " queued at " + pr["headRefOid"][:12] + "; " + owner
 
 
 def start_verifier(receipt, cwd, repo, original, branch, pr, reason):

@@ -3,6 +3,7 @@
 import copy
 import datetime as dt
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,12 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import guarded_rollback as gr
+import data_broker
+import human_record
+
+TEST_STATE = tempfile.TemporaryDirectory(prefix="guarded-state-")
+os.environ["DECISION_LEDGER_HOME"] = TEST_STATE.name
+gr.ACTIONS = Path(TEST_STATE.name) / "actions.jsonl"
 
 spec = importlib.util.spec_from_file_location("rollback_guard", ROOT / "hooks/git-commit-guard.py")
 guard = importlib.util.module_from_spec(spec)
@@ -29,11 +36,16 @@ HARD = dict(metric_kind="hard_errors", new_errors=40, new_requests=200, control_
 
 
 def receipt(row=None):
+    now = dt.datetime.now(dt.timezone.utc)
+    evidence = dict(HARD if row is None else row)
+    evidence.setdefault("window_start", (now - dt.timedelta(minutes=20)).isoformat())
+    evidence.setdefault("window_end", (now - dt.timedelta(seconds=5)).isoformat())
     return dict(t="data-broker-result", at=dt.datetime.now(dt.timezone.utc).isoformat(),
-                session_id="watch-session", template=dict(thresholds=dict(min_errors=5,
-                min_rate_excess=.05, expected_new_fraction=.5, srm_alpha=.01)),
+                session_id="watch-session", template_id="assessment", template=dict(id="assessment", thresholds=dict(min_errors=5,
+                min_rate_excess=.05, expected_new_fraction=.5, srm_alpha=.001, srm_min_samples=200)),
                 scope=dict(repo="acme/app", original_pr="10", original_merge_sha=A,
-                           session_id="owner-session", switch=None), result=[dict(row or HARD)])
+                           session_id="owner-session", switch=None,
+                           exposed_at=(now - dt.timedelta(minutes=30)).isoformat()), result=[evidence])
 
 
 class Assessment(unittest.TestCase):
@@ -61,10 +73,12 @@ class Assessment(unittest.TestCase):
 
     def test_srm_is_computed(self):
         row = dict(HARD, metric_kind="srm", new_assignments=900, control_assignments=100,
-                   expected_new_fraction=.5, srm_alpha=.01)
+                   expected_new_fraction=.5, srm_alpha=.001)
         self.assertEqual(gr.assess(receipt(row)), "srm")
         row["new_assignments"] = 510
         row["control_assignments"] = 490
+        self.assertEqual(gr.assess(receipt(row)), "none")
+        row.update(new_assignments=99,control_assignments=1)
         self.assertEqual(gr.assess(receipt(row)), "none")
 
     def test_switch_off_precedes_revert(self):
@@ -72,7 +86,8 @@ class Assessment(unittest.TestCase):
         data["scope"]["switch"] = dict(adapter="supabase-flag")
         self.assertEqual(gr.action(data), "switch-off")
         data["result"][0].update(switch_state="zero", still_broken=True)
-        self.assertEqual(gr.action(data), "revert")
+        with patch.object(gr, "zero_time", return_value=gr.instant(data["result"][0]["window_start"]) - dt.timedelta(seconds=1)):
+            self.assertEqual(gr.action(data), "revert")
         del data["scope"]["switch"]
         self.assertEqual(gr.action(data), "none")
 
@@ -81,26 +96,195 @@ class Assessment(unittest.TestCase):
              patch.object(gr, "owned_merge", return_value=True), patch.object(gr, "repository_matches", return_value=True), \
              patch.object(gr.dl, "_guard", return_value=Mock(guarded_rollback_hold=Mock(return_value=""))), \
              patch.object(gr, "queue_revert", return_value="revert queued") as queue:
-            self.assertEqual(gr.dispatch_result(receipt(), "/fixture"), "revert queued")
+            self.assertEqual(gr.dispatch_checked(receipt(), "/fixture"), "revert queued")
             queue.assert_called_once()
             queue.reset_mock()
-            self.assertIn("no action", gr.dispatch_result(receipt(dict(HARD, control_errors=40)), "/fixture"))
-            self.assertIn("no action", gr.dispatch_result(receipt(dict(metric_kind="soft", confirmed=True)), "/fixture"))
+            self.assertIn("no action", gr.dispatch_checked(receipt(dict(HARD, control_errors=40)), "/fixture"))
+            self.assertIn("no action", gr.dispatch_checked(receipt(dict(metric_kind="soft", confirmed=True)), "/fixture"))
             queue.assert_not_called()
+
+    def test_confounded_zero_row_and_empty_switch_do_not_skip_switch_off(self):
+        data = receipt()
+        data["scope"]["switch"] = dict(adapter="supabase-flag")
+        data["result"].append(dict(data["result"][0], provider_outage=True, switch_state="zero", still_broken=True))
+        with patch.object(gr, "zero_time", return_value=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)):
+            self.assertEqual(gr.action(data), "switch-off")
+        data["scope"]["switch"] = {}
+        self.assertEqual(gr.action(data), "none")
+
+    def test_cumulative_pre_zero_data_cannot_revert(self):
+        data = receipt()
+        data["scope"]["switch"] = dict(adapter="supabase-flag")
+        data["result"][0]["switch_state"] = "zero"
+        with patch.object(gr, "zero_time", return_value=dt.datetime.now(dt.timezone.utc)):
+            self.assertEqual(gr.action(data), "switch-off")
+
+    def test_old_measurement_in_fresh_receipt_is_not_fresh(self):
+        data = receipt()
+        now = dt.datetime.now(dt.timezone.utc)
+        data["scope"]["exposed_at"] = (now - dt.timedelta(hours=4)).isoformat()
+        data["result"][0].update(window_start=(now-dt.timedelta(hours=3)).isoformat(), window_end=(now-dt.timedelta(hours=2)).isoformat())
+        with patch.object(data_broker, "verify_result_receipt", return_value=True, create=True), patch.object(gr, "newest", return_value=True):
+            self.assertFalse(gr.verified(data, now))
+
+    def test_batch_details_do_not_supersede_but_new_assessment_does(self):
+        hard = receipt()
+        hard["sig"] = "hard"
+        switch = copy.deepcopy(hard)
+        switch.update(template_id="switch-state", sig="switch", at=(gr.instant(hard["at"])+dt.timedelta(seconds=1)).isoformat(), result=[dict(percent=0)])
+        logs = copy.deepcopy(switch)
+        logs.update(template_id="logs-offset-1", sig="logs", at=(gr.instant(hard["at"])+dt.timedelta(seconds=2)).isoformat())
+        with patch.object(gr, "signed_rows", return_value=[hard, switch, logs]), patch.object(data_broker, "verify_result_receipt", return_value=True, create=True):
+            self.assertTrue(gr.newest(hard))
+            healthy = copy.deepcopy(hard)
+            healthy.update(sig="healthy", at=(gr.instant(hard["at"])+dt.timedelta(seconds=3)).isoformat())
+            healthy["result"][0]["new_errors"] = 0
+            gr.signed_rows.return_value.append(healthy)
+            self.assertFalse(gr.newest(hard))
+
+    def test_refetching_old_harm_cannot_revive_after_newer_healthy_window(self):
+        hard = receipt()
+        hard["sig"] = "hard"
+        hard["result"][0]["window_end"] = (gr.instant(hard["at"])-dt.timedelta(minutes=5)).isoformat()
+        healthy = copy.deepcopy(hard)
+        healthy.update(sig="healthy",at=(gr.instant(hard["at"])+dt.timedelta(seconds=1)).isoformat())
+        healthy["result"][0].update(new_errors=0,window_end=hard["at"])
+        refetch = copy.deepcopy(hard)
+        refetch.update(sig="refetched-old",at=(gr.instant(hard["at"])+dt.timedelta(seconds=2)).isoformat())
+        with patch.object(gr,"signed_rows",return_value=[hard,healthy,refetch]), patch.object(data_broker,"verify_result_receipt",return_value=True,create=True):
+            self.assertFalse(gr.newest(refetch))
+            self.assertTrue(gr.newest(healthy))
+
+    def test_boolean_switch_key_is_canonical(self):
+        self.assertEqual(gr.canonical_scalar(True), gr.canonical_scalar("true"))
+        self.assertEqual(gr.canonical_scalar(False), "false")
+
+    def test_existing_zero_epoch_does_not_trigger_another_patch(self):
+        data = receipt()
+        data["scope"]["switch"] = dict(adapter="supabase-flag")
+        with patch.object(gr,"verified",return_value=True), patch.object(gr,"repository_matches",return_value=True), \
+             patch.object(gr,"github",return_value=Mock()), patch.object(gr,"owned_merge",return_value=True), \
+             patch.object(gr.dl,"_guard",return_value=Mock(guarded_rollback_hold=Mock(return_value=""))), \
+             patch.object(gr,"zero_time",return_value=dt.datetime.now(dt.timezone.utc)), patch.object(gr,"zero_switch") as write:
+            self.assertIn("await a fresh recovery window",gr.dispatch_checked(data,"/fixture"))
+            write.assert_not_called()
+
+    def test_malformed_new_assessment_vetoes_old_harm(self):
+        hard=receipt()
+        hard["sig"]="old"
+        malformed=copy.deepcopy(hard)
+        malformed.update(sig="bad",at=(gr.instant(hard["at"])+dt.timedelta(seconds=1)).isoformat(),result=[dict(incomplete=True)])
+        with patch.object(gr,"signed_rows",return_value=[hard,malformed]), patch.object(data_broker,"verify_result_receipt",return_value=True,create=True):
+            self.assertFalse(gr.newest(hard))
+
+    def test_harm_without_its_own_source_window_is_not_fresh(self):
+        data=receipt()
+        healthy=copy.deepcopy(data["result"][0])
+        healthy["new_errors"]=0
+        data["result"][0].pop("window_start")
+        data["result"].append(healthy)
+        with patch.object(data_broker,"verify_result_receipt",return_value=True,create=True), patch.object(gr,"newest",return_value=True):
+            self.assertFalse(gr.verified(data))
+
+    def test_worker_receives_attempted_action_outcome_directly(self):
+        data = receipt()
+        data.update(terminal="worker/t2", terminal_birth=42, task="watch", sig="home-proof")
+        import worker_liveness
+        with patch.object(data_broker, "verify_result_receipt", return_value=True, create=True), \
+             patch.object(gr, "dispatch_checked", return_value="revert queued"), \
+             patch.object(gr, "signed_rows", return_value=[]), patch.object(gr, "append_receipt") as record, \
+             patch.object(worker_liveness, "hc_json", return_value=dict(created_ms=42)), \
+             patch.object(data_broker, "reply") as send:
+            self.assertEqual(gr.dispatch_result(data, "/fixture"), "revert queued")
+            record.assert_called_once()
+            send.assert_called_once_with("watch", "worker/t2", "revert queued")
+
+
+class ActualNestedCheckpoint(unittest.TestCase):
+    def checkpoint(self):
+        data = receipt()
+        start, end = data["result"][0]["window_start"], data["result"][0]["window_end"]
+        counts = dict(start=450, paywall=450, control=100)
+        data["template"]["thresholds"] = dict(allocation=dict(start=.25, paywall=.25, control=.5), srm_min_samples=200, srm_alpha=.001)
+        data["result"] = [dict(checkpoint=dict(window=dict(t0=start,t1=end),
+            switch=dict(percent=50,updated_at=data["scope"]["exposed_at"]), traffic_test_reasons_execute=True,
+            other_config_changes=[], arms=[dict(day=0,platform="web",flow="chat",arm=k,dealt=v) for k,v in counts.items()],
+            srm=dict(n=1000,duplicate_platform_rows=0,fails=True,p=0,**counts)))]
+        return data
+
+    def test_actual_nested_srm_shape_is_supported(self):
+        self.assertEqual(gr.assess(self.checkpoint()), "srm")
+
+    def test_recomputes_counts_and_requires_source_guards(self):
+        for field, value in (("traffic_test_reasons_execute",False), ("other_config_changes",[dict(table="other",utc="now")])):
+            data = self.checkpoint()
+            data["result"][0]["checkpoint"][field] = value
+            self.assertEqual(gr.assess(data), "none")
+        data = self.checkpoint()
+        data["result"][0]["checkpoint"]["srm"]["duplicate_platform_rows"] = 1
+        self.assertEqual(gr.assess(data), "none")
+        data = self.checkpoint()
+        data["result"][0]["checkpoint"]["switch"]["percent"] = 0
+        self.assertEqual(gr.assess(data), "none")
+        data = self.checkpoint()
+        cp = data["result"][0]["checkpoint"]
+        cp["srm"].update(start=250,paywall=250,control=500)
+        for arm in cp["arms"]:
+            arm["dealt"] = cp["srm"][arm["arm"]]
+        self.assertEqual(gr.assess(data), "none")  # The supplied fails/p fields are ignored.
 
 
 class NativeOwnership(unittest.TestCase):
+    def test_deploy_requires_exact_native_dispatch_and_successful_production_deployment(self):
+        data=receipt()
+        data["scope"]["production_deployment"]=dict(workflow="deploy.yml",environment="production")
+        record=dict(t="guarded-native-deploy",session_id="owner-session",repo="acme/app",workflow="deploy.yml",native_id="run",transcript="/native")
+        original=dict(merged=True,merge_commit_sha=A,base=dict(repo=dict(full_name="acme/app")),head=dict(sha=B))
+        run=dict(head_sha=A,status="completed",conclusion="success",event="workflow_dispatch",path=".github/workflows/deploy.yml")
+        def gh(args):
+            endpoint=args[1]
+            if endpoint.endswith("/pulls/10"): return original
+            if endpoint.endswith("/actions/runs/123"): return run
+            if "/deployments?" in endpoint: return [dict(id=7,sha=A,environment="production")]
+            if endpoint.endswith("/deployments/7/statuses?per_page=100"):
+                return [dict(state="success",log_url="https://github.com/acme/app/actions/runs/123")]
+            raise AssertionError(endpoint)
+        native=dict(workflow="deploy.yml",repo="acme/app",ref="main",transition="123")
+        with patch.object(gr,"signed_rows",side_effect=lambda path: [record] if path==gr.MERGES else []), \
+             patch.object(gr,"native_path",return_value=True),patch.object(gr,"native_merges",return_value={"run":native}):
+            self.assertTrue(gr.owned_merge(data,"/fixture",gh))
+            run["event"]="push"
+            self.assertFalse(gr.owned_merge(data,"/fixture",gh))
+            run["event"]="workflow_dispatch"
+            run["path"]=".github/workflows/lint.yml"
+            self.assertFalse(gr.owned_merge(data,"/fixture",gh))
+            run["path"]=".github/workflows/deploy.yml"
+            native["transition"]=None
+            self.assertFalse(gr.owned_merge(data,"/fixture",gh))
+
+    def test_successful_already_merged_noop_is_not_owned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "native.jsonl"
+            command = "gh pr merge 10 -R acme/app --match-head-commit " + B
+            rows = [dict(message=dict(content=[dict(type="tool_use",id="noop",name="Bash",input=dict(command=command))])),
+                    dict(message=dict(content=[dict(type="tool_result",tool_use_id="noop",is_error=False,
+                        content="Pull request acme/app#10 was already merged")]))]
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            self.assertEqual(gr.native_merges(str(path)), {})
     def test_native_tool_result_required(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "native.jsonl"
             command = "gh pr merge 10 -R acme/app --match-head-commit " + B
             rows = [dict(type="assistant", message=dict(content=[dict(type="text", text=command)])),
                     dict(type="assistant", message=dict(content=[dict(type="tool_use", id="ok", name="Bash", input=dict(command=command))])),
-                    dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="ok", is_error=False, content="queued")])),
+                    dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="ok", is_error=False,
+                        content="Pull request acme/app#10 will be added to the merge queue for main when ready")])),
                     dict(type="assistant", message=dict(content=[dict(type="tool_use", id="bad", name="Bash", input=dict(command=command))])),
                     dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="bad", is_error=True, content="failed")]))]
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            self.assertEqual(gr.native_merges(str(path)), {"ok": dict(pr="10", repo="acme/app", head=B)})
+            done = gr.native_merges(str(path))
+            self.assertEqual(set(done), {"ok"})
+            self.assertEqual(done["ok"]["transition"], "queued")
             self.assertFalse(gr.native_path(str(path), "fake-session"))
 
     def test_agent_marker_is_not_merge_provenance(self):
@@ -110,8 +294,10 @@ class NativeOwnership(unittest.TestCase):
 
     def test_github_dispatch_must_pin_deployed_sha(self):
         command = "gh workflow run deploy.yml -R acme/app --ref " + A
-        self.assertEqual(gr.deployment_command(command), dict(workflow="deploy.yml", repo="acme/app", head=A))
-        self.assertIsNone(gr.deployment_command(command.replace(A, "main")))
+        self.assertEqual(gr.deployment_command(command), dict(workflow="deploy.yml", repo="acme/app", ref=A))
+        self.assertEqual(gr.deployment_command(command.replace(A, "main"))["ref"], "main")
+        self.assertEqual(gr.transition_output(dict(workflow="deploy.yml", repo="acme/app"),
+            "https://github.com/acme/app/actions/runs/123"), "123")
 
     def test_merge_must_actually_have_merged(self):
         data = receipt()
@@ -119,7 +305,7 @@ class NativeOwnership(unittest.TestCase):
                       native_id="ok", transcript="/native")
         original = dict(merged=True, merge_commit_sha=A, base=dict(repo=dict(full_name="acme/app")), head=dict(sha=B))
         with patch.object(gr, "signed_rows", return_value=[record]), patch.object(gr, "native_path", return_value=True), \
-             patch.object(gr, "native_merges", return_value={"ok": dict(pr="10", repo="acme/app", head=B)}):
+             patch.object(gr, "native_merges", return_value={"ok": dict(pr="10", repo="acme/app", head=B, transition="merged")}):
             self.assertTrue(gr.owned_merge(data, "/fixture", lambda args: original))
             original["merged"] = False
             self.assertFalse(gr.owned_merge(data, "/fixture", lambda args: original))
@@ -134,11 +320,14 @@ class ActualMergeGuard(unittest.TestCase):
         self.command = "gh pr merge 11 -R github.com/acme/app --squash --match-head-commit " + C
         self.payload = dict(cwd="/fixture", session_id="watch-session", tool_input=dict(command=self.command))
         self.pr = dict(headRefName="guarded-revert/10-" + A[:12], headRefOid=C, baseRefName="main",
-                       author=dict(login="session-account"), isCrossRepository=False)
+                       author=dict(login="session-account"), isCrossRepository=False, labels=[])
         self.raw = dict(base=dict(sha=B), labels=[])
         self.native = dict(session_id="owner-session", transcript="/native", pr="10", repo="acme/app")
         self.patches = [patch.object(gr, "verified", return_value=True),
+            patch.object(gr,"native_path",return_value=True),
+            patch.object(human_record,"_is_codex",return_value=False),
             patch.object(gr, "owned_merge", return_value=True), patch.object(gr, "exact_inverse", return_value=True),
+            patch.object(gr, "complete_landed_delta", return_value=True),
             patch.object(gr, "signed_rows", return_value=[self.native]),
             patch.object(guard, "monitoring_pr", return_value=self.pr),
             patch.object(guard, "monitoring_not_ready", return_value=""),
@@ -148,6 +337,8 @@ class ActualMergeGuard(unittest.TestCase):
             patch.object(guard, "policy_native_control", return_value=None),
             patch.object(gr.dl, "policy_states", return_value={}),
             patch.object(guard, "_own_login", return_value="session-account"),
+            patch.object(guard, "_run", return_value=subprocess.CompletedProcess([], 0, '[{"bucket":"pass"}]', "")),
+            patch.object(guard, "_monitoring_module", return_value=Mock(spec_for=Mock(return_value=({"gateOwners": []}, "")))),
             patch.object(guard, "_gh_json", side_effect=lambda *args: self.raw),
             patch.object(guard, "_session_gates", return_value=(True, [(self.pr["headRefName"], C, "PASS", "hotfix", "All stages ran", "2026-12-15T01:00:00Z")])),
             patch.object(guard, "_head_committed_at", return_value="2026-12-15T00:00:00Z")]
@@ -162,6 +353,13 @@ class ActualMergeGuard(unittest.TestCase):
     def test_confirmed_break_allows_queue_without_merge_word(self):
         self.assertEqual(self.call(), (True, ""))
 
+    def test_native_guard_ignores_later_detail_receipts_in_actual_batch(self):
+        detail=copy.deepcopy(self.data)
+        detail.update(template_id="switch-state",result=[dict(percent=0)])
+        gr.signed_rows.return_value=[self.native,self.data,detail]
+        self.assertEqual(guard.guarded_rollback_merge(self.payload,self.command,self.command.split(),
+                            "/fixture","acme/app","11"),(True,""))
+
     def test_confirmed_break_reaches_pinned_queue_call(self):
         calls = []
         def github(args):
@@ -169,17 +367,45 @@ class ActualMergeGuard(unittest.TestCase):
             if args[:2] == ["pr", "list"]:
                 return [dict(number=11, state="OPEN", headRefOid=C)]
             return "queued"
-        with patch.object(gr.dl, "_guard", return_value=guard):
+        with patch.object(gr.dl, "_guard", return_value=guard), patch.object(gr, "start_verifier", return_value="recovery owned") as verifier:
             output = gr.queue_revert(self.data, "/fixture", github)
+            verifier.assert_called_once()
         self.assertIn("queued", output)
         self.assertEqual(calls[-1], ["pr", "merge", "11", "-R", "github.com/acme/app", "--squash", "--match-head-commit", C])
 
     def test_no_gate_never_queues(self):
         guard._session_gates.return_value = (True, [])
-        module = Mock(spec_for=Mock(return_value=(None, "")))
-        with patch.object(guard, "_monitoring_module", return_value=module), \
-             patch.object(guard, "_remote_gate", return_value=(False, "no gate")):
+        self.assertFalse(self.call()[0])
+
+    def test_higher_tier_and_newer_remote_veto_remain_binding(self):
+        branch = self.pr["headRefName"]
+        guard._session_gates.return_value = (True, [(branch,B,"PASS","deep","older", "2026-12-14T23:00:00Z"),
+            (branch,C,"PASS","hotfix","new", "2026-12-15T01:00:00Z")])
+        self.assertFalse(self.call()[0])
+        guard._session_gates.return_value = (True, [(branch,C,"PASS","deep","new", "2026-12-15T01:00:00Z")])
+        guard._monitoring_module.return_value.spec_for.return_value = ({"gateOwners":[dict(machine="owner",ledgerPath="/ledger")]}, "")
+        with patch.object(guard,"_hc",return_value="hc"), patch.object(guard,"_owner_records",return_value=(
+                [(branch,C,"BLOCKED","deep","veto", "2026-12-15T01:00:01Z")],"")):
             self.assertFalse(self.call()[0])
+
+    def test_pending_ci_is_typed_verifier_work(self):
+        guard.monitoring_not_ready.return_value = "Build is still in_progress"
+        outcome = {}
+        allowed, _ = guard.guarded_rollback_merge(self.payload,self.command,self.command.split(),
+                "/fixture","acme/app","11",receipt=self.data,outcome=outcome)
+        self.assertFalse(allowed)
+        self.assertTrue(outcome["verification"])
+
+    def test_codex_native_hold_blocks_standing_rollback(self):
+        import human_record
+        self.native["t"]="guarded-native-deploy"
+        self.native.pop("pr")
+        with patch.object(human_record,"_is_codex",return_value=True),patch.object(human_record,"_codex_typed",return_value=["hold #10, don't merge it"]):
+            self.assertIn("Codex hold",guard.guarded_rollback_hold(self.payload,"/fixture","acme/app","11",self.pr,self.data))
+
+    def test_required_ci_failure_cannot_queue(self):
+        guard._run.return_value=subprocess.CompletedProcess([],1,'[{"bucket":"fail"}]',"")
+        self.assertFalse(self.call()[0])
 
     def test_soft_signal_does_not_queue(self):
         self.data["result"] = [dict(metric_kind="soft", confirmed=True)]
@@ -205,6 +431,30 @@ class ActualMergeGuard(unittest.TestCase):
 
 
 class InverseProof(unittest.TestCase):
+    def test_partial_rebase_delta_refused_but_full_squash_proved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def git(*args):
+                return subprocess.run(["git","-C",folder,*args],check=True,capture_output=True,text=True).stdout.strip()
+            git("init","-b","main")
+            message=root/"message"
+            message.write_text("test: source fixture\n")
+            def commit(value):
+                (root/"feature").write_text(value)
+                git("add","feature")
+                git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-F",str(message))
+                return git("rev-parse","HEAD")
+            base=commit("old\n")
+            commit("first\n")
+            head=commit("first\nsecond\n")
+            original=dict(number=10,merge_commit_sha=head,commits=2,head=dict(sha=head),base=dict(repo=dict(full_name="acme/app")))
+            before=dict(t="guarded-native-before",repo="acme/app",pr="10",head=head,source_base_sha=base)
+            with patch.object(gr,"signed_rows",return_value=[before]):
+                self.assertFalse(gr.complete_landed_delta(root,original))
+                git("checkout","-b","squash",base)
+                original["merge_commit_sha"]=commit("first\nsecond\n")
+                self.assertTrue(gr.complete_landed_delta(root,original))
+
     def test_preserves_newer_unrelated_work_rejects_extra_change(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -231,6 +481,56 @@ class InverseProof(unittest.TestCase):
             (root / "unrelated.txt").write_text("unwanted edit\n")
             extra = commit()
             self.assertFalse(gr.exact_inverse(root, original, base, extra))
+
+
+class ScopedWrites(unittest.TestCase):
+    def test_named_github_login_excludes_ambient_token(self):
+        import connector_registry as cr
+        calls=[]
+        def run(args,**kwargs):
+            calls.append((args,kwargs["env"]))
+            if args[1:3]==["auth","token"]:
+                self.assertNotIn("GH_TOKEN",kwargs["env"])
+                self.assertEqual(args[-1],"session-account")
+                return subprocess.CompletedProcess(args,0,"fixture-private-value\n","")
+            self.assertEqual(kwargs["env"]["GH_TOKEN"],"fixture-private-value")
+            return subprocess.CompletedProcess(args,0,'{"login":"session-account"}',"")
+        with patch.dict(os.environ,{"GH_TOKEN":"wrong-ambient","GH_CONFIG_DIR":"/wrong"}), \
+             patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
+             patch.object(cr,"locate",return_value=(None,dict(cli=dict(name="gh",profile="session-account")),None)), \
+             patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=run):
+            selected=gr.github("/fixture")
+            self.assertEqual(selected.environment["GH_TOKEN"],"fixture-private-value")
+            self.assertNotIn("GH_CONFIG_DIR",selected.environment)
+        self.assertEqual(len(calls),2)
+
+    def test_actual_boolean_row_preflight_and_strict_one_row_patch(self):
+        import connector_registry as cr
+        import urllib.request
+        data=receipt()
+        data["scope"]["switch"]=dict(adapter="supabase-flag",provider="supabase",route="prod",table="flags",key="id",value="true",field="percent",zero_value=0)
+        opener=Mock()
+        opener.open.side_effect=[io.StringIO('[{"id":true,"percent":50}]'),io.StringIO('[{"id":true,"percent":0}]')]
+        with patch.object(cr,"resolve",return_value=([dict(provider="supabase",route="prod")],None,None)), \
+             patch.object(cr,"locate",return_value=({}, {}, "fixture")),patch.object(cr,"select",return_value=(None,dict(monitor=dict(supabase=dict(ref="abcdefghijklmno"))),None)), \
+             patch.object(cr,"quiet_block",return_value=False),patch.object(cr,"route_windows",return_value=[]), \
+             patch.object(cr,"route_env",return_value={"SUPABASE_SERVICE_KEY":"fixture-private"}),patch.object(cr,"record"), \
+             patch.object(urllib.request,"build_opener",return_value=opener),patch.object(gr,"verified",return_value=True), \
+             patch.object(gr,"append_receipt") as record,patch.object(gr,"zero_time",return_value=None):
+            self.assertIn("set to 0",gr.zero_switch(data,"/fixture"))
+            request=opener.open.call_args_list[1].args[0]
+            self.assertEqual(request.method,"PATCH")
+            self.assertIn("handling=strict,max-affected=1",request.get_header("Prefer"))
+            self.assertEqual(json.loads(request.data),dict(percent=0))
+            self.assertIn("id=eq.true",request.full_url)
+            record.assert_called_once()
+            opener.open.reset_mock()
+            opener.open.side_effect=[io.StringIO('[{"id":true,"percent":0}]')]
+            record.reset_mock()
+            with patch.object(gr,"zero_time",return_value=dt.datetime.now(dt.timezone.utc)):
+                self.assertIn("already at 0",gr.zero_switch(data,"/fixture"))
+            self.assertEqual(opener.open.call_count,1)
+            record.assert_not_called()
 
 
 if __name__ == "__main__":
