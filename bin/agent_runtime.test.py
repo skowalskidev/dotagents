@@ -983,6 +983,38 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertFalse(output['continue'])
 
+    def test_post_tool_siblings_finish_before_returning_quota_context(self):
+        marker = self.base/'evidence'
+        quota = {'type':'command','command':'$HOME/.agents/bin/quota_resume.py hook','timeout':5}
+        writer = self.stub_hook(marker=marker)
+        self.write('settings.json', {'hooks':{'PostToolUse':[{'matcher':'Bash','hooks':[quota,writer]}]}})
+        payload = {'cwd':str(self.cwd),'session_id':'s','tool_name':'Bash','tool_input':{'command':'git status'}}
+        with patch('quota_resume.post_notice',return_value='quota') as dispatch:
+            out, code = runtime.hook('PostToolUse', payload)
+            dispatch.assert_called_once_with({'cwd':str(self.cwd),'session_id':'s','hook_event_name':'PostToolUse'})
+        self.assertEqual((code,out['hookSpecificOutput']['additionalContext']), (0,'quota'))
+        marker.unlink()
+        with patch('quota_resume.post_notice',side_effect=OSError), patch('syslog.syslog') as local_log:
+            self.assertEqual(runtime.hook('PostToolUse',payload), ({},0))
+            local_log.assert_called_once()
+        self.assertEqual(json.loads(marker.read_text())['tool_input']['command'],'git status')
+        writer = self.stub_hook(exit_code=2)
+        self.write('settings.json', {'hooks':{'PostToolUse':[{'matcher':'Bash','hooks':[quota,writer]}]}})
+        with patch('quota_resume.post_notice',return_value=''):
+            self.assertEqual(runtime.hook('PostToolUse', payload)[1], 2)
+
+    def test_tool_hook_timeout_names_native_event(self):
+        for event in ('PreToolUse','PostToolUse'):
+            self.configure_hook(event, self.stub_hook())
+            original = runtime.subprocess.run
+            def run(command, *args, **kwargs):
+                if kwargs.get('shell'):
+                    raise subprocess.TimeoutExpired(command, 5)
+                return original(command, *args, **kwargs)
+            with self.subTest(event=event), patch.object(runtime.subprocess, 'run', side_effect=run):
+                with self.assertRaisesRegex(ValueError, event):
+                    runtime.hook(event, {'cwd':str(self.cwd),'tool_name':'Bash'})
+
     def test_stop_handler_failures_defer_without_an_error_block(self):
         self.configure_hook('Stop', self.stub_hook(exit_code=2))
         with patch.object(runtime, 'stop_diagnostic') as diagnostic:
@@ -990,6 +1022,20 @@ class RuntimeTests(unittest.TestCase):
         diagnostic.assert_called_once()
         self.configure_hook('Stop', self.stub_hook({'decision':'block','reason':'Answer Simon’s current message.'}))
         self.assertEqual(runtime.hook('Stop', {'cwd':str(self.cwd)})[0]['decision'], 'block')
+
+    def test_intake_failures_are_quiet_and_do_not_reject_the_prompt(self):
+        self.configure_hook('UserPromptSubmit', self.stub_hook(exit_code=2))
+        self.assertEqual(runtime.hook('UserPromptSubmit', {'cwd':str(self.cwd)}), ({}, 0))
+        with patch.object(runtime.subprocess, 'run', side_effect=subprocess.TimeoutExpired('fixture', 1.8)):
+            self.assertEqual(runtime.hook('UserPromptSubmit', {'cwd':str(self.cwd)}), ({}, 0))
+
+    def test_intake_keeps_context_but_cannot_replay_a_blocking_decision(self):
+        self.configure_hook('UserPromptSubmit', self.stub_hook({'decision':'block', 'reason':'old reminder',
+            'hookSpecificOutput': {'additionalContext':'changed advisory'}}))
+        output, code = runtime.hook('UserPromptSubmit', {'cwd':str(self.cwd)})
+        self.assertEqual(code, 0)
+        self.assertEqual(output, {'hookSpecificOutput': {'hookEventName':'UserPromptSubmit',
+                                                      'additionalContext':'changed advisory'}})
 
     def test_profile_mismatch_denies_before_running_hook(self):
         marker = self.base / 'must-not-exist'
@@ -1109,6 +1155,15 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR': str(self.base / 'missing'),
                                      'PATH': str(expected.parent)}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
+
+    def test_launcher_excludes_root_wrapper_and_fails_when_no_native_remains(self):
+        wrapper = self.stub_binary(self.base / 'wrapper/codex')
+        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR':str(self.base/'missing'),
+                                     'PATH':str(wrapper.parent), 'AGENT_CODEX_WRAPPER_BIN':str(wrapper)}):
+            with self.assertRaisesRegex(ValueError, 'Codex executable not found'):
+                runtime.executable()
+            native = self.stub_binary(self.home / '.local/share/fnm/node-versions/v24/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64/bin/codex')
+            self.assertEqual(runtime.executable(),str(native.resolve()))
 
     def test_launcher_skips_its_own_symlink_in_conductor_directory(self):
         directory = self.base / 'conductor'

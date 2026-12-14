@@ -1,0 +1,426 @@
+"""Durable plain-text prompt intake for the shared dispatcher. Rich prompts use intent-ledger.sh."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+import uuid
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "hooks" / "intent-ledger.sh"
+REL = ".context/intent-ledger.md"
+MAX_PEER_SPILL_BYTES = 4 * 1024 * 1024
+REDACTION_NOTICE = "> A credential-shaped value was REDACTED from this record."
+
+
+@lru_cache(maxsize=1)
+def ledger_format():
+    # Consume the same credential expression and first-page header as the legacy entry point.
+    script = SCRIPT.read_text()
+    pattern = re.search(r"^CRED_RE='([^'\n]+)'$", script, re.M)
+    header = re.search(r"header_if_new\(\) \{.*?\n'(# Intent ledger\n.*?)' >>", script, re.S)
+    if not pattern or not header:
+        raise ValueError("unknown ledger format")
+    return re.compile(pattern[1], re.I), header[1] + "\n"
+
+
+def git(root, *args):
+    foreground = os.environ.get("AGENT_PROMPT_DISPATCH") == "1" and os.environ.get("AGENT_PROMPT_BACKGROUND") != "1"
+    return subprocess.run(["git", "-C", str(root), *args], text=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=.35 if foreground else 3)
+
+
+def location(payload, sid, state):
+    home = Path.home().resolve()
+    config = Path(os.environ.get("AGENT_HOME") or home / ".agents").resolve()
+    anchors = Path(os.environ.get("AGENT_SESSION_ROOT_DIR") or home / ".agents/.session-root")
+    memo = anchors / sid
+    try:
+        start = Path(memo.read_text().strip())
+    except FileNotFoundError:
+        start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
+    found = git(start, "rev-parse", "--show-toplevel")
+    if found.returncode:
+        return None
+    root = Path(found.stdout.strip()).resolve()
+    if root == home:
+        return None
+    if not memo.exists():
+        # Link a fully written private file: a concurrent intake can win the anchor, never see a partial path.
+        import tempfile
+        anchors.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=anchors) as temp:
+            temp.write(str(root) + "\n")
+            temp.flush()
+            try:
+                os.link(temp.name, memo)
+            except FileExistsError:
+                if memo.read_text().strip() != str(root):
+                    return None
+    if root == config or config in root.parents:
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", str(root)).strip("-")
+        return root, state / (slug + ".md"), True
+    target = root / REL
+    if target.parent.is_symlink() or target.is_symlink() or git(root, "check-ignore", "-q", "--", REL).returncode:
+        return None  # tracked paths and unignored paths both decline; shell owns the diagnostic
+    return root, target, False
+
+
+def pending_dir(sid):
+    return Path.home() / ".agents/.intent-ledger/pending" / sid
+
+
+def save_pointer(path, record):
+    import atomic_file
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(record), mode=0o600)
+
+
+def native_lines(record):
+    """Yield complete JSONL records intersecting the pointer's original byte neighborhood."""
+    with Path(record["trace"]).open("rb") as stream:
+        start = max(0, record["offset"] - 1024 * 1024)
+        end = start + 4 * 1024 * 1024
+        while start:
+            step = min(start, 64 * 1024)
+            start -= step
+            stream.seek(start)
+            newline = stream.read(step).rfind(b"\n")
+            if newline >= 0:
+                start += newline + 1
+                break
+        stream.seek(start)
+        while stream.tell() < end:
+            line = stream.readline()
+            if not line:
+                break
+            yield line
+
+
+def native_prompt(record):
+    """Recover matching human text from the background reconciliation pass."""
+    for line in native_lines(record):
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(row, dict) or row.get("isMeta") or row.get("isSidechain") or row.get("turnOrigin") not in (None,"human") or row.get("promptSource") not in (None,"typed","queued","queued_command"):
+            continue
+        native = row.get("payload") or {}
+        if row.get("type") == "event_msg" and native.get("type") == "user_message":
+            text = native.get("message")
+        elif row.get("sessionId") == record["sid"] and row.get("type") == "user" and (row.get("origin") or {}).get("kind") in (None,"human"):
+            text = (row.get("message") or {}).get("content")
+            if isinstance(text, list):
+                text = "\n".join(p.get("text","") for p in text if p.get("type") == "text")
+        elif row.get("sessionId") == record["sid"] and row.get("type") == "attachment":
+            att = row.get("attachment") or {}
+            if att.get("type") != "queued_command" or att.get("commandMode") not in (None,"prompt") or att.get("isMeta") or (att.get("origin") or {}).get("kind") not in (None,"human"):
+                continue
+            text = att.get("prompt")
+        else:
+            continue
+        if isinstance(text,str) and hashlib.sha256(text.encode()).hexdigest() == record["sha256"]:
+            return text
+    return None
+
+
+def append_once(target, body, *, header=b"", pending=None, record=None):
+    """The caller holds the ledger/spill lock. Publish the byte receipt before the append."""
+    if record and record.get("target"):
+        try:
+            with Path(record["target"]).open("rb") as prior:
+                prior.seek(record["position"])
+                if hashlib.sha256(prior.read(record["length"])).hexdigest() == record["body_hash"]:
+                    return
+        except FileNotFoundError:
+            pass
+    fd = os.open(target, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        position = os.fstat(fd).st_size
+        data = (header if not position else b"") + body
+        if pending is not None:
+            record.update(target=str(target),position=position,length=len(data),
+                          body_hash=hashlib.sha256(data).hexdigest())
+            save_pointer(pending, record)
+        if os.write(fd, data) != len(data):
+            raise OSError("incomplete ledger append")
+    finally:
+        os.close(fd)
+
+
+def peer_spill(data, sid):
+    """Accept only complete writer-framed, whole peer envelopes for this session."""
+    import obligations
+    header = ledger_format()[1]
+    if not data.startswith(header) or any(char in data for char in ("\0", "\x1e", "\x1f")):
+        return False
+    lines = iter(data[len(header):].split("\n"))
+    heading = re.compile(r"## \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ · peer · session " + re.escape(sid))
+    records = 0
+    for blank in lines:
+        if blank:
+            return False
+        title = next(lines, None)
+        if title is None:
+            return records > 0
+        if not heading.fullmatch(title) or next(lines, None) != "":
+            return False
+        fence = next(lines, "")
+        if fence == REDACTION_NOTICE:
+            if next(lines, None) != "":
+                return False
+            fence = next(lines, "")
+        if not re.fullmatch(r"`{3,}", fence):
+            return False
+        body = []
+        for line in lines:
+            if line == fence:
+                break
+            if fence in line:
+                return False
+            body.append(line)
+        else:
+            return False
+        text = "\n".join(body).strip()
+        envelope = obligations.report_prompt(text)
+        paste = obligations.PASTED.fullmatch(text)
+        if envelope != (paste[1].strip() if paste else text):
+            return False
+        match = obligations.BLOCK_RE.fullmatch(envelope)
+        if (not match or match[1].lower() == "task-notification" or not obligations.FROM_RE.search(match[2]) or
+                re.search(r"</?(?:hc|agent-message|cross-session-message|pasted_content)\b", match[3], re.I)):
+            return False
+        records += 1
+    return False
+
+
+@contextlib.contextmanager
+def spill_lock(path, *, wait):
+    """Kernel releases the shared directory lock even if a spill writer or archiver dies."""
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
+
+
+def archive_peer_spill(payload):
+    """Atomically retire a classified peer-only spill without changing ledger order."""
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_INTENT_LEDGER") == "off":
+        return
+    sid = payload.get("session_id") or ""
+    if sid == "unknown" or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
+        return
+    try:
+        where = location(payload, sid, Path.home() / ".agents/.intent-ledger")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    if not where:
+        return
+    root, target, redirected = where
+    spill = target.with_name(target.stem + "." + sid + ".md")
+    directory = target.parent / ".peer-archive"
+    lock = target.with_name(target.name + ".lock")
+    try:
+        with spill_lock(spill, wait=False):
+            if (not target.is_file() or target.is_symlink() or not spill.is_file() or spill.is_symlink()
+                    or spill.stat().st_nlink != 1 or directory.is_symlink()):
+                return
+            lock.mkdir()
+            try:
+                # Recovery verifies an interrupted append by its original file and byte range.
+                # Other pending inputs keep their own guard closed independently of this spill.
+                for pointer in pending_dir(sid).glob("*.json"):
+                    try:
+                        record = json.loads(pointer.read_bytes())
+                    except FileNotFoundError:
+                        continue
+                    if not isinstance(record, dict):
+                        return
+                    receipt_target = record.get("target")
+                    if receipt_target is not None and (not isinstance(receipt_target,str)
+                                                       or Path(receipt_target).resolve() == spill.resolve()):
+                        return
+                if spill.stat().st_size > MAX_PEER_SPILL_BYTES:
+                    return
+                with spill.open("rb") as source:
+                    data = source.read(MAX_PEER_SPILL_BYTES + 1)
+                if len(data) > MAX_PEER_SPILL_BYTES or not peer_spill(data.decode("utf-8"), sid):
+                    return
+                archive = directory / (hashlib.sha256(data).hexdigest() + "-" + uuid.uuid4().hex)
+                if not redirected and any(git(root, "check-ignore", "-q", "--", path.relative_to(root)).returncode
+                                          for path in (spill, archive)):
+                    return
+                directory.mkdir(mode=0o700, exist_ok=True)
+                spill.rename(archive)
+            finally:
+                lock.rmdir()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+
+
+def recover(payload):
+    sid = payload.get("session_id") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
+        return
+    for path in sorted(pending_dir(sid).glob("*.json"))[:24]:
+        try:
+            record = json.loads(path.read_text())
+            if time.time()-record["at"] < 2:
+                break  # the foreground writer still owns its time slice
+            text = native_prompt(record)
+            if text is not None:
+                retry = dict(session_id=sid, cwd=record["cwd"], prompt=text, transcript_path=record["trace"],
+                             hook_event_name="UserPromptSubmit", _intent_pointer=path.name)
+                if record.get("legacy"):
+                    subprocess.run([str(SCRIPT), "submit"], input=json.dumps(retry), text=True, cwd=record["cwd"],
+                                   env=dict(os.environ, AGENT_PROMPT_DISPATCH="1"),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                else:
+                    fast_submit(retry, pending=path, record=record)
+            if path.exists():
+                break
+        except (ValueError, OSError, KeyError):
+            continue
+
+
+def fast_submit(payload, *, pending=None, record=None):
+    """Return native context text, or None to dispatch the original command unchanged."""
+    if os.environ.get("AGENT_INTENT_LEDGER") == "off" or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_SESSION_RESUMED") == "1":
+        return ""
+    prompt = payload.get("prompt")
+    sid = payload.get("session_id")
+    origin = payload.get("origin") or {}
+    if payload.get("isMeta") or payload.get("isSidechain") or not isinstance(origin, dict) or origin.get("kind") not in (None, "human"):
+        return None
+    if not isinstance(prompt, str) or not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", sid) or sid in (".", "..", "unknown"):
+        return None
+    if not prompt.strip() or prompt.startswith("SESSION WAKE ["):
+        return ""
+    legacy = prompt.lstrip().startswith(("/", ">", "Another Claude session", "From ", "Relayed from ", "Forwarded from ", "Message from ")) or "<" in prompt
+    if "\x00" in prompt or not re.sub(r"<(task-notification|system-reminder)>.*?</\1>", "", prompt, flags=re.S).strip():
+        return None  # the shell handles unreadable and pure infrastructure events
+    state = Path.home() / ".agents/.intent-ledger"
+    if pending is None and payload.get("transcript_path"):
+        trace = Path(payload["transcript_path"])
+        try:
+            pending = pending_dir(sid) / (f"{time.time_ns():020d}-" + uuid.uuid4().hex + ".json")
+            try:
+                offset = trace.stat().st_size
+            except FileNotFoundError:
+                offset = 0
+            record = dict(sid=sid, trace=str(trace), offset=offset, cwd=payload.get("cwd") or os.getcwd(),
+                          at=time.time(), legacy=legacy, sha256=hashlib.sha256(prompt.encode()).hexdigest())
+            save_pointer(pending, record)
+        except OSError:
+            return None
+    if pending is not None and any(other.name < pending.name for other in pending.parent.glob("*.json")):
+        return ""  # the reconciliation worker must commit this session's older accepted inputs first
+    if legacy:
+        if pending is not None:
+            payload["_intent_pointer"] = pending.name
+        return None
+    try:
+        pattern, header = ledger_format()
+        where = location(payload, sid, state)
+        if where is None:
+            if pending is not None:
+                (state / (sid + ".unrecorded")).touch()
+                pending.unlink(missing_ok=True)
+            return None
+        root, target, redirected = where
+        state.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock = target.with_name(target.name + ".lock")
+        try:
+            lock.mkdir()
+            held = True
+        except FileExistsError:
+            if pending is not None:
+                return ""  # Native input remains durable until canonical recovery acquires the lock.
+            held = False
+            target = target.with_name(target.stem + "." + sid + ".md")
+            if not redirected and git(root, "check-ignore", "-q", "--", str(target.relative_to(root))).returncode:
+                return None
+        try:
+            clean, redactions = pattern.subn("[REDACTED CREDENTIAL]", prompt)
+            fence = "`" * max(3, max((len(m[0]) + 1 for m in re.finditer(r"`+", clean)), default=3))
+            stamp = datetime.fromtimestamp(record["at"] if record else time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            mark = REDACTION_NOTICE + "\n\n" if redactions else ""
+            body = f"\n## {stamp} · ask · session {sid}\n\n{mark}{fence}\n{clean}\n{fence}\n"
+            with contextlib.nullcontext() if held else spill_lock(target, wait=True):
+                append_once(target, body.encode(), header=header.encode(), pending=pending, record=record)
+        finally:
+            if held:
+                try:
+                    lock.rmdir()
+                except OSError:
+                    pass
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "" if pending is not None else None
+
+    # Once the atomic append succeeds, no later diagnostic or background failure can request a second append.
+    messages = []
+    for condition, kind, message in (
+        (True, "active", f"INTENT LEDGER ACTIVE for this worktree: {target}"),
+        (redirected, "redirect", "The config ledger is stored outside the tracked checkout."),
+        (bool(redactions), "redacted", "A credential-shaped value was redacted from the recorded prompt."),
+        (not held, "lockfail", f"Preserved the input in {target.name} while the main ledger was locked.")):
+        if condition:
+            try:
+                (state / (sid + "." + kind)).touch(exist_ok=False)
+                messages.append(message)
+            except OSError:
+                pass
+    links = sorted(set(url.rstrip(".,;:") for url in re.findall(r"https?://[^\s<>\[\]()\x22\x27\x60]+", clean)))
+    if links:
+        messages.append("LINKS TO READ NOW: " + "\n".join(links[:20]))
+    messages.append("GAUNTLET UPDATE: reconcile this ask with the living plan and preserve unfinished work.")
+    return "\n".join(messages)
+
+
+if __name__ == "__main__":
+    import sys
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_INTENT_LEDGER") == "off":
+        raise SystemExit(0)
+    if sys.argv[1:2] in (["write"], ["spill"]):
+        _, mode, sid, name, target = sys.argv
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
+            raise SystemExit(2)
+        pointer = record = None
+        if name or mode == "write":
+            if not re.fullmatch(r"\d{20}-[a-f0-9]{32}\.json", name):
+                raise SystemExit(2)
+            pointer = pending_dir(sid) / name
+            record = json.loads(pointer.read_text())
+            if record.get("sid") != sid or not record.get("legacy"):
+                raise SystemExit(2)
+        target = Path(target)
+        if mode == "spill":
+            where = location({}, sid, Path.home() / ".agents/.intent-ledger")
+            if not where:
+                raise SystemExit(2)
+            root, canonical, redirected = where
+            if (target != canonical.with_name(canonical.stem + "." + sid + ".md")
+                    or target.is_symlink() or (target.exists() and target.stat().st_nlink != 1)
+                    or (not redirected and git(root, "check-ignore", "-q", "--", target.relative_to(root)).returncode)):
+                raise SystemExit(2)
+        body = sys.stdin.buffer.read()
+        with spill_lock(target, wait=True) if mode == "spill" else contextlib.nullcontext():
+            append_once(target, body, header=ledger_format()[1].encode() if mode == "spill" else b"",
+                        pending=pointer, record=record)
+    elif sys.argv[1:] == ["archive-peer-spill"]:
+        archive_peer_spill(json.load(sys.stdin))
+    else:
+        recover(json.load(sys.stdin))

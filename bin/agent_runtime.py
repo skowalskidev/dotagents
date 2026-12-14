@@ -504,7 +504,7 @@ def native_hooks():
     if unsupported:
         raise ValueError('Unsupported Codex hook events: ' + ', '.join(sorted(unsupported)))
     command = shlex.join([sys.executable, str(ROOT / 'bin/agent_runtime.py'), 'hook'])
-    return {event: [{'hooks': [{'type': 'command', 'command': command + ' ' + event,
+    return {event: [{'hooks': [{'type': 'command', 'command': shlex.join([str(ROOT / 'hooks/prompt-intake.sh')]) if event == 'UserPromptSubmit' else command + ' ' + event,
                                'timeout': 3 if event in ('SessionEnd', 'Interrupt') else 60,
                                'additionalContextLimit': 120000}]}]
             for event in sorted(events)}
@@ -554,6 +554,9 @@ def retired_overrides(cwd, home):
 
 def executable():
     own = (ROOT / 'bin/codex-launch.py').resolve()
+    excluded = {own}
+    if os.environ.get('AGENT_CODEX_WRAPPER_BIN'):
+        excluded.add(Path(os.environ['AGENT_CODEX_WRAPPER_BIN']).resolve())
     explicit = os.environ.get('AGENT_CODEX_BIN')
     candidates = [explicit] if explicit else [str(Path(part) / 'codex') for part in os.get_exec_path()]
     if not explicit:
@@ -574,7 +577,7 @@ def executable():
         vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         candidates = [str(path) for path in bundled] + [str(path) for path in vendored] + candidates
     for name in candidates:
-        if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() != own:
+        if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() not in excluded:
             return str(Path(name).resolve())
     raise ValueError('Codex executable not found; install Codex or set AGENT_CODEX_BIN to its executable')
 
@@ -848,7 +851,41 @@ def stop_diagnostic(payload, finding):
         pass
 
 
+def intake_hooks(payload):
+    cwd = Path(payload.get('cwd') or os.getcwd())
+    rules = read_json(ROOT / 'settings.json').get('hooks', {}).get('UserPromptSubmit', [])
+    contexts = []
+    event = 'UserPromptSubmit'
+    # Claude runs matching intake hooks concurrently. Keep the native adapter
+    # on the same bounded advisory path; a timeout must not reject the input.
+    commands = [handler for group in rules for handler in group.get('hooks', [])
+                if handler.get('type') == 'command']
+
+    def intake(handler):
+        try:
+            completed = subprocess.run(handler['command'], shell=True, executable='/bin/bash',
+                input=json.dumps(payload), text=True, capture_output=True, cwd=cwd,
+                timeout=min(1.8, handler.get('timeout', 30)), start_new_session=True)
+            if completed.returncode or not completed.stdout.strip():
+                return ''
+            try:
+                output = json.loads(completed.stdout)
+            except json.JSONDecodeError:
+                return completed.stdout.strip()
+            return output.get('hookSpecificOutput', {}).get('additionalContext', '')
+        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
+            return ''
+
+    if commands:
+        contexts.extend(value for handler in commands if (value := intake(handler)))
+    if contexts:
+        return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': '\n\n'.join(contexts)}}, 0
+    return {}, 0
+
+
 def hook(event, payload):
+    if event == 'UserPromptSubmit':
+        return intake_hooks(payload)
     cwd = Path(payload.get('cwd') or os.getcwd())
     manifest_path, _, boundary = project(cwd)
     expected = subscription_home()
@@ -872,6 +909,7 @@ def hook(event, payload):
     adapted_events = adapted_payloads(payload)
     if payload.get('hook_event_name', event) != event and payload.get('tool_name') in ('Bash', 'exec_command'):
         adapted_events = [adapted for adapted in adapted_events if adapted.get('tool_name') != 'Skill']
+    quota_checked = False
     for adapted in adapted_events:
         for group in rules:
             matcher = group.get('matcher', '*')
@@ -891,6 +929,20 @@ def hook(event, payload):
                 if 'session-connectors.sh' in command or (event == 'SessionEnd' and
                         'retro-trigger-log.sh' in command):
                     continue
+                if event == 'PostToolUse' and command == '$HOME/.agents/bin/quota_resume.py hook':
+                    if not quota_checked:
+                        quota_checked = True
+                        try:
+                            import quota_resume
+                            notice = quota_resume.post_notice({'cwd': str(cwd), 'session_id': payload.get('session_id'),
+                                                             'hook_event_name': event})
+                            if notice:
+                                contexts.append(notice)
+                        except Exception as exc:
+                            # Only this optional producer is advisory. Every sibling keeps its normal result.
+                            import syslog
+                            syslog.syslog(syslog.LOG_DEBUG, 'Agent PostToolUse quota notice deferred: ' + type(exc).__name__)
+                    continue
                 try:
                     completed = subprocess.run(command, shell=True, executable='/bin/bash',
                         input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,
@@ -898,6 +950,8 @@ def hook(event, payload):
                         else handler.get('timeout', 30))
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     if event != 'Stop':
+                        if isinstance(exc, subprocess.TimeoutExpired):
+                            raise ValueError(f'{event}: {exc}') from exc
                         raise
                     stop_diagnostic(payload, 'Stop hook deferred: ' + type(exc).__name__)
                     continue

@@ -395,9 +395,6 @@ class store_lock:
 
 
 def store_add(root, row, blocking=True):
-    path = Path(root) / STORE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"ts": _now(), **row}
     with store_lock(root, blocking):
         if row.get('report_key'):
             for old in store_rows(root):
@@ -407,9 +404,134 @@ def store_add(root, row, blocking=True):
                         (old.get('report') == row.get('report') and len(row.get('report', '')) < 1000
                          or old.get('item') == row.get('item') and len(row.get('report', '')) < 140)):
                     return None
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row) + "\n")
+        return append_locked(root, row)
+
+
+def symptom_id(sid, report):
+    import hashlib
+    return 's' + hashlib.sha256((sid + '\0' + report).encode()).hexdigest()[:12]
+
+
+def reporter_words(prompt):
+    """Strip quoted and transport-authored material before attributing a report."""
+    text = re.sub(r"<(status[-_]update|teammate-message|subagent_notification)\b[^>]*>[\s\S]*?</\1>",
+                  "", prompt or "", flags=re.I)
+    text = re.sub(r"(?m)^\s*>[^\n]*$", "", text)
+    if re.match(r"^\s*(?:Message Type:|(?:\[status(?: update)?\]|status update:)|REPORT TO ORCHESTRATOR:)", text, re.I):
+        return ''
+    return own_words(text)
+
+
+def reported_symptom(prompt):
+    """High-confidence first-person failure reports; agents register other reports at intake."""
+    report = reporter_words(prompt)
+    if not report or len(report) > 1200:
+        return ''
+    return report if re.search(
+        r"\b(?:I (?:still |keep )?(?:see|saw|get|got|hit|encountered)|my (?:chat|session|page|screen))\b"
+        r"[^.!?\n]{0,150}\b(?:errors?|crash(?:es|ed)?|broken|stuck|fail(?:ed|s)?|blocks?|blank|duplicates?)\b",
+        report, re.I) else ''
+
+
+def capture_symptom(root, sid, owner, report):
+    ident = symptom_id(sid, report)
+    with store_lock(root, blocking=False):
+        item = store_state(root)[0].get(ident)
+        if item:
+            diagnosis = item.get('diagnosis') or {}
+            offset = None
+            if diagnosis:
+                try:
+                    stat = Path(item['live_log']).stat()
+                    if (stat.st_dev, stat.st_ino) == (diagnosis['device'], diagnosis['inode']):
+                        offset = max(item['offset'], stat.st_size)
+                except OSError:
+                    pass
+            if item['state'] == 'open' and not item.get('successes') and offset == item.get('offset'):
+                return
+            row = dict(t='recurrence', id=ident, evidence=report, offset=offset)
+        else:
+            row = dict(t='open', id=ident, source='symptom', session=sid,
+                       item=report, owner=owner or 'orchestrator', required=3, surface='reported surface',
+                       next='Bind the reported live surface and check owner', pr='')
+        append_locked(root, row)
+
+
+CANCEL_SYMPTOM = re.compile(r"(?:please\s+)?(?:cancel(?: verification(?: for)?)?|stop tracking)\s+(.+?)[.!]?", re.I)
+
+
+def capture_cancellation(root, sid, path, prompt):
+    """An explicit instruction from the current native human input cancels only its named symptom."""
+    match = CANCEL_SYMPTOM.fullmatch(prompt.strip())
+    if not match or not path:
+        return
+    target = match[1].strip().strip('"')
+    ident = target if re.fullmatch(r's[0-9a-f]{12}', target) else symptom_id(sid, target)
+    payload = dict(session_id=sid, transcript_path=path)
+    receipt = unanswered_input(payload, expected=prompt.strip())
+    if not receipt:
+        return
+    with store_lock(root, blocking=False):
+        item = store_state(root)[0].get(ident, {})
+        if item.get('source') != 'symptom' or item.get('session') != sid or item['state'] == 'cancelled':
+            return
+        if any(r.get('t') == 'cancel' and r.get('input') == receipt for r in store_rows(root)):
+            return
+        return append_locked(root, dict(t='cancel', id=ident, session=sid, input=receipt,
+                                         transcript=path, evidence=prompt.strip()))
+
+
+def append_locked(root, row):
+    row = {'ts': _now(), **row}
+    with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(row) + '\n')
     return row
+
+
+def live_event(root, args):
+    """Read a fresh record from the bound surface while serializing validation and append."""
+    with store_lock(root):
+        item = store_state(root)[0].get(args.id, {})
+        if item.get('source') != 'symptom':
+            raise SystemExit('expected a registered symptom id')
+        if item['state'] == 'cancelled':
+            raise SystemExit('verification was cancelled by the reporter')
+        if not item.get('live_log'):
+            raise SystemExit('bind the live log and owner with symptom first')
+        log = Path(item['live_log'])
+        if args.cmd == 'diagnose':
+            evidence = Path(args.evidence_file).resolve()
+            with evidence.open('rb') as stream:
+                record = next((line for i, line in enumerate(stream, 1) if i == args.line), b'')
+            if not record.strip() or not args.cause.strip():
+                raise SystemExit('expected a cause chain and a nonempty corroborating record')
+            stat = log.stat()
+            row = dict(t='diagnose', cause=args.cause, evidence=f'{evidence}:{args.line}',
+                       device=stat.st_dev, inode=stat.st_ino, offset=stat.st_size)
+        else:
+            diagnosis = item.get('diagnosis')
+            if not diagnosis:
+                raise SystemExit('record the corroborated cause and live baseline first')
+            with log.open('rb') as stream:
+                stat = os.fstat(stream.fileno())
+                if (stat.st_dev, stat.st_ino) != (diagnosis['device'], diagnosis['inode']):
+                    raise SystemExit('live log rotated; establish a new diagnosis baseline')
+                if args.offset < item['offset']:
+                    raise SystemExit('record predates the current baseline or was already observed')
+                if args.offset:
+                    stream.seek(args.offset - 1)
+                    if stream.read(1) != b'\n':
+                        raise SystemExit('offset must start a complete record')
+                record = stream.readline()
+                if not record.endswith(b'\n') or not args.quote.strip() or args.quote.encode() not in record:
+                    raise SystemExit('quote must occur in a complete record at the live offset')
+                if args.result == 'gone' and re.search(
+                        r'\b(?:replay|fixture|pytest|unit tests?|tests? (?:passed|green)|\d+ tests? pass(?:ed)?)\b',
+                        record.decode("utf-8", errors="replace"), re.I):
+                    raise SystemExit('test and replay receipts do not establish live recovery')
+                row = dict(t='observe', result=args.result, evidence=f'{log}@{args.offset}',
+                           offset=stream.tell(), quote=args.quote)
+        return append_locked(root, dict(row, id=args.id))
 
 
 def pr_delivery_report(row):
@@ -432,6 +554,28 @@ def store_state(root):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+        elif t in ('recurrence', 'reowner', 'cancel') and items.get(r['id'], {}).get('source') == 'symptom':
+            item = items[r['id']]
+            if t == 'reowner':
+                item['owner'] = r['owner']
+            elif t == 'cancel':
+                item.update(state='cancelled', cancellation=r, since=r['ts'])
+            else:
+                item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'))
+                if r.get('offset') is None:
+                    item.pop('diagnosis', None)
+        elif t in ('diagnose', 'observe'):
+            item = items.get(r['id'], {})
+            if item.get('source') != 'symptom':
+                continue
+            if t == 'diagnose':
+                item.update(diagnosis=r, successes=0, state='open')
+            else:
+                count = item.get('successes', 0) + 1 if r['result'] == 'gone' else 0
+                item.update(successes=count, state='closed' if count >= item['required'] else 'open')
+                if r['result'] == 'recurred':
+                    item['recurrence'] = r['ts']
+            item.update(offset=r['offset'], since=r['ts'])
         elif t == 'answer':
             prefix = 'answer:' + r['session'] + ':'
             overrides[prefix + r['id']] = r
@@ -446,6 +590,8 @@ def store_state(root):
             hits = ([o for o in items.values() if target == "#" + str(o.get("pr", ""))]
                     if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
+                if o.get('source') == 'symptom':
+                    continue
                 if t == 'block' and o['state'] == 'superseded':
                     continue  # A waiting-state note cannot revive an older delivery report.
                 if r.get("session"):
@@ -613,7 +759,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
         close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
         o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") else None)
-        if o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
+        if d.get("source") != "symptom" and o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
             if o.get("session"):
@@ -683,7 +829,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+        if o.get("source") != "symptom" and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
             continue
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
@@ -875,6 +1021,8 @@ def reconcile_obligations(snapshot, prompt=""):
     root, sid, now = snapshot.root, snapshot.sid, snapshot.now
     changed = []
     for r in snapshot.rows:
+        if r.get('source') == 'symptom':
+            continue
         reports = [(sender, body) for sender, body in handoffs(prompt) if "REPORT TO ORCHESTRATOR:" in body and
                    ((re.search(r"\bitem:\s*" + re.escape(r["id"]) + r"\s*(?:\||$)", body, re.I)) or
                     (r.get("pr") and str(r["pr"]) in PR_RE.findall(body)))]
@@ -935,6 +1083,48 @@ def _named(row, text):
         return True
     return any(token and re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", text, re.I)
                for token in (row.get("id"), row.get("item")))
+
+
+def current_report(snapshot, before=None):
+    """Consult the bounded transcript tail only for unattributed completion claims."""
+    if hasattr(snapshot, 'current_report'):
+        return snapshot.current_report
+    snapshot.current_report = ''
+    try:
+        index = _transcript_index()
+        for raw in native_tail(getattr(snapshot, 'transcript', '')):
+            if b'"user"' not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if entry.get('type') != 'user' or entry.get('isMeta') or entry.get('isSidechain'):
+                continue
+            if (entry.get('sessionId') != snapshot.sid or
+                    (entry.get('origin') or {}).get('kind') not in (None, 'human') or
+                    entry.get('turnOrigin') not in (None, 'human') or
+                    entry.get('promptSource') not in (None, 'typed', 'queued') or
+                    before and (_local(entry.get('timestamp')) or float('inf')) > before):
+                continue
+            content = (entry.get('message') or {}).get('content')
+            if isinstance(content, list) and not any(x.get('type') == 'text' for x in content if isinstance(x, dict)):
+                continue
+            snapshot.current_report = reporter_words(index.content_text(content))
+            break
+    except OSError:
+        pass
+    return snapshot.current_report
+
+
+def symptom_claim(row, said, snapshot, before=None):
+    for sentence in re.split(r'[.!?\n]+', said):
+        if re.search(r'\b(?:unverified|pending|not|never|if|when|until|once)\b', sentence, re.I):
+            continue
+        if re.search(r'\b(?:fixed|resolved|verified|done|gone)\b', sentence, re.I):
+            if _named(row, sentence) or current_report(snapshot, before) == row['item']:
+                return True
+    return False
 
 
 def armed_wake(row, snapshot):
@@ -1385,7 +1575,8 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     for t, status in observations:
         if status['verdict'] == 'WEDGED' and t['address'] not in covered:
             f.append(f"WEDGED WORKER {t['address']}: {status['reason']}; next: {status['next']}")
-    idle = [t for t in kids if t.get("status") in ("done", "idle") and t['address'] not in covered]
+    idle = [t for t, observation in observations if observation["verdict"] != "RUNNING"
+            and t.get("status") in ("done", "idle") and t['address'] not in covered]
     if idle and out["open"]:
         f.append("IDLE WORKER: " + ", ".join(f"{t['address']} ({t.get('name') or '?'})" for t in idle[:5])
                  + (f" +{len(idle) - 5} more" if len(idle) > 5 else "") + f" at done while {len(out['open'])} "
@@ -1484,7 +1675,26 @@ PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.
 CHAT_TURN = re.compile(r"^\s*(?:❯|›|You said:|ChatGPT said:)\s+", re.M)
 
 
-def chat_comment(prompt, transcript='', before=None):
+def chat_openers(transcript, limit=4 * 1024 * 1024):
+    """Bound the evidence for matching a pasted introduction, newest first."""
+    from itertools import islice
+    index = _transcript_index()
+    for raw in islice(native_tail(transcript, limit), 1000):
+        if b'"assistant"' not in raw or b'"end_turn"' not in raw:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        message = event.get("message") or {}
+        if event.get("type") != "assistant" or event.get("isSidechain") or message.get("stop_reason") != "end_turn":
+            continue
+        opener = index.content_text(message.get("content")).strip().split("\n", 1)[0][:100]
+        if len(opener) >= 40:
+            yield _local(event.get("timestamp")), opener
+
+
+def chat_comment(prompt, transcript='', before=None, openers=None):
     """Recover only words outside copied chat, or a prefix followed by a verified prior reply."""
     pastes = [m for m in PASTED.finditer(prompt) if CHAT_TURN.search(m[1])]
     if not pastes:
@@ -1493,23 +1703,8 @@ def chat_comment(prompt, transcript='', before=None):
     if outside or not transcript or len(pastes) != 1:
         return outside
     first = pastes[0][1].strip().splitlines()[0]
-    index = _transcript_index()
-    # Only the pasted first line can hold a fused introduction. Match a real assistant opener.
-    from itertools import islice
-    for raw in islice(native_tail(transcript), 1000):
-        if b'"assistant"' not in raw or b'"end_turn"' not in raw:
-            continue
-        try:
-            e = json.loads(raw)
-        except ValueError:
-            continue
-        msg = e.get('message') or {}
-        if e.get('type') != 'assistant' or e.get('isSidechain') or msg.get('stop_reason') != 'end_turn':
-            continue
-        if before and (_local(e.get('timestamp')) or float('inf')) > before:
-            continue
-        opener = index.content_text(msg.get('content')).strip().split('\n', 1)[0][:100]
-        if len(opener) >= 40 and opener in first:
+    for at, opener in chat_openers(transcript) if openers is None else openers:
+        if (not before or at and at <= before) and opener in first:
             return first[:first.index(opener)].strip()
     return ''
 
@@ -1564,8 +1759,9 @@ def next_for(text, sender, orders):
     return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
 
 
-def record_handoffs(root, prompt, session=""):
-    reports=handoffs(prompt)
+def record_handoffs(root, prompt, session="", reports=None):
+    if reports is None:
+        reports = handoffs(prompt)
     if not reports:return []
     orders = None
     made, existing = [], None
@@ -1778,19 +1974,8 @@ def pending_context(root, sid):
 
 
 def native_tail(path, limit=4 * 1024 * 1024):
-    """Bound bytes before decoding. Ignore a partial leading record."""
-    if not path or not Path(path).is_file():
-        return
-    with open(path, "rb") as trace:
-        size = trace.seek(0, os.SEEK_END)
-        start = max(0, size - limit)
-        trace.seek(start)
-        lines = trace.read(limit).splitlines()
-    if start and lines:
-        lines.pop(0)
-    for line in reversed(lines):
-        if line:
-            yield line
+    if path:
+        yield from _transcript_index().reverse_lines(path, max_bytes=limit)
 
 
 def latest_final(path, sid):
@@ -1812,7 +1997,7 @@ def latest_final(path, sid):
     return None
 
 
-def unanswered_input(payload):
+def unanswered_input(payload, expected=None):
     """Identify the latest native human input only when this turn lacks a final."""
     path = payload.get("transcript_path")
     sid = payload.get("session_id")
@@ -1841,11 +2026,15 @@ def unanswered_input(payload):
                 words = NOT_SIMON.sub("", native.get("message") or "").strip()
                 if not words or PEER_OPENER.search(words) or words.startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")):
                     return ""
+                if expected is not None and words != expected:
+                    return ""
                 return native.get("turn_id") or row.get("timestamp") or ""
         if row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "user":
             content = native.get("content") or []
             words = NOT_SIMON.sub("", "\n".join(p.get("text", "") for p in content if p.get("type") == "input_text")).strip()
             if words and not PEER_OPENER.search(words) and not words.startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")):
+                if expected is not None and words != expected:
+                    return ""
                 return native.get("id") or row.get("timestamp") or ""
             continue
         if row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "assistant" and native.get("phase") == "final_answer":
@@ -1881,8 +2070,30 @@ def unanswered_input(payload):
         if ((not words and not image) or words.startswith("SESSION WAKE [") or
             (PEER_OPENER.search(words) and not (image or re.match(r"^\[Image\s*#?\d+\]", words, re.I)))):
             continue
+        if expected is not None and (words != expected or content.strip() != expected):
+            return ""
         return row.get("uuid") or ""
     return ""
+
+
+def capture_prompt(payload):
+    """Preserve a distinct native worker handoff before maintenance can coalesce."""
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" or payload.get("hook_event_name") != "UserPromptSubmit":
+        return
+    prompt = payload.get("prompt") or ""
+    sid = str(payload.get("session_id") or "")
+    reports = handoffs(prompt)
+    cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
+    symptom = reported_symptom(prompt) if sid and not cancel else ""
+    if not (reports or symptom or cancel):
+        return
+    root = _root(payload.get("cwd"))
+    if reports:
+        record_handoffs(root, prompt, sid, reports)
+    if symptom:
+        capture_symptom(root, sid, os.environ.get("HC_TERMINAL_ID"), symptom)
+    elif cancel:
+        capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
 def hook(payload):
@@ -1897,20 +2108,26 @@ def hook(payload):
         return ""
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
+    capture_prompt(payload)
+    from prompt_hook import deferred_context
+    return deferred_context("obligations", payload, [sys.executable, str(Path(__file__).resolve()), "prompt-context"])
+
+
+def prompt_context(payload):
+    """Refresh durable work projections outside the foreground host hook."""
+    ev = payload.get("hook_event_name")
+    sid = payload.get("session_id") or ""
     root = _root(payload.get("cwd"))
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
         register(ledger.resolve())
-    if ev == "UserPromptSubmit":
-        record_handoffs(root, str(payload.get("prompt") or ""), sid)
     reconcile_replies(root, _ledger_text(root), payload)
     snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
     if str(payload.get("prompt") or "").startswith("SESSION WAKE ["):
         snapshot.observe()
         reconcile_obligations(snapshot)
         if quiet_session_wake(snapshot, payload["prompt"]):
-            return json.dumps({"decision": "block", "reason": "", "suppressOutput": True,
-                               "hookSpecificOutput": {"hookEventName": ev, "suppressOriginalPrompt": True}})
+            return ""
     prior = latest_final(payload.get("transcript_path"), sid)
     if prior:
         at, said = prior
@@ -1923,6 +2140,10 @@ def hook(payload):
                     worker_eta(snapshot, row, said)
     findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}") for r in snapshot.rows]
     if prior:
+        for row in snapshot.rows:
+            if row.get("source") == "symptom" and symptom_claim(row, said, snapshot, at):
+                findings.append(("proof:" + row["id"], f"{row['id']} landed, unverified. "
+                                 f"{row['owner']} checks {row['surface']} ({row.get('successes', 0)}/{row['required']})."))
         for topic, items in (("Unregistered follow-up", unregistered_promises(root, said, at)),
                              ("Closing question", closing_asks(said))):
             findings.extend((topic + text, topic + ": " + text) for text in items)
@@ -2262,13 +2483,16 @@ def pending_reply_asks(ledger, sid):
     return rows, captured and eligible and not fence
 
 
-def transcript_answers(path, sid, asks, since, prior):
+def transcript_answers(path, sid, asks, since, prior, *, max_bytes=None):
     """Read backward from the latest native final to its matching typed and queued inputs."""
     import hashlib
     index = _transcript_index()
-    remaining, replies, final = list(asks), {}, None
+    remaining, replies, final = {}, {}, None
+    for ask in asks:
+        remaining.setdefault(ask[2], []).append(ask)
+    openers = None
     inputs, wanted = [], {q for _, _, q, _ in asks}
-    for raw in index.reverse_lines(path):
+    for raw in index.reverse_lines(path, max_bytes=max_bytes):
         try:
             e = json.loads(raw)
         except ValueError:
@@ -2299,7 +2523,11 @@ def transcript_answers(path, sid, asks, since, prior):
                  isinstance(origin, dict) and origin.get('kind') in (None, 'human') and
                  e.get('turnOrigin') in (None, 'human') and
                  e.get('promptSource') in (None, 'typed', 'queued', 'queued_command'))
-        comment = chat_comment(content, path, before=ts) if human and '<pasted_content' in content else None
+        comment = None
+        if human and '<pasted_content' in content:
+            if openers is None:
+                openers = list(chat_openers(path, max_bytes or 4 * 1024 * 1024))
+            comment = chat_comment(content, path, before=ts, openers=openers)
         words = own_words(comment if comment is not None else content) if human else ''
         for part in split_asks(words):
             if part in wanted and e.get('uuid'):
@@ -2309,11 +2537,12 @@ def transcript_answers(path, sid, asks, since, prior):
     # Pair in source order, including unanswered occurrences. A repeated question must not
     # reuse a prior final while its own transcript record is still being flushed.
     for ts, part, input_uuid, reply in reversed(inputs):
-        candidates = [(abs(ts-t), i) for i, (t, _, q, ident) in enumerate(remaining)
-                      if q == part and abs(ts-t) <= 5 and (input_uuid not in prior or ident in prior[input_uuid])]
+        occurrences = remaining.get(part, [])
+        candidates = [(abs(ts-t), i) for i, (t, _, _, ident) in enumerate(occurrences)
+                      if abs(ts-t) <= 5 and (input_uuid not in prior or ident in prior[input_uuid])]
         if candidates:
             _, pos = min(candidates)
-            t, _, _, ident = remaining.pop(pos)
+            t, _, _, ident = occurrences.pop(pos)
             if reply and reply[0] >= t:
                 replies[ident] = dict(transcript=str(path), input=input_uuid, native_ask=ask_id(ts, part),
                                      reply=reply[1], sha256=reply[2])
@@ -2340,7 +2569,8 @@ def reconcile_replies(root, ledger, payload):
         for key, row in overrides.items():
             if key.startswith(prefix):
                 prior.setdefault(row['evidence']['input'], set()).add(row['id'])
-        evidence = transcript_answers(path, sid, asks, min(x[0] for x in missing), prior)
+        limit = 256 * 1024 if payload.get('hook_event_name') in ('UserPromptSubmit', 'SessionStart') else None
+        evidence = transcript_answers(path, sid, asks, min(x[0] for x in missing), prior, max_bytes=limit)
         if evidence:
             # Decisions and scheduled tasks already represent real work; a reply must not clone it.
             actions = [questions[i] for i in evidence if not question_only(questions[i])]
@@ -2493,6 +2723,26 @@ def main(argv):
     ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
     ad.add_argument("--eta-seconds", type=float, help="expected worker progress interval; silence past twice this is WEDGED")
     ad.add_argument("--root")
+    symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
+    symptom.add_argument("item")
+    symptom.add_argument("--surface", required=True)
+    symptom.add_argument("--live-log", required=True)
+    symptom.add_argument("--owner", required=True)
+    symptom.add_argument("--required", type=int, help="default: preserve the existing count, or 3 for a new report")
+    symptom.add_argument("--root")
+    symptom.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
+    diagnosis = sub.add_parser("diagnose")
+    diagnosis.add_argument("id")
+    diagnosis.add_argument("--cause", required=True)
+    diagnosis.add_argument("--evidence-file", required=True)
+    diagnosis.add_argument("--line", type=int, required=True)
+    diagnosis.add_argument("--root")
+    observation = sub.add_parser("observe")
+    observation.add_argument("id")
+    observation.add_argument("result", choices=("gone", "recurred"))
+    observation.add_argument("--offset", type=int, required=True)
+    observation.add_argument("--quote", required=True)
+    observation.add_argument("--root")
     wk = sub.add_parser("wake", help="bind an existing obligation to a verified event listener or quota timer")
     wk.add_argument("id")
     wk.add_argument("--kind", choices=("gh-event", "quota"), required=True)
@@ -2511,6 +2761,7 @@ def main(argv):
     for option in ("root", "session", "producer"):
         cx.add_argument("--" + option, required=True)
     sub.add_parser("hook")
+    sub.add_parser("prompt-context")
     sub.add_parser("chat-comment")
     replies = sub.add_parser("answered-input")
     replies.add_argument("ledger")
@@ -2568,7 +2819,7 @@ def main(argv):
         except (OSError, ValueError):
             clear = False
         return 0 if clear else 1
-    if a.cmd == "hook":
+    if a.cmd in ("hook", "prompt-context"):
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
@@ -2578,12 +2829,35 @@ def main(argv):
         if not isinstance(payload, dict):
             return 0
         try:
-            out = hook(payload)
+            out = prompt_context(payload) if a.cmd == "prompt-context" else hook(payload)
         except Exception as exc:
             print("obligations hook deferred:", type(exc).__name__, file=sys.stderr)
             return 0
         if out:
             print(out)
+        return 0
+    if a.cmd == 'symptom':
+        if (a.required is not None and a.required < 1) or not all(x.strip() for x in (a.item, a.owner, a.surface)):
+            raise SystemExit('a symptom, owner, surface and positive observation count are required')
+        root = _root(a.root)
+        ident = symptom_id(a.session, a.item)
+        with store_lock(root):
+            old = store_state(root)[0].get(ident, {})
+            required = a.required if a.required is not None else old.get('required', 3)
+            if (old.get('surface'), old.get('live_log'), old.get('required')) == (
+                    a.surface, str(Path(a.live_log).resolve()), required):
+                if old['owner'] != a.owner:
+                    append_locked(root, dict(t='reowner', id=ident, owner=a.owner))
+                    old['owner'] = a.owner
+                print(json.dumps(old))
+                return 0
+            row = dict(t='open', id=ident, source='symptom', session=a.session, item=a.item,
+                       surface=a.surface, owner=a.owner, live_log=str(Path(a.live_log).resolve()),
+                       required=required, pr='', next='Verify consecutive live observations on '+a.surface)
+            print(json.dumps(append_locked(root, row)))
+        return 0
+    if a.cmd in ('diagnose', 'observe'):
+        print(json.dumps(live_event(_root(a.root), a)))
         return 0
     if a.cmd == "heartbeat":
         out = heartbeat(_root(a.root), a.session, a.terminal)
@@ -2637,6 +2911,8 @@ def main(argv):
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":
+            if a.source == "symptom":
+                raise SystemExit("use symptom to bind the live surface and owner")
             print(json.dumps(store_add(root, {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
                                               "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
                                               "owner": a.owner, "item": a.item, "next": a.next, "pr": (
@@ -2646,6 +2922,9 @@ def main(argv):
         if not why:
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
+        items = store_state(root)[0]
+        if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
+            raise SystemExit('symptom closure requires consecutive live observations via observe')
         for i in ids:
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:

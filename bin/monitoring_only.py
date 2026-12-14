@@ -215,6 +215,21 @@ def path_matches(path, spec):
     return matches_any(path, spec["paths"])
 
 
+def registered_bot_pr(pr, spec):
+    """Match the declared App, its branch namespace and a non-fork head."""
+    bot = (spec or {}).get("botPrs") or {}
+    author = pr.get("author") or {}
+    login = author.get("login") if isinstance(author, dict) else None
+    if isinstance(login, str) and author.get("__typename") == "Bot":
+        login = "app/" + login.removeprefix("app/").removesuffix("[bot]")
+    if isinstance(author, dict) and author.get("__typename") not in (None, "Bot"):
+        return False
+    branch = pr.get("headRefName")
+    prefix = bot.get("branchPrefix")
+    return bool(login and login == bot.get("author") and prefix and isinstance(branch, str)
+                and branch.startswith(prefix) and pr.get("isCrossRepository") is False)
+
+
 def classify(files, changed, spec):
     """"" when the PR file list is complete and every file is monitoring-only; else the reason."""
     if not isinstance(files, list) or not files:

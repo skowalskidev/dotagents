@@ -2,6 +2,7 @@
 """Offline regression tests for bin/pr-landing-gate.py and the `intent-ledger.sh gate PASS` backstop.
 
 Standard library only. A stub `gh` on PATH serves fixture JSON, so nothing reaches GitHub.
+Use --fixture-env-only for the bounded parallel session-root isolation proof.
 """
 import importlib.util
 import json
@@ -9,7 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+from outbound_message import markdown_table_count
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -20,11 +23,94 @@ gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
 FAILS = []
+# These are hang deadlines, not product timing assertions. The config suite supplies its load factor
+# to child tests through this same variable (as in bin/local-capacity.test.py).
+TIME_SCALE = max(1.0, float(os.environ.get("AGENT_TEST_TIME_SCALE") or 1))
+
+
+def wait_s(seconds):
+    return seconds * TIME_SCALE
 
 
 def check(ok, msg):
     if not ok:
         FAILS.append(msg)
+
+
+# Renderer controls use the actual gate: blank-line style alone is never a PR failure.
+TABLE_BODY = 'Intro\n| A | B |\n|---|---|\n| 1 | 2 |\nCounts: fine'
+check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY, '<p>not rendered</p>', 0)},
+      'missing rendered PR table was accepted')
+check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1</td><td>2</td></tr></table><p>Counts: fine</p>'),
+      'a GitHub-rendered table was rejected for adjacent prose')
+# Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
+# table tags; the negative renderer controls above intentionally use the original gate unchanged.
+check_body_with_real_html = gate.check_body
+def fixture_body(body, body_html, *args, **kwargs):
+    from outbound_message import markdown_table_count
+    return check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
+gate.check_body = fixture_body
+
+
+def hook_fixture_env(base, session_id):
+    """One standalone hook invocation owns its session memo and direct-task context."""
+    env = {**os.environ, "PATH": f"{base / 'bin'}:{os.environ['PATH']}",
+           "GH_STUB": str(base / "stub"), "HOME": str(base / "home"),
+           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
+           "CLAUDE_PROJECT_DIR": str(base / "repo"), "CLAUDE_CODE_SESSION_ID": session_id,
+           "AGENT_SESSION_ROOT_DIR": str(base / "session-roots")}
+    for name in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED"):
+        env.pop(name, None)
+    return env
+
+
+def check_parallel_hook_fixture_roots():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory(prefix="landing-gate-roots-") as tmp:
+        base = Path(tmp)
+        shared = base / "inherited-roots"
+        fixtures = [base / "first", base / "second"]
+        for fixture in fixtures:
+            for name in ("bin", "stub", "home", "repo"):
+                (fixture / name).mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(fixture / "repo")], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=wait_s(10))
+
+        root_script = ROOT / "bin/session-root.sh"
+        for session_id in ("landing-gate-test", "design-gate-test"):
+            with patch.dict(os.environ, AGENT_SESSION_ROOT_DIR=str(shared),
+                            AGENT_DELEGATED_WORKER="1", AGENT_SESSION_RESUMED="1"):
+                environments = [hook_fixture_env(fixture, session_id) for fixture in fixtures]
+            check(all(not env.get("AGENT_DELEGATED_WORKER") and not env.get("AGENT_SESSION_RESUMED")
+                      for env in environments), "Hook fixtures inherited worker or resume context")
+            # Control: the old inherited override redirects a second repo to the first valid memo.
+            control = dict(environments[0], AGENT_SESSION_ROOT_DIR=str(shared))
+            first = subprocess.run(["bash", str(root_script), session_id, str(fixtures[0] / "repo")],
+                                   env=control, capture_output=True, text=True, timeout=wait_s(10))
+            redirected = subprocess.run(["bash", str(root_script), session_id, str(fixtures[1] / "repo")],
+                                        env=dict(control, CLAUDE_PROJECT_DIR=str(fixtures[1] / "repo")),
+                                        capture_output=True, text=True, timeout=wait_s(10))
+            check(first.returncode == redirected.returncode == 0 and redirected.stdout == first.stdout,
+                  "Shared-root control did not reproduce cross-invocation redirection")
+            before = (shared / session_id).read_bytes()
+            barrier = Barrier(2)
+
+            def resolve(pair):
+                fixture, env = pair
+                barrier.wait(timeout=wait_s(10))
+                return subprocess.run(["bash", str(root_script), session_id, str(fixture / "repo")],
+                                      env=env, capture_output=True, text=True, timeout=wait_s(10))
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(resolve, zip(fixtures, environments)))
+            for fixture, result in zip(fixtures, results):
+                check(result.returncode == 0 and result.stdout.strip() == str((fixture / "repo").resolve()),
+                      f"Concurrent {session_id} fixture resolved another invocation: {result.stdout!r} {result.stderr!r}")
+            check((shared / session_id).read_bytes() == before,
+                  "Isolated hook fixtures changed the inherited session-root memo")
 
 
 PASSING = """## TLDR
@@ -1041,7 +1127,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if prs is not None:
         (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}"} for n in prs]))
     if body is not None:
-        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html}))
+        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html + "<table></table>" * markdown_table_count(body)}))
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
@@ -1052,6 +1138,15 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
         "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
 
 
+check_parallel_hook_fixture_roots()
+if sys.argv[1:] == ["--fixture-env-only"]:
+    if FAILS:
+        print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
+        sys.exit(1)
+    print("pr-landing-gate.test: fixture isolation PASS")
+    sys.exit(0)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     bindir, stub, home, repo = base / "bin", base / "stub", base / "home", base / "repo"
@@ -1059,10 +1154,7 @@ with tempfile.TemporaryDirectory() as tmp:
         d.mkdir()
     (bindir / "gh").write_text(STUB)
     (bindir / "gh").chmod(0o755)
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_STUB": str(stub), "HOME": str(home),
-           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-           "CLAUDE_CODE_SESSION_ID": "landing-gate-test"}
-    env.pop("AGENT_DELEGATED_WORKER", None)
+    env = hook_fixture_env(base, "landing-gate-test")
 
     def cli():
         return subprocess.run([sys.executable, str(SCRIPT), "--repo", "example-org/example-repo", "--pr", "7"],
@@ -1072,11 +1164,11 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 0 and r.stdout.startswith("pr-landing-gate: PASS"), f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
     serve(stub, stamped)
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML, "head": {"sha": "fff" + HEAD[3:]}}))
+    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": "fff" + HEAD[3:]}}))
     r = cli()
     check(r.returncode == 1 and "PR head is fff1234de" in r.stdout,
           f"CLI did not fail a body written for an earlier head: {r.returncode} {r.stdout}{r.stderr}")
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML, "head": {"sha": HEAD}}))
+    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": HEAD}}))
     r = cli()
     check(r.returncode == 0, f"CLI failed a body naming the current head: {r.returncode} {r.stdout}{r.stderr}")
     serve(stub, summary_only)
@@ -1346,10 +1438,7 @@ with tempfile.TemporaryDirectory() as tmp:
         d.mkdir()
     (bindir / "gh").write_text(STUB)
     (bindir / "gh").chmod(0o755)
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_STUB": str(stub), "HOME": str(home),
-           "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on", "CLAUDE_PROJECT_DIR": str(repo),
-           "CLAUDE_CODE_SESSION_ID": "design-gate-test"}
-    env.pop("AGENT_DELEGATED_WORKER", None)
+    env = hook_fixture_env(base, "design-gate-test")
 
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
@@ -1408,14 +1497,14 @@ with tempfile.TemporaryDirectory() as tmp:
     head = git("rev-parse", "HEAD")
     serve(stub, PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
     (stub / "pull.json").write_text(json.dumps({"body": PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1),
-                                                "body_html": HTML, "head": {"sha": head}}))
+                                                "body_html": HTML + "<table></table>" * markdown_table_count(PASSING), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 1 and "Design match" in r.stderr and len(gates()) == 2,
           f"gate PASS recorded for a PR with no Design match row for its board: {r.returncode} {r.stderr}")
     body = PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
         "head abc1234", f"head {head[:9]}")
     serve(stub, body, head=head)
-    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML, "head": {"sha": head}}))
+    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML + "<table></table>" * markdown_table_count(body), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 0 and len(gates()) == 3, f"gate PASS refused for a PR with a PASS Design match: {r.stdout}{r.stderr}")
 
@@ -1493,6 +1582,64 @@ check(not any(r.startswith("Test matrix: the heading names head") for r in gate.
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
 
+# A class waiver uses the exact repository/PR/head and complete immutable files;
+# it never becomes ordinary evidence carry or a whole-gate waiver.
+sys.path.insert(0, str(HERE))
+import decision_ledger as dl
+import human_record
+import monitoring_only as mo
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    quote = "remember that all sre bot fixes are automerge"
+    event = dict(message=quote, event_id="fixture-policy", session="fixture", ts="2026-12-14T01:00:00Z",
+                 transcript=str(root / "native.jsonl"))
+    facts = dict(number=7, url="https://github.com/acme/bot/pull/7", headRefOid="a"*40,
+                 author={"login":"app/fixture"}, headRefName="bot/fix", isCrossRepository=False,
+                 files=[dict(path="ops/bot/a.py", changeType="MODIFIED")], changedFiles=1)
+    with patch.dict(os.environ, DECISION_LEDGER_HOME=str(root / "keys")), \
+            patch.object(human_record, "verify_standing_event", return_value=True), \
+            patch.object(dl, "root_of", return_value=root), \
+            patch.object(dl, "policy_roots", return_value=[root]), \
+            patch.object(dl, "source_complete", return_value=True), \
+            patch.object(mo, "origin_slug", return_value="acme/bot"), \
+            patch.object(mo, "spec_for", return_value=({"paths":["ops/bot/**"],"botPrs":{"author":"app/fixture","branchPrefix":"bot/"}}, "")), \
+            patch.object(gate, "gh", side_effect=lambda *_: facts):
+        legacy = dict(action='merge',pr='7',status='pending',quote='Always merge SRE bot fixes')
+        with patch.object(dl,'replay',return_value={'old':legacy}), patch.object(dl,'relayed_for',return_value=None):
+            check(not gate.merge_ordered('acme/bot',7,root,classes=False),'legacy class row granted ordinary waiver')
+        for row in dl.policy_rows(event):
+            dl.append(root, {**event, **row})
+        check(bool(gate.class_evidence_order("acme/bot", 7, "a"*40, root)), "pinned class waiver was refused")
+        check(not gate.class_evidence_order("other/repo", 7, "a"*40, root), "class waiver borrowed another repo's order")
+        check(not gate.class_evidence_order("acme/bot", 7, "b"*40, root), "class waiver carried to a different head")
+        facts["files"].append(dict(path="src/app.py", changeType="MODIFIED")); facts["changedFiles"] = 2
+        check(not gate.class_evidence_order("acme/bot", 7, "a"*40, root), "mixed bot/app change inherited evidence waiver")
+        facts["files"].pop(); facts["changedFiles"] = 2
+        check(not gate.class_evidence_order("acme/bot", 7, "a"*40, root), "truncated file list inherited evidence waiver")
+    with patch.object(gate, "merge_ordered", return_value=False) as ordered:
+        check(gate.carry_for("acme/bot", 7, "a"*40) is None, "a class policy granted old-head evidence carry")
+        check(ordered.call_args.kwargs.get("classes") is False, "ordinary evidence carry consulted class grants")
+
+# Exercise the shell's actual stage selector without its live ledger or services.
+shell = HOOK.read_text()
+selector = shell[shell.index('EVIDENCE_STAGES='):shell.index('\nstage_name()')]
+for proof, expected in (("CLASS_EVIDENCE_WAIVER:acme/bot#7@"+"a"*40, "tests review"),
+                        ("pr-landing-gate: PASS", "tests sk:ship-screenshot-changes review")):
+    script = ('STAGES_STANDARD="tests sk:ship-screenshot-changes review"\n'
+              'open_pr() { repo=acme/bot; num=7; }\n'
+              'python3() { printf "%s" "$FIXTURE_PROOF"; }\n' + selector + '\n'
+              'LIGHT_WAIVED="$(tier_waivers standard feature/x '+"a"*40+')"\n'
+              'tier_stages standard\n')
+    got = subprocess.run(["bash", "-c", script], env={**os.environ, "FIXTURE_PROOF":proof},
+                         text=True, capture_output=True)
+    check(got.returncode == 0 and got.stdout.strip() == expected,
+          f"class stage waiver accepted wrong proof or waived safety stages: {got.stdout!r} {got.stderr}")
+bar = 'monitoring-only bar: OpenAI SHIP, Claude SHIP, offline suites pass, replay matches main'
+reason = subprocess.run(['bash','-c',selector+'\ngate_reason "$BAR" standard sk:ship-screenshot-changes'],
+                        env={**os.environ,'BAR':bar},text=True,capture_output=True)
+check(reason.returncode==0 and reason.stdout.startswith('standard ') and reason.stdout.endswith(bar),
+      'evidence-stage metadata invalidated the actual monitoring PASS or its tier')
+
 # Deploy safety check 5 (references/git-pr-deploy.md): the #2043 backfill route hit Supabase's 150 s request
 # idle timeout on its first production run (10 Dec 2026); a long-running route states how it fits the limit.
 BACKFILL = ["supabase/functions/stripe-webhook/backfill.ts", "supabase/functions/stripe-webhook/backfill_test.ts"]
@@ -1530,6 +1677,9 @@ check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING
       "merge-order waiver: a PR with no logged order waived evidence")
 check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING, []),
       "merge-order waiver: a visible PR Simon did not walk waived evidence")
+check(gate.evidence_waiver(EVIDENCE_MISSING,PASSING,{'standard_change':True})==
+      (EVIDENCE_MISSING[3:],EVIDENCE_MISSING[:3]),
+      'A verified standard-change order did not waive only evidence rows; test/CI/review rows must stay.')
 check(gate.evidence_waiver(EVIDENCE_MISSING, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
       == (EVIDENCE_MISSING, []), "merge-order waiver: a walk line inside a code fence counted")
 NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "

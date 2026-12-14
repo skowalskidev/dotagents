@@ -10,6 +10,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
+import subprocess
+import machine_allocator
 
 os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
 os.environ["AGENT_HERDR_UPDATE"] = "off"  # never inspect/update the launching host
@@ -320,6 +323,21 @@ nl.run("manual")
 nl.run("launchd", dry_run=True)
 check(order == ["learn", "learn"], f"manual and dry runs swept: {order}")
 nl.learn, nl.cleanup = real
+
+# One rejected private route retains its writeback and cannot suppress a healthy host's row.
+bad = {'name':'bad', 'ssh':'bad', 'ssh_options':{'UserKnownHostsFile':str(TMP/'missing-trust')}}
+good = {'name':'good', 'ssh':'good'}
+pending = [{'host':host, 'sid':'11111111-1111-1111-1111-111111111111', 'verdict':'done', 'analyzed':NOW}
+           for host in ('bad','good')]
+nl.WRITEBACK.parent.mkdir(parents=True, exist_ok=True)
+nl.WRITEBACK.write_text(''.join(json.dumps(row)+'\n' for row in pending))
+with patch.object(machine_allocator,'read_registry',return_value={'machines':[bad,good]}), \
+     patch.object(nl.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'','')) as transport:
+    result = nl.writeback()
+    check(result == {'bad':'failed','good':1} and transport.call_count == 1,
+          'Rejected SSH metadata aborted other writebacks or retried through an undeclared route')
+    check([json.loads(line) for line in nl.WRITEBACK.read_text().splitlines()] == pending[:1],
+          'Failed route writeback was lost or healthy writeback was retained')
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:

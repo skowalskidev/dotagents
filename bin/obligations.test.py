@@ -14,6 +14,7 @@ os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the te
 
 _T = tempfile.mkdtemp()
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
+os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
 os.environ.pop("HC_TERMINAL_ID", None)
@@ -337,12 +338,13 @@ def arm_session_wake(root, sid):
                  'prompt': st.wake_prompt(sid), 'recurring': True}, 'tool_response': {'id': 'wake-' + sid}})
 
 
-def beat(live, subs="[]", tasks="0", land=""):
+def beat(live, subs="[]", tasks="0", land="", screens=None):
     arm_session_wake(hb_root, 'hb')
     os.environ.update(OBLIGATIONS_LIVE=json.dumps(live), OBLIGATIONS_SUBAGENTS=subs, OBLIGATIONS_TASKS=tasks,
                       OBLIGATIONS_LAND=land)
     snapshot = ob.ObligationSnapshot(hb_root, "hb", "t1").observe()
     snapshot.screens.update({t['address']: ('Working (esc to interrupt)' if t.get('status') == 'working' else '›') for t in live})
+    snapshot.screens.update(screens or {})
     return ob.heartbeat(hb_root, "hb", "t1", snapshot=snapshot)
 
 
@@ -369,6 +371,11 @@ h = beat(TOP + [{"address": "t2", "agent": "codex", "parent": "t1", "status": "d
                 {"address": "t3", "agent": "claude-code", "parent": "t2", "status": "working", "name": "sub"}])
 check(kinds(h) == ["IDLE WORKER"] and "t2 (pr-1-ship)" in h["findings"][0],
       f"a done child (grandchildren count as movers) beside open asks is IDLE WORKER: {h['findings']}")
+for footer in ("Working (1h 55m)", "Compacting (4m 2s)"):
+    h = beat(TOP + [{"address": "t12g", "agent": "codex", "parent": "t1", "status": "idle"}],
+             screens={"t12g": f"• {footer}\n›\nMessages to be submitted after next tool call"})
+    check(any("t12g" in line for line in h["moving"]) and "IDLE WORKER" not in kinds(h),
+          f"live {footer} overrides idle inventory in heartbeat: {h}")
 # 4. a subagent stalled waiting on a background job
 h = beat(TOP, subs=json.dumps([{"agent": "abc12345", "verdict": "STALLED", "description": "suite wait", "age_min": 21}]),
          tasks="1")
@@ -683,11 +690,137 @@ with tempfile.TemporaryDirectory() as tmp:
           'the reply covers the input while a promised action remains ordinary open work')
     check(not ob.question_only('What failed? Then deploy the fix.'), 'multi-clause actionable work keeps its verdict')
 
-# A normal prompt folds the store once and spends no live observation budget.
+# Reported symptoms use fresh records from the original surface. A test/replay receipt cannot close one.
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_PROJECT_DIR=directory):
+    import contextlib
+    import io
+    import json
+    root = Path(directory)
+    live = root / 'chat.jsonl'
+    live.write_text('error on submit\n')
+    report = "I still see an error on submit"
+    args = ['--root', directory]
+    def command(*parts):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            ob.main([*parts, *args])
+        return json.loads(output.getvalue())
+    def rejected(*parts):
+        try:
+            command(*parts)
+        except SystemExit:
+            return True
+        return False
+    proof_snapshot = ob.ObligationSnapshot(root, 'proof', terminal='t1')
+    with patch.object(ob.ObligationSnapshot, 'observe', side_effect=AssertionError('remote probe on intake')):
+        for envelope in ('<pasted_content>'+report+'</pasted_content>',
+                         '<hc from="peer">'+report+'</hc>', '<status-update>'+report+'</status-update>',
+                         'Message Type: MESSAGE\nPayload: '+report, '> '+report):
+            ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', cwd=directory, session_id='proof', prompt=envelope))
+            transcript = root / 'relay.jsonl'
+            transcript.write_text(json.dumps(dict(type='user', message=dict(content=envelope)))+'\n')
+            check(not ob.current_report(ob.ObligationSnapshot(root, 'proof', transcript=str(transcript))),
+                  'transport envelope cannot corroborate a human report')
+        check(not any(r.get('source') == 'symptom' for r in ob.store_rows(root)),
+              'normal prompt intake ignores peer, paste, status and quoted text')
+        ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', cwd=directory, session_id='proof', prompt=report))
+    ident = ob.symptom_id('proof', report)
+    def item():
+        return ob.store_state(root)[0][ident]
+    check(item()['item'] == report, 'prompt captures exact symptom')
+    command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
+            '--owner', 'checker', '--required', '2')
+    check(rejected('close', ident, '--evidence', 'all unit tests passed'), 'test-only close refused')
+    ob.store_add(root, dict(t='close', id=ident, evidence='replay passed'))
+    check(item()['state'] == 'open' and item()['owner'] == 'checker', 'generic receipt leaves symptom and owner intact')
+    command('diagnose', ident, '--cause', 'timeout -> failed submit -> visible error',
+            '--evidence-file', str(live), '--line', '1')
+    check(rejected('observe', ident, 'gone', '--offset', '0', '--quote', 'error'), 'replay of old log refused')
+    def observation(result, message):
+        offset = live.stat().st_size
+        with live.open('a') as stream:
+            stream.write(message+'\n')
+        command('observe', ident, result, '--offset', str(offset), '--quote', message)
+        return str(offset)
+    offset = live.stat().st_size
+    with live.open('a') as stream:
+        stream.write('unit tests passed\n')
+    check(rejected('observe', ident, 'gone', '--offset', str(offset), '--quote', 'passed'),
+          'a test receipt copied into the surface log still cannot prove recovery')
+    first = observation('gone', 'submit OK')
+    check(item()['state'] == 'open' and rejected('observe', ident, 'gone', '--offset', first, '--quote', 'OK'),
+          'one successful opportunity cannot count twice')
+    observation('recurred', 'submit failed')
+    check(item()['successes'] == 0, 'failure resets streak')
+    observation('gone', 'submit OK')
+    observation('gone', 'submit OK again')
+    check(item()['state'] == 'closed', 'N consecutive live successes close the symptom')
+    observation('recurred', 'submit failed again')
+    check(item()['state'] == 'open' and item()['successes'] == 0 and item()['owner'] == 'checker',
+          'postclosure live recurrence automatically reopens with original owner')
+    ordinary = command('add', 'archive the note', '--next', 'archive')
+    command('close', ordinary['id'], '--evidence', 'archived')
+    check(ob.store_state(root)[0][ordinary['id']]['state'] == 'closed', 'ordinary closure unaffected')
+    proof_snapshot.refresh()
+    trace = root / 'native.jsonl'
+    frames = [dict(type='user', uuid='reported', timestamp='2026-12-14T14:00:00Z', message={'content':report}),
+              dict(type='assistant', uuid='reply', timestamp='2026-12-14T14:01:00Z',
+                   message={'stop_reason':'end_turn','content':[{'type':'text','text':'Fixed.'}]}),
+              dict(type='user', uuid='next', timestamp='2026-12-14T14:02:00Z', message={'content':'status?'})]
+    def write_native(rows):
+        trace.write_text(''.join(json.dumps(dict(frame,sessionId='proof'))+'\n' for frame in rows))
+    payload = dict(cwd=directory, session_id='proof', transcript_path=str(trace))
+    write_native(frames[:2])
+    check(not ob.hook(dict(payload,hook_event_name='Stop')), 'unverified claim never blocks a completed native reply')
+    write_native(frames)
+    prompt = dict(payload,hook_event_name='UserPromptSubmit',prompt='status?')
+    guidance = ob.prompt_context(prompt)
+    check('landed, unverified' in guidance and 'checker checks this chat (0/2)' in guidance and
+          'decision' not in json.loads(guidance), 'unverified claim yields quiet owner and progress on next intake')
+    check('landed, unverified' not in ob.prompt_context(prompt), 'unchanged proof notice is silent')
+
+    # A reported recurrence also moves the byte boundary when the current clean count is already zero.
+    for _ in range(2):
+        offset = live.stat().st_size
+        with live.open('a') as f:
+            f.write('historical clean submit\n')
+        ob.capture_prompt(dict(cwd=directory, session_id='proof', hook_event_name='UserPromptSubmit', prompt=report))
+        check(rejected('observe', ident,'gone','--offset',str(offset),'--quote','clean submit'),
+              'a pre-recurrence but previously uncounted record cannot prove current recovery')
+    # A hand-off changes responsibility without restarting proof already collected.
+    observation('gone', 'successful after handoff')
+    prior = item()
+    command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
+            '--owner', 'next-checker')
+    current = item()
+    check(current['owner']=='next-checker' and all(current.get(k)==prior.get(k) for k in ('diagnosis','offset','successes')),
+          'owner hand-off preserves baseline, diagnosis and one clean observation')
+    cancel = 'Cancel verification for '+ident
+    frame = dict(type='user', uuid='cancel-proof', timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
+                 promptSource='typed', turnOrigin='human', origin={'kind':'human'}, message={'content':cancel})
+    write_native([dict(frame, origin={'kind':'peer'})])
+    ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'a peer or an agent-supplied claim of cancellation cannot cancel verification')
+    write_native([frame])
+    ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='cancelled' and item().get('cancellation',{}).get('input')=='cancel-proof',
+          'native explicit cancellation is distinct from verified recovery')
+
+    check(item()['state']=='cancelled' and not any(r['id']==ident for r in ob.collect(root,session='proof',facts={})[0])
+          and rejected('diagnose', ident, '--cause','restate cause','--evidence-file',str(live),'--line','1'),
+          'cancellation retires reminders and prevents verification work from silently resuming')
+    ob.capture_prompt(dict(cwd=directory, session_id='proof', hook_event_name='UserPromptSubmit', prompt=report))
+    ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'an old native cancellation receipt cannot cancel a subsequent recurrence')
+
+# Ordinary prompt intake never folds historical data or probes live surfaces.
 r = fixture(pr='')
-with patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
-    ob.hook({"hook_event_name":"UserPromptSubmit","session_id":"strict","cwd":str(r),"prompt":"continue"})
-    check(folds.call_count == 1 and observe.call_count == 0, "ordinary prompt costs one local fold, zero observations")
+with patch("prompt_hook.deferred_context", return_value="cached context") as defer, \
+        patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
+    payload = {"hook_event_name":"UserPromptSubmit","session_id":"strict","cwd":str(r),"prompt":"continue"}
+    check(ob.hook(payload) == "cached context" and defer.called and not folds.called and not observe.called,
+          "ordinary intake reads cached guidance without a live probe or historical fold")
+    ob.prompt_context(payload)
+    check(folds.call_count == 1 and not observe.called, "deferred ordinary reconciliation costs one local fold")
 
 for body, expected in (("PASS standard checks", False), ("done, preserved: abcdef1", False),
                        ("REPORT TO ORCHESTRATOR: please review output", True),
@@ -826,5 +959,223 @@ with tempfile.TemporaryDirectory() as case:
     ob.queue_context(root,"native","adapter",["timeout"])
     check(ob.pending_context(root,"native")=="timeout" and ob.pending_context(root,"native")=="",
           "adapter diagnostic is delivered once at next intake")
+# Fast durable ledger append on the native dispatcher path, with the same privacy and authority boundaries.
+with tempfile.TemporaryDirectory() as tmp:
+    import intent_intake as intake
+    home = Path(tmp) / "home"
+    repo = home / "project"
+    home.mkdir()
+    subprocess.run(["git","init","-q",str(repo)],check=True)
+    exclude = repo / ".git/info/exclude"
+    exclude.write_text(".context/\n")
+    env = dict(HOME=str(home), CLAUDE_PROJECT_DIR=str(repo), AGENT_HOME=str(conf),
+               AGENT_SESSION_ROOT_DIR=str(home/"anchors"), AGENT_INTENT_LEDGER="on", AGENT_SESSION_RESUMED="0")
+    payload = dict(cwd=str(repo),session_id="fast",prompt="Check the first item",hook_event_name="UserPromptSubmit")
+    with patch.dict(os.environ,env), patch("prompt_hook.deferred_context",return_value=""):
+        check("INTENT LEDGER ACTIVE" in intake.fast_submit(payload),"first plain ask creates the native ledger")
+        ledger = repo / ".context/intent-ledger.md"
+        marker = "ghp_" + "A"*36
+        intake.fast_submit(dict(payload,prompt="Log ` ``` "+marker))
+        body = ledger.read_text()
+        check(marker not in body and "[REDACTED CREDENTIAL]" in body and "\n````\n" in body,
+              "fast append shares the shell redactor and safe markdown fence")
+        lock = ledger.with_name(ledger.name+".lock")
+        lock.mkdir()
+        intake.fast_submit(dict(payload,prompt="Keep this under contention"))
+        check("Keep this under contention" in (repo/".context/intent-ledger.fast.md").read_text(),
+              "contended durable input is appended to its ignored per-session spill without waiting")
+        lock.rmdir()
+        # A contended human input stays guard-visible until its canonical append.
+        spill = repo / ".context/intent-ledger.fast.md"
+        original = ledger.read_bytes()
+        intake.archive_peer_spill(payload)
+        check(spill.exists() and ledger.read_bytes() == original, "a legacy human spill stays closed")
+        spill.unlink()
+        trace = repo / "contention.jsonl"
+        human = "Hold this operation"
+        trace.write_text(json.dumps(dict(type="user",sessionId="fast",message={"content":human}))+"\n")
+        lock.mkdir()
+        event = dict(payload,prompt=human,transcript_path=str(trace))
+        intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        def gates():
+            return subprocess.run(["bash",str(intake.SCRIPT),"gates"],input=json.dumps(payload),
+                                  text=True,capture_output=True).returncode
+        check(not spill.exists() and gates() == 4, "native human pointer closes gate while the canonical lock is busy")
+        lock.rmdir()
+        saved = json.loads(pointer.read_text())
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        check(not pointer.exists() and ledger.read_text().count(human)==1 and gates()==0,
+              "native contention resolves once after successful canonical recovery")
+        original = ledger.read_bytes()
+        header = intake.ledger_format()[1]
+        def peer_record(text, kind="peer"):
+            return f"\n## 2026-12-14T16:28:28Z · {kind} · session fast\n\n```\n{text}\n```\n"
+        packet = '<hc from="worker">status</hc>'
+        sample = header + peer_record(packet) + peer_record('<pasted_content id="x">'+packet+'</pasted_content>') + peer_record(packet)
+        spill.write_text(sample)
+        archive = ledger.parent / ".peer-archive"
+        lock.mkdir()
+        intake.archive_peer_spill(payload)
+        lock.rmdir()
+        with intake.spill_lock(spill,wait=True):
+            intake.archive_peer_spill(payload)
+        with patch.dict(os.environ,AGENT_DELEGATED_WORKER="1"):
+            intake.archive_peer_spill(payload)
+        check(spill.read_text()==sample and not archive.exists() and gates()==4,
+              "active canonical/spill writers and delegated maintenance leave peer history untouched")
+        for invalid in (sample[:-4], sample.replace("session fast", "session other", 1),
+                        sample+peer_record(human,"ask"), header+peer_record(packet+" "+human),
+                        header+peer_record("unverified relay"), "wrong header"+sample):
+            spill.write_text(invalid)
+            intake.archive_peer_spill(payload)
+            check(spill.read_text()==invalid and gates()==4,"uncertain spill stays guard-visible")
+        oversized = header + peer_record('<hc from="worker">' + "x"*intake.MAX_PEER_SPILL_BYTES + '</hc>')
+        spill.write_text(oversized)
+        intake.archive_peer_spill(payload)
+        check(spill.stat().st_size==len(oversized.encode()) and gates()==4 and not archive.exists(),
+              "oversized complete peer spill remains closed and untouched")
+        sample = sample.replace("\n\n```\n", "\n\n"+intake.REDACTION_NOTICE+"\n\n```\n", 1)
+        for malformed in (sample.replace(intake.REDACTION_NOTICE, intake.REDACTION_NOTICE+" extra"),
+                          sample.replace(intake.REDACTION_NOTICE+"\n\n", intake.REDACTION_NOTICE+"\n")):
+            check(not intake.peer_spill(malformed,"fast"), "only the writer's exact redaction notice and spacing qualify")
+        spill.write_text(sample)
+        rename = Path.rename
+        def interrupted(path,destination):
+            rename(path,destination)
+            raise InterruptedError("simulate interruption immediately after atomic archive")
+        with patch.object(Path,"rename",interrupted):
+            intake.archive_peer_spill(payload)
+        intake.archive_peer_spill(payload)
+        copies = list(archive.iterdir())
+        check(len(copies)==1 and copies[0].read_bytes()==sample.encode() and ledger.read_bytes()==original
+              and not spill.exists() and gates()==0,
+              "three complete peer records archive exactly once across interrupted acknowledgement without changing canonical order")
+        # The legacy shell writer and archive use the same lock. Two writers retain both records.
+        lock.mkdir()
+        jobs = []
+        with intake.spill_lock(spill,wait=True):
+            for who in ("one","two"):
+                job = subprocess.Popen(["bash",str(intake.SCRIPT),"submit"],stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+                job.stdin.write(json.dumps(dict(payload,prompt=f'<hc from="{who}">report {who}</hc>')))
+                job.stdin.close()
+                jobs.append(job)
+        check(all(job.wait(timeout=10)==0 for job in jobs) and spill.read_text().count(" · peer · session fast")==2,
+              "concurrent legacy writers retain both peer records in the same spill")
+        lock.rmdir()
+        ret = subprocess.run(["bash",str(intake.SCRIPT),"context"],input=json.dumps(payload),
+                             capture_output=True,text=True,timeout=10)
+        check(ret.returncode==0 and not spill.exists() and ledger.read_bytes()==original
+              and all(json.loads(line).get("hookSpecificOutput") for line in ret.stdout.splitlines()),
+              "real context entry archives a peer-only spill and emits only native context")
+        # A different native input owns a pending canonical append while the old peer spill is retired.
+        lock.mkdir()
+        intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        lock.rmdir()
+        receipt = pointer.read_bytes()
+        spill.write_text(sample)
+        archive_before = set(archive.iterdir())
+        pointer_data = json.loads(receipt)
+        intake.save_pointer(pointer, dict(pointer_data,target=str(spill),position=0,length=20))
+        intake.archive_peer_spill(payload)
+        check(spill.exists() and set(archive.iterdir())==archive_before,
+              "an interrupted writer can still verify its byte receipt against this spill")
+        pointer.write_bytes(receipt)
+        intake.archive_peer_spill(payload)
+        moved = set(archive.iterdir()) - archive_before
+        check(not spill.exists() and len(moved)==1 and next(iter(moved)).read_bytes()==sample.encode()
+              and pointer.read_bytes()==receipt and ledger.read_bytes()==original and gates()==4,
+              "independent human input keeps its gate closed while peer-only spill bytes archive exactly once")
+        pointer_data["at"] -= 3
+        intake.save_pointer(pointer,pointer_data)
+        intake.recover(event)
+        check(not pointer.exists() and ledger.read_text().count(human)==2 and gates()==0,
+              "the pending human input recovers once through its canonical writer after peer archival")
+        # An interrupted foreground lookup leaves only a transcript pointer and content digest.
+        trace = repo / "native.jsonl"
+        ask = "Preserve this request across the foreground deadline"
+        trace.write_text(json.dumps(dict(type="user",uuid="current",sessionId="fast",origin={"kind":"human"},
+                                         message={"content":ask}))+"\n")
+        event = dict(payload,prompt=ask,transcript_path=str(trace))
+        with patch.object(intake,"location",side_effect=subprocess.TimeoutExpired("git", .35)):
+            intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        saved = json.loads(pointer.read_text())
+        check(ask not in pointer.read_text() and ask not in ledger.read_text(),"pre-append retry stores metadata only")
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        intake.recover(event)
+        check(ledger.read_text().count(ask)==1 and not pointer.exists(),
+              "a matching native record recovers an interrupted plain ask exactly once")
+        # Both edges of the byte neighborhood may fall inside one native image record.
+        import hashlib
+        caption = "Recover the caption"
+        user = dict(type="user", sessionId="fast", origin={"kind":"human"}, message={"content":caption})
+        record = dict(sid="fast", trace=str(trace), sha256=hashlib.sha256(caption.encode()).hexdigest())
+        def frame(row):
+            return (json.dumps(row) + "\n").encode()
+        def image_row(size):
+            return dict(user, message={"content":[{"type":"text","text":caption},
+                                                  {"type":"image","source":{"data":"A"*size}}]})
+        trace.write_bytes(frame(image_row(2*1024*1024)))
+        for offset in (0, trace.stat().st_size):
+            check(intake.native_prompt(dict(record, offset=offset)) == caption,
+                  f"large native caption recovers at pointer byte {offset}")
+        prefix = frame({"type":"system","padding":"x"*(2*1024*1024)})
+        trace.write_bytes(prefix + frame(image_row(4*1024*1024)))
+        check(intake.native_prompt(dict(record, offset=len(prefix))) == caption,
+              "a future native frame crossing the right edge is read to its end")
+        trace.write_bytes(frame(user) + prefix + frame(dict(user, origin={"kind":"peer"}))
+                          + frame(dict(user, message={"content":[{"type":"tool_result","content":caption}]})))
+        check(intake.native_prompt(dict(record, offset=trace.stat().st_size)) is None,
+              "older matching text and nearby peer or tool records cannot recover a human input")
+        # Simulate termination after the durable write but before acknowledging its pointer.
+        ask = "Do not duplicate the committed input"
+        trace.write_text(json.dumps(dict(type="user",uuid="second",sessionId="fast",origin={"kind":"human"},
+                                         message={"content":ask}))+"\n")
+        event["prompt"] = ask
+        unlink = Path.unlink
+        def abort_ack(path, *args, **kwargs):
+            if path.parent == intake.pending_dir("fast") and path.suffix == ".json":
+                raise InterruptedError("process ended before acknowledgement")
+            return unlink(path,*args,**kwargs)
+        with patch.object(Path,"unlink",abort_ack):
+            intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        saved = json.loads(pointer.read_text())
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        check(ledger.read_text().count(ask)==1 and not pointer.exists(),
+              "the verified committed byte range prevents a duplicate after interrupted acknowledgement")
+        rich = "Please review this <pasted_content>old words</pasted_content> in context"
+        trace.write_text(json.dumps(dict(type="user",uuid="rich",sessionId="fast",origin={"kind":"human"},
+                                         message={"content":rich}))+"\n")
+        event["prompt"] = rich
+        check(intake.fast_submit(event) is None and event.get("_intent_pointer"),
+              "legacy classification receives a native retry pointer before it runs")
+        pointer = intake.pending_dir("fast") / event["_intent_pointer"]
+        saved = json.loads(pointer.read_text())
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        intake.recover(event)
+        check(ledger.read_text().count(rich)==1 and not pointer.exists(),
+              "a killed rich submit recovers its verbatim input exactly once through the legacy classifier")
+        exclude.write_text("")
+        check(intake.fast_submit(dict(payload,prompt="Do not publish me")) is None and "Do not publish me" not in ledger.read_text(),
+              "an unignored ledger refuses the fast path")
+        exclude.write_text(".context/\n")
+        subprocess.run(["git","-C",str(repo),"add","-f",".context/intent-ledger.md"],check=True)
+        check(intake.fast_submit(dict(payload,prompt="Never write tracked inputs")) is None,
+              "a tracked path is never a safe ledger target")
+        check(intake.fast_submit(dict(payload,prompt="<hc from='peer'>do the work</hc>")) is None,
+              "rich peer and pasted inputs retain their existing classification path")
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

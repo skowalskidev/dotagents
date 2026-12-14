@@ -31,14 +31,14 @@ which is why benchmarking tools prefer counted work to timers.
 |---|---|---|---|
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
-| Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` injects the matches; `bin/routing_check.py` blocks the Stop once; `bin/kpi.py` measures it per session and per window |
-| Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | the intent-ledger Stop gate refuses the archive line until each is met, blocked on Simon or dropped by him |
-| Ask coverage | Delegated (owned) clauses: open with no owner | = 0 | `bin/obligations.py`; the intent-ledger submit hook lists them, Stop blocks on them |
+| Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` records matches; `bin/routing_check.py` supplies deferred context; `bin/kpi.py` measures it per session and per window |
+| Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | intent-ledger reconciliation and the close-session workflow verify each verdict; unresolved work remains in deferred next-input context |
+| Ask coverage | Delegated (owned) clauses: open with no owner | = 0 | `bin/obligations.py` records ownership and supplies deferred next-input context |
 | Ask coverage | Delegated clauses whose trigger fired (`when: landed\|ready\|merged`) still open at turn end | = 0 | same; the lander writes `landed` events |
 | Ask coverage | Open delegated clause age, p90 hours (each overdue past its `within:`, default 4 h, is surfaced) | ≤ 8 | `obligations.py stats`, read by `kpi.py units` → `obligations` |
 | Ask coverage | Delegated clauses closed with the owner's evidence (sha, #PR, link), per day | measured | same |
-| Ask coverage | This session's open items (orders, hand-offs, own clauses) with no progress past 30 min, not acted on or marked blocked at turn end | = 0 | `bin/obligations.py hook`: OVERDUE lines on every prompt, Stop blocks once per overdue set |
-| Ask coverage | Replies promising a later check with no scheduled task or registered item that turn | = 0 | `bin/obligations.py hook` at Stop |
+| Ask coverage | This session's open items (orders, hand-offs, own clauses) with no progress past 30 min, not acted on or marked blocked at turn end | = 0 | `bin/obligations.py` tracks age and supplies deduplicated deferred next-input context |
+| Ask coverage | Replies promising a later check with no scheduled task or registered item that turn | = 0 | `bin/obligations.py` scheduled-task and promise tracking; deferred next-input context |
 | Ask coverage | Asks closed with a verdict (done with evidence, dropped by Simon, superseded with a link) / asks typed, one row per ask in the ledger of ledgers | = 100% | `obligations.py stats` → `kpi.py units` → `obligations.askClosedRatio`; `obligations.py index` lists the open rows |
 | Ask coverage | Asks open past their SLA (4 h) with no stated blocker; a `blocked` verdict pauses the timer | = 0 | same → `obligations.asksOpenPastSla` |
 | Quality | Rework rate (keyword proxy, read beside the transcript): requests followed by a correction ("no", "you didn't", "still", "fix that") | ≤ 0.05 | `bin/kpi.py`; the end-of-session learning repairs the cause |
@@ -46,7 +46,7 @@ which is why benchmarking tools prefer counted work to timers.
 | Quality | Config parts broken past 24 h with no repair or named blocker: a hook or MCP server that cannot start or crashes without blocking, a failed `com.agents.*` job | = 0 | `bin/config_health.py` (SessionStart line via `hooks/config-status.sh`; a scan starts every nightly run, which repairs `config` parts first) |
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |
 | Speed | Output tokens per request, median | down | `bin/kpi.py` (reported; load-independent effort) |
-| Speed | Stop-hook blocks per request | ≤ 0.3 | `hooks/intent-ledger.sh` skips paused turns |
+| Speed | Stop-hook blocks per request | ≤ 0.3 | `bin/kpi.py` counts native Stop summaries; `bin/obligations.py hook` blocks only a turn with human input and no final answer |
 | Speed | Polls of a background task's output | = 0 | `hooks/check-cache-guard.py` |
 | Speed | Stale items older than 1 h: background tasks with no output and no live wait beacon, stalled queue workers | = 0 | `bin/supervisor.py` (one reconcile pass per turn, reaper tick and Linux timer) proposes each stop or re-queue to its owning session, which applies it with a visible command; its `kpi.json` feeds the SessionStart line `hooks/config-status.sh` prints when missed |
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `hooks/check-cache-guard.py` (input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |

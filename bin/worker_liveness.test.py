@@ -136,6 +136,15 @@ for address, line in (("t12g", "• Working (1h 55m)"), ("t12b", "• Compacting
     term = {"agent": "codex", "address": address, "state": "live", "status": "working"}
     screen = line + "\n›\nMessages to be submitted after next tool call"
     check(inspect_terminal(term, screen)["verdict"] == "RUNNING", address + " queued while active")
+    cached_idle = {**term, "status":{"state":"idle"}}
+    check(inspect_terminal(cached_idle, screen)["verdict"] == "RUNNING",
+          address + " live status lost to cached idle")
+    check(inspect_terminal(cached_idle, screen[len(line):])["verdict"] == "WEDGED",
+          address + " queued at actual idle should still be detected")
+    for historical in ("> "+line, line+"\n›\nPrevious turn finished.", line+"\nThat was the previous turn.", "```\n"+line+"\n```"):
+        old = historical + "\n›\nMessages to be submitted after next tool call"
+        check(inspect_terminal(cached_idle, old)["verdict"] == "WEDGED",
+              address + " historical quoted status mistaken for a live footer")
     check(inspect_terminal(term, screen[len(line):])["verdict"] == "WEDGED", address + " queued at idle")
 
 check(inspect_terminal({"agent":"claude-code","state":"live","status":"working"},
