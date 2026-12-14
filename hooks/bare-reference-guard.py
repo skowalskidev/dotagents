@@ -117,7 +117,7 @@ def main() -> int:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0
-    if isinstance(payload, dict):
+    if isinstance(payload, dict) and payload.get("hook_event_name") != "Stop":
         refs = bare_references(final_message(payload))
         if refs:
             print(advice(refs), file=sys.stderr)
