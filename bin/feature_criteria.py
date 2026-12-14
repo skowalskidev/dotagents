@@ -95,6 +95,9 @@ def capture(root, incoming):
         os.chmod(lock, 0o600)
         fcntl.flock(handle, fcntl.LOCK_EX)
         data = state(root)
+        bound = data['branches'].get(branch)
+        if bound and bound != feature:
+            raise ValueError('branch already belongs to feature ' + bound + '; keep that ID and add the other parent clauses')
         collected = {}
         prior = data['features'].get(feature, {})
         union(collected, prior.get('criteria', []))

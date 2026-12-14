@@ -87,10 +87,13 @@ class FeatureCriteria(unittest.TestCase):
         self.git('switch', '-qc', 'renamed-feature')
         got = f.capture(self.repo, dict(feature='video-watch', pr='pr:2400', parents=['pr:1965'], criteria=[]))
         self.assertEqual(got['criteria'], [self.bar])
+        with self.assertRaisesRegex(ValueError, 'branch already belongs to feature'):
+            f.capture(self.repo,dict(feature='other-feature',pr='pr:2400',parents=[],criteria=[self.watch]))
+        self.assertEqual(f.baseline(self.repo)['criteria'],[self.bar])
         with self.assertRaisesRegex(ValueError, 'changed under its existing ID'):
             f.capture(self.repo, dict(feature='video-watch', pr='pr:2400', parents=[], criteria=[dict(self.bar,text='Remove bar')]))
         with self.assertRaisesRegex(ValueError, 'parent baseline unavailable'):
-            f.capture(self.repo, dict(feature='unseen', pr='pr:2401', parents=['pr:unknown'], criteria=[self.watch]))
+            f.capture(self.repo, dict(feature='video-watch', pr='pr:2401', parents=['pr:unknown'], criteria=[self.watch]))
         self.assertEqual((f.common(self.repo)/'agent-feature-criteria.json').stat().st_mode & 0o777, 0o600)
 
     def test_shared_metadata_survives_parent_checkout_removal_and_reads_new_clauses(self):

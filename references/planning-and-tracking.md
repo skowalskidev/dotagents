@@ -683,7 +683,9 @@ DO have the supervisor record a JSON scratch note with `intent-ledger.sh note fe
 
 Use full PR URLs in real notes. `bin/feature_criteria.py` retains private mode-600 Git-common metadata
 across worktree teardown, unions known parent and feature clauses even when the follow-up note omits
-them, and refuses a changed clause under an existing ID. Restore an unavailable parent's accepted
+them, and refuses a changed clause under an existing ID. Keep a branch's already-bound feature ID
+and add other parent clauses there; a second feature name cannot replace its baseline.
+Restore an unavailable parent's accepted
 clauses from its original sources first. Do not invent source-free criteria or remove an accepted
 clause to make a check pass. A later explicit Simon decision remains a separately sourced criterion
 and must be reconciled with the earlier one; report an unresolved conflict instead of silently
