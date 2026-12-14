@@ -60,6 +60,27 @@ PASTED = re.compile(r"<(pasted_content|hc)\b[^>]*>[\s\S]*?(?:</\1\b[^>]*>|\Z)"
 SEND_APPROVAL = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|go|great|perfect|looks good|lgtm)\W+)*"
                            r"(?:send|post|ship)(?:\s+(?:it|that|this|the draft|as is|now))*\W*$", re.I)
 URL_ONLY = re.compile(r"^(<?https?://\S+>?|<https?://[^>]+>|\[[^\]]*\]\(\S+\))$")
+BACK_REFERENCE = re.compile(r"\b(?:from earlier|above|my earlier message|my last message|as before)\b", re.I)
+
+
+def action_needed_problems(text: str) -> list[str]:
+    """A human step contains what to do here; commands in closed fences and quoted examples stay literal."""
+    seen, active, found = False, False, []
+    for i, line in enumerate(human_lines(text), 1):
+        if line.startswith('>'):
+            continue
+        plain = line.lstrip('#* ').rstrip('*')
+        if re.match(r'^Action needed\b', plain, re.I):
+            seen = active = True
+        elif seen and re.match(r'^(?:Your call|Questions)\b', plain, re.I):
+            active = True
+        elif active and (line.startswith('#') or re.match(r'^(?:Status|Done|Results|Evidence|Notes)\b', plain, re.I)):
+            active = False
+        step = seen and bool(re.match(r'^\d+[.)]\s', plain))
+        match = BACK_REFERENCE.search(line) if active or step else None
+        if match:
+            found.append(f"Action needed line {i} refers back ({match.group(0)}); repeat the exact command, link, reply words and facts here")
+    return found
 
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "
        "words, a figure in its own bullet rather than in parentheses; at most 5 lines in all. e.g.\n"
@@ -117,7 +138,7 @@ def line_words(line: str) -> int:
 
 def problems(text: str) -> list[str]:
     lines = counted_lines(text)
-    found = []
+    found = action_needed_problems(text)
     n_words = sum(len(ln.split()) for ln in lines)
     if len(lines) > MAX_LINES or n_words > MAX_WORDS:
         found.append(f"{len(lines)} lines and {n_words} words, over the cap of {MAX_LINES} lines "
@@ -144,14 +165,17 @@ def send_approval(text: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] != "check":
-        print("usage: outbound_message.py check <file|->", file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in ("check", "check-action"):
+        print("usage: outbound_message.py check|check-action <file|->", file=sys.stderr)
         return 2
     text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text()
-    found = problems(text)
+    found = action_needed_problems(text) if argv[0] == 'check-action' else problems(text)
     if not found:
         print("ok")
         return 0
+    if argv[0] == 'check-action':
+        print('action: ' + '; '.join(found))
+        return 1
     print("over: " + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
     return 1
 

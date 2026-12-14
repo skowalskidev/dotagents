@@ -21,6 +21,16 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
+**DO write every step Simon must take and every fact he needs to act in full in the message asking
+for it.** Repeat the exact command, URL, button label, flag, file or reply words each time; the reader
+never needs an earlier message. **DON'T** write "from earlier", "above", "my earlier message", "my last
+message" or "as before" instead of the needed content. **DO name the real thing:** the URL, the button
+label, the command, the flag, the file. **DON'T** write "the relevant page" or "the appropriate config".
+Run `python3 ~/.agents/bin/outbound_message.py check-action <draft-file>` before sending an Action needed
+reply. This checks the action block and its numbered steps without applying the outbound length cap
+to Simon's reply. TEST: the Tailscale "command from earlier" example fails; a complete command or
+link passes. Closed command fences and quoted examples remain literal.
+
 DO start agent-doable work within existing authorization immediately. Keep `Action needed` for steps
 only Simon can perform; never park a follow-up queue, cleanup, verification or authorized learning behind
 "say run X". TEST: `bin/obligations.py closing_asks` flags these start offers and preserves human-only gates.

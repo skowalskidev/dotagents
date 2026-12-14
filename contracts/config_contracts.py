@@ -915,6 +915,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon acts on the first line of any reply, and every question he must answer is in one place at the end.",
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
+            "Each ask restates every required human step and fact in full in that message, including exact commands, links and reply words; no reference to an earlier message replaces needed content. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
             "PR status asks use the repository-wide PR inventory in references/tldr-report-formats.md; session scope applies only to non-PR status answers. bin/pr_status.test.py rejects missing authored PR rows.",
             "Run agent-doable commands and render pending steps directly, one line each. Ask Simon for reply words or a human-only UI step; provide command blocks only on an explicit command request.",
             "Questions consolidate into one block at the END of a turn.",
@@ -3373,6 +3374,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A teammate reads a message from Simon, or sent for him, as an ask on line 1 and one short fact per bullet, on every send route.",
         "purpose": "The one measure of a message to someone else, imported by hooks/outbound-message-guard.py and run as `check <file|->` on routes the hook cannot see (codex-app, gh comments).",
         "criteria": [
+            "check-action flags from earlier, above, my earlier message, my last message and as before in Action needed blocks and numbered human steps; complete commands, links and reply words are repeated. Outbound check composes this rule, while Simon-only drafts avoid the outbound length cap (hooks/outbound-message-guard.test.py).",
             "MAX_LINES (5, matching rules/communication.md § Answer first), MAX_WORDS (100), MAX_LINE_WORDS (25, the rule's 20 plus slack) and BULLETS_FROM_LINES (3) are the one source of the shape; a leading greeting, a trailing sign-off, quoted reply lines and every line of a closed fenced code block (a paste-ready agent prompt) are not counted, so the caps measure the human-read part only; an unclosed fence counts.",
             "A line's bullet marker is not a word and a URL-only line is exempt from the per-line cap; a message of 3+ counted lines with no bullet or numbered step after line 1 fails.",
             "check prints ok and exits 0 when the draft fits; otherwise prints each problem plus the Fix shape and exits 1; a bad call exits 2.",

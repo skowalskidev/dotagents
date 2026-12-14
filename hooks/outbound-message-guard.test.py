@@ -256,6 +256,23 @@ def main() -> int:
         expect("hook refuses the moved --check and names bin/outbound_message.py",
                f"{old.returncode}:{'bin/outbound_message.py' in old.stderr}", "2:True")
 
+    with tempfile.TemporaryDirectory() as td:
+        draft = Path(td)/'action.txt'
+        examples = [('Action needed: run the Tailscale command from earlier', 1),
+                    ('Action needed:\n\n- Run the Tailscale command from earlier', 1),
+                    ('Action needed: run the command above', 1),
+                    ('Action needed: follow my earlier message', 1),
+                    ('Action needed: do as before', 1),
+                    ('Action needed: enable Tailscale\n\nYour call\n1. Run the command from earlier', 1),
+                    ('Action needed: approve [Serve](https://example.invalid/serve)\n\nYour call\n1. Reply `done` after approval.', 0),
+                    ('Action needed: run this command\n\n```sh\nprintf above\n```', 0),
+                    ('No action needed\nThe example from earlier is quoted below.', 0)]
+        for text, want in examples:
+            draft.write_text(text)
+            r = subprocess.run([sys.executable, str(CHECK), 'check-action', str(draft)], text=True,
+                               capture_output=True, timeout=20)
+            expect('action-needed CLI '+text.splitlines()[0], r.returncode, want)
+
     for f in FAILURES:
         print(f"FAIL {f}")
     print(f"{'ok' if not FAILURES else 'FAILED'}: outbound-message-guard ({len(FAILURES)} failures)")

@@ -50,8 +50,7 @@ with the PR status block.**
 **DO run commands yourself.** Ask Simon for reply words or a human-only UI step.
 Command requests: `references/tldr-report-formats.md` § Human-facing messages.
 
-**DO name the real thing:** the URL, the button label, the command, the flag, the file.
-**DON'T** write "the relevant page" or "the appropriate config".
+**DO restate every human step and needed fact in full in each ask**, with its command, link or reply words: tldr § Human-facing messages.
 
 **DO rest each count, estimate, repo fact and sent "never" or "ready to merge" on a read this turn, else
 prefix `guess:`:** `references/code-best-practices.md` § Claims from complete reads.
