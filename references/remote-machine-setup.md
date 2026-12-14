@@ -435,7 +435,7 @@ TEST: § 7 rows 7b and 7c pass.
 
 Run each, and hand back one pass table, one row per check:
 1. **The repo's CI gate list** (lint, typecheck, format, unit tests, build) on a fresh clone.
-2. **An agent end-to-end check**, in a child terminal on the box (`worker_launch.py --on`, § 2): `gh` reads a PR, a throwaway commit passes the
+2. **An agent end-to-end check**, in a child terminal on the box (`worker_launch.py --on <box> --setup --needs linux`, § 2): `gh` reads a PR, a throwaway commit passes the
    repo's hooks, `git push --dry-run` succeeds, a subagent runs, `codex exec` answers, and headless
    Chromium saves a screenshot. Drop the throwaway commit after. A first Claude start on the box shows
    the theme and security screens before the trust and MCP prompts: answer them all, then send the

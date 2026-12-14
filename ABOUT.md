@@ -73,7 +73,10 @@ GitHub. Active work and blocked changes stay visible with their owner and next a
 workspace can keep its files at a detached commit after its merged branch is removed.
 
 Heavy local builds and simulator work use machine-wide capacity leases, three at once, one per
-session. Editing and lightweight checks can continue while all are held. The runner attempts
+session. Every worker launch passes live placement, including explicit machine pins; platform or
+credential exceptions are logged and still obey capacity limits. A verified newly ready machine
+gets its next fitting queued task in that same event. Editing and lightweight checks continue while all leases are held.
+The runner attempts
 bounded shutdown of only its owned simulator before release; failed cleanup and orphaned owners retain the lease for
 inspection. This coordinates participating sessions, not arbitrary applications or an OS CPU ceiling.
 See `references/dev-server-hygiene.md`, `references/ios-simulator.md` and

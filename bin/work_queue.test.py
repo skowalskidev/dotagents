@@ -21,14 +21,48 @@ spec = importlib.util.spec_from_file_location('work_queue', SOURCE)
 wq = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wq)
 
-MAC = {'name': 'mac', 'local': True, 'boundary': 'personal', 'audit': {'os': 'macos'}}
-BOX = {'name': 'box', 'local': False, 'boundary': 'work', 'audit': {'os': 'linux'}}
+MAC = {'state': 'ready', 'name': 'mac', 'local': True, 'boundary': 'personal', 'audit': {'os': 'macos'}}
+BOX = {'state': 'ready', 'name': 'box', 'local': False, 'boundary': 'work', 'audit': {'os': 'linux'}}
 MACHINES = {'mac': MAC, 'box': BOX}
 
 
 def row(label, priority='normal', where='any', at=0, state='queued', owner=None, boundary=None):
     return {'label': label, 'state': state, 'priority': priority, 'machine': None, 'worker': None, 'at': at,
             'brief': 'Simon: "%s"' % label, 'owner': owner, 'where': where, 'boundary': boundary}
+
+
+class ReadyMachine(unittest.TestCase):
+    def test_setup_queue_is_handed_out_on_ready_without_a_worker_or_window(self):
+        machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
+        rows = [row('native', where='mac', priority='high'), row('portable', where='any')]
+        self.assertIsNone(wq.pick(rows, dict(machine, state='setup')))
+        self.assertIsNone(wq.pick(rows, {k: v for k, v in machine.items() if k != 'state'}))
+        load = dict(load_per_core=.001, cpu_idle_percent=99.9, mem_available_gib=24,
+                    agents=0, swap_io_mib_s=0)
+        with patch.object(wq, 'machines_by_name', return_value={'box': machine}), \
+                patch.object(wq.alloc, 'read_parked', return_value=rows), \
+                patch.object(wq, 'read_workers', return_value={}), \
+                patch.object(wq, 'quota_hold', return_value=False), \
+                patch.object(wq.alloc, 'probe_load', return_value=load), patch.object(wq, 'write') as write:
+            line = wq.ready_machine('box')
+        self.assertIn('QUEUE NEXT: launch: portable', line)
+        self.assertEqual(rows[1]['state'], 'running')
+        self.assertEqual(rows[0]['state'], 'queued')
+        write.assert_called_once()
+
+    def test_ready_event_preserves_quota_and_capacity_holds(self):
+        machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
+        for quota, load, reason in ((True, {}, 'quota'),
+                                    (False, dict(load_per_core=3, swap_io_mib_s=13.3), 'headroom')):
+            rows = [row('portable')]
+            with patch.object(wq, 'machines_by_name', return_value={'box': machine}), \
+                    patch.object(wq.alloc, 'read_parked', return_value=rows), \
+                    patch.object(wq, 'quota_hold', return_value=quota), \
+                    patch.object(wq.alloc, 'probe_load', return_value=load), patch.object(wq, 'write') as write:
+                line = wq.ready_machine('box')
+            self.assertIn(reason, line)
+            self.assertEqual(rows[0]['state'], 'queued')
+            write.assert_not_called()
 
 
 class FinishPullsNext(unittest.TestCase):

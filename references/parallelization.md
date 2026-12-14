@@ -382,13 +382,16 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     over a 0.5 budget holds normal and low steps, lets the high step through and offloads its stage to the
     free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
-- **DO let `bin/worker_launch.py` place each launch when `--on` is omitted:** it calls
+- **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` to set the platform;
   otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
-  Use `--on here` for an explicit local override. Each launch prints one placement line with its reason.
-  NUMBER: zero omitted-`--on` launches bypass placement. TEST (`bin/worker_launch.test.py`): a busy Mac
-  and idle Linux send `--needs any` to Linux; `--needs macos` selects the busy Mac; `--on here` stays local.
+  An explicit `--on` must match the allocator's pick, or carry a matching platform `--needs` or a
+  platform/credential-boundary `--reason`. Overrides are logged and still pass readiness, boundary,
+  subscription, capacity and thrash filters. Setup verification uses `--setup --needs <platform>`.
+  NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
+  an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
+  unexplained pin to a different machine is refused, and setup verification remains possible.
 - **DEFAULT: the always-on remote worker takes every task and stage it is eligible for, on every
   dispatch, not only on a pause** (Simon, 2026-12-05: "the remote server should always aim to take as much
   of the work as possible and work at 100% capacity"). Eligible means `place` puts it there: Linux-capable
@@ -743,6 +746,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick order: the worker's own follow-up,
   then priority, then oldest; a Mac-only item never goes to a Linux worker. No capacity window applies:
   the finished worker freed the slot the item takes. `fill` still starts work on spare capacity.
+- **DO queue portable tasks while a machine is in setup.** `set-state ready` hands its next fitting
+  task out in the same event, with no worker-finish event or capacity-window delay. It retains quota,
+  capacity, platform and boundary checks; setup machines keep ordinary tasks queued. Act on its
+  `QUEUE NEXT` line immediately. TEST: `bin/work_queue.test.py` and the allocator's ready-transition case.
 - **DO keep every machine working, overnight included, until every open ask is done** (Simon, 2026-12-11:
   "ensure that the remotes don't stay idle and they keep working until they've done all what i asked to
   completion except for the quota rules"). `work_queue.py check` flags `IDLE MACHINE` when a machine runs
@@ -1025,7 +1032,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   ephemeral-runner model (below), and a fresh context per independent task is what Claude Code and
   Codex subagents give (§ One isolated worker per deliverable).
   DON'T keep a standing coordinator worker on a remote machine to spawn the per-PR children: launch each
-  PR's worker there yourself with `worker_launch.py --on <machine>`, and let the remote queue's
+  PR's worker through `worker_launch.py` with `--on` omitted, and let the remote queue's
   self-claim cover the time the main machine is away (§ Place tasks across machines). WHY: a coordinator
   is the middle tier § There is no middle tier rejects; it holds a slot and a growing context while
   writing no code (speed), and every order through it is a relay the merge guard reads as quoted text,
@@ -1035,8 +1042,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   gate jobs in a row on 2026-12-08 while the server reported free slots).
 - **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
   Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
-  `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree> [--on <machine>]
-  --boundary <b> "<brief>"`, with `--on` and `--boundary` from `machine_allocator.py place`. It runs `hc run --bg ... --outlive-parent` with
+  `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree>
+  --boundary <b> "<brief>"`; omit `--on` and let placement select the target. It runs `hc run --bg ... --outlive-parent` with
   the launcher of the first provider in Simon's standing order (`references/agent-hosts.md` § Standing
   worker-provider order), falling back when that agent does not start; a remote terminal's address is
   `<machine>/t<n>`. The brief goes in `run`, since a send to a booting agent can be dropped.
