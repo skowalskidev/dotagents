@@ -31,6 +31,27 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "hooks/prompt-intake.sh": {
+        "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
+        "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
+        "criteria": ["Sync admission includes startup and process cleanup. Deferred workers do not keep host pipes open."],
+    },
+    "bin/prompt_hook.py": {
+        "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
+        "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
+        "criteria": ["Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
+                     "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py."],
+    },
+    "bin/intent_intake.py": {
+        "mission": "Simon's typed instructions survive a slow prompt turn and reach their scoped work ledger.",
+        "purpose": "Capture the current input with bounded synchronous work and resume pending intake.",
+        "criteria": ["Durable intake identifies the native event before deferred reconciliation; persisted recovery pointers exclude raw prompt content and credentials."],
+    },
+    "contracts/prompt_hooks.json": {
+        "mission": "Every registered producer keeps an explicit prompt-intake mode.",
+        "purpose": "List foreground and deferred prompt callbacks for both native hosts.",
+        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable."],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
@@ -926,6 +947,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon acts on the first line of any reply, and every question he must answer is in one place at the end.",
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
+            "PR status asks use the repository-wide PR inventory in references/tldr-report-formats.md; session scope applies only to non-PR status answers. bin/pr_status.test.py rejects missing authored PR rows.",
             "Run agent-doable commands and render pending steps directly, one line each. Ask Simon for reply words or a human-only UI step; provide command blocks only on an explicit command request.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
@@ -1576,6 +1598,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
+            "PR inventory renders every authored open PR, requested review and session-pushed PR exactly once with state, CI, conflicts and owner; it composes bin/pr_status.py and its answer validator, with no row cap. Status table is for non-PR progress only.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
             "§ Priority line: while a high-priority item is open, every reply to Simon opens with one `Priority:` line per item (at most 3), above the Action needed line, holding its blocker or its exact merge words, built from a fresh read of its worker and PR.",
@@ -1957,6 +1980,15 @@ CONTRACTS: dict[str, dict] = {
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
             "A port, counterpart or 'just as the iOS app' ask raises the port-parity signal naming references/planning-and-tracking.md § Port parity; a Read, Write or Edit of a *-parity.md inventory or a command naming Port parity honours it; a port number ask never matches (bin/skill_match.test.py test_d).",
             "A verify-online or best-most-popular-practice ask, typed with typos or reordered, raises the best-practice-check signal for /sk:meta-verify-best-most-popular-approaches-online even as a question or with no edit or shell call; a Skill run of it or a WebSearch or WebFetch call honours it, and look-at-the-logs or is-the-build-online asks never match (bin/skill_match.test.py test_e).",
+        ],
+    },
+    "bin/pr_status.py": {
+        "mission": "Simon sees every PR he owns or must review in one repository status answer.",
+        "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
+        "criteria": [
+            "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
+            "Render one linked row per PR with state, reply words, CI, conflicts and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence; unknown checks and conflicts stay unknown.",
+            "Verify every inventory row occurs exactly once in the final draft, including all authored open PRs. The 24-PR fixture rejects the reported 13-row session subset and duplicate rows.",
         ],
     },
     "bin/obligations.py": {

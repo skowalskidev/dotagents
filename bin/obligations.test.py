@@ -14,6 +14,7 @@ os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the te
 
 _T = tempfile.mkdtemp()
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
+os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
 os.environ.pop("HC_TERMINAL_ID", None)
@@ -592,7 +593,7 @@ with tempfile.TemporaryDirectory() as case:
                                'content':[{'type':'text','text':reply}]}))
         trace.write_text(''.join(json.dumps(dict(row, sessionId=sid,timestamp=stamp))+'\n' for row in native))
         payload = json.dumps(dict(cwd=str(repo), session_id=sid, hook_event_name='Stop', stop_hook_active=False,
-                                  transcript_path=str(trace),last_assistant_message=reply))
+                                  transcript_path=str(trace),last_assistant_message=reply if complete else ""))
         cmds = (['bash',str(conf/'hooks/intent-ledger.sh'),'stop'],[sys.executable,str(conf/'bin/obligations.py'),'hook'])
         def native_stops():
             return [subprocess.run(cmd,input=payload,cwd=repo,env=env,text=True,capture_output=True,
@@ -683,11 +684,15 @@ with tempfile.TemporaryDirectory() as tmp:
           'the reply covers the input while a promised action remains ordinary open work')
     check(not ob.question_only('What failed? Then deploy the fix.'), 'multi-clause actionable work keeps its verdict')
 
-# A normal prompt folds the store once and spends no live observation budget.
+# Ordinary prompt intake never folds historical data or probes live surfaces.
 r = fixture(pr='')
-with patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
-    ob.hook({"hook_event_name":"UserPromptSubmit","session_id":"strict","cwd":str(r),"prompt":"continue"})
-    check(folds.call_count == 1 and observe.call_count == 0, "ordinary prompt costs one local fold, zero observations")
+with patch("prompt_hook.deferred_context", return_value="cached context") as defer, \
+        patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
+    payload = {"hook_event_name":"UserPromptSubmit","session_id":"strict","cwd":str(r),"prompt":"continue"}
+    check(ob.hook(payload) == "cached context" and defer.called and not folds.called and not observe.called,
+          "ordinary intake reads cached guidance without a live probe or historical fold")
+    ob.prompt_context(payload)
+    check(folds.call_count == 1 and not observe.called, "deferred ordinary reconciliation costs one local fold")
 
 for body, expected in (("PASS standard checks", False), ("done, preserved: abcdef1", False),
                        ("REPORT TO ORCHESTRATOR: please review output", True),
@@ -812,6 +817,9 @@ with tempfile.TemporaryDirectory() as case:
     check(verdict([codex,commentary])==codex["timestamp"] and not verdict([codex,commentary,codex_final]),
           "Codex commentary leaves human input open until its completed final")
     verdict([user])
+    with patch.object(ob, "unanswered_input", side_effect=AssertionError("read delayed transcript")):
+        check(ob.hook(dict(payload, last_assistant_message="Checked.")) == "",
+              "the host final allows Stop before the native transcript flushes")
     initial = ob.hook(payload)
     moved = ob.hook(dict(payload, cwd=str(root/"another-worktree")))
     check(initial and not moved, "the same native input cannot block twice after a cwd change")
@@ -823,5 +831,91 @@ with tempfile.TemporaryDirectory() as case:
     ob.queue_context(root,"native","adapter",["timeout"])
     check(ob.pending_context(root,"native")=="timeout" and ob.pending_context(root,"native")=="",
           "adapter diagnostic is delivered once at next intake")
+# Fast durable ledger append on the native dispatcher path, with the same privacy and authority boundaries.
+with tempfile.TemporaryDirectory() as tmp:
+    import intent_intake as intake
+    home = Path(tmp) / "home"
+    repo = home / "project"
+    home.mkdir()
+    subprocess.run(["git","init","-q",str(repo)],check=True)
+    exclude = repo / ".git/info/exclude"
+    exclude.write_text(".context/\n")
+    env = dict(HOME=str(home), CLAUDE_PROJECT_DIR=str(repo), AGENT_HOME=str(conf),
+               AGENT_SESSION_ROOT_DIR=str(home/"anchors"), AGENT_INTENT_LEDGER="on", AGENT_SESSION_RESUMED="0")
+    payload = dict(cwd=str(repo),session_id="fast",prompt="Check the first item",hook_event_name="UserPromptSubmit")
+    with patch.dict(os.environ,env), patch("prompt_hook.deferred_context",return_value=""):
+        check("INTENT LEDGER ACTIVE" in intake.fast_submit(payload),"first plain ask creates the native ledger")
+        ledger = repo / ".context/intent-ledger.md"
+        marker = "ghp_" + "A"*36
+        intake.fast_submit(dict(payload,prompt="Log ` ``` "+marker))
+        body = ledger.read_text()
+        check(marker not in body and "[REDACTED CREDENTIAL]" in body and "\n````\n" in body,
+              "fast append shares the shell redactor and safe markdown fence")
+        lock = ledger.with_name(ledger.name+".lock")
+        lock.mkdir()
+        intake.fast_submit(dict(payload,prompt="Keep this under contention"))
+        check("Keep this under contention" in (repo/".context/intent-ledger.fast.md").read_text(),
+              "contended durable input is appended to its ignored per-session spill without waiting")
+        lock.rmdir()
+        # An interrupted foreground lookup leaves only a transcript pointer and content digest.
+        trace = repo / "native.jsonl"
+        ask = "Preserve this request across the foreground deadline"
+        trace.write_text(json.dumps(dict(type="user",uuid="current",sessionId="fast",origin={"kind":"human"},
+                                         message={"content":ask}))+"\n")
+        event = dict(payload,prompt=ask,transcript_path=str(trace))
+        with patch.object(intake,"location",side_effect=subprocess.TimeoutExpired("git", .35)):
+            intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        saved = json.loads(pointer.read_text())
+        check(ask not in pointer.read_text() and ask not in ledger.read_text(),"pre-append retry stores metadata only")
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        intake.recover(event)
+        check(ledger.read_text().count(ask)==1 and not pointer.exists(),
+              "a matching native record recovers an interrupted plain ask exactly once")
+        # Simulate termination after the durable write but before acknowledging its pointer.
+        ask = "Do not duplicate the committed input"
+        trace.write_text(json.dumps(dict(type="user",uuid="second",sessionId="fast",origin={"kind":"human"},
+                                         message={"content":ask}))+"\n")
+        event["prompt"] = ask
+        unlink = Path.unlink
+        def abort_ack(path, *args, **kwargs):
+            if path.parent == intake.pending_dir("fast") and path.suffix == ".json":
+                raise InterruptedError("process ended before acknowledgement")
+            return unlink(path,*args,**kwargs)
+        with patch.object(Path,"unlink",abort_ack):
+            intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        saved = json.loads(pointer.read_text())
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        check(ledger.read_text().count(ask)==1 and not pointer.exists(),
+              "the verified committed byte range prevents a duplicate after interrupted acknowledgement")
+        rich = "Please review this <pasted_content>old words</pasted_content> in context"
+        trace.write_text(json.dumps(dict(type="user",uuid="rich",sessionId="fast",origin={"kind":"human"},
+                                         message={"content":rich}))+"\n")
+        event["prompt"] = rich
+        check(intake.fast_submit(event) is None and event.get("_intent_pointer"),
+              "legacy classification receives a native retry pointer before it runs")
+        pointer = intake.pending_dir("fast") / event["_intent_pointer"]
+        saved = json.loads(pointer.read_text())
+        saved["at"] -= 3
+        intake.save_pointer(pointer,saved)
+        intake.recover(event)
+        intake.recover(event)
+        check(ledger.read_text().count(rich)==1 and not pointer.exists(),
+              "a killed rich submit recovers its verbatim input exactly once through the legacy classifier")
+        exclude.write_text("")
+        check(intake.fast_submit(dict(payload,prompt="Do not publish me")) is None and "Do not publish me" not in ledger.read_text(),
+              "an unignored ledger refuses the fast path")
+        exclude.write_text(".context/\n")
+        subprocess.run(["git","-C",str(repo),"add","-f",".context/intent-ledger.md"],check=True)
+        check(intake.fast_submit(dict(payload,prompt="Never write tracked inputs")) is None,
+              "a tracked path is never a safe ledger target")
+        check(intake.fast_submit(dict(payload,prompt="<hc from='peer'>do the work</hc>")) is None,
+              "rich peer and pasted inputs retain their existing classification path")
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
