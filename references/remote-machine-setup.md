@@ -165,38 +165,95 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
 TEST: `hc machine ls` and `machine_allocator.py status` both list the machine under its `hostname -s`; `hc ls` shows the `<name>/t<N>` terminal with `parent` set to the launching agent, at its prompt. `machine_allocator.py status` lists the
 machine with its live load.
 
+### Automatic Herdr updates
+
+DO run `python3 ~/.agents/bin/herdr_update.py inventory` on each machine after installing Herdr.
+DEFAULT: stage core from Herdr's stable manifest with its SHA-256 check and signed Mac bundle, then
+use `hc update --from` (the `hc` CLI is the same binary). Use the [vendor app installer](https://releases.herdr.dev/app/install.sh) for a closed
+desktop app. Headless boxes install core only. Stock app mods ship with the app and refresh on its
+next start; personal mods stay with their source repo, per [Herdr mods](https://github.com/herdrdev/herdr-app/blob/master/docs/mods.md).
+DO preserve install ownership: a legacy `herdr` or non-native install raises a failure for migration,
+never overwrite a package manager's files. Inventory npm, pip, brew and cargo packages plus custom
+mods at setup; register an owner's documented update route before adding one to a machine.
+
+DO use the existing scheduler only: the nightly launchd job on macOS and `agents-session-reaper.timer`
+on Linux (§ 5). Both call `bin/herdr_update.py`; a successful release check lasts 24 hours, while a
+deferred or failed pass retries on the next tick. Latest stable comes from Herdr's `core/latest.json`
+and `app/latest.json`; no prerelease, downgrade or forced protocol-generation change. Busy or unknown
+local terminal state defers mutations; every live agent holds, including startup/idle/done agents
+whose processes the reaper has not ended. Remote terminals do not hold this machine. An open desktop
+app defers its installer. No terminal is killed or explicitly restarted.
+DO coordinate managed launches through `worker_launch.py`: its bounded shared admission lease lasts
+through native liveness; the updater takes the exclusive lease and rechecks liveness after download.
+An unavailable lease returns 75 without starting a worker. Verify installed and running core versions.
+An older config with no updater explicitly reports `legacy` and admits launches; SSH failures or
+a present broken helper fail closed. Deploy the current config and timer on each machine after landing.
+
+DO verify `python3 ~/.agents/bin/herdr_update.py run --force` after setup. `--force` only bypasses the
+24-hour cadence. Expect `ok` with installed/latest versions equal, or `deferred` naming busy terminals.
+DO inspect `state/herdr-update/latest.json` and its bounded `history.jsonl` on that machine; machine
+status shows deferred checks; health reports failed or stale checks (no verification in 3 days,
+counted from the first check when the machine has never completed one).
+TEST: `python3 bin/herdr_update.test.py` proves busy/unknown holds, retries, version verification,
+no downgrades, scheduler wiring and health findings without touching the host.
+
+Update-method evidence, checked 2026-12-14:
+
+| Owner | Documented update | Choice |
+|---|---|---|
+| [Herdr core](https://github.com/herdrdev/herdr-core#install) | `hc update` | Use installed owner |
+| [Homebrew](https://docs.brew.sh/Manpage#upgrade-options-installed_formulainstalled_cask-) | `brew upgrade` | Keep manager ownership |
+| [rustup](https://rust-lang.github.io/rustup/basics.html) | `rustup update` | Keep manager ownership |
+| [npm](https://docs.npmjs.com/cli/v11/commands/npm-update/) | `npm update` | Keep manager ownership |
+| [pip](https://pip.pypa.io/en/stable/cli/pip_install/) | `pip install --upgrade` | Keep manager ownership |
+| [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html) | `OnCalendar`, `Persistent` | Existing Linux timer |
+| [Apple](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html) | launchd calendar job | Existing Mac job |
+
+All five tool-owner rows prescribe an owner-specific update command; they are not a popularity vote
+for interchangeable tools. The platform owners settle scheduling. Countercheck: Herdr's app already
+updates its own core, but headless boxes have no app. A package-managed installation would change its
+update route, not add a second installer. `hc update` preserves terminals, but this config adds the
+stricter idle gate Simon requested. Managed worker admission is excluded during the native swap;
+unmanaged direct `hc run` calls remain outside this config's admission protocol.
+
 ## CPU budget on a burstable VPS
 
-A shared-vCPU VPS runs on CPU credits: it is throttled, never stopped, once sustained use outruns them.
-Hostinger KVM 2, 4 and 8 earn credits under 60% of allocated CPU, a full balance lasts about 3 hours at
-100%, an empty one throttles the VPS to 30% (KVM 1: 40%), and the limit lifts once the balance is back to
-20% ([CPU credits](https://www.hostinger.com/support/how-cpu-credits-work-on-hostinger-vps/)). The VPS
-"keeps running" while limited, the throttle shows as CPU steal, and "Remove limitations" works once a week
+Hostinger currently permits short full-CPU bursts and applies adaptive temporary limits after sustained
+high usage. Its CPU-use-limit article publishes no fixed sustained entitlement or recovery duration
 ([CPU use limit](https://www.hostinger.com/support/6899741-what-is-the-cpu-use-limit-for-vps-at-hostinger/),
-[CPU steal](https://www.hostinger.com/support/9615642-understanding-cpu-steal-and-its-impact-on-vps-at-hostinger/)).
-A bigger plan raises the absolute CPU at every level, not the 3-hour burst. Evidence (2026-12-07, a 4-vCPU
-box): about 85% busy for 5 hours, then steal near 60% and usable CPU near 28% from 22:30 to 03:30; no reboot,
-no killed agent (the OOM kills that week were deno test runs, a memory problem, not the provider).
+checked 2026-12-14). Its [plan-limits page](https://www.hostinger.com/support/6976044-parameters-and-limits-of-hosting-plans-in-hostinger/)
+mentions 20% capacity when credits run out; the CPU-use-limit article describes limits that can tighten.
+Neither establishes a fixed sustainable budget. CPU steal can reflect a provider limit or shared-host contention
+([CPU steal](https://www.hostinger.com/support/9615642-understanding-cpu-steal-and-its-impact-on-vps-at-hostinger/)).
 
-- **DO register the box with `--cpu-budget` set under the provider's credit baseline with a 10-point
-  margin** (Hostinger KVM 2-8: `0.5`). A cap at or under the throttle floor (30%) only throws capacity away:
-  the throttle itself never goes lower.
+- **DO register a burstable box with a conservative local `--cpu-budget`** (`0.5` by default).
+  It is our scheduling budget, not a provider guarantee. An explicit full-capacity request uses
+  `profile --name <name> --cpu-budget 1 --cpu-credit-policy '{"baseline":0.6,"burst_hours":3,"reserve":0.3}'`
+  in both registries, preserving readiness and memory limits. These are Simon-selected LOCAL assumptions,
+  not Hostinger's published credit balance: a 60% baseline, 72 normalized CPU-minutes capacity (three hours draining
+  at 100%), and a 30% reserve. Start the estimate at zero and earn credits only from measured history.
+  A one-hour actual CPU-busy average at/below 60% admits; above it, admit only with estimated credits
+  strictly above 30%. Actual busy excludes idle, I/O wait and steal. Missing intervals reset the credit
+  lower bound; missing one-hour coverage or a sample over 15 minutes old waits. Use the latest completed
+  sysstat intervals, not load average or an assumption that unknown time was idle.
 - **DO cap the user's whole slice to the same number on the box**, from its own registry entry:
   `~/.agents/bin/machine_allocator.py cpu-slice --apply` runs `sudo systemctl set-property user-<uid>.slice
-  CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), which persists under `/etc/systemd/system.control`
-  and covers Herdr's units, ssh-started stacks and Chromium. The CFS quota is the kernel's bandwidth control
-  ([systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
-  [cgroup v2 cpu.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files)); `nice` only
-  reorders work inside the VM and does not lower total use.
-- **The allocator then stops placing there** once the box's 15-minute load per core reaches the budget, or
-  once steal is over 15% (the throttle is on), and sends the task to the Mac (`budget_reason`).
-- **DO re-check after a heavy day:** `LC_ALL=C sar -u` on the box; a `%steal` column over 15% for an hour
-  under the cap means the baseline is lower than documented. Then remove the cap
-  (`sudo systemctl set-property user-<uid>.slice CPUQuota=`) and the budget rather than lowering them under
-  the throttle floor.
-TEST: `systemctl show user-$(id -u).slice -p CPUQuotaPerSecUSec` prints `2s` on a 4-vCPU box with budget 0.5;
-`machine_allocator.test.py ProviderCpuBudget` passes; `machine_allocator.py status` names `provider CPU budget`
-for the box while its 15-minute load per core is at or over the budget.
+  CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), covering Herdr and ssh jobs. This is kernel CPU
+  bandwidth control ([systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html));
+  `nice` only orders work within the VM.
+- **The allocator stops placing on a partial-budget box** at 15-minute load per core at or over its
+  budget, or steal over its existing 15% line. A full-budget Linux worker with the local credit policy
+  uses measured actual CPU and backs off when its ten-minute interval-average steal exceeds 10%,
+  or the existing memory/swap guard trips. A brief steal spike alone does not veto healthy history.
+  Missing current steal or memory evidence waits. Placement and locally started heavy steps share this
+  rule; lower-priority queued steps wait, running workers are not killed and the quota stays at full capacity.
+  Fresh healthy evidence releases admission. The Mac and other machines keep their existing thresholds.
+- **DO re-check after a heavy day:** compare `LC_ALL=C sar -u` with the provider's account limit status.
+  Steal alone does not prove throttling. Preserve the cap while investigating; never remove it automatically.
+TEST: `systemctl show user-$(id -u).slice -p CPUQuotaPerSecUSec` prints `2s` on a four-vCPU box with budget
+0.5, `4s` at 1.0. `machine_allocator.test.py FullCpuBudget` proves baseline admission, credit reserve,
+72 CPU-minute capacity, short versus sustained steal, gaps/unknowns, recovery and unchanged other-machine guards.
+`local-capacity.test.py FullBudgetAdmission` proves the same health guard for local heavy steps.
 
 ## 3 · GitHub and git identity
 
@@ -276,6 +333,9 @@ ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `g
   It needs `loginctl enable-linger <user>` to run with no one logged in. TEST: `systemctl --user
   list-timers agents-session-reaper.timer` shows a next run, and `~/.agents/state/session-reaper/log.jsonl`
   gains a `"Timer"` line within the hour.
+  This timer also runs the automatic Herdr update pass (§ Automatic Herdr updates). Re-run
+  `install-timer` after changing its template; `OnCalendar=hourly` makes `Persistent=true` catch up
+  missed runs. TEST: `systemctl --user cat agents-session-reaper.timer` includes both settings.
 - **DO set `git -C ~/.agents config core.fileMode false`.** Tools that chmod files make every file
   read as modified with zero content change, and `git pull --ff-only` then refuses.
 - **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the

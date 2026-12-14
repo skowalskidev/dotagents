@@ -1471,6 +1471,9 @@ def machine_repos() -> list:
 def tick(event: str = "Timer") -> list:
     """One gated sweep of every repo of this machine, then its finished workers and stale spaces: what the
     systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end."""
+    if event == "Timer":
+        import herdr_update
+        print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
     reports = []
     for root in machine_repos():
         fh, key = lock(root)
@@ -1532,7 +1535,7 @@ def timer_units() -> dict:
                             f"Environment=PATH={HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin\n"
                             f"ExecStart=/usr/bin/env python3 {script} tick --event Timer\n"),
         f"{UNIT}.timer": ("[Unit]\nDescription=Run the agent session reaper hourly\n\n[Timer]\n"
-                          f"OnBootSec=10min\nOnUnitActiveSec={TIMER_MINUTES}min\nPersistent=true\n\n"
+                          "OnBootSec=10min\nOnCalendar=hourly\nPersistent=true\n\n"
                           "[Install]\nWantedBy=timers.target\n"),
     }
 

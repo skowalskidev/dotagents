@@ -50,6 +50,21 @@ def number(text):
         return None
 
 
+def herdr_update_status(now):
+    """Read only bounded release metadata; the collector never starts an update or queries releases."""
+    try:
+        path = Path.home() / ".agents/state/herdr-update/latest.json"
+        row = json.loads(path.read_text())
+        if not isinstance(row, dict) or not isinstance(row.get("parts", []), list):
+            raise ValueError("unreadable update metadata")
+        verified = float(row.get("verified_at") or row.get("first_checked_at") or 0)
+        return {"status": row["status"], "stale": not 0 <= now - verified <= 3 * DAY,
+                "reason": row.get("reason", ""),
+                "parts": [{k: p.get(k) for k in ("part", "version", "running", "latest")} for p in row.get("parts", [])]}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {"status": "unknown", "stale": True, "reason": "no readable Herdr update record", "parts": []}
+
+
 def percent(used, total):
     return round(100 * used / total, 1) if used is not None and total else None
 
@@ -282,21 +297,40 @@ def mac_logs(since):
 
 def sar_rows(text, date, total_gib):
     """LC_ALL=C S_TIME_FORMAT=ISO sar output; use kbavail for the same RAM definition as the live probe."""
-    header, rows = [], []
+    header, rows, previous = [], [], None
+    current_date, last_clock = date, None
     for line in text.splitlines():
         parts = line.split()
         if not parts or not re.fullmatch(r"\d{2}:\d{2}:\d{2}", parts[0]):
             continue
+        clock = dt.time.fromisoformat(parts[0])
+        seconds = clock.hour * 3600 + clock.minute * 60 + clock.second
+        # A sysstat day file ends with the next day's midnight sample. It is real measured
+        # coverage, not a gap or an idle interval; preserve its date across file rotation.
+        if last_clock is not None and last_clock - seconds > 12 * 3600:
+            current_date += dt.timedelta(days=1)
+        last_clock = seconds
+        stamp = dt.datetime.combine(current_date, clock).astimezone().timestamp()
+        if "LINUX" in parts and "RESTART" in parts:
+            previous = None
+            continue
         if any(k in parts for k in ("%idle", "kbmemused", "kbswpused", "MBfsused")):
             header = parts[1:]
+            if "%idle" in header:
+                previous = stamp
             continue
         if not header or len(parts[1:]) != len(header):
             continue
         data = dict(zip(header, parts[1:]))
-        stamp = dt.datetime.combine(date, dt.time.fromisoformat(parts[0])).astimezone().timestamp()
         row = {"at": stamp}
         if "%idle" in data and data.get("CPU") == "all":
             row["cpu_percent"] = 100 - float(data["%idle"])
+            if "%steal" in data and "%iowait" in data:
+                row["cpu_busy_percent"] = max(0.0, row["cpu_percent"] - float(data["%steal"]) - float(data["%iowait"]))
+                row["steal_percent"] = float(data["%steal"])
+                if previous is not None and previous < stamp:
+                    row["start_at"] = previous
+                previous = stamp
         if "kbavail" in data and total_gib:
             row["ram_percent"] = percent(total_gib - float(data["kbavail"]) / 1024 ** 2, total_gib)
         elif "%memused" in data:
@@ -311,7 +345,7 @@ def sar_rows(text, date, total_gib):
     return rows
 
 
-def native_history(now, total_gib):
+def native_history(now, total_gib, cpu_only=False):
     out = []
     if sys.platform.startswith("linux") and shutil.which("sar"):
         env = dict(os.environ, LC_ALL="C", S_TIME_FORMAT="ISO", S_COLORS="never")
@@ -321,7 +355,7 @@ def native_history(now, total_gib):
                 path = base / ("sa%02d" % date.day)
                 if not path.is_file():
                     continue
-                for flag in ("-u", "-r", "-S", "-F"):
+                for flag in (("-u",) if cpu_only else ("-u", "-r", "-S", "-F")):
                     rc, text = run(["sar", flag, "-f", str(path)], 5, env)
                     if rc == 0:
                         out += sar_rows(text, date, total_gib)
@@ -481,6 +515,7 @@ def snapshot(since):
                top_processes=sorted(procs, key=lambda p: -p["rss_mib"])[:20],
                logs=linux_logs(since) if linux else mac_logs(since), auth=auth_status(),
                history=native_history(now, total), herdr_available=herdr_available,
+               herdr_update=herdr_update_status(now),
                io_network=network_rate(counters, network_counters(), time.monotonic() - counter_at),
                storage_metadata=storage_metadata())
     return row
@@ -578,6 +613,13 @@ def render(rows, samples=None):
         out.append('  network RX/TX MiB/s=' + fmt(io.get('rx_mib_s'), digits=3) + '/' +
                    fmt(io.get('tx_mib_s'), digits=3) + ' I/O wait=' + fmt(io.get('iowait_percent'), '%') +
                    ' Docker/cache metadata: --json storage_metadata')
+        update = r.get('herdr_update', {})
+        versions = ', '.join(str(p.get('part')) + ' ' + str(p.get('version')) + '/' + str(p.get('latest'))
+                             + (' running=' + str(p['running']) if p.get('running') else '')
+                             for p in update.get('parts', []))
+        out.append('  Herdr update=' + str(update.get('status', 'unknown')) +
+                   (' STALE' if update.get('stale', True) else '') + ' ' + versions +
+                   ('; ' + update['reason'] if update.get('reason') else ''))
     return "\n".join(out)
 
 

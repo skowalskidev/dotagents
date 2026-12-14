@@ -59,7 +59,7 @@ home = tmp / "home"
 shim = tmp / "shim"
 shim.mkdir()
 docker_log = tmp / "docker.log"
-ENV = {**os.environ, "AGENT_SUPERVISOR": "off", "AGENT_STATE_RETENTION": "off", "AGENT_SCRATCH_ROOTS": "", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+ENV = {**os.environ, "AGENT_HERDR_UPDATE": "off", "AGENT_SUPERVISOR": "off", "AGENT_STATE_RETENTION": "off", "AGENT_SCRATCH_ROOTS": "", "HOME": str(home), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
        "CLAUDE_PROJECTS_DIR": str(home / ".claude" / "projects"),
        "AGENT_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),
@@ -480,7 +480,7 @@ exit 0
 
     units = sh(sys.executable, str(REAPER), "timer-units", env=ENV).stdout
     check("the Linux timer runs the tick hourly and catches up missed runs", all(
-        x in units for x in ("OnUnitActiveSec=60min", "Persistent=true", "session-reaper.py tick",
+        x in units for x in ("OnCalendar=hourly", "Persistent=true", "session-reaper.py tick",
                              "WantedBy=timers.target", "Type=oneshot")), units)
     (shim / "systemctl").write_text(f"#!/bin/sh\necho \"systemctl $*\" >> {hclog}\n")
     (shim / "systemctl").chmod(0o755)

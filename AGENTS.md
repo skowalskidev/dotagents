@@ -35,6 +35,12 @@ Keep shared runtime in `bin/workflow-dashboard.*`; plan and mockup skills compos
 Run `python3 hooks/config-contract.test.py` after changes; it includes the dashboard runtime tests.
 Use the test-only intake state override in that suite so verification cannot clear live session gates.
 
+## Herdr maintenance
+
+Use `bin/herdr_update.py` from the existing nightly job and Linux cleanup timer; see
+`references/remote-machine-setup.md` § Automatic Herdr updates. Preserve live workers and package
+ownership. Run `python3 bin/herdr_update.test.py` after changing updater, scheduler or health wiring.
+
 ## Shell runtime
 
 Use `bin/node-runtime.zsh` through the shell wiring in README.md. Run

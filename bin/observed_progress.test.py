@@ -2,6 +2,7 @@
 """Offline incident replays: observed progress, dispatch and session isolation."""
 import argparse
 import ast
+import contextlib
 import datetime as dt
 import importlib.util
 import json
@@ -30,6 +31,9 @@ worker_environment = namespace.get('worker_environment', lambda *a, **kw: {})
 
 class Progress(unittest.TestCase):
     def setUp(self):
+        admission = patch.object(launch, 'update_admission', return_value=contextlib.nullcontext(True))
+        admission.start()
+        self.addCleanup(admission.stop)  # hc/ssh are fixtures; real locks live in herdr_update.test.py
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)

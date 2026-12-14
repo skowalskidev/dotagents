@@ -14,6 +14,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
 
+# Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
+worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
+
 FAILS = []
 
 
@@ -56,7 +59,7 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
 
 def args(on='here', boundary=None):
     return argparse.Namespace(name='w1', cwd='/tmp', on=on, parent=None, wait=1, brief='do the thing',
-                              boundary=boundary)
+                              boundary=boundary, wait_min=0)
 
 
 home = tempfile.mkdtemp()
@@ -81,6 +84,12 @@ for on in ('here', 'server'):
     if on != 'here':
         check(state['runs'][0][-2] == '/home/w/.agents/bin/codex-launch.py', f'remote: launcher path not absolute: {state["runs"][0][-2]}')
 check(not log.exists(), 'a clean codex start must not log a fallback')
+
+worker_launch.update_admission = lambda *a: contextlib.nullcontext(False)
+state, run = fake_hc(codex_starts=True)
+rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+check(rc == 75 and not state['runs'], f'maintenance admission started a worker: {result}')
+worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
 
 state, run = fake_hc(codex_starts=False)
 rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
@@ -206,6 +215,31 @@ for on, needs, brief, want in (
     check(reserved.call_count == (0 if on else 1), f'placement reservations: {reserved.call_args_list}')
     lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
     check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
+
+# A setup remote must not erase the overloaded orchestrator's budget in the real launch path.
+for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (fleet[1], None)):
+    registry.write_text(json.dumps({'machines': [fleet[0], remote]}))
+    state, run = fake_hc(True)
+    with mock.patch.object(alloc, 'live_loads', return_value=({'mac': loads['mac'], 'server': remote_load}, [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            mock.patch.object(alloc, 'reserve') as reserved:
+        rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
+    check(rc == alloc.BUSY and not state['runs'] and not reserved.called,
+          f'setup or offline remote must queue instead of loading the Mac: {result}')
+registry.write_text(json.dumps({'machines': fleet}))
+
+# Ordinary direct launches wait briefly and re-read readiness before spilling to a cool Mac.
+request = args(None)
+request.wait_min = 0.5
+cool_loads = dict(loads, mac=dict(loads['mac'], load_per_core=0.2))
+setting_up = {'machines': [fleet[0], dict(fleet[1], state='setup')]}
+with mock.patch.object(alloc, 'read_registry', side_effect=[setting_up, {'machines': fleet}]), \
+        mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(cool_loads)), [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve') as reserved, mock.patch.object(worker_launch.time, 'sleep') as slept:
+    rc, pick, why = worker_launch.place_worker(request, 'personal')
+check(rc == 0 and pick['name'] == 'server' and slept.called and reserved.call_count == 1,
+      f'ordinary direct launch skipped the remote readiness wait: {pick} {why}')
 
 # Cross-machine homes differ; retain the home-relative worktree path and re-check its origin there.
 state, run = fake_hc(True)

@@ -60,6 +60,27 @@ class Status(unittest.TestCase):
         self.assertEqual(row['journal_errors'], 3)
         self.assertEqual([e.get('cause') for e in row['events']], ['virtual-interface-vanished', None, 'rejected-console-login'])
 
+    def test_cpu_history_separates_actual_busy_from_steal_and_iowait(self):
+        text = "00:00:00 CPU %user %nice %system %iowait %steal %idle\n00:10:00 all 40 0 10 5 15 30\n00:20:00 all 20 0 10 0 2 68"
+        rows = m.sar_rows(text, dt.date(2026, 12, 14), 16)
+        self.assertEqual(rows[0]['cpu_percent'], 70)
+        self.assertEqual(rows[0]['cpu_busy_percent'], 50)
+        self.assertEqual(rows[0]['steal_percent'], 15)
+        self.assertEqual(rows[0]['at'] - rows[0]['start_at'], 600)
+        self.assertEqual(rows[1]['start_at'], rows[0]['at'])
+        unknown = m.sar_rows("00:00:00 CPU %idle\n00:10:00 all 20", dt.date(2026, 12, 14), 16)
+        self.assertNotIn('cpu_busy_percent', unknown[0])
+
+    def test_real_sysstat_midnight_sample_keeps_coverage_across_day_files(self):
+        yesterday = "23:40:05 CPU %user %nice %system %iowait %steal %idle\n23:50:05 all .22 .15 .66 .01 1.38 97.59\n00:00:01 all .62 .14 .77 .01 1.13 97.33"
+        today = "00:00:01 CPU %user %nice %system %iowait %steal %idle\n00:10:00 all .59 .15 .78 .02 1.14 97.32"
+        before = m.sar_rows(yesterday, dt.date(2026, 12, 13), 16)
+        after = m.sar_rows(today, dt.date(2026, 12, 14), 16)
+        self.assertEqual(before[-1]['at'], after[0]['start_at'])
+        self.assertEqual(before[-1]['start_at'], before[-2]['at'])
+        self.assertEqual(dt.datetime.fromtimestamp(before[-1]['at']).date(), dt.date(2026, 12, 14))
+        self.assertEqual(before[-1]['at'] - before[-1]['start_at'], 596)
+
     def test_status_uses_raw_readers_without_allocator_cache_writes(self):
         with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
                 patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:

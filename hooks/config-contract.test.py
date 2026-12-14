@@ -1389,7 +1389,7 @@ def check_asks_resurface_and_roles_route() -> None:
 
 
 def check_machine_health_native_and_owner_safe() -> None:
-    for name in ("machine_status.test.py", "machine_health.test.py"):
+    for name in ("machine_status.test.py", "machine_health.test.py", "herdr_update.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / name)])
         check(result.returncode == 0, f"bin/{name} failed:\n{result.stdout[-2000:]}{result.stderr[-1000:]}")
 

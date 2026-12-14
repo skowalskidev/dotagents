@@ -65,6 +65,12 @@ def findings(rows):
             add('zombies', '%d zombie processes; inspect parent' % row['zombies'])
         for alert in row.get('auth', {}).get('alerts', []):
             add('subscription-auth', alert)
+        update = row.get('herdr_update')
+        if update is not None:
+            if update.get('status') == 'failed':
+                add('herdr-update-failed', update.get('reason') or 'Herdr update failed')
+            if update.get('stale'):
+                add('herdr-update-stale', 'no verified Herdr release check in 3 days; ' + update.get('reason', ''))
     return out
 
 

@@ -851,6 +851,22 @@ def dedicated_memory_reason(memory):
     return machine_allocator.thrash_reason(memory, {"dedicated": True})
 
 
+def full_budget_profile():
+    """This Linux worker's explicit full CPU budget and one measured health sample; no effect on other profiles."""
+    import machine_allocator
+    try:
+        machine = next((m for m in machine_allocator.read_registry().get('machines', [])
+                        if m.get('local') and machine_allocator.full_cpu_budget(m)), None)
+    except (OSError, ValueError, SystemExit):
+        return None, None  # unreadable registry retains the conservative admission profile
+    if machine is None:
+        return None, None
+    try:
+        return machine, host_platform.load(cpu_history=bool(machine.get('cpu_credit_policy')))
+    except Exception:
+        return machine, {}  # a configured full-budget worker never treats a failed health probe as idle
+
+
 def host_reading(priority_allowance=False, sample=None, profile=None):
     """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention only.
     Swap paging is a hard gate even under a priority: a thrashing machine completes less work with every job added
@@ -859,6 +875,12 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
     and defers on memory instead: PSI memory stall or available RAM under its floor (machine_allocator.thrash_reason)."""
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
+    if profile is None and PRESSURE_FIXTURE is None and DEDICATED_FIXTURE is None:
+        machine, health = full_budget_profile()
+        if machine is not None:
+            import machine_allocator
+            reason = machine_allocator.budget_reason(machine, health or {})
+            return ("DEFER: " + reason if reason else "GO full CPU budget: measured steal and memory/swap healthy"), reason
     dedicated, memory = dedicated_profile() if profile is None else profile
     # A remote placement and a locally started heavy job share one memory guard.
     # Fixture-driven samples remain deterministic and never probe the test host.

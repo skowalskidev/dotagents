@@ -23,11 +23,13 @@ by the machine registry's declared logins (machine_allocator.py). The email is c
 """
 import argparse
 import copy
+import contextlib
 import datetime as dt
 import fcntl
 import json
 import os
 import re
+import select
 from pathlib import Path
 import shlex
 import subprocess
@@ -54,6 +56,18 @@ def platform_need(args):
 
 
 def place_worker(args, boundary):
+    """Give remotes a bounded placement wait before a cool-orchestrator spill, outside the reservation lock."""
+    deadline = time.monotonic() + max(0, getattr(args, 'wait_min', 0.5)) * 60
+    while True:
+        remaining = deadline - time.monotonic()
+        result = place_worker_once(args, boundary, remote_wait=remaining > 0)
+        if result[0] != machine_allocator.BUSY or remaining <= 0:
+            return result
+        print('waiting for headroom: ' + result[2], file=sys.stderr)
+        time.sleep(min(machine_allocator.PLACE_RETRY_S, max(0, deadline - time.monotonic())))
+
+
+def place_worker_once(args, boundary, remote_wait=False):
     """Use the allocator's policy and reservation lock, never an implicit local fallback."""
     data = machine_allocator.read_registry()
     path = machine_allocator.reservations_path()
@@ -70,7 +84,7 @@ def place_worker(args, boundary):
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
-                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority}
+                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait}
         for provider in order(args.brief):
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
@@ -434,6 +448,39 @@ def connector_problem(args):
     return connector_fallback.brief_problem(args.brief, connector_cwd)
 
 
+@contextlib.contextmanager
+def update_admission(ssh_on, launcher):
+    """Hold a bounded shared lease on the target until native worker liveness is established."""
+    helper = str(Path(launcher).with_name('herdr_update.py'))
+    # An older target has no updater and therefore no maintenance mutation to exclude.
+    # Accept only that explicit absence; transport errors and broken helpers remain closed.
+    bootstrap = ('import os,sys\np=os.path.expanduser(sys.argv[1])\n'
+                 'if not os.path.isfile(p):\n print("legacy", flush=True)\n sys.exit(0)\n'
+                 'os.execvp("python3", ["python3", p, "admission-lease"])')
+    argv = ['python3', '-c', bootstrap, helper]
+    if ssh_on:
+        argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ssh_on, shlex.join(argv)]
+    proc = None
+    ready = False
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True)
+        ready = bool(select.select([proc.stdout], [], [], 15)[0]) and proc.stdout.readline().strip() in ('ready', 'legacy')
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        yield ready
+    finally:
+        if proc is not None:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()  # only this launch's bounded helper, never a terminal or worker
+                proc.wait(timeout=5)
+            proc.stdout.close()
+
+
 def launch(args, run=subprocess.run, sleep=time.sleep):
     args = copy.copy(args)
     explicit = args.on is not None
@@ -499,14 +546,18 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             cmd += ['--on', herdr_on]
         if args.parent:
             cmd += ['--parent', args.parent]
+        launcher = launcher_path(provider, ssh_on, run)
         cmd += ['--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
-                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher_path(provider, ssh_on, run),
+                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher,
                 args.brief]
-        r = run(cmd, capture_output=True, text=True, timeout=60)
-        if r.returncode != 0:
-            ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
-        else:
-            ok, reason = started(args.name, provider, args.wait, run, sleep)
+        with update_admission(ssh_on, launcher) as admitted:
+            if not admitted:
+                return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
+            r = run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
+            else:
+                ok, reason = started(args.name, provider, args.wait, run, sleep)
         if ok:
             try:
                 remember_launch(args, provider, run)
@@ -559,6 +610,8 @@ def main(argv=None):
                    help='platform requirement; default inferred from the brief (native tools/home config need macOS)')
     p.add_argument('--parent')
     p.add_argument('--wait', type=int, default=60)
+    p.add_argument('--wait-min', type=float, default=0.5,
+                   help='placement headroom wait in minutes before cool-orchestrator spill (default: 0.5)')
     p.add_argument('--boundary', choices=('work', 'personal'),
                    help="the placement's login boundary; refused when the repo's own boundary differs")
     p.add_argument('--priority', choices=machine_allocator.PRIORITIES,

@@ -179,15 +179,17 @@ class Health(unittest.TestCase):
         self.assertLess(part.index('if not out["drives"]'), part.index('machine_health.start_due'))
 
     def test_nightly_wiring_runs_even_before_skipped_learning(self):
+        import herdr_update
         spec = importlib.util.spec_from_file_location('nightly_under_test', Path(__file__).with_name('nightly_learning.py'))
         n = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(n)
         calls = []
-        with patch.object(h, 'start_due', side_effect=lambda *a, **k: calls.append('health')), \
+        with patch.object(herdr_update, 'scheduled', side_effect=lambda: calls.append('update') or {'status': 'test'}), \
+                patch.object(h, 'start_due', side_effect=lambda *a, **k: calls.append('health')), \
                 patch.object(n, 'learn', side_effect=lambda *a: calls.append('learn') or 0), \
                 patch.object(n, 'cleanup', return_value='ok'):
             n.run('launchd')
-        self.assertEqual(calls, ['health', 'learn'])
+        self.assertEqual(calls, ['update', 'health', 'learn'])
 
 
 if __name__ == '__main__':
