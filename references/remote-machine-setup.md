@@ -129,8 +129,9 @@ lines Simon must paste. Front-load the password, login and permission approvals 
    It pins the home copy's checksum; a box whose clone differs stops before any sudo.
    The root script installs Tailscale and joins it before later setup work. Watch for its login URL
    and open its approval tab. Resolve the existing connector route for key expiry; use an authorized
-   capable API when available, otherwise prepare the exact trusted worker's admin **Machines** page
-   for Simon's **Disable key expiry** action. Keep all approvals in this same setup window.
+   capable API or the available signed-in admin UI to apply the requested **Disable key expiry**
+   setting for that exact trusted worker yourself. Missing API tooling does not make an accessible
+   UI setting human-only. Simon acts only when access, login or consent actually requires him.
    Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
    completes in the browser tabs you opened (the box has no browser or clipboard), then `github: <login>`,
    `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
@@ -192,8 +193,9 @@ an agent to grant any other privileged operation.
   state uses bare `tailscale up`, which preserves existing preferences and resumes an authenticated
   stopped profile. A fresh profile inherits the OS hostname; record its actual DNSName. Never reset
   an existing hostname/routes, logout or rejoin merely because the client is stopped. Unknown states
-  stop for inspection. Preserve existing OpenSSH keys. Simon opens the printed
-  login URL and disables key expiry for this trusted unattended worker under admin **Machines**.
+  stop for inspection. Preserve existing OpenSSH keys. Open the printed login URL yourself; Simon
+  completes only a required login/consent gate. Apply the authorized key-expiry setting for the exact
+  trusted unattended worker through a resolved capable API or signed-in admin **Machines** UI.
   No auth key is invented or copied. Revoke the device if lost or retired
   ([Linux installation](https://tailscale.com/docs/install/linux),
   [unattended devices](https://tailscale.com/docs/how-to/run-unattended)).

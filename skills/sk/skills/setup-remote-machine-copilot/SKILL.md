@@ -24,7 +24,7 @@ whole verification passes.
 ## Step 1 · Prepare Simon's setup window
 
 - Join every remote to Tailscale at setup start (§ 1 in the reference), retaining OpenSSH keys;
-  front-load its login URL and trusted-device key-expiry step. Register the verified MagicDNS name.
+  front-load its login gate, apply authorized trusted-device expiry settings yourself and register the verified MagicDNS name.
 - Detect startup risks before the human block (§ Startup detection in the reference).
   Safe cloud/wired hosts need no new network repair or reboot. Only a documented affected Linux
   worker uses preflight `--startup-risk`, which front-loads its exact reboot grant; encryption
