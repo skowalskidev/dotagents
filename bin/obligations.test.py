@@ -862,5 +862,72 @@ with patch.object(ob,'_stop_mark',return_value=mark_path), patch.object(ob,'refu
     check(out=='','active continuation allows before an unnecessary remote read')
     check(observe.call_count==0,'first active continuation never spends the observation budget')
 
+# Reported symptoms use fresh records from the original surface. A test/replay receipt cannot close one.
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_PROJECT_DIR=directory):
+    import contextlib
+    import io
+    import json
+    root = Path(directory)
+    live = root / 'chat.jsonl'
+    live.write_text('error on submit\n')
+    report = "I still see an error on submit"
+    args = ['--root', directory]
+    def command(*parts):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            ob.main([*parts, *args])
+        return json.loads(output.getvalue())
+    def rejected(*parts):
+        try:
+            command(*parts)
+        except SystemExit:
+            return True
+        return False
+    snap = ob.ObligationSnapshot(root, 'proof', terminal='t1')
+    ob.capture_symptom(snap, report)
+    ident = ob.symptom_id('proof', report)
+    def item():
+        return ob.store_state(root)[0][ident]
+    check(item()['item'] == report, 'prompt captures exact symptom')
+    command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
+            '--owner', 'checker', '--required', '2')
+    check(rejected('close', ident, '--evidence', 'all unit tests passed'), 'test-only close refused')
+    ob.store_add(root, dict(t='close', id=ident, evidence='replay passed'))
+    check(item()['state'] == 'open' and item()['owner'] == 'checker', 'generic receipt leaves symptom and owner intact')
+    command('diagnose', ident, '--cause', 'timeout -> failed submit -> visible error',
+            '--evidence-file', str(live), '--line', '1')
+    check(rejected('observe', ident, 'gone', '--offset', '0', '--quote', 'error'), 'replay of old log refused')
+    def observation(result, message):
+        offset = live.stat().st_size
+        with live.open('a') as stream:
+            stream.write(message+'\n')
+        command('observe', ident, result, '--offset', str(offset), '--quote', message)
+        return str(offset)
+    offset = live.stat().st_size
+    with live.open('a') as stream:
+        stream.write('unit tests passed\n')
+    check(rejected('observe', ident, 'gone', '--offset', str(offset), '--quote', 'unit tests passed'),
+          'a test receipt copied into the surface log still cannot prove recovery')
+    first = observation('gone', 'submit OK')
+    check(item()['state'] == 'open' and rejected('observe', ident, 'gone', '--offset', first, '--quote', 'OK'),
+          'one successful opportunity cannot count twice')
+    observation('recurred', 'submit failed')
+    check(item()['successes'] == 0, 'failure resets streak')
+    observation('gone', 'submit OK')
+    observation('gone', 'submit OK again')
+    check(item()['state'] == 'closed', 'N consecutive live successes close the symptom')
+    observation('recurred', 'submit failed again')
+    check(item()['state'] == 'open' and item()['successes'] == 0 and item()['owner'] == 'checker',
+          'postclosure live recurrence automatically reopens with original owner')
+    ordinary = command('add', 'archive the note', '--next', 'archive')
+    command('close', ordinary['id'], '--evidence', 'archived')
+    check(ob.store_state(root)[0][ordinary['id']]['state'] == 'closed', 'ordinary closure unaffected')
+    snap.refresh()
+    with patch.object(ob,'_stop_mark',return_value=root/'receipt.json'), patch.object(ob,'refused_config',return_value=[]):
+        snap.current_report = 'archive a note'
+        check(not ob.continuation_gate(snap, 'Done.'), 'unrelated task completion stays quiet')
+        snap.current_report = report
+        check('Live verification' in ob.continuation_gate(snap, 'Fixed.'), 'false fixed claim is refused')
+        check(not ob.continuation_gate(snap, f'{ident} fixed.'), 'unchanged live-proof reminder stays quiet')
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

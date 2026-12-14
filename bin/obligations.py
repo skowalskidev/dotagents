@@ -392,12 +392,91 @@ class store_lock:
 
 
 def store_add(root, row, blocking=True):
-    path = Path(root) / STORE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"ts": _now(), **row}
-    with store_lock(root, blocking), open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row) + "\n")
+    with store_lock(root, blocking):
+        return append_locked(root, row)
+
+
+def symptom_id(sid, report):
+    import hashlib
+    return 's' + hashlib.sha256((sid + '\0' + report).encode()).hexdigest()[:12]
+
+
+def reported_symptom(prompt):
+    """High-confidence first-person failure reports; agents register other reports at intake."""
+    report = own_words(prompt)
+    if not report or len(report) > 1200:
+        return ''
+    return report if re.search(
+        r"\b(?:I (?:still |keep )?(?:see|saw|get|got|hit|encountered)|my (?:chat|session|page|screen))\b"
+        r"[^.!?\n]{0,150}\b(?:errors?|crash(?:es|ed)?|broken|stuck|fail(?:ed|s)?|blocks?|blank|duplicates?)\b",
+        report, re.I) else ''
+
+
+def capture_symptom(snapshot, prompt):
+    report = reported_symptom(prompt)
+    if not snapshot.sid or not report:
+        return
+    ident = symptom_id(snapshot.sid, report)
+    with store_lock(snapshot.root, blocking=False):
+        item = store_state(snapshot.root)[0].get(ident)
+        if item and item['state'] == 'open' and not item.get('successes'):
+            return
+        row = (dict(t='recurrence', id=ident, evidence=report) if item else
+               dict(t='open', id=ident, source='symptom', session=snapshot.sid,
+                    item=report, owner=snapshot.terminal or 'orchestrator', required=3, surface='reported surface',
+                    next='Bind the reported live surface and check owner', pr=''))
+        append_locked(snapshot.root, row)
+
+
+def append_locked(root, row):
+    row = {'ts': _now(), **row}
+    with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(row) + '\n')
     return row
+
+
+def live_event(root, args):
+    """Read a fresh record from the bound surface while serializing validation and append."""
+    with store_lock(root):
+        item = store_state(root)[0].get(args.id, {})
+        if item.get('source') != 'symptom':
+            raise SystemExit('expected a registered symptom id')
+        if not item.get('live_log'):
+            raise SystemExit('bind the live log and owner with symptom first')
+        log = Path(item['live_log'])
+        if args.cmd == 'diagnose':
+            evidence = Path(args.evidence_file).resolve()
+            with evidence.open('rb') as stream:
+                record = next((line for i, line in enumerate(stream, 1) if i == args.line), b'')
+            if not record.strip() or not args.cause.strip():
+                raise SystemExit('expected a cause chain and a nonempty corroborating record')
+            stat = log.stat()
+            row = dict(t='diagnose', cause=args.cause, evidence=f'{evidence}:{args.line}',
+                       device=stat.st_dev, inode=stat.st_ino, offset=stat.st_size)
+        else:
+            diagnosis = item.get('diagnosis')
+            if not diagnosis:
+                raise SystemExit('record the corroborated cause and live baseline first')
+            with log.open('rb') as stream:
+                stat = os.fstat(stream.fileno())
+                if (stat.st_dev, stat.st_ino) != (diagnosis['device'], diagnosis['inode']):
+                    raise SystemExit('live log rotated; establish a new diagnosis baseline')
+                if args.offset < item['offset']:
+                    raise SystemExit('record predates the current baseline or was already observed')
+                if args.offset:
+                    stream.seek(args.offset - 1)
+                    if stream.read(1) != b'\n':
+                        raise SystemExit('offset must start a complete record')
+                record = stream.readline()
+                if not record.endswith(b'\n') or not args.quote.strip() or args.quote.encode() not in record:
+                    raise SystemExit('quote must occur in a complete record at the live offset')
+                if args.result == 'gone' and re.search(
+                        r'\b(?:replay|fixture|pytest|unit tests?|tests? (?:passed|green)|\d+ tests? pass(?:ed)?)\b',
+                        args.quote, re.I):
+                    raise SystemExit('test and replay receipts do not establish live recovery')
+                row = dict(t='observe', result=args.result, evidence=f'{log}@{args.offset}',
+                           offset=stream.tell(), quote=args.quote)
+        return append_locked(root, dict(row, id=args.id))
 
 
 def pr_delivery_report(row):
@@ -419,6 +498,20 @@ def store_state(root):
                         and o.get("session", "") == r.get("session", "")):
                     o["state"] = "superseded"
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+        elif t == 'recurrence' and r['id'] in items and items[r['id']].get('source') == 'symptom':
+            items[r['id']].update(state='open', successes=0, since=r['ts'], recurrence=r['ts'])
+        elif t in ('diagnose', 'observe'):
+            item = items.get(r['id'], {})
+            if item.get('source') != 'symptom':
+                continue
+            if t == 'diagnose':
+                item.update(diagnosis=r, successes=0, state='open')
+            else:
+                count = item.get('successes', 0) + 1 if r['result'] == 'gone' else 0
+                item.update(successes=count, state='closed' if count >= item['required'] else 'open')
+                if r['result'] == 'recurred':
+                    item['recurrence'] = r['ts']
+            item.update(offset=r['offset'], since=r['ts'])
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
             old=overrides.get(target)
@@ -427,6 +520,8 @@ def store_state(root):
                 continue  # Repeating the same waiting note is no progress or state transition.
             hits = [o for o in items.values() if target in (o["id"], "#" + str(o.get("pr", "")))]
             for o in hits:
+                if o.get('source') == 'symptom':
+                    continue
                 if t == 'block' and o['state'] == 'superseded':
                     continue  # A waiting-state note cannot revive an older delivery report.
                 if r.get("session"):
@@ -584,7 +679,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
         close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
         o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") else None)
-        if o and o["ts"] >= (d.get("since") or 0):
+        if d.get("source") != "symptom" and o and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
             if o.get("session"):
@@ -654,7 +749,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+        if o.get("source") != "symptom" and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
             continue
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
@@ -842,7 +937,11 @@ def reconcile_obligations(snapshot, prompt=""):
     """Append fact-backed updates to the existing event store, never edit a human's ledger."""
     root, sid, now = snapshot.root, snapshot.sid, snapshot.now
     changed = []
+    if prompt:
+        capture_symptom(snapshot, prompt)
     for r in snapshot.rows:
+        if r.get('source') == 'symptom':
+            continue
         reports = [(sender, body) for sender, body in handoffs(prompt) if "REPORT TO ORCHESTRATOR:" in body and
                    ((re.search(r"\bitem:\s*" + re.escape(r["id"]) + r"\s*(?:\||$)", body, re.I)) or
                     (r.get("pr") and str(r["pr"]) in PR_RE.findall(body)))]
@@ -895,6 +994,42 @@ def _named(row, text):
         return True
     return any(token and re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", text, re.I)
                for token in (row.get("id"), row.get("item")))
+
+
+def current_report(snapshot):
+    """Consult the bounded transcript tail only for unattributed completion claims."""
+    if hasattr(snapshot, 'current_report'):
+        return snapshot.current_report
+    snapshot.current_report = ''
+    try:
+        index = _transcript_index()
+        for raw in reversed(index.tail_lines(getattr(snapshot, 'transcript', ''), 300)):
+            if '"user"' not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if entry.get('type') != 'user' or entry.get('isMeta') or entry.get('isSidechain'):
+                continue
+            content = (entry.get('message') or {}).get('content')
+            if isinstance(content, list) and not any(x.get('type') == 'text' for x in content if isinstance(x, dict)):
+                continue
+            snapshot.current_report = own_words(index.content_text(content))
+            break
+    except OSError:
+        pass
+    return snapshot.current_report
+
+
+def symptom_claim(row, said, snapshot):
+    for sentence in re.split(r'[.!?\n]+', said):
+        if re.search(r'\b(?:unverified|pending|not|never|if|when|until|once)\b', sentence, re.I):
+            continue
+        if re.search(r'\b(?:fixed|resolved|verified|done|gone)\b', sentence, re.I):
+            if _named(row, sentence) or current_report(snapshot) == row['item']:
+                return True
+    return False
 
 
 def action_fence(fence,line):
@@ -1119,6 +1254,10 @@ def stop_item_states(snapshot):
         if session_item(row, snapshot.sid):
             data = [str(Path(snapshot.root).resolve())] + [row.get(k) for k in (
                 'id','item','owner','state','next','head','reason','task_id','wake')]
+            if row.get('source') == 'symptom':
+                data.extend([row.get('recurrence'), row.get('diagnosis'), row.get('successes', 0)])
+                states[str(row['id'])] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+                continue
             if owner_kind(row.get('owner')) in ('worker','self'):
                 data.append(['eta-current',worker_eta(snapshot,row)])
             linked=[[kind]+[t.get(k) for k in ('id','status','armed_session','listed_session','last_fired','result')]
@@ -1417,6 +1556,11 @@ def continuation_gate(snapshot, said, require_wake=False):
                 acknowledged[str(row['id'])] = human_key(row)
     for r in snapshot.rows:
         if not session_item(r, snapshot.sid):
+            continue
+        if r.get('source') == 'symptom':
+            if symptom_claim(r, said, snapshot):
+                findings.append(f"{r['id']}: Live verification pending; report landed, unverified; "
+                                f"{r['owner']} checks {r['surface']} ({r.get('successes', 0)}/{r['required']})")
             continue
         label = f"{r['id']} ({r['item']})"
         if waits_on_simon(r):
@@ -2502,6 +2646,26 @@ def main(argv):
     ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
     ad.add_argument("--eta-seconds", type=float, help="expected worker progress interval; silence past twice this is WEDGED")
     ad.add_argument("--root")
+    symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
+    symptom.add_argument("item")
+    symptom.add_argument("--surface", required=True)
+    symptom.add_argument("--live-log", required=True)
+    symptom.add_argument("--owner", required=True)
+    symptom.add_argument("--required", type=int, default=3)
+    symptom.add_argument("--root")
+    symptom.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
+    diagnosis = sub.add_parser("diagnose")
+    diagnosis.add_argument("id")
+    diagnosis.add_argument("--cause", required=True)
+    diagnosis.add_argument("--evidence-file", required=True)
+    diagnosis.add_argument("--line", type=int, required=True)
+    diagnosis.add_argument("--root")
+    observation = sub.add_parser("observe")
+    observation.add_argument("id")
+    observation.add_argument("result", choices=("gone", "recurred"))
+    observation.add_argument("--offset", type=int, required=True)
+    observation.add_argument("--quote", required=True)
+    observation.add_argument("--root")
     wk = sub.add_parser("wake", help="bind an existing obligation to a verified event listener or quota timer")
     wk.add_argument("id")
     wk.add_argument("--kind", choices=("gh-event", "quota"), required=True)
@@ -2567,6 +2731,25 @@ def main(argv):
         if out:
             print(out)
         return 0
+    if a.cmd == 'symptom':
+        if a.required < 1 or not all(x.strip() for x in (a.item, a.owner, a.surface)):
+            raise SystemExit('a symptom, owner, surface and positive observation count are required')
+        root = _root(a.root)
+        ident = symptom_id(a.session, a.item)
+        with store_lock(root):
+            old = store_state(root)[0].get(ident, {})
+            if (old.get('surface'), old.get('live_log'), old.get('owner'), old.get('required')) == (
+                    a.surface, str(Path(a.live_log).resolve()), a.owner, a.required):
+                print(json.dumps(old))
+                return 0
+            row = dict(t='open', id=ident, source='symptom', session=a.session, item=a.item,
+                       surface=a.surface, owner=a.owner, live_log=str(Path(a.live_log).resolve()),
+                       required=a.required, pr='', next='Verify consecutive live observations on '+a.surface)
+            print(json.dumps(append_locked(root, row)))
+        return 0
+    if a.cmd in ('diagnose', 'observe'):
+        print(json.dumps(live_event(_root(a.root), a)))
+        return 0
     if a.cmd == "heartbeat":
         out = heartbeat(_root(a.root), a.session, a.terminal)
         print(json.dumps(out) if a.json else "\n".join(out["findings"]) or
@@ -2619,6 +2802,8 @@ def main(argv):
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":
+            if a.source == "symptom":
+                raise SystemExit("use symptom to bind the live surface and owner")
             print(json.dumps(store_add(root, {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
                                               "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
                                               "owner": a.owner, "item": a.item, "next": a.next, "pr": (
@@ -2628,6 +2813,9 @@ def main(argv):
         if not why:
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
+        items = store_state(root)[0]
+        if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
+            raise SystemExit('symptom closure requires consecutive live observations via observe')
         for i in ids:
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:

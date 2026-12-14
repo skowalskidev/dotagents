@@ -1952,6 +1952,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts and enforces per-item Stop admission.",
         "criteria": [
+            "A reported symptom keeps its exact report and check owner until a corroborated diagnosis and consecutive distinct live observations close it; a recurrence reopens it and resets the count. Test-only close receipts cannot hide it (bin/obligations.test.py).",
             "Stop never demands an open-command pointer from Simon. Named reply words deliver human steps, including older items; status renders merge reply words instead of shell loops (bin/observed_progress.test.py).",
             "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
             "hooks/intent-ledger.sh shows due on every prompt; bin/obligations.py owns Stop admission on every attempt, including stop_hook_active; bin/config-land-check.py writes a landed event after each landing.",

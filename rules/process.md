@@ -54,9 +54,9 @@ empty loop input, end waits non-zero on timeout, run a wait over 60 s in the bac
 `references/code-best-practices.md` § Agent-written shell. TEST: no `;` after `cd`, no silenced release.
 
 ### Fix the CLASS of failure, not the one instance I reported
-DO fix the class behind a reported wrong output, never only the instance: write the rule, keep one
-concrete instance, and name the class and what you checked:
-`references/planning-and-tracking.md` § Fix the class of failure.
+Name the class, rule, example and checks. For each reported symptom, tie its cause chain to logs/data. Close
+after N consecutive clean observations on the reported live surface (§ Fix the class of failure in
+`references/planning-and-tracking.md`).
 
 ### Front-load everything you need from me — at the START of a session
 DO recover recorded answers before asking, then front-load all missing inputs in one block:
@@ -118,9 +118,8 @@ queued step or worker pause:** same file, § Do it better before deferring.
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
-**Work in fix → verify → fix loops until a clean pass**, using the batch timing above. Re-run the affected
-check after a failure; preserve passing evidence for unaffected scope. If a loop stops converging (the
-same failure recurs, or a fix needs a decision only I can make), stop and tell me where it stands.
+**Work in fix → verify → fix loops.** Keep unaffected evidence. Tests alone leave a reported fix
+landed, unverified, with a live-check owner. Reopen and reset on recurrence. Report a stalled loop.
 
 ### Prove every point of the ask was built, before handing back
 
