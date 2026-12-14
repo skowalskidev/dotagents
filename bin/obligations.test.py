@@ -338,12 +338,13 @@ def arm_session_wake(root, sid):
                  'prompt': st.wake_prompt(sid), 'recurring': True}, 'tool_response': {'id': 'wake-' + sid}})
 
 
-def beat(live, subs="[]", tasks="0", land=""):
+def beat(live, subs="[]", tasks="0", land="", screens=None):
     arm_session_wake(hb_root, 'hb')
     os.environ.update(OBLIGATIONS_LIVE=json.dumps(live), OBLIGATIONS_SUBAGENTS=subs, OBLIGATIONS_TASKS=tasks,
                       OBLIGATIONS_LAND=land)
     snapshot = ob.ObligationSnapshot(hb_root, "hb", "t1").observe()
     snapshot.screens.update({t['address']: ('Working (esc to interrupt)' if t.get('status') == 'working' else '›') for t in live})
+    snapshot.screens.update(screens or {})
     return ob.heartbeat(hb_root, "hb", "t1", snapshot=snapshot)
 
 
@@ -370,6 +371,11 @@ h = beat(TOP + [{"address": "t2", "agent": "codex", "parent": "t1", "status": "d
                 {"address": "t3", "agent": "claude-code", "parent": "t2", "status": "working", "name": "sub"}])
 check(kinds(h) == ["IDLE WORKER"] and "t2 (pr-1-ship)" in h["findings"][0],
       f"a done child (grandchildren count as movers) beside open asks is IDLE WORKER: {h['findings']}")
+for footer in ("Working (1h 55m)", "Compacting (4m 2s)"):
+    h = beat(TOP + [{"address": "t12g", "agent": "codex", "parent": "t1", "status": "idle"}],
+             screens={"t12g": f"• {footer}\n›\nMessages to be submitted after next tool call"})
+    check(any("t12g" in line for line in h["moving"]) and "IDLE WORKER" not in kinds(h),
+          f"live {footer} overrides idle inventory in heartbeat: {h}")
 # 4. a subagent stalled waiting on a background job
 h = beat(TOP, subs=json.dumps([{"agent": "abc12345", "verdict": "STALLED", "description": "suite wait", "age_min": 21}]),
          tasks="1")
