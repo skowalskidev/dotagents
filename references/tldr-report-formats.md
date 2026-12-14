@@ -701,7 +701,8 @@ and "open the pdf for me").
 
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
 
-**DO answer every status or progress check ("status?", "how are the priorities", "are they
+**DO route a PR status ask to § PR inventory, even when it says only "which PRs" or "status of prs".**
+**DO answer a non-PR status or progress check ("status?", "how are the priorities", "are they
 progressing", "where are we") by running `obligations.py status` yourself and rendering its table,
 below the § Priority line and the `Action needed` line:**
 
@@ -737,9 +738,41 @@ sub-issues done out of total
 Jira's plan progress is resolved children out of all children
 ([tracking progress](https://confluence.atlassian.com/jiraportfolioserver028/tracking-progress-and-status-940115187.html)).
 
-TEST: a reply to a status check holds the `status` table with every pending plan row and open
+TEST: a reply to a non-PR status check holds the `status` table with every pending plan row and open
 obligation exactly once, highest priority first (the fix for status answers written from memory,
 unordered, with no sense of how far along each task was).
+
+## PR inventory
+
+**DO answer a PR status ask with every open PR authored by Simon in the current repo, plus PRs
+requesting his review and PRs this session pushed, deduplicated by repo and number.** An explicit
+subset ("status of #101") narrows only that answer. Session scope never narrows "all PRs".
+Use the authenticated account from the repo's resolved connector route; verify identity first.
+`gh pr list --author @me` defines the authored scope; its default row limit is not a complete list.
+Run `python3 ~/.agents/bin/pr_status.py --root <repo> --gh <resolved-cli> --session-pr <N>
+--snapshot <local-json>` internally, repeating `--session-pr` for each session-pushed PR.
+The script uses the GitHub CLI's paginated API, checks the fetched count against GitHub's total,
+and includes authored PRs merged today in local time. A failed or truncated read is an incomplete
+inventory, never an empty list. Keep snapshots and account names local, outside committed files.
+
+**DO render one linked row per PR: PR | State / reply words | CI | Conflicts | Owner.** Keep every row,
+including drafts and PRs stale over 7 days; no `+N more`, top-N, or five-bullet cap applies to this table.
+State each as merged today, merging, ready for his word (`merge #N`), blocked with reason and owner,
+or draft parked; append `stale >7 days` when its last update is older than 7 days.
+Unknown CI or conflicts stay unknown. Green CI alone never proves ready: use `--evidence <local-json>`
+keyed by PR number with `head`, `owner`, `ready`, `gate`, `merging` or `blocked_reason`; readiness needs
+the current head, landing gate PASS, passing checks and no conflicts. Without proof, show the missing
+verification and owner. A status request grants no merge permission.
+
+**DO derive the reply from that inventory and verify the final draft before sending:**
+`python3 ~/.agents/bin/pr_status.py --snapshot <local-json> --verify-answer <draft-file>`.
+Its exact-once check rejects any missing authored, requested-review or session-pushed row.
+Use this table instead of a second session-only PR status block for this answer; ordinary hand-backs
+retain § PR status block. Keep the session scope for non-PR status answers only.
+TEST: `bin/pr_status.test.py` rejects the reported 13-row session subset of 24 authored open PRs,
+retains extra review/session PRs, checks pagination and refuses readiness from CI or an old head alone.
+Practice: [GitHub CLI PR filters](https://cli.github.com/manual/gh_pr_list),
+[API pagination](https://cli.github.com/manual/gh_api). The all-PR scope is Simon's preference.
 
 ## Orchestrator overview
 
@@ -762,7 +795,7 @@ line holds the words to type.
 
 The pointer lives in `rules/communication.md` § Five rules. This section holds the rule, shape and TEST.
 
-**DO end every hand-back to Simon in a session that opened, pushed, reviewed or merged a PR with one
+**DO use § PR inventory for a PR status ask. For other hand-backs, end every reply to Simon in a session that opened, pushed, reviewed or merged a PR with one
 `PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
 short title.** Simon then never has to ask which PRs are merged, merging or waiting on him. Groups, in
 this order; omit an empty one:

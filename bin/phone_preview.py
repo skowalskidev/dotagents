@@ -108,6 +108,8 @@ class Preview:
         raise RuntimeError('no pair of unused tailnet ports available')
 
     def serve(self, port, backend, host):
+        if port in used_ports(self.config()):
+            raise RuntimeError('selected Serve port changed before setup; preserving the existing route')
         self.served.append(port)
         self.targets[port] = f'http://127.0.0.1:{backend}'
         self.save(phase='preparing')

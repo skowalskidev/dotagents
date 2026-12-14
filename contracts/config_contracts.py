@@ -316,7 +316,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
             "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
-            "With no --on, reserve machine_allocator.place's platform-, boundary- and load-aware choice; infer macOS from native/home-config briefs or accept --needs macos|linux|any. Print one placement reason; --on here stays local; ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap still holds (bin/worker_launch.test.py).",
+            "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Infer macOS for native/home-config briefs; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
             "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches; preserve native permission review for the visible worker_launch.py relaunch command, verify terminal birth and parent before recovery, and carry the original task and newest instruction (bin/observed_progress.test.py).",
@@ -915,6 +915,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon acts on the first line of any reply, and every question he must answer is in one place at the end.",
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
+            "PR status asks use the repository-wide PR inventory in references/tldr-report-formats.md; session scope applies only to non-PR status answers. bin/pr_status.test.py rejects missing authored PR rows.",
             "Run agent-doable commands and render pending steps directly, one line each. Ask Simon for reply words or a human-only UI step; provide command blocks only on an explicit command request.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
@@ -1565,6 +1566,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
+            "PR inventory renders every authored open PR, requested review and session-pushed PR exactly once with state, CI, conflicts and owner; it composes bin/pr_status.py and its answer validator, with no row cap. Status table is for non-PR progress only.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
             "§ Priority line: while a high-priority item is open, every reply to Simon opens with one `Priority:` line per item (at most 3), above the Action needed line, holding its blocker or its exact merge words, built from a fresh read of its worker and PR.",
@@ -1957,6 +1959,15 @@ CONTRACTS: dict[str, dict] = {
             "Curl-verify web and API, return measured setup time and the actual URL within a 110-second setup budget, record private state/log/PID and a scoped teardown command. Reuse a working share without restart (bin/phone_preview.test.py).",
         ],
     },
+    "bin/pr_status.py": {
+        "mission": "Simon sees every PR he owns or must review in one repository status answer.",
+        "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
+        "criteria": [
+            "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
+            "Render one linked row per PR with state, reply words, CI, conflicts and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence; unknown checks and conflicts stay unknown.",
+            "Verify every inventory row occurs exactly once in the final draft, including all authored open PRs. The 24-PR fixture rejects the reported 13-row session subset and duplicate rows.",
+        ],
+    },
     "bin/obligations.py": {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
@@ -1988,6 +1999,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "A verified setup-to-ready event immediately hands the machine its next fitting queued item via ready_machine, retaining quota and capacity checks; setup or missing-state machines cannot consume ordinary tasks (bin/work_queue.test.py ReadyMachine).",
             "next picks the worker's own follow-up first (owner), then highest priority, then oldest, among queued or paused rows that machine_allocator.queue_fits allows: a Mac-only row (where mac) never goes to a non-macOS machine; no capacity window applies; it prints one send:, resume: or launch: line and exits 1 when nothing fits (bin/work_queue.test.py FinishPullsNext).",
             "A worker finishing with two items queued gets the higher-priority one at once and the other stays queued; a server with only Mac-only items left records its slot idle (bin/work_queue.test.py FinishPullsNext).",
             "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
@@ -3947,6 +3959,7 @@ CONTRACTS: dict[str, dict] = {
             "balance-audit prints each machine's role, capabilities, logins, connector count and state, and flags MISPLACED (a Linux-capable process name on the orchestrator while a worker has room, by ps name only), IMBALANCED (the orchestrator full while a worker has room) and MOVE QUEUED (an orchestrator reservation a worker could take); exit 1 when it flags anything (bin/machine_allocator.test.py).",
             "Inside a tier a machine with more headroom wins; a CPU-saturated machine (idle under busy_idle_percent, load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured, or steal over 15%) still takes work when every eligible machine is saturated (saturated: true); a thrashing machine (swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, under 4 GiB available RAM) takes none; a saturated Mac and an idle server send the next 3 placements to the server; all eligible thrashing exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged 1 core and 4 GiB so concurrent calls never claim one slot.",
             "A machine whose registry state is not ready (register sets setup; an entry with no state counts as setup) takes only place --setup jobs, every other task is refused with 'machine in setup'; set-state ready refuses a pass table with any FAIL, PARTIAL or other non-PASS verdict row, no table, or no capability audit (bin/machine_allocator.test.py SetupBeforeWork, Cli).",
+            "After a verified transition to ready, hand the existing queue its next fitting task immediately, without a worker-finish event; retain quota and capacity checks. Setup and missing-state machines leave ordinary queue rows parked (bin/work_queue.test.py and allocator Cli).",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
             "Strength comes from the audited hardware, never live speed; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",

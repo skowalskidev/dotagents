@@ -159,6 +159,8 @@ class PhonePreview(unittest.TestCase):
             p.targets = {10001:'http://127.0.0.1:3000'}
             p.cfg['TCP']['10001'] = {'HTTPS':True}
             p.cfg['Web']['unit.example.ts.net:10001'] = {'Handlers':{'/':{'Proxy':'http://127.0.0.1:9999'}}}
+            with self.assertRaisesRegex(RuntimeError, 'changed before setup'):
+                p.serve(10001, 3000, p.host)
             with self.assertRaisesRegex(RuntimeError, 'changed ownership'): p.cleanup_shares()
             self.assertFalse(any(c[-1] == 'off' or c[1:2] == ['release'] for c in p.commands))
             with patch.object(pp.time, 'monotonic', return_value=p.deadline+1), patch.object(pp.subprocess, 'run') as run:
