@@ -4785,6 +4785,30 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
         startup_env = {**policy_env, 'HOME': str(startup_home), 'ROOT_CHECK_SYSTEMCTL_LOG': str(systemctl_log)}
         startup = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=startup_env)
         unit = (startup_home / '.config/systemd/user/agents-herdr-start.service').read_text()
+        # A boot user manager has no interactive shell setup. Exercise only command lookup, not
+        # real CLIs or a service: stable user links must work from the unit's own explicit PATH.
+        pinned = startup_home / 'pinned-node/bin'
+        pinned.mkdir(parents=True)
+        for name in ('node','npm','npx'):
+            native = pinned / name
+            native.write_text('#!/bin/sh\nexit 0\n'); native.chmod(0o755)
+            (startup_home / '.local/bin' / name).symlink_to(native)
+        for folder,name in (('.cargo/bin','cargo'),('.deno/bin','deno')):
+            native = startup_home / folder / name
+            native.parent.mkdir(parents=True,exist_ok=True)
+            native.write_text('#!/bin/sh\nexit 0\n'); native.chmod(0o755)
+        lookup = 'set -e; for b in node npm npx hc deno cargo; do command -v "$b"; done'
+        minimal = run(['/bin/sh','-c',lookup],env={'HOME':str(startup_home),'PATH':str(temp/'empty-system-path')})
+        check(minimal.returncode != 0, 'Minimal boot environment control unexpectedly found user runtimes')
+        path_match = re.search(r'^Environment="PATH=([^"\n]+)"$',unit,re.M)
+        unit_path = path_match.group(1).replace('%h',str(startup_home)) if path_match else ''
+        boot = run(['/bin/sh','-c',lookup],env={'HOME':str(startup_home),'PATH':unit_path})
+        wanted_paths = [str(startup_home/folder/name) for folder,name in (
+            ('.local/bin','node'),('.local/bin','npm'),('.local/bin','npx'),('.local/bin','hc'),
+            ('.deno/bin','deno'),('.cargo/bin','cargo'))]
+        check(bool(path_match) and boot.returncode == 0 and boot.stdout.splitlines() == wanted_paths
+              and 'fnm/aliases/default' not in unit_path,
+              'Native boot startup must supply stable user runtimes without shell profiles or a mutable fnm-default PATH')
         check(startup.returncode == 0 and systemctl_log.read_text().splitlines() == [
               '--user daemon-reload', '--user enable --now agents-herdr-start.service']
               and 'Type=oneshot' in unit and 'ExecStart=%h/.local/bin/hc server start' in unit

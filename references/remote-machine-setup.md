@@ -75,8 +75,16 @@ package ownership and existing services; do not create a parallel custom daemon.
 native CLI has no boot-start installer, run `bash ~/.agents/dotfiles/herdr-startup.sh` after its
 installation. The enabled user oneshot `agents-herdr-start.service` invokes only `hc server start`;
 Herdr retains its native transient service, worker lifecycle and update ownership. It adds no serve
-loop or restart policy. The initial root script enables user linger. Prove the native core already
+loop or restart policy. Its explicit PATH includes stable user `.local/bin`, `.cargo/bin` and
+`.deno/bin` plus system paths; do not rely on login-shell profiles or a mutable fnm-default alias.
+Install the existing pinned-runtime links before enabling it. Unit updates apply to the next native
+start; the installer never restarts a live core or workers to adopt environment changes. The initial
+root script enables user linger. Prove the native core already
 exists before the first post-boot SSH/Herdr probe, so that probe cannot create its own evidence
+by identifying the server's native `hc-serve` user unit, MainPID/cgroup and boot-relative start or
+journal receipt. A later SSH transport/helper may use the same `herdr-core` executable; never count
+every matching executable PID as the server or reject boot startup from a transport's later start.
+Inspect that identity before deciding another reboot is needed
 ([Herdr start behavior](https://github.com/herdrdev/herdr-core),
 [systemd oneshot services](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)). Only a machine with
 an actual login-dependent startup risk needs the authorized unattended reboot proof after its fix:
@@ -624,6 +632,8 @@ worktree or change the live checkout to make a fixture pass.
    `agetty`; `grep TMOUT /etc/profile.d/99-console-tmout.sh` prints the scoped line (§ 1b).
 6e. **Non-login PATH:** `hc exec --on <name> 'for b in node npm npx codex claude; do command -v $b; done'`
    prints five paths, `codex` as `/usr/local/bin/codex` (the launcher; §§ 4, 6).
+   Repeat through native `hc exec` after the authorized boot proof, not only a login shell; also
+   verify `hc` and the runtimes installed for this box's capability profile.
 6f. **Startup risk check:** record the network, encrypted-root and user-service findings. A verified
    joined tailnet, trusted MagicDNS OpenSSH route and disabled trusted-worker key expiry are required
    for every remote. A boot-scoped cloud/wired path needs no speculative network change or reboot.

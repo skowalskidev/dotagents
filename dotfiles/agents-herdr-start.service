@@ -4,6 +4,7 @@ ConditionPathIsExecutable=%h/.local/bin/hc
 
 [Service]
 Type=oneshot
+Environment="PATH=%h/.local/bin:%h/.cargo/bin:%h/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=%h/.local/bin/hc server start
 RemainAfterExit=yes
 

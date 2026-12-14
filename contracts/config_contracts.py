@@ -3929,7 +3929,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The user manager triggers native Herdr startup once per boot without a console login.",
         "purpose": "A default-target user oneshot calls the vendor startup entry point; linger belongs to initial root setup.",
         "criteria": [
-            "Uses Type=oneshot, RemainAfterExit=yes and WantedBy=default.target with the native user-owned hc server start command; no serve loop or restart policy.",
+            "Uses Type=oneshot, RemainAfterExit=yes and WantedBy=default.target with the native user-owned hc server start command; an explicit stable user/system PATH works without login-shell profiles or mutable fnm-default selection. No serve loop or restart policy.",
         ],
     },
     "dotfiles/remote-box-login.sh": {
