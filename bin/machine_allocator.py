@@ -2422,7 +2422,7 @@ def main(argv=None):
     p.add_argument('--name', required=True)
     p.add_argument('--dedicated', choices=('on', 'off'))
     p.add_argument('--cpu-budget', type=float, help='update the existing CPU share (0 < share <= 1); Linux workers '
-                   'at 1 use measured steal >10% and memory/swap backoff, without changing setup or memory limits')
+                   'at 1 use measured steal >10%% and memory/swap backoff, without changing setup or memory limits')
     p.add_argument('--cpu-credit-policy', help='JSON local estimator assumptions: baseline, burst_hours, reserve; '
                    'not a provider credit balance; requires a full-budget Linux worker')
     p.set_defaults(fn=cmd_profile)
