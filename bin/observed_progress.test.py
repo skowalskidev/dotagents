@@ -226,6 +226,76 @@ class Progress(unittest.TestCase):
             output=ob.hook(dict(hook_event_name='UserPromptSubmit',session_id='s1',prompt='<hc from="t9">still waiting</hc>'))
             self.assertNotIn('NEEDS SIMON',output or '')
 
+    def test_store_lock_recovers_after_transient_contention(self):
+        import fcntl
+        lock=self.root / ob.STORE.with_name(ob.STORE.name+'.lock')
+        lock.parent.mkdir(parents=True,exist_ok=True)
+        with open(lock,'a') as held:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with patch.object(ob.time,'sleep',side_effect=lambda _:fcntl.flock(held,fcntl.LOCK_UN)) as pause:
+                ob.store_add(self.root,dict(t='open',id='after-lock',owner='t1'),blocking=False)
+            self.assertEqual(pause.call_count,1)
+        self.assertEqual([r['id'] for r in ob.store_rows(self.root)],['after-lock'])
+
+    def test_busy_store_lock_has_five_bounded_attempts_and_no_partial_append(self):
+        import fcntl
+        lock=self.root / ob.STORE.with_name(ob.STORE.name+'.lock')
+        lock.parent.mkdir(parents=True,exist_ok=True)
+        with open(lock,'a') as held:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with patch.object(ob.time,'sleep') as pause:
+                with self.assertRaises(BlockingIOError):
+                    ob.store_add(self.root,dict(t='open',id='blocked'),blocking=False)
+            self.assertEqual(pause.call_count,4)
+            self.assertEqual(sum(c.args[0] for c in pause.call_args_list),2)
+        self.assertEqual(ob.store_rows(self.root),[])
+
+    def test_hook_transient_lock_preserves_prior_stop_budget_and_never_blocks(self):
+        mark=self.root/'stop.json'
+        before=json.dumps(dict(n=2,findings=['real work'],pending_notice=False))
+        mark.write_text(before)
+        def contended(_):
+            mark.write_text(json.dumps(dict(n=3,findings=['real work'])))
+            raise BlockingIOError('writer briefly holds the store')
+        with patch.object(ob,'_hook',side_effect=contended):
+            self.assertEqual(ob.hook(dict(hook_event_name='Stop',session_id='s1')),'')
+        self.assertEqual(mark.read_text(),before)
+        mark.unlink()
+        with patch.object(ob,'_hook',side_effect=contended):
+            self.assertEqual(ob.hook(dict(hook_event_name='Stop',session_id='s1')),'')
+        self.assertFalse(mark.exists())
+        with patch.object(ob,'_hook',side_effect=ValueError('bad evidence')):
+            with self.assertRaises(ValueError):
+                ob.hook(dict(hook_event_name='Stop',session_id='s1'))
+
+    def test_one_shot_firing_does_not_reset_delivered_human_steps(self):
+        snap=self.human_snapshot()
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
+        task=dict(session='s1',status='done',fired_session='s1',last_fired=st.stamp(st.now()),prompt='check CI')
+        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
+        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
+        task['last_fired']='2026-01-01T00:00:00'
+        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+
+    def test_blocked_until_human_approval_remains_a_human_wait(self):
+        snap=self.human_snapshot()
+        snap.rows[0].update(owner='t1',status='blocked',next='blocked until Simon approves the spend')
+        self.assertTrue(ob.waits_on_simon(snap.rows[0]))
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: approve #101 spend'),'')
+
+    def test_native_hook_output_is_quiet_under_real_store_contention(self):
+        import fcntl,io,contextlib
+        lock=self.root / ob.STORE.with_name(ob.STORE.name+'.lock');lock.parent.mkdir(parents=True,exist_ok=True)
+        payload=json.dumps(dict(hook_event_name='Stop',session_id='s1',cwd=str(self.root),last_assistant_message='Unchanged.'))
+        with open(lock,'a') as held:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            output=io.StringIO()
+            with patch.object(ob,'_root',return_value=self.root),patch.object(ob.sys,'stdin',io.StringIO(payload)), \
+                 patch.object(ob.time,'sleep'),contextlib.redirect_stdout(output):
+                self.assertEqual(ob.main(['hook']),0)
+        self.assertEqual(output.getvalue(),'')
+
     def test_wake_is_background_not_a_human_ask(self):
         self.assertEqual(ob.own_words(st.wake_prompt('s1')), '')
 

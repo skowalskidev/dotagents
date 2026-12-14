@@ -352,6 +352,12 @@ even beside an unrelated busy job or wake. A config branch this session queued a
 refused also refuses Stop until its owner repairs and re-enqueues it. Preserve other sessions' work.
 NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget.
 Hash only item IDs and refused branch IDs; persist the attempt before any network observation.
+DO retry obligation-store lock contention five times over at most two seconds, then defer that
+hook check silently. Preserve the prior refusal counter and open work; coordination contention
+supplies neither a work failure nor evidence of completion. Other evidence errors keep their gate.
+TEST: a real held flock produces no Stop block or partial append; releasing it during backoff lets
+one append through (`bin/observed_progress.test.py`).
+
 Refuse at most 3 times per unchanged ID set. The fourth Stop skips remote probes, logs a session-scoped `stop-miss`
 KPI miss and allows the turn to end; the next prompt resurfaces each item and its next action.
 Keep waits in the background, with no polling loop.

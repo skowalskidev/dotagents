@@ -358,6 +358,10 @@ def store_rows(root):
         return []
 
 
+STORE_LOCK_TRIES = 5
+STORE_LOCK_BACKOFF_S = 0.5
+
+
 class store_lock:
     """The store's flock: store_add appends under it, bin/state_retention.py rewrites under it."""
 
@@ -370,7 +374,14 @@ class store_lock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.f = open(self.path, "a")
         try:
-            fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB))
+            for attempt in range(1 if self.blocking else STORE_LOCK_TRIES):
+                try:
+                    fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if self.blocking or attempt + 1 == STORE_LOCK_TRIES:
+                        raise
+                    time.sleep(STORE_LOCK_BACKOFF_S)
         except BaseException:
             self.f.close()
             raise
@@ -1007,7 +1018,7 @@ def session_item(row, sid):
 
 def waits_on_simon(row):
     return owner_kind(row.get("owner")) == "simon" or bool(re.search(
-        r"(?:\b(?:waiting|wait|awaiting|await|needs?|requires?|blocked)\s+(?:(?:on|for|by)\s+)?simon\b|^simon\s*:)",
+        r"(?:\b(?:waiting|wait|awaiting|await|needs?|requires?|blocked)\s+(?:(?:on|for|by|until)\s+)?simon\b|^simon\s*:)",
         row.get("next", ""), re.I))
 
 
@@ -1132,8 +1143,11 @@ def reset_human_delivery(root, sid, prompt, tasks):
     import scheduled_tasks
     text = (prompt or "").strip()
     if (not text or text.startswith('SESSION WAKE [') or
-            any(t.get('session') == sid and t.get('status') == 'pending'
-                and t.get('armed_session') == sid
+            any(t.get('session') == sid
+                and ((t.get('status') == 'pending' and t.get('armed_session') == sid)
+                     # A one-shot is marked done by the earlier firing hook within this ten-second event budget.
+                     or (t.get('fired_session') == sid and t.get('last_fired')
+                         and 0 <= _now() - (_local(t['last_fired']) or 0) <= RECONCILE_BUDGET_S + 4))
                 and scheduled_tasks.norm(t.get('prompt', '')) == scheduled_tasks.norm(text)
                 for t, _, _ in tasks) or
             not (own_words(text) or ACK.fullmatch(text))):
@@ -1749,6 +1763,26 @@ def _ledger_text(root):
 
 
 def hook(payload):
+    # Lock coordination never invents a work failure or consumes a Stop refusal.
+    is_stop = payload.get('hook_event_name') == 'Stop'
+    path = _stop_mark(str(payload.get('session_id') or ''))
+    try:
+        previous = path.read_text() if is_stop else None
+    except FileNotFoundError:
+        previous = None
+    try:
+        return _hook(payload)
+    except BlockingIOError:
+        if is_stop:
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                import atomic_file
+                atomic_file.write_text(path, previous)
+        return ''
+
+
+def _hook(payload):
     deadline = time.monotonic() + RECONCILE_BUDGET_S
     root = _root(payload.get("cwd"))
     sid = str(payload.get("session_id") or "")
