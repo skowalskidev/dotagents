@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Offline secret hand-off controls, using synthetic tokens only.
+mainstream: unittest and pty, Python standard library, https://docs.python.org/3/library/unittest.html
+"""
+import contextlib
+import getpass
+import io
+import os
+import pty
+import select
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import set_secret as secret
+
+
+class SecretHandoff(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='secret-handoff-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        boundary=patch.dict(os.environ,{'GIT_CEILING_DIRECTORIES':str(self.root.parent)})
+        boundary.start();self.addCleanup(boundary.stop)
+        self.path=self.root/'keys.env'
+        self.value='fixture_prefix_alpha123'
+
+    def call(self,value=None,path=None):
+        output=io.StringIO();error=io.StringIO()
+        with patch.object(secret,'read_secret',return_value=value or self.value),contextlib.redirect_stdout(output),contextlib.redirect_stderr(error):
+            rc=secret.main([str(path or self.path),'SERVICE_KEY','fixture_prefix_'])
+        self.assertNotIn(self.value,output.getvalue()+error.getvalue())
+        return rc,output.getvalue(),error.getvalue()
+
+    def test_append_is_absolute_and_private_from_another_cwd(self):
+        old=Path.cwd()
+        try:
+            os.chdir('/')
+            rc,out,_=self.call()
+        finally:
+            os.chdir(old)
+        self.assertEqual(rc,0)
+        self.assertEqual(out,f'saved ({len(self.value)} chars)\n')
+        self.assertEqual(self.path.read_text(),'SERVICE_KEY='+self.value+'\n')
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode),0o600)
+
+    def test_replace_removes_duplicate_key_and_preserves_other_lines_and_export(self):
+        self.path.write_bytes(b'# keep\r\nexport SERVICE_KEY=old\r\nOTHER=keep\r\nSERVICE_KEY=stale\r\n')
+        self.assertEqual(self.call()[0],0)
+        self.assertEqual(self.path.read_bytes(),('# keep\r\nexport SERVICE_KEY='+self.value+'\r\nOTHER=keep\r\n').encode())
+
+    def test_prefix_and_injection_rejections_never_touch_target(self):
+        self.path.write_text('OTHER=keep\n')
+        for value in ('wrong_prefix','fixture_prefix_','fixture_prefix_a\nINJECT=bad','fixture_prefix_a;echo bad','fixture_prefix_${EXPAND}'):
+            self.assertEqual(self.call(value)[0],1)
+            self.assertEqual(self.path.read_text(),'OTHER=keep\n')
+
+    def test_non_absolute_and_symlink_targets_are_rejected_before_prompt(self):
+        self.path.write_text('OTHER=keep\n')
+        link=self.root/'link.env';link.symlink_to(self.path)
+        for path in (Path('keys.env'),link):
+            with patch.object(secret,'read_secret') as prompt,contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(secret.main([str(path),'SERVICE_KEY','fixture_prefix_']),1)
+                prompt.assert_not_called()
+
+    def test_tracked_and_unignored_repo_files_are_rejected_but_ignored_file_works(self):
+        subprocess.run(['git','init','-q',str(self.root)],check=True)
+        (self.root/'.gitignore').write_text('keys.env\n')
+        self.assertEqual(self.call()[0],0)
+        self.assertEqual(self.call(path=self.root/'unignored.env')[0],1)
+        subprocess.run(['git','-C',str(self.root),'add','-f','keys.env'],check=True)
+        self.assertEqual(self.call()[0],1)
+
+    def test_concurrent_updates_keep_both_keys_and_preserve_private_mode(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def write(i):
+            secret.save(self.path, f'KEY_{i}', 'fixture_', f'fixture_value_{i}')
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(write, range(8)))
+        self.assertEqual(set(self.path.read_text().splitlines()), {f'KEY_{i}=fixture_value_{i}' for i in range(8)})
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def test_atomic_failure_preserves_old_file_and_does_not_print_exception_value(self):
+        self.path.write_text('OTHER=keep\n')
+        with patch.object(secret.atomic_file,'write_text',side_effect=OSError(self.value)):
+            self.assertEqual(self.call()[0],1)
+        self.assertEqual(self.path.read_text(),'OTHER=keep\n')
+
+    def test_unknown_git_boundary_failure_stops_before_prompt(self):
+        failure=subprocess.CompletedProcess([],128,'','fatal: detected dubious ownership')
+        with patch.object(secret.subprocess,'run',return_value=failure),patch.object(secret,'read_secret') as prompt,contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(secret.main([str(self.path),'SERVICE_KEY','fixture_prefix_']),1)
+            prompt.assert_not_called()
+
+    def test_getpass_cannot_fall_back_to_echoing(self):
+        with patch.object(getpass,'getpass',side_effect=getpass.GetPassWarning('echo unavailable')):
+            with self.assertRaises(getpass.GetPassWarning):secret.read_secret()
+
+    def test_native_hidden_prompt_never_echoes_typed_value(self):
+        pid,fd=pty.fork()
+        if pid==0:
+            os.execv(sys.executable,[sys.executable,str(Path(secret.__file__).resolve()),str(self.path),'SERVICE_KEY','fixture_prefix_'])
+        output=b'';sent=False;ended=False
+        try:
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                ready,_,_=select.select([fd],[],[],0.1)
+                if ready:
+                    try:chunk=os.read(fd,4096)
+                    except OSError:break
+                    if not chunk:break
+                    output+=chunk
+                    if b'Paste value (hidden):' in output and not sent:
+                        os.write(fd,(self.value+'\n').encode());sent=True
+                done,status=os.waitpid(pid,os.WNOHANG)
+                if done:
+                    ended=True;self.assertEqual(os.waitstatus_to_exitcode(status),0);break
+            self.assertTrue(sent)
+            self.assertIn(b'saved (',output)
+            self.assertNotIn(self.value.encode(),output)
+            self.assertEqual(self.path.read_text(),'SERVICE_KEY='+self.value+'\n')
+        finally:
+            os.close(fd)
+            if not ended:
+                done,_=os.waitpid(pid,os.WNOHANG)
+                if not done:
+                    os.kill(pid,9);os.waitpid(pid,0)
+
+
+if __name__=='__main__':unittest.main()

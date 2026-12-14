@@ -554,6 +554,9 @@ def retired_overrides(cwd, home):
 
 def executable():
     own = (ROOT / 'bin/codex-launch.py').resolve()
+    excluded = {own}
+    if os.environ.get('AGENT_CODEX_WRAPPER_BIN'):
+        excluded.add(Path(os.environ['AGENT_CODEX_WRAPPER_BIN']).resolve())
     explicit = os.environ.get('AGENT_CODEX_BIN')
     candidates = [explicit] if explicit else [str(Path(part) / 'codex') for part in os.get_exec_path()]
     if not explicit:
@@ -574,7 +577,7 @@ def executable():
         vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         candidates = [str(path) for path in bundled] + [str(path) for path in vendored] + candidates
     for name in candidates:
-        if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() != own:
+        if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() not in excluded:
             return str(Path(name).resolve())
     raise ValueError('Codex executable not found; install Codex or set AGENT_CODEX_BIN to its executable')
 
