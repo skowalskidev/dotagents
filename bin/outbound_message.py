@@ -63,11 +63,29 @@ URL_ONLY = re.compile(r"^(<?https?://\S+>?|<https?://[^>]+>|\[[^\]]*\]\(\S+\))$"
 BACK_REFERENCE = re.compile(r"\b(?:from earlier|above|my earlier message|my last message|as before)\b", re.I)
 
 
+SHELL_START = re.compile(r"^(?:[!$]\s*|(?:sudo|ssh|scp|sftp|curl|wget|tailscale|python[0-9.]*|node|npm|pnpm|yarn|bun|brew|apt(?:-get)?|systemctl|launchctl|git|gh|hc|bash|zsh|sh|export|env|cd|chmod|chown|mkdir|rm|cp|mv|kill|printf)\b|(?:[A-Z_][A-Z0-9_]*=|[./~]\S*/))", re.I)
+
+
 def action_needed_problems(text: str) -> list[str]:
-    """A human step contains what to do here; commands in closed fences and quoted examples stay literal."""
-    seen, active, found = False, False, []
-    for i, line in enumerate(human_lines(text), 1):
+    """A human action is complete here and asks for input, never a pasted shell command."""
+    seen, active, found, fence, action_fence = False, False, [], "", False
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
         if line.startswith('>'):
+            continue
+        if fence:
+            if _closes(line, fence):
+                fence = ""
+            elif action_fence and SHELL_START.search(line):
+                found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
+            continue
+        mark = FENCE.match(line)
+        if mark:
+            fence = mark.group(1)
+            action_fence = active
+            label = line[len(fence):].strip()
+            if active and (re.match(r'^(?:sh|bash|zsh|shell|console|terminal)\b', label) or SHELL_START.search(label)):
+                found.append(f"Action needed line {i} hands over a command block; run it in a named Herdr terminal and ask only for human input")
             continue
         plain = line.lstrip('#* ').rstrip('*')
         if re.match(r'^Action needed\b', plain, re.I):
@@ -77,9 +95,12 @@ def action_needed_problems(text: str) -> list[str]:
         elif active and (line.startswith('#') or re.match(r'^(?:Status|Done|Results|Evidence|Notes)\b', plain, re.I)):
             active = False
         step = seen and bool(re.match(r'^\d+[.)]\s', plain))
-        match = BACK_REFERENCE.search(line) if active or step else None
-        if match:
-            found.append(f"Action needed line {i} refers back ({match.group(0)}); repeat the exact command, link, reply words and facts here")
+        if active or step:
+            match = BACK_REFERENCE.search(line)
+            if match:
+                found.append(f"Action needed line {i} refers back ({match.group(0)}); repeat the exact terminal, link, reply words and facts here")
+            if any(SHELL_START.search(code.strip()) for code in re.findall(r'`([^`]+)`', line)):
+                found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
     return found
 
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "

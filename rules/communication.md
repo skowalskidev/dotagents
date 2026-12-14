@@ -47,10 +47,10 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 with the PR status block.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
-**DO run commands yourself.** Ask Simon for reply words or a human-only UI step.
-Command requests: `references/tldr-report-formats.md` § Human-facing messages.
+**DO run commands yourself; never ask Simon to paste/type one.** Open a named Herdr terminal at its
+input prompt or login in the test browser; ask only for that input. tldr § Human-facing messages.
 
-**DO restate every human step and needed fact in full in each ask**, with its command, link or reply words: tldr § Human-facing messages.
+**DO repeat every human step and fact in each ask**, with its terminal, link or reply words: tldr § Human-facing messages.
 
 **DO rest each count, estimate, repo fact and sent "never" or "ready to merge" on a read this turn, else
 prefix `guess:`:** `references/code-best-practices.md` § Claims from complete reads.

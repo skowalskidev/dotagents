@@ -265,7 +265,12 @@ def main() -> int:
                     ('Action needed: do as before', 1),
                     ('Action needed: enable Tailscale\n\nYour call\n1. Run the command from earlier', 1),
                     ('Action needed: approve [Serve](https://example.invalid/serve)\n\nYour call\n1. Reply `done` after approval.', 0),
-                    ('Action needed: run this command\n\n```sh\nprintf above\n```', 0),
+                    ('Action needed: run this command\n\n```sh\nprintf above\n```', 1),
+                    ('Action needed: approve the example\n\n```json\n{\"value\": 1}\n```', 0),
+                    ('Action needed: run `ssh example.invalid sudo tailscale up`', 1),
+                    ('Action needed: run `! ssh example.invalid`', 1),
+                    ('Action needed: type your Asus password in Herdr terminal asus-tailscale.', 0),
+                    ('Action needed: approve the login in the test browser tab [Sign in](https://example.invalid/login).', 0),
                     ('No action needed\nThe example from earlier is quoted below.', 0)]
         for text, want in examples:
             draft.write_text(text)
