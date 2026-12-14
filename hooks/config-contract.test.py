@@ -331,9 +331,8 @@ CRITERIA: list[tuple[str, str]] = [
 
     # --- Hooks in general -------------------------------------------------------------
     ("hooks-all-wired-and-executable",
-     "Every hook settings.json references exists and is executable, and every hook script on disk "
-     "is referenced by settings.json. Both directions: a missing hook is a silent no-op, an "
-     "unreferenced one is dead weight that reads as protection."),
+     "Every registered hook exists and is executable. A script in hooks/ must have a registered event "
+     "or a declared manual check that runs independently and stays outside automatic hook routing."),
     ("hooks-settings-json-is-valid",
      "settings.json parses as JSON. It is hand-edited, and a trailing comma disables every hook in "
      "it at once with no error anyone sees."),
@@ -1602,12 +1601,22 @@ def check_hooks_all_wired_and_executable() -> None:
         if path.exists():
             check(os.access(path, os.X_OK),
                   f"Hook {path.name} is not executable, so it silently no-ops while reading as protection.")
-    joined = " ".join(cmds)
+    sys.path.insert(0, str(ROOT / "contracts"))
+    from config_contracts import CONTRACTS
+    wired = {Path(cmd.split()[0]).name for cmd in cmds}
     for p in (ROOT / "hooks").glob("*"):
         if p.suffix not in (".sh", ".py") or p.name.endswith(".test.py"):
             continue
-        check(p.name in joined,
-              f"hooks/{p.name} exists but settings.json never references it. Either wire it or delete it.")
+        activation = CONTRACTS.get(f"hooks/{p.name}", {}).get("activation", {})
+        if activation.get("mode") == "manual":
+            check(p.name not in wired, f"Manual helper {p.name} was registered as an automatic hook.")
+            check(os.access(p, os.X_OK), f"Manual helper {p.name} is not executable.")
+            result = subprocess.run([str(p), *activation["check_args"]], input="", text=True,
+                                    capture_output=True, timeout=10)
+            check(result.returncode == 0 and result.stdout.strip() == activation["expected"],
+                  f"The declared manual check for {p.name} failed.")
+        else:
+            check(p.name in wired, f"hooks/{p.name} has no registered hook or declared manual check.")
 
 
 def check_hooks_settings_json_is_valid() -> None:
@@ -3324,8 +3333,13 @@ def check_config_repair_timing_has_one_owner() -> None:
                      "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
                      "skills/sk/skills/agent-config-update/SKILL.md"):
         check(wording in read(relative), relative + " does not point at rules/self-healing-config.md for repair timing")
-    check(read("hooks/intent-ledger.sh").count(wording) == 2,
-          "hooks/intent-ledger.sh needs the repair-timing wording in both its UserPromptSubmit and Stop texts")
+    ledger = read("hooks/intent-ledger.sh")
+    submit_branch = ledger.split("\nsubmit)\n", 1)[1].split("\n  ;;", 1)[0]
+    check(ledger.count(wording) == 1 and wording in submit_branch,
+          "Ledger intake must direct repair timing to its canonical owner exactly once.")
+    stop_commands = [h["command"] for group in settings()["hooks"]["Stop"] for h in group["hooks"]]
+    check(stop_commands == ["$HOME/.agents/bin/obligations.py hook"],
+          "Repair bookkeeping must not be registered on Stop.")
 
 
 def check_automatic_config_repair_lifecycle() -> None:

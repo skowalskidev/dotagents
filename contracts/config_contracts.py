@@ -3382,7 +3382,8 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/bare-reference-guard.py": {
         "mission": "Link advice helps readers open referenced work without interrupting delivery or requiring a rewrite.",
-        "purpose": "Optional Stop advisory, silent by default, using only the final assistant payload text.",
+        "purpose": "Manual link check and shared reader for the final assistant payload text.",
+        "activation": {"mode": "manual", "check_args": ["--check", "-"], "expected": "ok"},
         "criteria": [
             "BARE_REFERENCE_ADVISORY=1 opts in to at most one diagnostic line on stderr; every hook and --check call exits 0, with no blocking decision, additionalContext, transcript read or state marker.",
             "One linked mention covers the same PR/issue number or ticket key anywhere in the message; code spans, code blocks, quoted hook/tool output, markdown link labels and URLs are exempt.",
