@@ -181,11 +181,17 @@ def standing_policy(text):
         # state its recurrence, or describe a standing priority, route or obligation.
         recurring = re.match(r'^(?:to )?(?:always|never|every|whenever|from now on|as a rule|by default)\b', directive)
         noun = r"[a-z][\w'-]*(?: [a-z][\w'-]*){0,5}"
-        relation = re.fullmatch(noun + r" (?:first|via .+|(?:go|belong) (?:in|into|to) .+|(?:must|should) .+)", directive)
-        reported = re.search(r"\b(?:said|told|asked|reported|used to)\b", directive)
-        bounded = re.search(r"\b(?:this|that|these|those|today|tomorrow|tonight|just once|until|yesterday)\b", directive)
-        if (not recurring and not relation or reported or bounded
-                or re.match(r"^(?:about|how|whether|he|she|they|we were|you were)\b", directive)):
+        relation = re.fullmatch(r"(?P<subject>" + noun + r") (?:first|via .+|(?:go|belong) (?:in|into|to) .+|(?:must|should) .+)", directive)
+        if not recurring:
+            if not relation:
+                return None
+            subject = relation["subject"]
+            if (re.match(r"^(?:about|how|whether|he|she|they)\b", subject)
+                    or re.search(r"\b(?:said|told|asked|reported|used to)\b", subject)):
+                return None
+        deadline = (r"\b(?:until|through|expires?(?: on)?)\s+(?:\d{4}-\d{2}-\d{2}|"
+                    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})\b")
+        if re.search(r"\b(?:today|tomorrow|tonight|just once)\b", directive) or re.search(deadline, directive):
             return None
         flat = directive
     elif not re.match(r'^(?:always|never|from now on|stop asking me)\b',flat) and not re.fullmatch(r'(?:use )?remotes? first', flat):

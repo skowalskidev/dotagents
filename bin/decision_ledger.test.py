@@ -601,10 +601,17 @@ def standing_cases(dl):
         ('remember that setup learnings go into config', 'setup learnings'),
         ('remember secrets via a paste-prompt script', 'secret hand-off'),
         ('remember incident reports via the review inbox', 'incident reports via the review inbox'),
+        ('remember always check that tests pass', 'always check that tests pass'),
+        ('remember always wait until CI passes', 'always wait until ci passes'),
+        ('remember always verify what I asked for', 'always verify what i asked for'),
+        ('remember logs should include what I asked for', 'logs should include what i asked for'),
     ):
         row = dl.standing_policy(text)
         check(row and row['action']=='policy' and row['scope']['class']==category,'remembered policy lost: '+text)
     reminders = ("remember he asked not to merge", "remember he always asked not to merge",
+                 "remember the lead said reviews should go first",
+                 "remember always send reports until Dec 12",
+                 "remember always send reports until 2027-02-10",
                  "remember about the quota: 85% used, resets tomorrow",
                  "remember about the weekly limit: 85% used, resets Dec 12 at 6pm")
     for reminder in reminders:
