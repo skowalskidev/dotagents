@@ -124,8 +124,9 @@ Start a separate process when switching projects. Keep an explicitly chosen mode
 
 Restart the Codex process after changing connector definitions or hook event registrations.
 
-DO keep one human record for both hosts: Codex runs the same `hooks/task-intake.sh` through
-`bin/agent_runtime.py hook UserPromptSubmit`, so Simon's typed exit words and merge orders land in
+Both hosts invoke `hooks/prompt-intake.sh` directly for native UserPromptSubmit. The Codex
+compatibility dispatcher also enters that hook before project lookup. Its catalog includes
+`hooks/task-intake.sh`, so Simon's typed exit words and merge orders land in
 `bin/human_record.py` from either host, and each host's draft check reads it. A Codex line is
 re-verified against the session's rollout under `$CODEX_HOME/sessions`. Run `human_record.py sync`
 with `decision_ledger.py relay-key-sync` when a remote machine drives a session.
