@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression tests for completion, concurrent updates and portable evidence."""
 import copy
+from contextlib import contextmanager
 import importlib.util
 import json
 import html
@@ -28,6 +29,14 @@ try:
     HAVE_PLAYWRIGHT = True
 except ImportError:
     HAVE_PLAYWRIGHT = False
+
+
+@contextmanager
+def workspace_fixture(**kwargs):
+    """Keep root discovery inside this fixture even when TMPDIR has a Git ancestor."""
+    with tempfile.TemporaryDirectory(**kwargs) as name:
+        (Path(name) / '.git').mkdir()
+        yield name
 
 
 def fixture():
@@ -110,8 +119,23 @@ def stop_fake_app(server, thread):
 
 
 class DashboardTests(unittest.TestCase):
+    def test_workspace_fixture_stays_inside_its_boundary_beneath_a_checkout(self):
+        with workspace_fixture() as parent:
+            parent = Path(parent)
+            with workspace_fixture(dir=parent) as nested:
+                root = Path(nested)
+                self.assertEqual(d.workspace_root(root), root.resolve())
+                context = root / '.context'
+                context.mkdir()
+                plan = context / 'existing-plan.md'
+                plan.write_text('```dashboard-state\n' + json.dumps(passed()) + '\n```\n')
+                resumed, _, created = d.initialize(root)
+                self.assertFalse(created)
+                self.assertEqual(resumed, plan.resolve())
+            self.assertFalse((parent / '.context').exists(), 'fixture escaped into its Git ancestor')
+
     def test_init_and_link_from_a_nested_worktree_reuse_the_session_plan(self):
-        with tempfile.TemporaryDirectory() as td:
+        with workspace_fixture() as td:
             base = Path(td).resolve()
             root, nested = base / 'repo', base / 'repo' / '.context' / 'build' / 'wt2'
             root.mkdir()
@@ -133,7 +157,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(list((nested / '.context').glob('*-plan.md')) if (nested / '.context').exists() else [], [])
 
     def test_analysis_lifecycle_is_preserved_and_needs_no_extra_judge(self):
-        with tempfile.TemporaryDirectory() as td:
+        with workspace_fixture() as td:
             root = Path(td)
             (root / '.context').mkdir()
             plan = root / '.context' / 'existing-plan.md'
@@ -185,7 +209,7 @@ class DashboardTests(unittest.TestCase):
         prose = ('# Session task\n\n## Tasks\n\n- Record the approved scope and acceptance criteria.\n'
                  + d.LEGACY_AFTER_RUN_TASK_LINES[0] + '\n\n## Dashboard state\n\n')
         current = d.after_run_section()
-        with tempfile.TemporaryDirectory() as td:
+        with workspace_fixture() as td:
             root = Path(td)
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             (root / '.context').mkdir()
@@ -219,7 +243,7 @@ class DashboardTests(unittest.TestCase):
                 d.update(plan, dropped, updated['revision'])
 
     def test_intake_keeps_deferred_analysis_until_reported(self):
-        with tempfile.TemporaryDirectory() as td:
+        with workspace_fixture() as td:
             root = Path(td)
             plan, _, _ = d.initialize(root, title='Work first', slug='task')
             _, _, state = d.read_plan(plan)
@@ -251,7 +275,7 @@ class DashboardTests(unittest.TestCase):
                 state['sections'][0]['previewUrl'] = value
                 with self.assertRaisesRegex(ValueError, 'previewUrl'):
                     d.validate(state)
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'capture.png').write_bytes(b'capture fixture')
             (base / 'target.html').write_text('<p>Approved target</p>')
@@ -274,7 +298,7 @@ class DashboardTests(unittest.TestCase):
         state['sections'][0]['status'] = 'review'
         with self.assertRaisesRegex(ValueError, 'A review section needs its proposal embedded'):
             d.validate(state)
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'm.html').write_text('<p>Mock</p>')
             state['sections'][0]['target'] = {'kind': 'html', 'label': 'Mock', 'path': 'mockups/m.html', 'source': 'x'}
@@ -283,7 +307,7 @@ class DashboardTests(unittest.TestCase):
             d.validate(state)
 
     def test_export_refuses_unreferenced_mockup_then_succeeds_once_referenced(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             plan = base / 'task-plan.md'
             state = fixture()
@@ -337,7 +361,7 @@ class DashboardTests(unittest.TestCase):
         for section in state['sections']:
             section['previewUrl'] = preview
         try:
-            with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+            with workspace_fixture() as tmp, sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page()
                 page.goto(origin + '/#section=one')
@@ -382,7 +406,7 @@ class DashboardTests(unittest.TestCase):
             self.assertIn(token, source)
 
     def test_app_reinstalls_locked_deps_only_when_the_lockfile_changed(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             app = Path(tmp)
             calls = []
             run = lambda cmd, **kw: calls.append(cmd)
@@ -412,9 +436,8 @@ class DashboardTests(unittest.TestCase):
             d.validate(s)
 
     def test_automatic_intake_creates_one_dashboard_without_loop_options(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
-            (root / '.git').mkdir()
             barrier = threading.Barrier(4)
             results = []
 
@@ -477,7 +500,7 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(ValueError): d.validate(s)
 
     def test_atomic_revision_conflict_and_judge_invalidation(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             p = Path(tmp) / 'task-plan.md'
             s = passed()
             (Path(tmp) / 'target.png').write_bytes(b'fake-png-bytes')
@@ -494,7 +517,7 @@ class DashboardTests(unittest.TestCase):
     def test_update_repairs_a_hand_edited_invalid_section_status(self):
         # A delegated worker once wrote a run phase ("running") as a section status; validate,
         # init and update all failed and the supervisor had to patch the JSON by hand.
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             p = Path(tmp) / 'task-plan.md'
             broken = fixture()
             broken['sections'].append({'id': 'copy-v2', 'title': 'Copy', 'status': 'running',
@@ -522,9 +545,8 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(p.read_text().startswith('NARRATIVE\n'))
 
     def test_add_section_fills_every_required_field_and_keeps_analysis_last(self):
-        with tempfile.TemporaryDirectory() as td:
+        with workspace_fixture() as td:
             root = Path(td)
-            (root / '.git').mkdir()
             plan, _, _ = d.initialize(root)
             run = lambda *args: subprocess.run([sys.executable, str(DASHBOARD_SCRIPT), 'add-section', str(plan), *args],
                                                capture_output=True, text=True)
@@ -557,7 +579,7 @@ class DashboardTests(unittest.TestCase):
                 d.update(plan, broken, broken['revision'])
 
     def test_modes_preserve_plan_identity_and_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             p = Path(tmp) / 'task-plan.md'; s = passed()
             p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
             new = copy.deepcopy(s); new['engine'] = 'ralph'
@@ -566,7 +588,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(len(list(Path(tmp).glob('*-plan.md'))), 1)
 
     def test_assets_inline_and_no_script_breakout(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp); p = base / 'task-plan.md'; s = fixture()
             s['title'] = '</script><script>alert(1)</script>'
             (base/'mock.html').write_text('<h1>v1</h1><script id="spec" type="application/json">{"versions":[1,2]}</script>')
@@ -582,7 +604,7 @@ class DashboardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inside'): d.render(p)
 
     def test_session_record_derives_sources_decisions_artifacts_and_remaining(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             p = base / 'task-plan.md'
             (base / 'mock.html').write_text('<!doctype html><p>Mockup</p>')
@@ -620,7 +642,7 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn('"record"', p.read_text())
 
     def test_link_regenerates_one_canonical_dashboard_and_rejects_ambiguity(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
             context = root / '.context'
             context.mkdir()
@@ -671,7 +693,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(d.discover_plan(root), completed.resolve())
 
     def test_link_and_init_report_an_invalid_plan_instead_of_skipping_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
             context = root / '.context'
             context.mkdir()
@@ -708,7 +730,7 @@ class DashboardTests(unittest.TestCase):
             'malformed fence': '# Plan\n\n```dashboard-state\n{"revision": 1}\n',
         }
         for label, body in bodies.items():
-            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(label), workspace_fixture() as tmp:
                 root = Path(tmp)
                 context = root / '.context'
                 context.mkdir()
@@ -731,7 +753,7 @@ class DashboardTests(unittest.TestCase):
                                  ['notes-plan.md', 'session-plan.md'])
 
     def test_unrelated_plan_file_without_dashboard_trace_is_still_skipped(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
             context = root / '.context'
             context.mkdir()
@@ -745,7 +767,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(d.discover_plan(root), plan)
 
     def test_serve_attaches_when_healthy_registers_and_writes_receipt(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             plan = base / 'task-plan.md'
             state = fixture()
@@ -783,7 +805,7 @@ class DashboardTests(unittest.TestCase):
                 stop_fake_app(server, thread)
 
     def test_serve_starts_app_when_not_healthy(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             plan = base / 'task-plan.md'
             state = fixture()
@@ -817,9 +839,8 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(receipt['port'], port)
 
     def test_link_prints_dashboard_url_only_when_healthy_and_registered(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
-            (root / '.git').mkdir()
             context = root / '.context'
             context.mkdir()
             plan = context / 'demo-plan.md'
@@ -861,7 +882,7 @@ class DashboardTests(unittest.TestCase):
                 stop_fake_app(server, thread)
 
     def test_stop_unregisters_without_killing_when_other_plans_remain(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             plan = base / 'task-plan.md'
             state = fixture()
@@ -902,7 +923,7 @@ class DashboardTests(unittest.TestCase):
                 stop_fake_app(server, thread)
 
     def test_stop_kills_app_when_no_plans_remain_and_pid_command_matches(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             plan = base / 'task-plan.md'
             state = fixture()
@@ -943,9 +964,8 @@ class DashboardTests(unittest.TestCase):
                 stop_fake_app(server, thread)
 
     def test_handoff_stamps_manifest_and_resolves_back_same_machine(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
-            (root / '.git').mkdir()
             context = root / '.context'
             context.mkdir()
             plan = context / 'demo-plan.md'
@@ -986,7 +1006,7 @@ class DashboardTests(unittest.TestCase):
             self.assertNotEqual(plain.returncode, 0)
 
     def test_invalid_update_does_not_advance_plan(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             p = Path(tmp)/'task-plan.md'; s = fixture()
             p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
             original = p.read_bytes()
@@ -995,7 +1015,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(p.read_bytes(), original)
 
     def test_missing_asset_and_multiple_blocks_fail(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             p = Path(tmp)/'task-plan.md'; s = fixture()
             s['sections'][0]['target'] = {'kind': 'image','label': 'Missing','path': 'missing.png','source': 'Capture'}
             block = '```dashboard-state\n'+json.dumps(s)+'\n```\n'
@@ -1026,7 +1046,7 @@ class DashboardTests(unittest.TestCase):
         d.validate(s)
 
     def test_public_spec_links_get_href_and_bytes_missing_and_escaping_fail(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'report.txt').write_text('the full report content')
             s = fixture()
@@ -1049,7 +1069,7 @@ class DashboardTests(unittest.TestCase):
                 d.public_spec(plan)
 
     def test_linked_file_is_not_inlined_regardless_of_size(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             marker = 'LINKED-FILE-MARKER-' + 'x' * 200
             (base / 'source.py').write_text(marker)
@@ -1065,7 +1085,7 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn('text', public)
 
     def test_unlinked_lists_only_genuinely_unreferenced_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'linked.txt').write_text('referenced through links')
             (base / 'orphan.txt').write_text('nobody points at this one')
@@ -1088,7 +1108,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(entry['bytes'], (base / 'orphan.txt').stat().st_size)
 
     def test_artifact_scans_prune_before_descent_and_retain_nested_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             retained = {'walk/site/report.txt', 'walk/site/build/evidence.txt',
                         'walk/site/dist/result.txt', 'walk/attachments/note.txt'}
@@ -1122,7 +1142,7 @@ class DashboardTests(unittest.TestCase):
                     d.export_dashboard(plan)
 
     def test_artifact_scans_do_not_follow_symlinks_outside_the_plan(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             root = Path(tmp)
             base = root / 'context'
             base.mkdir()
@@ -1137,7 +1157,7 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(truncated)
 
     def test_unlinked_cap_keeps_global_lexical_order_across_directory_prefixes(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             names = ['a/inner.txt', 'a.txt', 'a-/inner.txt', 'a0.txt', 'a/z/result.txt',
                      'a/z.txt', 'a!/inner.txt', 'a!/nested/result.txt']
@@ -1151,7 +1171,7 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(truncated)
 
     def test_unlinked_discovery_stops_before_later_trees_and_file_metadata(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             early = base / 'a'
             early.mkdir()
@@ -1184,7 +1204,7 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(truncated)
 
     def test_unlinked_truncation_requires_an_extra_eligible_unreferenced_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             for index in range(3):
                 (base / f'{index}.txt').write_text('evidence')
@@ -1206,7 +1226,7 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(truncated)
 
     def test_task_record_artifacts_include_links_with_link_role(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'data.csv').write_text('a,b\n1,2\n')
             s = fixture()
@@ -1221,7 +1241,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(link_artifacts[0]['path'], 'data.csv')
 
     def test_export_accepts_previews_html_referenced_only_through_links(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             plan = base / 'task-plan.md'
             s = fixture()
@@ -1245,7 +1265,7 @@ class DashboardTests(unittest.TestCase):
         """Work in progress floats to the top: a plan with sections in done, todo, review order
         must show the review section first in the sidebar while it keeps its original number 03,
         and every embedded asset (an image here) offers an 'Open in new tab' link."""
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
             state = fixture()
@@ -1282,7 +1302,7 @@ class DashboardTests(unittest.TestCase):
         """An html asset is inlined (srcdoc), so the viewer had no way to open it outside the
         modal. "Open in new tab" must open a fresh tab whose document is the asset's own html,
         from the modal's header and from the panel caption."""
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'mock.html').write_text('<!doctype html><html><head><title>Mock tab</title></head><body><main id="mock-root">Mock content</main></body></html>')
             p = base / 'task-plan.md'
@@ -1318,7 +1338,7 @@ class DashboardTests(unittest.TestCase):
         and the dialog's overflow:hidden clipped whatever an embedded self-fitting page (the
         mockup shell) rendered past that lie. The iframe must now fill its bounded flex
         container at true 1:1 size on any modal size, so its innerHeight is never a lie."""
-        with tempfile.TemporaryDirectory() as tmp:
+        with workspace_fixture() as tmp:
             base = Path(tmp)
             (base / 'mock.html').write_text('<!doctype html><html><body>Mock content</body></html>')
             p = base / 'task-plan.md'
