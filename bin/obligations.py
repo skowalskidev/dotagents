@@ -435,18 +435,53 @@ def reported_symptom(prompt):
 
 def capture_symptom(snapshot, prompt):
     report = reported_symptom(prompt)
-    if not snapshot.sid or not report:
+    if not snapshot.sid or not report or CANCEL_SYMPTOM.fullmatch(prompt.strip()):
         return
     ident = symptom_id(snapshot.sid, report)
     with store_lock(snapshot.root, blocking=False):
         item = store_state(snapshot.root)[0].get(ident)
-        if item and item['state'] == 'open' and not item.get('successes'):
-            return
-        row = (dict(t='recurrence', id=ident, evidence=report) if item else
-               dict(t='open', id=ident, source='symptom', session=snapshot.sid,
-                    item=report, owner=snapshot.terminal or 'orchestrator', required=3, surface='reported surface',
-                    next='Bind the reported live surface and check owner', pr=''))
+        if item:
+            diagnosis = item.get('diagnosis') or {}
+            offset = None
+            if diagnosis:
+                try:
+                    stat = Path(item['live_log']).stat()
+                    if (stat.st_dev, stat.st_ino) == (diagnosis['device'], diagnosis['inode']):
+                        offset = max(item['offset'], stat.st_size)
+                except OSError:
+                    pass
+            if item['state'] == 'open' and not item.get('successes') and offset == item.get('offset'):
+                return
+            row = dict(t='recurrence', id=ident, evidence=report, offset=offset)
+        else:
+            row = dict(t='open', id=ident, source='symptom', session=snapshot.sid,
+                       item=report, owner=snapshot.terminal or 'orchestrator', required=3, surface='reported surface',
+                       next='Bind the reported live surface and check owner', pr='')
         append_locked(snapshot.root, row)
+
+
+CANCEL_SYMPTOM = re.compile(r"(?:please\s+)?(?:cancel(?: verification(?: for)?)?|stop tracking)\s+(.+?)[.!]?", re.I)
+
+
+def capture_cancellation(snapshot, prompt):
+    """An explicit instruction from the current native human input cancels only its named symptom."""
+    match = CANCEL_SYMPTOM.fullmatch(prompt.strip())
+    if not match or not snapshot.transcript:
+        return
+    target = match[1].strip().strip('"')
+    ident = target if re.fullmatch(r's[0-9a-f]{12}', target) else symptom_id(snapshot.sid, target)
+    payload = dict(session_id=snapshot.sid, transcript_path=snapshot.transcript)
+    receipt = unanswered_input(payload, expected=prompt.strip())
+    if not receipt:
+        return
+    with store_lock(snapshot.root, blocking=False):
+        item = store_state(snapshot.root)[0].get(ident, {})
+        if item.get('source') != 'symptom' or item.get('session') != snapshot.sid or item['state'] == 'cancelled':
+            return
+        if any(r.get('t') == 'cancel' and r.get('input') == receipt for r in store_rows(snapshot.root)):
+            return
+        return append_locked(snapshot.root, dict(t='cancel', id=ident, session=snapshot.sid, input=receipt,
+                                         transcript=snapshot.transcript, evidence=prompt.strip()))
 
 
 def append_locked(root, row):
@@ -462,6 +497,8 @@ def live_event(root, args):
         item = store_state(root)[0].get(args.id, {})
         if item.get('source') != 'symptom':
             raise SystemExit('expected a registered symptom id')
+        if item['state'] == 'cancelled':
+            raise SystemExit('verification was cancelled by the reporter')
         if not item.get('live_log'):
             raise SystemExit('bind the live log and owner with symptom first')
         log = Path(item['live_log'])
@@ -520,8 +557,16 @@ def store_state(root):
                     previous["state"] = "superseded"
                 report_threads[key] = r["id"]
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
-        elif t == 'recurrence' and r['id'] in items and items[r['id']].get('source') == 'symptom':
-            items[r['id']].update(state='open', successes=0, since=r['ts'], recurrence=r['ts'])
+        elif t in ('recurrence', 'reowner', 'cancel') and items.get(r['id'], {}).get('source') == 'symptom':
+            item = items[r['id']]
+            if t == 'reowner':
+                item['owner'] = r['owner']
+            elif t == 'cancel':
+                item.update(state='cancelled', cancellation=r, since=r['ts'])
+            else:
+                item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'))
+                if r.get('offset') is None:
+                    item.pop('diagnosis', None)
         elif t in ('diagnose', 'observe'):
             item = items.get(r['id'], {})
             if item.get('source') != 'symptom':
@@ -1960,7 +2005,7 @@ def latest_final(path, sid):
     return None
 
 
-def unanswered_input(payload):
+def unanswered_input(payload, expected=None):
     """Identify the latest native human input only when this turn lacks a final."""
     path = payload.get("transcript_path")
     sid = payload.get("session_id")
@@ -1989,11 +2034,15 @@ def unanswered_input(payload):
                 words = NOT_SIMON.sub("", native.get("message") or "").strip()
                 if not words or PEER_OPENER.search(words) or words.startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")):
                     return ""
+                if expected is not None and words != expected:
+                    return ""
                 return native.get("turn_id") or row.get("timestamp") or ""
         if row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "user":
             content = native.get("content") or []
             words = NOT_SIMON.sub("", "\n".join(p.get("text", "") for p in content if p.get("type") == "input_text")).strip()
             if words and not PEER_OPENER.search(words) and not words.startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")):
+                if expected is not None and words != expected:
+                    return ""
                 return native.get("id") or row.get("timestamp") or ""
             continue
         if row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "assistant" and native.get("phase") == "final_answer":
@@ -2029,6 +2078,8 @@ def unanswered_input(payload):
         if ((not words and not image) or words.startswith("SESSION WAKE [") or
             (PEER_OPENER.search(words) and not (image or re.match(r"^\[Image\s*#?\d+\]", words, re.I)))):
             continue
+        if expected is not None and (words != expected or content.strip() != expected):
+            return ""
         return row.get("uuid") or ""
     return ""
 
@@ -2052,7 +2103,10 @@ def hook(payload):
     reconcile_replies(root, _ledger_text(root), payload)
     snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
     if ev == "UserPromptSubmit":
-        capture_symptom(snapshot, str(payload.get("prompt") or ""))
+        prompt = str(payload.get("prompt") or "")
+        capture_symptom(snapshot, prompt)
+        if capture_cancellation(snapshot, prompt):
+            snapshot.refresh()
     if str(payload.get("prompt") or "").startswith("SESSION WAKE ["):
         snapshot.observe()
         reconcile_obligations(snapshot)
@@ -2650,7 +2704,7 @@ def main(argv):
     symptom.add_argument("--surface", required=True)
     symptom.add_argument("--live-log", required=True)
     symptom.add_argument("--owner", required=True)
-    symptom.add_argument("--required", type=int, default=3)
+    symptom.add_argument("--required", type=int, help="default: preserve the existing count, or 3 for a new report")
     symptom.add_argument("--root")
     symptom.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     diagnosis = sub.add_parser("diagnose")
@@ -2758,19 +2812,23 @@ def main(argv):
             print(out)
         return 0
     if a.cmd == 'symptom':
-        if a.required < 1 or not all(x.strip() for x in (a.item, a.owner, a.surface)):
+        if (a.required is not None and a.required < 1) or not all(x.strip() for x in (a.item, a.owner, a.surface)):
             raise SystemExit('a symptom, owner, surface and positive observation count are required')
         root = _root(a.root)
         ident = symptom_id(a.session, a.item)
         with store_lock(root):
             old = store_state(root)[0].get(ident, {})
-            if (old.get('surface'), old.get('live_log'), old.get('owner'), old.get('required')) == (
-                    a.surface, str(Path(a.live_log).resolve()), a.owner, a.required):
+            required = a.required if a.required is not None else old.get('required', 3)
+            if (old.get('surface'), old.get('live_log'), old.get('required')) == (
+                    a.surface, str(Path(a.live_log).resolve()), required):
+                if old['owner'] != a.owner:
+                    append_locked(root, dict(t='reowner', id=ident, owner=a.owner))
+                    old['owner'] = a.owner
                 print(json.dumps(old))
                 return 0
             row = dict(t='open', id=ident, source='symptom', session=a.session, item=a.item,
                        surface=a.surface, owner=a.owner, live_log=str(Path(a.live_log).resolve()),
-                       required=a.required, pr='', next='Verify consecutive live observations on '+a.surface)
+                       required=required, pr='', next='Verify consecutive live observations on '+a.surface)
             print(json.dumps(append_locked(root, row)))
         return 0
     if a.cmd in ('diagnose', 'observe'):

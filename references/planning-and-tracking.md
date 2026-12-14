@@ -803,6 +803,12 @@ without a real opportunity to reproduce the symptom proves nothing. A deployed f
 than N consecutive successes stays **landed, unverified**. Name the owner and next observation.
 A premature completion claim leaves the item open. Its owner, surface and count appear as quiet
 context on the next prompt or session start. The same finding appears again only when it changes.
+Reassign the live-check owner with the same report, session, surface and live log. An owner change
+preserves the diagnosis, required count and observed progress. A fresh report resets the streak
+and advances the baseline past existing surface records. If the log is unavailable or rotated,
+establish a fresh diagnosis baseline. Simon can cancel a named verification by typing “cancel
+verification for <symptom ID or exact report>”. The native input identifies the cancellation, which
+retires the item independently of verified recovery.
 The final report names the symptom ID, causal chain, supporting records and live results. This
 completion check grants no production permissions.
 

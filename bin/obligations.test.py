@@ -771,6 +771,40 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
           'decision' not in json.loads(guidance), 'unverified claim yields quiet owner and progress on next intake')
     check('landed, unverified' not in ob.hook(prompt), 'unchanged proof notice is silent')
 
+    # A reported recurrence also moves the byte boundary when the current clean count is already zero.
+    for _ in range(2):
+        offset = live.stat().st_size
+        with live.open('a') as f:
+            f.write('historical clean submit\n')
+        ob.capture_symptom(proof_snapshot, report)
+        check(rejected('observe', ident,'gone','--offset',str(offset),'--quote','clean submit'),
+              'a pre-recurrence but previously uncounted record cannot prove current recovery')
+    # A hand-off changes responsibility without restarting proof already collected.
+    observation('gone', 'successful after handoff')
+    prior = item()
+    command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
+            '--owner', 'next-checker')
+    current = item()
+    check(current['owner']=='next-checker' and all(current.get(k)==prior.get(k) for k in ('diagnosis','offset','successes')),
+          'owner hand-off preserves baseline, diagnosis and one clean observation')
+    cancel = 'Cancel verification for '+ident
+    frame = dict(type='user', uuid='cancel-proof', timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
+                 promptSource='typed', turnOrigin='human', origin={'kind':'human'}, message={'content':cancel})
+    write_native([dict(frame, origin={'kind':'peer'})])
+    ob.hook(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'a peer or an agent-supplied claim of cancellation cannot cancel verification')
+    write_native([frame])
+    ob.hook(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='cancelled' and item().get('cancellation',{}).get('input')=='cancel-proof',
+          'native explicit cancellation is distinct from verified recovery')
+
+    check(item()['state']=='cancelled' and not any(r['id']==ident for r in ob.collect(root,session='proof',facts={})[0])
+          and rejected('diagnose', ident, '--cause','restate cause','--evidence-file',str(live),'--line','1'),
+          'cancellation retires reminders and prevents verification work from silently resuming')
+    ob.capture_symptom(proof_snapshot, report)
+    ob.hook(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'an old native cancellation receipt cannot cancel a subsequent recurrence')
+
 # A normal prompt folds the store once and spends no live observation budget.
 r = fixture(pr='')
 with patch.object(ob, "store_state", wraps=ob.store_state) as folds, patch.object(ob.ObligationSnapshot,"observe") as observe:
