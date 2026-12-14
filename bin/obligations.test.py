@@ -1071,6 +1071,30 @@ with tempfile.TemporaryDirectory() as tmp:
         check(ret.returncode==0 and not spill.exists() and ledger.read_bytes()==original
               and all(json.loads(line).get("hookSpecificOutput") for line in ret.stdout.splitlines()),
               "real context entry archives a peer-only spill and emits only native context")
+        # A different native input owns a pending canonical append while the old peer spill is retired.
+        lock.mkdir()
+        intake.fast_submit(event)
+        pointer, = intake.pending_dir("fast").glob("*.json")
+        lock.rmdir()
+        receipt = pointer.read_bytes()
+        spill.write_text(sample)
+        archive_before = set(archive.iterdir())
+        pointer_data = json.loads(receipt)
+        intake.save_pointer(pointer, dict(pointer_data,target=str(spill),position=0,length=20))
+        intake.archive_peer_spill(payload)
+        check(spill.exists() and set(archive.iterdir())==archive_before,
+              "an interrupted writer can still verify its byte receipt against this spill")
+        pointer.write_bytes(receipt)
+        intake.archive_peer_spill(payload)
+        moved = set(archive.iterdir()) - archive_before
+        check(not spill.exists() and len(moved)==1 and next(iter(moved)).read_bytes()==sample.encode()
+              and pointer.read_bytes()==receipt and ledger.read_bytes()==original and gates()==4,
+              "independent human input keeps its gate closed while peer-only spill bytes archive exactly once")
+        pointer_data["at"] -= 3
+        intake.save_pointer(pointer,pointer_data)
+        intake.recover(event)
+        check(not pointer.exists() and ledger.read_text().count(human)==2 and gates()==0,
+              "the pending human input recovers once through its canonical writer after peer archival")
         # An interrupted foreground lookup leaves only a transcript pointer and content digest.
         trace = repo / "native.jsonl"
         ask = "Preserve this request across the foreground deadline"

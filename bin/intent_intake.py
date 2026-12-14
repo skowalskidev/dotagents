@@ -233,10 +233,23 @@ def archive_peer_spill(payload):
     try:
         with spill_lock(spill, wait=False):
             if (not target.is_file() or target.is_symlink() or not spill.is_file() or spill.is_symlink()
-                    or spill.stat().st_nlink != 1 or directory.is_symlink() or any(pending_dir(sid).glob("*.json"))):
+                    or spill.stat().st_nlink != 1 or directory.is_symlink()):
                 return
             lock.mkdir()
             try:
+                # Recovery verifies an interrupted append by its original file and byte range.
+                # Other pending inputs keep their own guard closed independently of this spill.
+                for pointer in pending_dir(sid).glob("*.json"):
+                    try:
+                        record = json.loads(pointer.read_bytes())
+                    except FileNotFoundError:
+                        continue
+                    if not isinstance(record, dict):
+                        return
+                    receipt_target = record.get("target")
+                    if receipt_target is not None and (not isinstance(receipt_target,str)
+                                                       or Path(receipt_target).resolve() == spill.resolve()):
+                        return
                 if spill.stat().st_size > MAX_PEER_SPILL_BYTES:
                     return
                 with spill.open("rb") as source:
