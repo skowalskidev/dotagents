@@ -116,6 +116,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from outbound_message import rendered_table_problems
 
 # The PR body's section headings, in body order. Key = gate row name, value = canonical heading.
 SECTIONS = {
@@ -1088,7 +1090,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     title, brief: the PR title and any ticket or brief text; naming a port there owes the Parity section.
     """
-    missing = []
+    missing = rendered_table_problems(body, body_html)
     found, order = sections(body)
     heads = [text for _, text, _ in order]
     matrix = found.get("Test matrix")
@@ -1402,16 +1404,40 @@ def evidence_carries(commits, named, files_of):
     return True, ""
 
 
-def merge_ordered(repo, pr, root=None):
+def class_evidence_order(repo, pr, head, root=None):
+    """An evidence waiver binds to the current repository, PR and immutable head."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import decision_ledger
+        root = decision_ledger.root_of(root or os.getcwd())
+        facts = gh("pr", "view", str(pr), "--repo", repo, "--json", "number,url,headRefOid,files,changedFiles")
+        order = decision_ledger.class_order_for(root, str(pr), facts, repo=repo, head=head)
+        if order and order.get('action') == 'merge':
+            guard = decision_ledger._guard()
+            state = decision_ledger.policy_states(root, repo)
+            control = guard.policy_native_control({}, root, repo, str(pr), state, pr=facts)
+            if control and not control[1] and control[0] >= guard._aware(order.get('ts')):
+                return None
+        return order if order and order.get("action") == "merge" and order.get("verified") else None
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        return None
+
+
+def merge_ordered(repo, pr, root=None, head=None, classes=True):
     """True when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
     prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import decision_ledger
-        bare = getattr(decision_ledger, "binds_nothing", lambda quote: False)
-        state = decision_ledger.replay(decision_ledger.root_of(root or os.getcwd()))
+        root=decision_ledger.root_of(root or os.getcwd())
+        standard=class_evidence_order(repo, pr, head, root) if classes and head else None
+        if standard:return standard
+        import monitoring_only
+        if monitoring_only.origin_slug(root).lower() != repo.lower():
+            return bool(decision_ledger.relayed_for(str(pr), repo))
+        state = decision_ledger.replay(root)
         if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-               and not bare(d.get("quote", "")) for d in state.values()):
+               and not decision_ledger.orders_nothing(d.get("quote", "")) for d in state.values()):
             return True
         return bool(decision_ledger.relayed_for(str(pr), repo))
     except Exception:
@@ -1436,7 +1462,8 @@ def evidence_waiver(missing, body, ordered):
     shots = sections(body)[0].get("Screenshots") or ""
     no_surface = bool(shots) and (NO_SURFACE.search(shots) or reasoned_na(shots)) and not re.search(
         r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I)
-    if not (SIMON_WALK.search(prose_mask(body)) or no_surface):
+    standard=isinstance(ordered,dict) and ordered.get('standard_change') is True
+    if not (standard or SIMON_WALK.search(prose_mask(body)) or no_surface):
         return list(missing), []
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS]
     return [m for m in missing if m not in waived], waived
@@ -1444,7 +1471,7 @@ def evidence_waiver(missing, body, ordered):
 
 def carry_for(repo, pr, head):
     """carry(named) for check_body, or None when Simon has not ordered the PR merged."""
-    if not head or not merge_ordered(repo, pr):
+    if not head or not merge_ordered(repo, pr, classes=False):
         return None
     cache = {}
 
@@ -1553,6 +1580,9 @@ def main():
                     help="a file holding the ticket or brief text (repeatable); naming a port there owes ## Parity")
     ap.add_argument("--feedback-count", action="store_true",
                     help="print the PR's reviews, review comments and non-bot comments, then exit")
+    ap.add_argument("--class-evidence-waiver", action="store_true",
+                    help="check the evidence-only stage waiver for an exact current class-policy head")
+    ap.add_argument("--head", help="full current PR commit for --class-evidence-waiver")
     args = ap.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         print(f"pr-landing-gate: usage: --repo must be owner/name, got {args.repo}", file=sys.stderr)
@@ -1563,6 +1593,13 @@ def main():
         except RuntimeError as err:
             print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
             return 2
+        return 0
+    if args.class_evidence_waiver:
+        if not re.fullmatch(r"[0-9a-f]{40}", args.head or ""):
+            return 2
+        if not class_evidence_order(args.repo, args.pr, args.head):
+            return 1
+        print(f"CLASS_EVIDENCE_WAIVER:{args.repo}#{args.pr}@{args.head}")
         return 0
     try:
         body, body_html, unresolved, modified, installed, head, native, changed, title = fetch(args.repo, args.pr)
@@ -1578,10 +1615,12 @@ def main():
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head), title, brief)
     missing += check_evidence_comments(comments, author, body)
-    missing, waived = evidence_waiver(missing, body, bool(missing) and merge_ordered(args.repo, args.pr))
+    ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
+    missing, waived = evidence_waiver(missing, body, ordered)
     for row in waived:
-        print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: Simon's logged merge order, "
-              "and he walked it or it has no visible surface)")
+        why = ("standing standard-change policy " + ordered['id'] if isinstance(ordered, dict) else
+               "Simon's logged merge order and his walk or no visible surface")
+        print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: {why})")
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:

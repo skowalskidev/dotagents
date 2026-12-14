@@ -31,7 +31,9 @@ Simon's "cancel" means close.
 - **Merge only when nothing needs Simon.** Anything that needs his eyes, a decision or his validation
   (a design call, a product trade-off, an unknown) is a FLAG; that PR stops unmerged.
 - A later hold ("wait", "hold #N", "don't merge") stops that PR. A delegated worker never merges or closes:
-  it returns its verdict to the session Simon typed in.
+  it returns its verdict to the session Simon typed in. Record its stage receipts and exact-head gate
+  through the existing hook into `.context/worker-ship-evidence.md`, per `references/git-pr-deploy.md`.
+  Its MERGE verdict alone is no gate receipt, and it records no waiver or supervisor-ledger entry.
 - Production writes beyond the merged PR's own Deploy TLDR, and any paid call, keep their own approvals
   (`rules/connectors.md` § Prod / live safety, `rules/spend-approval.md`).
 

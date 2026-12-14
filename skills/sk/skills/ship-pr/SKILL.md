@@ -86,6 +86,11 @@ affected on deploy:
 
 ## The rest of the body
 
+- DO follow `references/tldr-report-formats.md` § Data table for every template table. Run
+  `bin/outbound_message.py check-pr-markdown <body-file> --context <OWNER/REPO>` before each write;
+  the fetched `pr-landing-gate.py` checks GitHub-rendered HTML too. Flag missing rendered tables,
+  never a blank-line style difference that GitHub renders correctly.
+
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one
