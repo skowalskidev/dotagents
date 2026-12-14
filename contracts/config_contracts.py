@@ -2329,6 +2329,7 @@ CONTRACTS: dict[str, dict] = {
                    "writes and commits, then closes the gaps between them, looping until the "
                    "journeys hold.",
         "criteria": [
+            "Follow-up PRs read original parent outlines, accepted criteria, reviewer briefs and earlier Simon asks; carry every source-tagged clause into the feature thread and independent verdict table. Current-result test or inspected screenshot proof covers each before ready or any preview hand-off; a newest brief or green parent alone never replaces the baseline (followup-feature-inherits-accepted-criteria).",
             "Use existing baseline evidence, diagnose specific uncertainty only, and schedule final execution after all gap fixes; preserve the native simulator default and evidence-reuse requirements.",
             "Reads references/tldr-report-formats.md for the three shapes; owns orchestration only.",
             "Reports on a branch against its base OR on uncommitted work in progress, says which, "
@@ -3719,12 +3720,22 @@ CONTRACTS: dict[str, dict] = {
             "Takes a repo's class (the wrong-login warning) and profile from bin/boundaries.py; names the profile only when the overlay declares `profiles` (hooks/session-identity.test.py).",
         ],
     },
+    "bin/feature_criteria.py": {
+        "mission": "A follow-up proves every accepted feature clause before ready or preview hand-off, including clauses absent from its newest brief.",
+        "purpose": "Retains source-tagged feature baselines in private Git-common metadata and checks current-head per-clause artifacts through one shared owner.",
+        "criteria": [
+            "Capture unions known parent and feature clauses by stable ID under a lock and atomic mode-600 write; a changed existing clause or unavailable parent is refused, never silently replaced. Private data survives worktree removal and crosses machines only in a repository-bound baseline export (feature_criteria.test.py).",
+            "Check requires every inherited clause exactly once with met verdict, test or screenshot method, current full head and a nonempty matching-hash artifact within the checkout. Missing baseline in required mode, stale head, changed artifact and duplicate IDs refuse. A later accepted clause also invalidates an earlier ready claim (feature_criteria.test.py).",
+            "Delegated capture refuses; worker checks read exported criteria without changing the parent registry, plan or intent ledger. The #1965 progress-bar omission fails reconciliation and gate PASS despite the follow-up watch proof, then passes with both proofs (feature_criteria.test.py).",
+        ],
+    },
     "hooks/intent-ledger.sh": {
         "mission": "Every ask Simon makes survives verbatim, so no plan finishes with a point silently missing.",
         "purpose": "Records complete redacted asks, prompts gauntlet updates and checks reconciliation freshness at hand-back.",
         "criteria": [
+            "Supervisor note feature captures source-tagged accepted criteria in one private repository-bound feature thread. Known parents and prior clauses remain across worktrees; reconciliation and gate PASS require current-head per-clause test or screenshot proof from feature_criteria.py. Workers only read exported baselines and return proof; no supervisor records or human merge authority change (feature_criteria.test.py).",
             "Delegated workers record ship stage/design/gate-list evidence and PASS/BLOCKED gates only in ignored worker-ship-evidence.md in their current checkout; they write no asks, plan or intent ledger and cannot record N/A waivers. The same tier, required-stage, PR-body and exact-head CI checks remain. The remote gate reader resolves the branch worktree and reads this evidence, preserving head/tier/time/fences/vetoes and parent-only merge approval (config-contract ship gate and git-commit-guard tests, #2072 pattern).",
-            "A prompt waits at most 1 s for the ledger lock (LOCK_TRIES) and then appends to its own side file; note, gate and receipt wait 10 s (AGENT_LOCK_TRIES), because a refusal there loses the record (bin/pr-landing-gate.test.py lock case).",
+            "On ledger contention a native human input retains its durable pointer for canonical retry. Other inputs use the serialized per-session spill. Deferred context archives a complete peer-only spill byte-for-byte inside the ignored ledger directory. Stamped reads and gates decline unresolved inputs. Note, gate and receipt retain their 10 s lock wait (bin/obligations.test.py and bin/pr-landing-gate.test.py).",
             "Records no ask for a submit carrying AGENT_SESSION_RESUMED=1: that prompt is an automated resume's, never Simon's words.",
             "The only hook that writes into a project, because the record has to sit beside the "
             "branch it describes. That inversion is the risk, so the refusals ARE the contract: "
@@ -3742,7 +3753,7 @@ CONTRACTS: dict[str, dict] = {
             "(with `--since <ts>`, every ask from that second, RS-separated).",
             "Combine simultaneous submit notices into one valid hook JSON document for native host parsing.",
             "`note design` appends only board: <absolute path> or 'design source: none, <why>' lines; gate PASS refuses an ask matching DESIGN_ASK_RE with no design note, a noted board without a Verdict: PASS report, and passes each board to the landing gate.",
-            "Stay silent and write nothing for a delegated worker (AGENT_DELEGATED_WORKER=1) in every mode.",
+            "Stay silent and write no asks, plan, reconciliation or feature registry for a delegated worker (AGENT_DELEGATED_WORKER=1); its separately scoped ship evidence remains available.",
             "`note learning` appends only a body holding 'session learning: done' or 'session learning: skipped', and only when the asks since the previous learning note approve or skip it: an ask naming go, skip, learning, config or self-improvement (typos included) goes to the Haiku step (kind learning-go), whose verdict decides, so a go on its own line of a numbered reply or a typo'd 'self imrpove' request passes and 'go ahead and merge' never does; with no verdict the keyword rule stands (a bare go or skip, or naming the session or config learning). A note holding 'needs Simon: none' also passes when no ask follows the newest reconcile note and that note holds no '-> open:' or '-> blocked:' verdict (the unasked learning of a finished session). Only ask records reach it, never peer, plan or assistant text; a note of any kind holding a learning heading is refused. `learning-count` prints N read-only.",
             "Redacts credential-shaped values at capture with the regex from dotfiles/secret-scan.sh, "
             "character for character. A divergent copy is the drift one-owner-per-concern exists to "

@@ -133,6 +133,10 @@ CRITERIA: list[tuple[str, str]] = [
      "any final answer ends quietly, "
      "a no-PR throwaway branch clears only by an N/A gate naming that exact branch and head, never a wildcard; "
      "the independent gate refusal names each missing stage."),
+    ("followup-feature-inherits-accepted-criteria",
+     "A follow-up inherits parent PR accepted clauses and earlier feature asks by stable source-tagged IDs. "
+     "A missing #1965 progress-bar clause blocks reconciliation, gate PASS and ready even with the newest brief proved; "
+     "the ship report, preview and worker brief carry the same baseline and require per-clause current-result proof."),
     ("runtime-asks-met-only-in-production",
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
      "reference and ship report say so. Next-input context lists work while the "
@@ -1076,6 +1080,20 @@ def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
         check(wall < 60, f"submit took {wall:.1f} s with a hung obligations scan; the scan is not bounded")
         check("second ask while the scan hangs" in (repo / ".context" / "intent-ledger.md").read_text(),
               "submit lost the ask while the obligations scan hung")
+
+
+def check_followup_feature_inherits_accepted_criteria() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/feature_criteria.test.py")])
+    check(result.returncode == 0, "Feature criteria regression: " + result.stdout[-2000:] + result.stderr[-3000:])
+    for path, words in {
+        "references/planning-and-tracking.md": ("Accepted criteria across follow-up PRs", "note feature", "check --require"),
+        "references/parallelization.md": ("Prior accepted criteria", "feature-criteria-baseline.json"),
+        "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md": ("Prior accepted criteria", "original outline/reviewer briefs", "Before ready or any preview hand-off"),
+        "skills/sk/skills/work-preview-on-phone/SKILL.md": ("Accepted criteria across follow-up PRs", "feature-thread proof check"),
+    }.items():
+        text = (ROOT / path).read_text()
+        for word in words:
+            check(word in text, path + " lost inherited-criteria protocol: " + word)
 
 
 def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
