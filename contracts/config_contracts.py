@@ -1971,7 +1971,7 @@ CONTRACTS: dict[str, dict] = {
             "Persist semantic item-state hashes without elapsed ages, volatile worker counters or identical-block timestamps. Unchanged findings stay quiet across turns; at most one visible block per input turn even with false active flags.",
             "An initial active continuation without a baseline seeds it and allows; record the flag. Genuine evidence errors report once per input turn; transient lock contention never blocks (bin/observed_progress.test.py).",
             "Human presentation receipts survive messages until facts change. Recorded or previously named worker ETAs admit a live owner or its child/background wait until expiry, including remote owners. Blocks update owner and next; identical repeats are no change. Presentation grants no permission (bin/observed_progress.test.py).",
-            "Reconcile agent status never mints work: retain genuine typed asks by their stable ask ids and explicit timed clauses; keep unlinked human blockers. Project referenced ids onto existing items. Fold reports into one PR next step; later blocks cannot revive superseded reports. Retain post-deploy work (bin/observed_progress.test.py).",
+            "Reconcile agent status never mints work: project only unreconciled typed asks by stable ask ids; a recorded verdict adds no second obligation. Keep explicit timed clauses and unlinked human blockers. Project referenced ids onto existing items. Fold reports into one PR next step; later blocks cannot revive superseded reports. Retain post-deploy work (bin/observed_progress.test.py).",
             "Infrastructure session wakes create no ask debt, including old recorded wake entries. Genuine unreconciled asks keep identical IDs in open and Stop (bin/observed_progress.test.py).",
             "Cron wakes require matching task id, armed_session and CronList inventory; event listeners require a live process birth fingerprint and expiry; quota wakes require this session's pending checkpoint and native armed timer.",
             "Stop runs closing_asks on the final reply (quoted blocks, fences and drafts stripped) and blocks once per reply, never on a stop_hook_active continuation, a worker session or a background-event turn: a go-or-hold, do-it-yourself or say-run-X start offer, or a fork with no recommendation phrase, is flagged. A production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, shared or TEST deploy, credentials or login stays exempt. A flagged Action needed line clears no hold (bin/obligations.test.py, bin/observed_progress.test.py).",
@@ -3755,10 +3755,10 @@ CONTRACTS: dict[str, dict] = {
             "Skip a prompt made only of harness-injected blocks (<task-notification>, "
             "<system-reminder>): it records nothing and prompts no update, so it cannot reopen Stop. "
             "A prompt with any text left after removing them is recorded verbatim, blocks included.",
-            "Record a turn as a peer entry when, after removing <agent-message> and <cross-session-message> "
+            "Record a turn as a peer entry when, after removing <agent-message>, <hc> and <cross-session-message> "
             "blocks, nothing is left or it opens with another session's attribution (\"From the <name> session\", "
             "\"From <name> (session <id>)\", \"Another Claude session\"), whatever it quotes Simon as saying; "
-            "Simon's own lowercase opener or a later quoted relay stays his ask.",
+            "Simon's own lowercase opener or a later quoted relay stays his ask. A whole pasted_content envelope containing one hc report is peer data; human words outside it remain an ask. Peer data is retained quietly, creates no reconciliation debt, and cannot rearm an unchanged Stop, routing, runtime or archive reminder.",
             "gate refuses a branch or reason holding a line break and stamps its heading with the session "
             "id; the read-only gates mode prints only this session's fence-free gate lines, exits 3 when "
             "no ledger resolves and 4 while a lock-contention fallback file holds this session's prompts, "

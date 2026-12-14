@@ -1119,12 +1119,24 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         check("only the entries since the newest reconcile" in first_block and "re-read" not in first_block,
               "The reconcile block must point at the entries since the newest reconcile, not a whole-ledger re-read.")
         check(invoke("stop") == "", "An unchanged ledger repeatedly blocked Stop.")
+        check(invoke('submit','<hc from="t9">READY #101</hc>')=='', 'Peer report produced intake noise.')
+        check(invoke('stop')=='', 'Peer data rearmed the unchanged human reconciliation block.')
         note("reconcile", "A verified; B and C remain open with next actions in the plan.")
         check(invoke("stop") == "", "A fresh reconciliation was rejected.")
         before_wake = ledger.read_text()
         check(invoke("submit", "SESSION WAKE [s1]: inspect all open work") == "",
               "Infrastructure wake created reconciliation debt.")
         check(ledger.read_text() == before_wake, "Infrastructure wake was recorded as Simon's ask.")
+        check(invoke('submit','<hc from="t9">READY #101</hc>')=='', 'Worker report emitted human intake noise.')
+        check('· peer · session' in ledger.read_text(), 'Worker report was not retained as peer data.')
+        check(invoke('stop')=='', 'A peer report created human-facing reconciliation debt.')
+        pasted='<pasted_content>\n<hc from="t9">\nREADY #101\n</hc>\n</pasted_content>'
+        check(invoke('submit',pasted)=='','A pasted worker envelope emitted human intake noise.')
+        check(invoke('stop')=='','A pasted worker envelope created reconciliation debt.')
+        mixed='Also build the export.\n'+pasted
+        check('GAUNTLET UPDATE' in invoke('submit',mixed),'Real human work beside a pasted report disappeared.')
+        check('"decision":"block"' in invoke('stop'),'Mixed human work escaped reconciliation.')
+        note('reconcile','Export request retained; peer report remains data.')
 
         out = invoke("submit", "Add D while B runs; retain C.")
         check("GAUNTLET UPDATE" in out, "A later request received no update reminder.")
@@ -1167,8 +1179,7 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         check(ledger.read_text() == before, "A bare system-reminder banner was recorded as an ask.")
         check(invoke("stop") == "", "A bare system-reminder banner re-armed Stop.")
 
-        # A peer's report is Claude-authored data: it is kept as a `peer` entry that still needs
-        # reconciliation, but the merge guard's `latest-ask` keeps returning Simon's own newest words.
+        # A peer report stays data, without reconciliation debt or replacing Simon's newest words.
         invoke("submit", "Ask P: keep the walk going.")
         note("reconcile", "P verified.")
         # A relay without envelope tags that opens with another session's attribution is the same data
@@ -1188,7 +1199,7 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
             latest = invoke("latest-ask")
             check(latest.strip() == "Ask P: keep the walk going.",
                   "latest-ask returned a peer message instead of Simon's newest words: " + latest[:80])
-            check('"decision":"block"' in invoke("stop"), "A peer message escaped reconciliation.")
+            check(invoke("stop")=='', "Peer data caused visible reconciliation noise.")
             note("reconcile", "Peer message read as data.")
         asks_before = ledger.read_text().count("· ask · session ledger-contract")
 
