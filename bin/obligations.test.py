@@ -598,6 +598,18 @@ with tempfile.TemporaryDirectory() as case:
             return [subprocess.run(cmd,input=payload,cwd=repo,env=env,text=True,capture_output=True,
                                    check=True).stdout.strip() for cmd in cmds]
         if complete:
+            # A running Claude session can keep all ten previous command registrations until restart.
+            old_commands = (("hooks/intent-ledger.sh","stop"), ("hooks/bare-reference-guard.py",),
+                            ("hooks/scenario-handoff-guard.py",), ("hooks/ready-claim-guard.py","stop"),
+                            ("hooks/config-branch-gate.py",), ("bin/decision_ledger.py","hook"),
+                            ("bin/obligations.py","hook"), ("bin/worker_liveness.py","hook"),
+                            ("bin/work_queue.py","hook"), ("bin/supervisor.py","hook"))
+            for program, *args in old_commands:
+                result = subprocess.run([str(conf/program), *args], input=payload, cwd=repo, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                check((result.returncode, result.stdout, result.stderr)==(0, "", ""),
+                      f"cached Stop registration {program} on a completed native turn: {result}")
+        if complete:
             with ob.store_lock(repo):
                 check(native_stops()==['',''] and not ob.store_rows(repo),
                       'real receipt-store contention defers both native Stop hooks without visible blocks or writes')
