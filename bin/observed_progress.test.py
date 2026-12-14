@@ -156,6 +156,14 @@ class Progress(unittest.TestCase):
         rows,_=ob.collect(self.root,'','s1',complete=True,include_old=True,facts={})
         self.assertEqual([r['id'] for r in rows], ['merge'])
 
+    def test_later_block_cannot_revive_superseded_pr_report(self):
+        for ident in ('old','latest'):
+            ob.store_add(self.root,dict(t='open',id=ident,source='handoff',owner='t1',session='s1',
+                                       item='gate PASS #101',next='review #101',pr='101'))
+        ob.store_add(self.root,dict(t='block',id='old',owner='simon',session='s1',reason='await reply'))
+        rows,_=ob.collect(self.root,'','s1',complete=True,include_old=True,facts={})
+        self.assertEqual([r['id'] for r in rows],['latest'])
+
     def test_migration_batch_rule_stops_main_churn_remerge(self):
         source = Path(__file__).resolve().parents[1] / 'references/git-pr-deploy.md'
         rule = source.read_text().split('NUMBER: one base merge per PR per merge prep.',1)[1].split('### Refresh',1)[0]
