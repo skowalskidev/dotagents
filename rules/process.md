@@ -138,7 +138,7 @@ whole deliverable to its last stage on each target yourself before handing Simon
 
 **DO run `/sk:ship-full-detailed-workflow` at the PR's tier on every open PR the work opened or pushed
 to, before hand-back.** Ship-report proves the journeys; the harness reviews and verifies the pushed PR and lands
-its gate; the Stop hook blocks until `intent-ledger.sh gate` records it.
+its gate. Record the result with `intent-ledger.sh gate`.
 TEST: a hand-back naming an open PR from this run cites that PR's landing-gate result.
 
 ### Commit when a task is finished (durable authorization)

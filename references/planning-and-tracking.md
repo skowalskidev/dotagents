@@ -224,10 +224,9 @@ Close a delegated clause only with the owner's evidence (`-> done: <sha | #PR | 
 DO close a clause this session did itself as `-> done: <what proves it>` with NO `owner:` tag, even when its
 open line named this session: `obligations.py` reads any owned `done` as delegated and holds it until a sha,
 #PR or link appears (the fix for a self-verified check, tagged with its own terminal, held due).
-- `bin/obligations.py due` runs on every prompt (the intent-ledger submit hook) and at Stop. It lists
+- `bin/obligations.py due` runs on every prompt (the intent-ledger submit hook). It lists
   each clause whose trigger fired, that has no owner, or that is open past its `within:` (default 4 h),
-  and each delegated `done` with no evidence. The Stop hook blocks hand-back once per ledger snapshot
-  while any is listed.
+  and each delegated `done` with no evidence. Pending items remain visible on the next input.
 - Events: `bin/config-land-check.py` writes `landed` after each landing. The Orchestrator writes
   `obligations.py event ready --text "<item>"` on a worker's READY and `event merged --text "#N"` on a merge.
 - Practice: Anthropic's long-running agents re-read a durable feature list and progress file each session
@@ -236,11 +235,11 @@ open line named this session: `obligations.py` reads any owned `done` as delegat
   The ledger is that record; the sweep re-reads it on every event.
 Simon, 2026-12-03: "manage everything to completion so that it does get done and not lost or forgotten".
 TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start it once done" sat open
-(the next prompt lists it and Stop blocks), and a clause delegated to a session and unchecked for 5 h
+(the next prompt lists it), and a clause delegated to a session and unchecked for 5 h
 (listed as overdue).
 
 A completed native final reply accounts for the input it answers, including queued questions.
-Both Stop hooks use one receipt that links the typed input and exact reply. An empty final, tool
+The single Stop hook uses a receipt that links the typed input and exact reply. An empty final, tool
 progress or peer reply cannot cover a human question. PRs, worker assignments and blocked actions
 keep their own evidence requirements. A substantive request with no tracked work receives an owned
 work item. No separate reconciliation note is needed merely to acknowledge the input.
@@ -272,10 +271,9 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 - DO act on every OVERDUE line before anything else in the turn, or mark it:
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
-  thread counts as progress. Stop admission uses the per-item evidence below.
+  thread counts as progress. The next-input digest uses the per-item evidence below.
 - DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
-  "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). Stop blocks once
-  when the turn's reply promises one and neither was registered that turn.
+  "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). The next input reports an unregistered promise.
 
 - **Ledger of ledgers.** Every typed ask is one row from the moment Simon types it until a reconcile verdict
   closes it: `done` with evidence, `dropped` by Simon, or `superseded` with a link; a bundled prompt gives one
@@ -302,7 +300,7 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 
 TEST: `bin/obligations.test.py` replays 8 Dec: a merge order 40 min old and never queued, and a READY hand-back
 skipped for 31 min, are OVERDUE; a worker walk silent 5 h is OVERDUE for t1 to chase; "I'll re-read at 13:00
-UTC" with no task blocks Stop; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
+UTC" with no task appears in next-input context; a Simon-owned item is under needs Simon only; one row per bundled or queued ask,
 closed only by a verdict, a blocker pausing its SLA.
 
 ### Heartbeat
@@ -322,16 +320,14 @@ tasks) and names one fix per stall:
 | DRAFT RELEASED | Simon typed an exit in any session after this one's draft entry (`bin/human_record.py`) | run the queued rows now, in implementation mode |
 | NOTHING MOVING | asks are open and no worker works, no subagent runs, no background task wrote output in 10 min, no timed task is pending | drive one now, or make line 1 `Action needed: <the exact step>` |
 
-DO read local obligations on ordinary prompts. Observe PRs and terminals at Stop or explicit heartbeat; check live facts on a scheduled session wake. PR MERGED/CLOSED records closure
+DO read local obligations on ordinary prompts. Observe PRs and terminals on explicit heartbeat; check live facts on a scheduled session wake. PR MERGED/CLOSED records closure
 with evidence; an OPEN head change repoints its exact SHA; a scheduled firing closes only after its
 result is posted as `Task <id> result: PASS|FAIL|DONE|OBSERVED <finding> | evidence: <source>`. A progress note never
 closes a firing. Keep a post-deploy runtime check open after its trigger merges. Re-own an ended or
 retired terminal's items to the current orchestrator; update the item a worker report names. An unknown
 probe proves neither completion nor a dead owner. Manual close remains for judgement calls.
 
-DO check Stop, including `stop_hook_active`, against items this session created, re-owned or touched.
-An untagged legacy row stays outside this session's gate until a session-tagged update or named worker
-report touches it. Each in-scope item needs one of:
+Track each item this session created, re-owned or touched. Each open item needs one of:
 - A Simon-only ask rendered once in `Action needed:`, with its reply words or human-only UI action.
   Read open items yourself; never hand Simon the query or a shell command.
   Keep its presentation receipt until its state, owner, next step or head changes. Another message
@@ -363,33 +359,16 @@ ledger clauses use `when: task:<task-id>`. A block reason naming `scheduled: tas
 the listener must share this native agent's ancestry and target this repository. A reused PID, expired
 wait, cancelled task or unarmed timer supplies no proof.
 
-DO act on each refusal's named item and next action. An idle worker owning open work refuses Stop
-even beside an unrelated busy job or wake. A config branch this session queued and the marshal
-refused also refuses Stop until its owner repairs and re-enqueues it. Preserve other sessions' work.
-NUMBER: subprocess probes share 6 seconds per snapshot inside the installed 10-second hook budget.
-Persist the input turn before evaluating Stop; hash semantic item and wake-proof state without elapsed
-ages or reply wording. Record stop_hook_active alongside the state, never as the only loop guard.
-DO retry obligation-store lock contention five times over at most two seconds, then defer that
-hook check silently. Preserve the prior refusal counter and open work; coordination contention
-supplies neither a work failure nor evidence of completion. Other evidence errors keep their gate.
-TEST: a real held flock produces no Stop block or partial append; releasing it during backoff lets
-one append through (`bin/observed_progress.test.py`).
+### Stop and the next input
 
-DO show at most one visible Stop block per input turn, only for genuinely new skipped work. Keep
-unchanged guidance quiet across turns; an initial active continuation without a local baseline seeds
-it and allows. A local
-UserPromptSubmit turn receipt also deduplicates repeated false flags. Report each genuine evidence-error type
-once per turn, then allow its duplicate; lock contention never blocks. No unchanged refusal creates
-a give-up KPI miss. Open work remains tracked for its next event.
-TEST: true-flag, repeated-false-flag and changed-item replays log the flag and emit no duplicate item
-list (`bin/observed_progress.test.py`). Native behavior: https://code.claude.com/docs/en/hooks#stop.
-Keep waits in the background, with no polling loop.
-TEST: `bin/obligations.test.py` covers idle work, Simon-only allow, armed cron allow, refused branch,
-PR state/head, fired results, retired owner and worker report updates; `bin/scheduled_tasks.test.py`
-and `bin/worker_liveness.test.py` retain the scheduler and transcript controls.
-Practice: [Kubernetes controllers](https://kubernetes.io/docs/concepts/architecture/controller/)
-reconcile observed and desired state; [Stop hooks](https://code.claude.com/docs/en/hooks#stop)
-return a blocking decision with a next action. This check takes one snapshot per event.
+Stop checks one thing. If the current turn contains human input, it must have a nonempty final reply.
+Tool activity and interim progress do not answer a human message. Completed turns, worker reports and
+infrastructure wakes finish quietly. This check applies to both native hosts.
+
+Open work remains in its owning ledger. On the next input, deduplicated context identifies the item,
+its evidence and the next action. A changed PR, overdue task, stalled worker, missing receipt or
+unregistered follow-up enters that context. An unchanged finding stays quiet. Use the normal
+heartbeat or explicit status commands to inspect outstanding work between prompts.
 
 ## Asked-for work ends built
 
@@ -457,8 +436,7 @@ Owned by `rules/communication.md` § Close the session. Detail:
 
 - **Close what the session made before the archive line:** its merged branch (detach its own worktree,
   then `git branch -d`), and any tag, remote or remote branch that has served its purpose. The worktree
-  itself goes when Simon archives the session. The Stop hook blocks once while the session's branch is
-  merged but still exists. In each project repo the session pushed to, run
+  itself goes when Simon archives the session. Check whether the session’s branch has merged and still exists. In each project repo the session pushed to, run
   `python3 ~/.agents/bin/merged_branches.py sweep --apply` (`references/git-pr-deploy.md`
   § Merged-branch sweep). TEST: a second sweep prints no `delete` row, and
   `git branch --merged origin/main` lists only main at hand-back (the
@@ -475,8 +453,7 @@ Owned by `rules/communication.md` § Close the session. Detail:
   thing>`, the session stays open for him to read and decide, and the learning runs once it clears. A
   bare go or skip from him still runs or records it at any time. The note is refused unless an ask since
   the previous learning note is a go or skip, or the newest reconcile note holds no `open:`/`blocked:`
-  verdict and the note says `needs Simon: none`; the Stop hook blocks an archive line while this
-  session has asks no learning note covers (once per ledger snapshot). TEST: a session whose last
+  verdict and the note says `needs Simon: none`. Check learning coverage before archiving. TEST: a session whose last
   reconcile is all `done` ends with the learning note and a closed Herdr space and never shows the go
   ask; a session with an unmerged PR or open decision shows that item and no learning note (the fix for
   a finished session that asked for go after Simon said everything was done). **His go stands for the rest of the session:** after a `done` note, run the learning
@@ -653,13 +630,11 @@ sha for each stage that tier requires: `intent-ledger.sh skill` (PostToolUse on 
 typed `/sk:<stage>` prompt, or a Codex read of the stage's SKILL.md) records one for the HEAD of
 the checkout the work runs in (the payload cwd; a subagent's, whose cwd resets, is the checkout its
 last Bash `cd`/`git -C` named), and `intent-ledger.sh stages <tier> HEAD` prints `All stages ran` or the `Not run:` list. The
-hook's stage list is the one home of which stages each tier requires. Stop blocks once per set of
-open pushes, naming each tier's missing stages; a newer head re-opens it. A light or standard
+hook's stage list is the one home of which stages each tier requires. Next-input context identifies open pushes. A newer head requires fresh proof. A light or standard
 receipt carries to a later head across a Light-sized delta of the PR's own commits, and an N/A
 quoting Simon's recorded waiver covers the branch's later non-Deep-path heads
 (`references/testing-strategy.md` § Follow-up pushes and waivers).
-This is what backs `rules/process.md` § Prove every point: Stop blocks once per pushed non-default
-branch head until `hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [tier] [reason]`
+This is what backs `rules/process.md` § Prove every point: each pushed non-default branch head needs a gate record. The command `hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [tier] [reason]`
 records the result (the fix for two PRs handed back unreviewed; the harness then found a dropped
 consent event and a no-op column revoke).
 
@@ -752,8 +727,7 @@ merged. **DON'T count a merged PR, green CI, a passing test or a local replay:**
 **DO keep a live acceptance list in the plan, one row per runtime clause:** the clause, the deploy it
 waits on (sha and run), the next production run, and `observed <evidence link>`, `open` or
 `blocked <Simon-only reason>`. Copy each row into every reconcile note as one line holding
-`runtime: observed`, `runtime: open` or `runtime: blocked`; `hooks/intent-ledger.sh stop` blocks once
-per ledger snapshot while the newest reconcile holds a `runtime: open` line.
+`runtime: observed`, `runtime: open` or `runtime: blocked`. Next-input context lists open runtime clauses.
 **DO re-check after each deploy and each scheduled run of that system, waiting event-driven:**
 `gh run watch <id>`, or a `run_in_background` wait with a timeout that ends non-zero, until the run
 finishes or its next scheduled slot passes. Read that run's output against every open row, fix what
