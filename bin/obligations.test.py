@@ -690,6 +690,128 @@ with tempfile.TemporaryDirectory() as tmp:
           'the reply covers the input while a promised action remains ordinary open work')
     check(not ob.question_only('What failed? Then deploy the fix.'), 'multi-clause actionable work keeps its verdict')
 
+# Reported symptoms use fresh records from the original surface. A test/replay receipt cannot close one.
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_PROJECT_DIR=directory):
+    import contextlib
+    import io
+    import json
+    root = Path(directory)
+    live = root / 'chat.jsonl'
+    live.write_text('error on submit\n')
+    report = "I still see an error on submit"
+    args = ['--root', directory]
+    def command(*parts):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            ob.main([*parts, *args])
+        return json.loads(output.getvalue())
+    def rejected(*parts):
+        try:
+            command(*parts)
+        except SystemExit:
+            return True
+        return False
+    proof_snapshot = ob.ObligationSnapshot(root, 'proof', terminal='t1')
+    with patch.object(ob.ObligationSnapshot, 'observe', side_effect=AssertionError('remote probe on intake')):
+        for envelope in ('<pasted_content>'+report+'</pasted_content>',
+                         '<hc from="peer">'+report+'</hc>', '<status-update>'+report+'</status-update>',
+                         'Message Type: MESSAGE\nPayload: '+report, '> '+report):
+            ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', cwd=directory, session_id='proof', prompt=envelope))
+            transcript = root / 'relay.jsonl'
+            transcript.write_text(json.dumps(dict(type='user', message=dict(content=envelope)))+'\n')
+            check(not ob.current_report(ob.ObligationSnapshot(root, 'proof', transcript=str(transcript))),
+                  'transport envelope cannot corroborate a human report')
+        check(not any(r.get('source') == 'symptom' for r in ob.store_rows(root)),
+              'normal prompt intake ignores peer, paste, status and quoted text')
+        ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', cwd=directory, session_id='proof', prompt=report))
+    ident = ob.symptom_id('proof', report)
+    def item():
+        return ob.store_state(root)[0][ident]
+    check(item()['item'] == report, 'prompt captures exact symptom')
+    command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
+            '--owner', 'checker', '--required', '2')
+    check(rejected('close', ident, '--evidence', 'all unit tests passed'), 'test-only close refused')
+    ob.store_add(root, dict(t='close', id=ident, evidence='replay passed'))
+    check(item()['state'] == 'open' and item()['owner'] == 'checker', 'generic receipt leaves symptom and owner intact')
+    command('diagnose', ident, '--cause', 'timeout -> failed submit -> visible error',
+            '--evidence-file', str(live), '--line', '1')
+    check(rejected('observe', ident, 'gone', '--offset', '0', '--quote', 'error'), 'replay of old log refused')
+    def observation(result, message):
+        offset = live.stat().st_size
+        with live.open('a') as stream:
+            stream.write(message+'\n')
+        command('observe', ident, result, '--offset', str(offset), '--quote', message)
+        return str(offset)
+    offset = live.stat().st_size
+    with live.open('a') as stream:
+        stream.write('unit tests passed\n')
+    check(rejected('observe', ident, 'gone', '--offset', str(offset), '--quote', 'passed'),
+          'a test receipt copied into the surface log still cannot prove recovery')
+    first = observation('gone', 'submit OK')
+    check(item()['state'] == 'open' and rejected('observe', ident, 'gone', '--offset', first, '--quote', 'OK'),
+          'one successful opportunity cannot count twice')
+    observation('recurred', 'submit failed')
+    check(item()['successes'] == 0, 'failure resets streak')
+    observation('gone', 'submit OK')
+    observation('gone', 'submit OK again')
+    check(item()['state'] == 'closed', 'N consecutive live successes close the symptom')
+    observation('recurred', 'submit failed again')
+    check(item()['state'] == 'open' and item()['successes'] == 0 and item()['owner'] == 'checker',
+          'postclosure live recurrence automatically reopens with original owner')
+    ordinary = command('add', 'archive the note', '--next', 'archive')
+    command('close', ordinary['id'], '--evidence', 'archived')
+    check(ob.store_state(root)[0][ordinary['id']]['state'] == 'closed', 'ordinary closure unaffected')
+    proof_snapshot.refresh()
+    trace = root / 'native.jsonl'
+    frames = [dict(type='user', uuid='reported', timestamp='2026-12-14T14:00:00Z', message={'content':report}),
+              dict(type='assistant', uuid='reply', timestamp='2026-12-14T14:01:00Z',
+                   message={'stop_reason':'end_turn','content':[{'type':'text','text':'Fixed.'}]}),
+              dict(type='user', uuid='next', timestamp='2026-12-14T14:02:00Z', message={'content':'status?'})]
+    def write_native(rows):
+        trace.write_text(''.join(json.dumps(dict(frame,sessionId='proof'))+'\n' for frame in rows))
+    payload = dict(cwd=directory, session_id='proof', transcript_path=str(trace))
+    write_native(frames[:2])
+    check(not ob.hook(dict(payload,hook_event_name='Stop')), 'unverified claim never blocks a completed native reply')
+    write_native(frames)
+    prompt = dict(payload,hook_event_name='UserPromptSubmit',prompt='status?')
+    guidance = ob.prompt_context(prompt)
+    check('landed, unverified' in guidance and 'checker checks this chat (0/2)' in guidance and
+          'decision' not in json.loads(guidance), 'unverified claim yields quiet owner and progress on next intake')
+    check('landed, unverified' not in ob.prompt_context(prompt), 'unchanged proof notice is silent')
+
+    # A reported recurrence also moves the byte boundary when the current clean count is already zero.
+    for _ in range(2):
+        offset = live.stat().st_size
+        with live.open('a') as f:
+            f.write('historical clean submit\n')
+        ob.capture_prompt(dict(cwd=directory, session_id='proof', hook_event_name='UserPromptSubmit', prompt=report))
+        check(rejected('observe', ident,'gone','--offset',str(offset),'--quote','clean submit'),
+              'a pre-recurrence but previously uncounted record cannot prove current recovery')
+    # A hand-off changes responsibility without restarting proof already collected.
+    observation('gone', 'successful after handoff')
+    prior = item()
+    command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
+            '--owner', 'next-checker')
+    current = item()
+    check(current['owner']=='next-checker' and all(current.get(k)==prior.get(k) for k in ('diagnosis','offset','successes')),
+          'owner hand-off preserves baseline, diagnosis and one clean observation')
+    cancel = 'Cancel verification for '+ident
+    frame = dict(type='user', uuid='cancel-proof', timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
+                 promptSource='typed', turnOrigin='human', origin={'kind':'human'}, message={'content':cancel})
+    write_native([dict(frame, origin={'kind':'peer'})])
+    ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'a peer or an agent-supplied claim of cancellation cannot cancel verification')
+    write_native([frame])
+    ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='cancelled' and item().get('cancellation',{}).get('input')=='cancel-proof',
+          'native explicit cancellation is distinct from verified recovery')
+
+    check(item()['state']=='cancelled' and not any(r['id']==ident for r in ob.collect(root,session='proof',facts={})[0])
+          and rejected('diagnose', ident, '--cause','restate cause','--evidence-file',str(live),'--line','1'),
+          'cancellation retires reminders and prevents verification work from silently resuming')
+    ob.capture_prompt(dict(cwd=directory, session_id='proof', hook_event_name='UserPromptSubmit', prompt=report))
+    ob.capture_prompt(dict(payload,hook_event_name='UserPromptSubmit',prompt=cancel))
+    check(item()['state']=='open', 'an old native cancellation receipt cannot cancel a subsequent recurrence')
+
 # Ordinary prompt intake never folds historical data or probes live surfaces.
 r = fixture(pr='')
 with patch("prompt_hook.deferred_context", return_value="cached context") as defer, \

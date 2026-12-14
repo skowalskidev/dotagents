@@ -788,6 +788,37 @@ checkpointed. For those, commit the good state or branch before starting.
 
 ## Fix the class of failure (moved from `rules/process.md`)
 
+Register each reported symptom at intake in the existing obligation store. Run `obligations.py
+symptom "<exact report>" --surface "<the affected session, chat or production path>" --live-log
+<its append-only event log or transcript> --owner <live-check owner> --required <N> --session <sid>`.
+Choose N in advance (default 3). Direct first-person error reports are captured on prompt submit;
+the same exact report and session bind that record. Use a log of the affected surface that records
+the exercised user journey and its outcome. A fixture, test transcript, replay, or agent's own
+summary is ineligible. For a visual symptom attach a live observation from the reporter or a
+surface capture to that stream. Keep the item open if the surface is unavailable.
+
+State the causal chain (trigger, mechanism, user-visible result) and cite the corroborating logs
+or data. After activation, `diagnose <id> --cause "<chain>" --evidence-file <log> --line <n>`
+sets the live baseline. For each distinct subsequent opportunity on that surface, record `observe
+<id> gone --offset <start byte> --quote "<observed outcome>"`. Record a return of the symptom with
+`observe <id> recurred`, including after closure. Use observations in event order. A quiet log
+without a real opportunity to reproduce the symptom proves nothing. A deployed fix with fewer
+than N consecutive successes stays **landed, unverified**. Name the owner and next observation.
+A premature completion claim leaves the item open. Its owner, surface and count appear as quiet
+context on the next prompt or session start. The same finding appears again only when it changes.
+Reassign the live-check owner with the same report, session, surface and live log. An owner change
+preserves the diagnosis, required count and observed progress. A fresh report resets the streak
+and advances the baseline past existing surface records. If the log is unavailable or rotated,
+establish a fresh diagnosis baseline. Simon can cancel a named verification by typing “cancel
+verification for <symptom ID or exact report>”. The native input identifies the cancellation, which
+retires the item independently of verified recovery.
+The final report names the symptom ID, causal chain, supporting records and live results. This
+completion check grants no production permissions.
+
+The PagerDuty case in the [Google SRE Workbook](https://sre.google/workbook/incident-response/)
+verified recovery with each affected service owner before closure. [Atlassian’s ITIL incident
+workflow](https://www.atlassian.com/incident-management/itsm) checks the outcome with the reporter.
+
 When Simon reports wrong output (a bad render, a wrong answer, a broken page), his example is evidence
 of a general failure mode, not the scope of the fix. **Don't patch the instance.** Name the rule that
 was violated, check whether it is a known class, and write the fix generically so it catches variants

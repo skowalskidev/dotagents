@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
 
 # Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
+NATIVE_UPDATE_ADMISSION = worker_launch.update_admission
 worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
 
 FAILS = []
@@ -46,7 +47,8 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
             state['agent'] = 'codex' if 'codex-launch' in launcher else 'claude-code'
             return subprocess.CompletedProcess(cmd, 0, '{}', '')
         if cmd[:2] == ['hc', 'ls']:
-            terms = [{'name': 'w1', 'address': 'box-vps/t7', 'agent': state['agent'], 'state': 'live'}] if state['agent'] else []
+            address = 'box-vps/t7' if state['runs'] and '--on' in state['runs'][-1] else 't7'
+            terms = [{'name': 'w1', 'address': address, 'agent': state['agent'], 'state': 'live'}] if state['agent'] else []
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': terms}), '')
         if cmd[0] == 'ssh':
             return subprocess.CompletedProcess(cmd, 0, '/home/w', '')
@@ -148,7 +150,11 @@ check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_fro
 
 # 2026-12-09: the registry named the box by its ssh alias while Herdr named it otherwise, so `hc run --on` failed
 # machine_unknown. --on resolves through the registry: ssh gets the alias, hc gets Herdr's own name.
-registry.write_text(json.dumps({'machines': [{'name': 'box', 'herdr': 'box-ssh', 'ssh': 'box-ssh', 'subscriptions': [
+known_hosts = Path(home) / 'known-hosts'
+known_hosts.write_text('fixture trusted public host key\n')
+known_hosts.chmod(0o600)
+registry.write_text(json.dumps({'machines': [{'name': 'box', 'herdr': 'box-ssh', 'ssh': 'box-ssh',
+    'ssh_options': {'HostKeyAlias': 'box', 'UserKnownHostsFile': str(known_hosts)}, 'subscriptions': [
     {'agent': 'claude', 'boundary': 'personal'}]}]}))
 state, base = fake_hc(codex_starts=True)
 
@@ -165,6 +171,16 @@ check(rc == 0 and launched[launched.index('--on') + 1] == 'box-vps',
       f'herdr name: hc run --on must use Herdr\'s name: {launched} {result}')
 check(result.get('address') == 'box-vps/t7', 'launch output includes the native Herdr address, not allocator name')
 check(any(c[0] == 'ssh' and 'box-ssh' in c for c in state['probes']), f'herdr name: ssh must use the alias: {state["probes"]}')
+check(all('HostKeyAlias=box' in c and 'UserKnownHostsFile='+str(known_hosts) in c
+          and 'StrictHostKeyChecking=yes' in c for c in state['probes'] if c[0] == 'ssh'),
+      'remote boundary/login probes must share registry SSH trust options')
+with mock.patch.object(worker_launch.machine_allocator, 'ssh_argv', side_effect=ValueError('invalid fixture route')):
+    no_run = mock.Mock()
+    check(worker_launch.remote_home('box',no_run) == '' and worker_launch.on_machine('box','true',no_run) is None,
+          'invalid private metadata escaped the worker transport boundary')
+    with NATIVE_UPDATE_ADMISSION('box','/fixture/codex-launch.py') as admitted:
+        check(not admitted,'invalid private metadata admitted a worker')
+    check(not no_run.called,'invalid private metadata retried without declared trust settings')
 registry.unlink()
 
 # priority at launch: a capped machine's heavy-step hold matches the worker by its checkout (2026-12-10)
