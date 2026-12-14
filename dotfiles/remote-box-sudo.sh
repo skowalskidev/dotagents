@@ -119,11 +119,16 @@ if ! command -v tailscale >/dev/null 2>&1; then
   rm -f "$tailscale_installer"
 fi
 sudo systemctl enable --now tailscaled
-if tailscale status --json | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")'; then
-  sudo tailscale set --ssh=false
-else
-  sudo tailscale up --ssh=false --hostname="$(hostname -s)"
-fi
+tailnet_state="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("BackendState", "Unknown"))')"
+case "$tailnet_state" in
+  Running) sudo tailscale set --ssh=false ;;
+  Stopped|Starting|NeedsLogin|NeedsMachineAuth|NoState)
+    sudo tailscale set --ssh=false
+    # Bare up preserves existing preferences, including hostname, routes and an authenticated down
+    # profile. A fresh profile inherits the OS hostname; record its actual DNSName after login.
+    sudo tailscale up ;;
+  *) echo 'remote-box-sudo: unknown tailnet state; inspect before changing enrollment' >&2; exit 1 ;;
+esac
 echo 'remote-box-sudo: tailnet joined; disable this trusted worker key expiry in the admin Machines page'
 
 # cap: boot-services
@@ -153,7 +158,7 @@ sudo env PATH="$node_bin:$PATH" "$node_bin/npx" -y playwright install-deps chrom
 sudo ln -sf "$HOME/.local/bin/claude" /usr/local/bin/claude
 codex_bin="$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -1)"
 [ -x "$codex_bin" ] || { echo "remote-box-sudo: no native codex binary under npm root; run remote-box-userspace.sh first" >&2; exit 1; }
-printf '#!/bin/sh\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' \
+printf '#!/bin/sh\nexport AGENT_CODEX_WRAPPER_BIN="$0"\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' \
   | sudo tee /usr/local/bin/codex >/dev/null
 sudo chmod 755 /usr/local/bin/codex
 [ -x "$HOME/.local/bin/gitleaks" ] && sudo install -m 755 "$HOME/.local/bin/gitleaks" /usr/local/bin/gitleaks

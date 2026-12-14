@@ -863,7 +863,7 @@ def trigger_remotes(repo: str) -> dict:
             r = subprocess.run(machine_allocator.ssh_argv(alias) + [remote_cmd],
                                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
             out[alias] = r.returncode
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             out[alias] = -1
     return out
 

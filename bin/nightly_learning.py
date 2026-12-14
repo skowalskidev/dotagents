@@ -585,7 +585,7 @@ def writeback() -> dict:
             p = subprocess.run(machine_allocator.ssh_argv(host, timeout=15) + [script],
                                input=lines, capture_output=True, text=True, timeout=600)
             ok = p.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             ok = False
         out[host] = len(rs) if ok else "failed"
         if not ok:

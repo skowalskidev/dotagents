@@ -371,7 +371,7 @@ def sync() -> list:
                                ["python3 ~/.agents/bin/human_record.py receive"], input=lines.encode(),
                                capture_output=True, timeout=30)
             out.append(f"{m['name']}: {'synced' if r.returncode == 0 else 'failed'}")
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             out.append(f"{m['name']}: failed")
     return out
 

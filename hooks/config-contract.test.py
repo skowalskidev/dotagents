@@ -4601,7 +4601,8 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
           and '/etc/sudoers.d/90-agent-reboot' in sudo and 'NOPASSWD: /usr/bin/systemctl reboot' in sudo,
           'The explicitly authorized exact reboot rule must be installed at the start of one-time setup.')
     launcher = sudo.split('# cap: launchers', 1)[1].split('# cap: never-sleep', 1)[0]
-    check('exec "$HOME/.agents/bin/codex-launch.py"' in launcher and 'export AGENT_CODEX_BIN' not in launcher,
+    check('exec "$HOME/.agents/bin/codex-launch.py"' in launcher and 'export AGENT_CODEX_BIN' not in launcher
+          and 'AGENT_CODEX_WRAPPER_BIN="$0"' in launcher,
           'The root Codex entry must delegate native discovery without a versioned runtime pin')
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
@@ -4634,6 +4635,11 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
         invoked = temp / 'sudo-called'
         denied.write_text('#!/bin/sh\ntouch "$ROOT_CHECK_SUDO_CALLED"\nexit 90\n')
         denied.chmod(0o755)
+        # The audit is read-only, but even its status read belongs to this synthetic host, not
+        # the developer's real Tailscale daemon. Reuse this fake for the lifecycle cases below.
+        fake_tailscale = temp / 'tailscale'
+        fake_tailscale.write_text('#!/bin/sh\nprintf \'{"BackendState":"%s"}\\n\' "${ROOT_CHECK_TAILNET_STATE:-Running}"\n')
+        fake_tailscale.chmod(0o755)
         audit = run(['bash', str(ROOT / 'dotfiles/remote-box-sudo.sh'), '--check'],
                     env={**os.environ, 'PATH': str(temp) + ':' + os.environ['PATH'],
                          'ROOT_CHECK_SUDO_CALLED': str(invoked)})
@@ -4659,8 +4665,7 @@ def local(value):
     return value
 if a == ['-v']: sys.exit(0)
 if a and a[0] in ('tailscale','systemctl') and os.environ.get('ROOT_CHECK_ALLOW_TAILNET')=='1':
-    assert a in (['systemctl','enable','--now','tailscaled'], ['tailscale','set','--ssh=false'],
-                 ['tailscale','up','--ssh=false','--hostname=fixture']), a
+    assert a in (['systemctl','enable','--now','tailscaled'], ['tailscale','set','--ssh=false'], ['tailscale','up']), a
     sys.exit(0)
 if a and a[0]=='install':
     assert a[1:7]==['-o','root','-g','root','-m','0440'], a
@@ -4728,9 +4733,6 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
         custom = run(['bash', str(installer), '--enable-agent-reboot'], env=policy_env)
         check(custom.returncode != 0 and rule.read_text() == 'fixture ALL=(root) /usr/bin/true\n',
               'A pre-existing custom sudoers policy must not be rewritten')
-        fake_tailscale = temp / 'tailscale'
-        fake_tailscale.write_text('#!/bin/sh\nprintf \'{"BackendState":"%s"}\\n\' "${ROOT_CHECK_TAILNET_STATE:-Running}"\n')
-        fake_tailscale.chmod(0o755)
         fake_hostname = temp / 'hostname'
         fake_hostname.write_text('#!/bin/sh\necho fixture\n')
         fake_hostname.chmod(0o755)
@@ -4741,14 +4743,16 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
               'Default safe-host bootstrap must not install a reboot grant without the affected capability selection')
         tailnet = temp / 'tailnet.sh'
         tailnet.write_text('set -euo pipefail\n' + sudo.split('# cap: tailnet\n', 1)[1].split('# cap: boot-services', 1)[0])
-        for state, expected in (('Running', ['tailscale','set','--ssh=false']),
-                                ('NeedsLogin', ['tailscale','up','--ssh=false','--hostname=fixture'])):
+        for state in ('Running', 'Stopped', 'Starting', 'NeedsLogin', 'NeedsMachineAuth', 'NoState', 'Unknown'):
             policy_log.write_text('')
             joined = run(['bash', str(tailnet)], env={**policy_env, 'ROOT_CHECK_ALLOW_TAILNET':'1',
                                                      'ROOT_CHECK_TAILNET_STATE':state})
             actions = [json.loads(line) for line in policy_log.read_text().splitlines()]
-            check(joined.returncode == 0 and actions == [['systemctl','enable','--now','tailscaled'], expected],
-                  'Tailnet enrollment must preserve joined hosts and disable Tailscale SSH: '+joined.stderr)
+            expected = [['systemctl','enable','--now','tailscaled']]
+            if state != 'Unknown': expected += [['tailscale','set','--ssh=false']]
+            if state not in ('Running','Unknown'): expected += [['tailscale','up']]
+            check((joined.returncode == 0) == (state != 'Unknown') and actions == expected,
+                  'Tailnet state '+state+' must preserve preferences, disable Tailscale SSH and reject unknown state: '+joined.stderr)
         startup_home = temp / 'startup-home'
         (startup_home / '.local/bin').mkdir(parents=True)
         native_hc = startup_home / '.local/bin/hc'

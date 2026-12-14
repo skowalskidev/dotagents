@@ -52,6 +52,32 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
 
 
 class SSHTransport(unittest.TestCase):
+    def test_bad_metadata_only_refuses_its_own_machine_and_hold(self):
+        bad = dict(LINUX, name='bad', ssh_options={'UserKnownHostsFile':'/missing/trust-file'})
+        good = dict(LINUX, name='good', ssh='good')
+        load = dict(IDLE_LINUX, cores=4, ram_gib=16)
+        with mock.patch.object(alloc, '_fixture', return_value=(None, False)), \
+             mock.patch.object(alloc, 'audit_stale', return_value=False), \
+             mock.patch.object(alloc.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(load), '')) as run:
+            loads, changed = alloc.live_loads({'machines':[bad,good]})
+            self.assertIsNone(loads['bad'])
+            self.assertEqual(loads['good'], load)
+            self.assertEqual(changed, [])
+            self.assertEqual(run.call_count, 1)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('AGENT_ALLOCATOR_PROBE_FIXTURE', None)
+                self.assertFalse(alloc.push_hold(bad, {'priority':'normal'}, run=run))
+                self.assertTrue(alloc.push_hold(good, {'priority':'normal'}, run=run))
+            self.assertEqual(run.call_count, 2)
+
+    def test_ambiguous_string_routes_are_rejected_without_changing_explicit_rows(self):
+        one = dict(LINUX, name='shared', ssh='user@one.invalid')
+        two = dict(LINUX, name='two', ssh='shared')
+        with mock.patch.object(alloc, 'read_registry', return_value={'machines':[one,two]}):
+            with self.assertRaisesRegex(ValueError, 'ambiguous'): alloc.ssh_argv('shared')
+            self.assertEqual(alloc.ssh_argv(one)[-1], 'user@one.invalid')
+            self.assertEqual(alloc.ssh_argv(two)[-1], 'shared')
+
     def test_stable_route_retains_strict_host_identity_and_no_interactive_auth(self):
         with tempfile.TemporaryDirectory() as directory:
             known = Path(directory) / 'known-hosts'

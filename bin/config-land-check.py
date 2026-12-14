@@ -551,7 +551,7 @@ def remote_suite(root, host, extra, timeout):
             return None
         out, err = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
         return subprocess.CompletedProcess(["ssh", host], r.returncode, out, err)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 

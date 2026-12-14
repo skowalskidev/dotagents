@@ -1110,6 +1110,15 @@ class RuntimeTests(unittest.TestCase):
                                      'PATH': str(expected.parent)}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
 
+    def test_launcher_excludes_root_wrapper_and_fails_when_no_native_remains(self):
+        wrapper = self.stub_binary(self.base / 'wrapper/codex')
+        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR':str(self.base/'missing'),
+                                     'PATH':str(wrapper.parent), 'AGENT_CODEX_WRAPPER_BIN':str(wrapper)}):
+            with self.assertRaisesRegex(ValueError, 'Codex executable not found'):
+                runtime.executable()
+            native = self.stub_binary(self.home / '.local/share/fnm/node-versions/v24/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64/bin/codex')
+            self.assertEqual(runtime.executable(),str(native.resolve()))
+
     def test_launcher_skips_its_own_symlink_in_conductor_directory(self):
         directory = self.base / 'conductor'
         own = self.stub_binary(self.root / 'bin/codex-launch.py')

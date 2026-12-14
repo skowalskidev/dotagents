@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import shlex
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("ch", Path(__file__).with_name("config_home.py"))
 ch = importlib.util.module_from_spec(spec)
@@ -56,6 +58,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check((remote_agents / ".intent-ledger" / "task.md").read_text() == "ask", "the pull changed the remote")
     check(ch.has_evidence("local", "s1", dest), "pulled evidence for s1 was not found")
     check(not ch.has_evidence("local", "s2", dest), "a session never pulled counted as having evidence")
+
+    trust = tmp / 'known-hosts'
+    trust.write_text('fixture trusted public key\n')
+    trust.chmod(0o600)
+    box = {'name':'worker', 'ssh':'fixture@worker.tail.example', 'ssh_options':{
+        'HostKeyAlias':'worker', 'UserKnownHostsFile':str(trust), 'Port':'2222'}}
+    expected_transport = ch.machine_allocator.ssh_argv(box)
+    def remote_transport(argv, **kwargs):
+        return subprocess.CompletedProcess(argv,0,'evidence.json\n' if argv[0]=='ssh' else '','')
+    with patch.object(ch.machine_allocator, 'read_registry', return_value={'machines':[box]}), \
+         patch.object(ch.machine_allocator, 'ssh_argv', wraps=ch.machine_allocator.ssh_argv) as resolve, \
+         patch.object(ch.subprocess, 'run', side_effect=remote_transport) as copy:
+        got = ch.pull('worker', dest_root=tmp/'remote-copy')
+        check(resolve.call_count == 1, 'one evidence pull must resolve its trusted route only once')
+        transfers = [call for call in copy.call_args_list if call.args[0][0]=='rsync']
+        listings = [call for call in copy.call_args_list if call.args[0][0]=='ssh']
+        check(len(transfers)==len(listings)==3, 'remote evidence listing/copying did not cover every nonempty family')
+        check(all(call.args[0][:-1] == expected_transport for call in listings), 'evidence listing lost the resolved transport')
+        for call in transfers:
+            argv = call.args[0]
+            check('-e' in argv and shlex.split(argv[argv.index('-e')+1]) == expected_transport[:-1],
+                  'remote rsync dropped validated SSH options or mandatory strict/noninteractive settings')
+            check(argv[-2].startswith(box['ssh']+':'), 'rsync used the unresolved registry name')
 
     try:
         ch.lockdown(tmp)

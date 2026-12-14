@@ -305,10 +305,14 @@ def relay_key_sync() -> list:
         if m.get("local") or not m.get("ssh"):
             continue
         import machine_allocator
-        r = subprocess.run(machine_allocator.ssh_argv(m, timeout=10) +
-                           ["umask 077; mkdir -p ~/.agents/state && cat > ~/.agents/state/decision-relay.key"],
-                           input=key, capture_output=True, timeout=30)
-        out.append(f"{m['name']}: {'synced' if r.returncode == 0 else 'failed'}")
+        try:
+            r = subprocess.run(machine_allocator.ssh_argv(m, timeout=10) +
+                               ["umask 077; mkdir -p ~/.agents/state && cat > ~/.agents/state/decision-relay.key"],
+                               input=key, capture_output=True, timeout=30)
+            ok = r.returncode == 0
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            ok = False
+        out.append(f"{m['name']}: {'synced' if ok else 'failed'}")
     return out
 
 

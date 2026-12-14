@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
 
 # Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
+NATIVE_UPDATE_ADMISSION = worker_launch.update_admission
 worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
 
 FAILS = []
@@ -163,6 +164,13 @@ check(any(c[0] == 'ssh' and 'box-ssh' in c for c in state['probes']), f'herdr na
 check(all('HostKeyAlias=box' in c and 'UserKnownHostsFile='+str(known_hosts) in c
           and 'StrictHostKeyChecking=yes' in c for c in state['probes'] if c[0] == 'ssh'),
       'remote boundary/login probes must share registry SSH trust options')
+with mock.patch.object(worker_launch.machine_allocator, 'ssh_argv', side_effect=ValueError('invalid fixture route')):
+    no_run = mock.Mock()
+    check(worker_launch.remote_home('box',no_run) == '' and worker_launch.on_machine('box','true',no_run) is None,
+          'invalid private metadata escaped the worker transport boundary')
+    with NATIVE_UPDATE_ADMISSION('box','/fixture/codex-launch.py') as admitted:
+        check(not admitted,'invalid private metadata admitted a worker')
+    check(not no_run.called,'invalid private metadata retried without declared trust settings')
 registry.unlink()
 
 # priority at launch: a capped machine's heavy-step hold matches the worker by its checkout (2026-12-10)

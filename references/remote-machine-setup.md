@@ -147,7 +147,8 @@ DO keep Herdr, Node, Deno and agent CLI updates in their user-owned installation
 needs no apt command, sudoers entry or system service restart. Normal remote tasks and verification
 need no sudo permission. A changed OS prerequisite is a new setup change, not routine agent work.
 The root Codex entry delegates to the existing launcher native-binary discovery instead of pinning
-a versioned fnm path, so later user-space runtime updates need no root launcher rewrite.
+a versioned fnm path, so later user-space runtime updates need no root launcher rewrite. It identifies
+its own wrapper path for exclusion; missing native installs fail explicitly instead of recursing.
 
 DO grant passwordless root access only for an evidenced recurring root action. Without one, add no
 `/etc/sudoers.d/agents` entry and ask for no new password. When one is needed, use root-owned command
@@ -179,8 +180,11 @@ an agent to grant any other privileged operation.
 ## 1 · Reach it: SSH key login over the tailnet
 
 - **DO join every remote to the existing tailnet at setup START.** The one-time root script installs
-  the official stable Linux client and runs `tailscale up --ssh=false --hostname="$(hostname -s)"`
-  for an unjoined host; preserve a joined host and its existing OpenSSH keys. Simon opens the printed
+  the official stable Linux client and applies only `tailscale set --ssh=false`. A supported non-running
+  state uses bare `tailscale up`, which preserves existing preferences and resumes an authenticated
+  stopped profile. A fresh profile inherits the OS hostname; record its actual DNSName. Never reset
+  an existing hostname/routes, logout or rejoin merely because the client is stopped. Unknown states
+  stop for inspection. Preserve existing OpenSSH keys. Simon opens the printed
   login URL and disables key expiry for this trusted unattended worker under admin **Machines**.
   No auth key is invented or copied. Revoke the device if lost or retired
   ([Linux installation](https://tailscale.com/docs/install/linux),
@@ -199,6 +203,10 @@ an agent to grant any other privileged operation.
   authenticated host key. Do not place durable trust in prunable state or encode options in the
   `ssh` destination string. The registry and trust file remain untracked
   ([OpenSSH options](https://man.openbsd.org/ssh_config#HostKeyAlias)).
+  Reject ambiguous registry identifiers and mark only an invalid route unavailable, retaining failed
+  writebacks and checking healthy machines. Never retry without its declared trust options. Evidence
+  listing and rsync copying resolve and reuse the same strict route
+  ([rsync remote shells](https://download.samba.org/pub/rsync/rsync.1#opt--rsh)).
 - **DO turn Tailscale SSH off on the box when its check mode would re-prompt:** `sudo tailscale set
   --ssh=false`, so plain OpenSSH key login runs over the tailnet. Tailscale's check mode re-asks for
   authentication "for the next 12 hours or for a specified check period"
@@ -268,7 +276,7 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   `simon-lan/t8` after the rename, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
   `hc machine ls`. With no alias, `--via` takes the whole ssh command
-  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<ip>'`), so no
+  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<MagicDNS-name>'`), so no
   `~/.ssh/config` edit is needed. `hc exec --on <name>` stops at about 60 s: run longer steps with
   `hc run --on <name> --bg` or over ssh in the background.
 - **DO enable native Herdr startup after installation:** run

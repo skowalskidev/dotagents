@@ -64,12 +64,12 @@ def lockdown(repo: Path = AGENT_HOME) -> str:
     return "pushing ~/.agents is disabled here (push URL no_push); " + REFUSAL
 
 
-def _remote_files(host: str, root: str, rels: tuple, days: float) -> list:
+def _remote_files(host: str, root: str, rels: tuple, days: float, transport=None) -> list:
     """Paths under root that exist on the host: whole evidence dirs and files, plus transcripts newer than days."""
     find = ("cd %s 2>/dev/null && { for p in %s; do [ -e \"$p\" ] && find \"$p\" -type f; done; "
             "[ -d projects ] && find projects -name '*.jsonl' -mtime -%d; true; }"
             % (root, " ".join(rels), max(1, int(days))))
-    cmd = ["sh", "-c", find] if host == "local" else machine_allocator.ssh_argv(host) + [find]
+    cmd = ["sh", "-c", find] if host == "local" else list(transport or machine_allocator.ssh_argv(host)) + [find]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise SystemExit(f"listing evidence on {host} failed: {p.stderr.strip()[:200]}")
@@ -97,11 +97,11 @@ for d, _, names in os.walk(os.path.join(root, "sessions")):
 """
 
 
-def _remote_codex_files(host: str, root: str, days: float) -> list:
+def _remote_codex_files(host: str, root: str, days: float, transport=None) -> list:
     n = str(max(1, int(days)))
     cmd = [sys.executable, "-c", CODEX_LIST, n, root]
     if host != "local":
-        cmd = machine_allocator.ssh_argv(host) + [f"python3 - {n} {shlex.quote(root)}"]
+        cmd = list(transport or machine_allocator.ssh_argv(host)) + [f"python3 - {n} {shlex.quote(root)}"]
     p = subprocess.run(cmd, input=None if host == "local" else CODEX_LIST, capture_output=True, text=True,
                        timeout=120)
     if p.returncode:
@@ -115,17 +115,20 @@ def pull(host: str, days: float = 7, remote_agents: str = "~/.agents", remote_cl
     if not home:
         raise SystemExit(f"{REFUSAL}: pull runs there ({why})")
     dest_root = dest_root or AGENT_HOME / "state" / "remote-evidence" / host
+    transport = tuple(machine_allocator.ssh_argv(host)) if host != 'local' else None
     copied = {}
     for root, rels, sub in ((remote_agents, AGENT_EVIDENCE, "agents"), (remote_claude, (), "claude"),
                             (remote_codex, None, "codex")):
-        files = _remote_codex_files(host, root, days) if rels is None else _remote_files(host, root, rels, days)
+        files = (_remote_codex_files(host, root, days, transport=transport) if rels is None
+                 else _remote_files(host, root, rels, days, transport=transport))
         if not files:
             copied[sub] = 0
             continue
         dest = dest_root / sub
         dest.mkdir(parents=True, exist_ok=True)
-        src = (os.path.expanduser(root) if host == "local" else f"{host}:{root}") + "/"
-        listing = subprocess.run(["rsync", "-a", "--files-from=-", src, str(dest) + "/"],
+        src = (os.path.expanduser(root) if transport is None else f"{transport[-1]}:{root}") + "/"
+        options = [] if transport is None else ['-e', shlex.join(transport[:-1])]
+        listing = subprocess.run(["rsync", "-a", "--files-from=-"] + options + [src, str(dest) + "/"],
                                  input="\n".join(files) + "\n", capture_output=True, text=True, timeout=600)
         if listing.returncode:
             raise SystemExit(f"rsync from {host} failed: {listing.stderr.strip()[:200]}")

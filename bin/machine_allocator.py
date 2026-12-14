@@ -353,8 +353,11 @@ def ssh_argv(machine, timeout=6):
     """
     if isinstance(machine, str):
         target = machine
-        machine = next((m for m in read_registry().get('machines', [])
-                        if target in (m.get('name'), m.get('herdr'), m.get('ssh'))), {'ssh': target})
+        matches = [m for m in read_registry().get('machines', [])
+                   if target in (m.get('name'), m.get('herdr'), m.get('ssh'))]
+        if len(matches) > 1:
+            raise ValueError('ambiguous registry SSH route')
+        machine = matches[0] if matches else {'ssh': target}
         machine = dict(machine, ssh=machine.get('ssh') or target)
     target = machine.get('ssh')
     if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
@@ -386,7 +389,7 @@ def _remote(machine, flag):
     try:
         out = subprocess.run(ssh_argv(machine) + ['python3 ~/.agents/bin/host_platform.py ' + flag],
                              capture_output=True, text=True, timeout=20, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
@@ -1539,7 +1542,7 @@ def push_hold(machine, plan, run=subprocess.run):
         out = run(ssh_argv(machine) + [script],
                   input='' if plan is None else json.dumps(plan), capture_output=True, text=True, timeout=20,
                   check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return out.returncode == 0
 
