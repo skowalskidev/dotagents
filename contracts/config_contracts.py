@@ -712,8 +712,8 @@ CONTRACTS: dict[str, dict] = {
             "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
             "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
             "Read existing sysstat history without installing a service; retain seven days of samples and thirty days of safe event metadata in private state.",
-            "Read Herdr update metadata without network or mutation; show installed/latest versions, failed or deferred status and verification older than three days.",
             "Keep bin/machine_status.test.py passing without reading live services or signalling any process.",
+            "Read Herdr update metadata without network or mutation; show installed/latest versions, failed or deferred status and verification older than three days.",
         ],
     },
     "references/machine-monitoring.md": {
