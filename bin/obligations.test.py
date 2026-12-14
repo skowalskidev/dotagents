@@ -874,6 +874,28 @@ with tempfile.TemporaryDirectory() as tmp:
         intake.recover(event)
         check(ledger.read_text().count(ask)==1 and not pointer.exists(),
               "a matching native record recovers an interrupted plain ask exactly once")
+        # Both edges of the byte neighborhood may fall inside one native image record.
+        import hashlib
+        caption = "Recover the caption"
+        user = dict(type="user", sessionId="fast", origin={"kind":"human"}, message={"content":caption})
+        record = dict(sid="fast", trace=str(trace), sha256=hashlib.sha256(caption.encode()).hexdigest())
+        def frame(row):
+            return (json.dumps(row) + "\n").encode()
+        def image_row(size):
+            return dict(user, message={"content":[{"type":"text","text":caption},
+                                                  {"type":"image","source":{"data":"A"*size}}]})
+        trace.write_bytes(frame(image_row(2*1024*1024)))
+        for offset in (0, trace.stat().st_size):
+            check(intake.native_prompt(dict(record, offset=offset)) == caption,
+                  f"large native caption recovers at pointer byte {offset}")
+        prefix = frame({"type":"system","padding":"x"*(2*1024*1024)})
+        trace.write_bytes(prefix + frame(image_row(4*1024*1024)))
+        check(intake.native_prompt(dict(record, offset=len(prefix))) == caption,
+              "a future native frame crossing the right edge is read to its end")
+        trace.write_bytes(frame(user) + prefix + frame(dict(user, origin={"kind":"peer"}))
+                          + frame(dict(user, message={"content":[{"type":"tool_result","content":caption}]})))
+        check(intake.native_prompt(dict(record, offset=trace.stat().st_size)) is None,
+              "older matching text and nearby peer or tool records cannot recover a human input")
         # Simulate termination after the durable write but before acknowledging its pointer.
         ask = "Do not duplicate the committed input"
         trace.write_text(json.dumps(dict(type="user",uuid="second",sessionId="fast",origin={"kind":"human"},

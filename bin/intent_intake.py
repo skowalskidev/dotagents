@@ -79,14 +79,30 @@ def save_pointer(path, record):
     atomic_file.write_text(path, json.dumps(record), mode=0o600)
 
 
-def native_prompt(record):
-    """Read only the small neighborhood of the native append, including a row flushed after intake."""
-    path = Path(record["trace"])
-    with path.open("rb") as stream:
+def native_lines(record):
+    """Yield complete JSONL records intersecting the pointer's original byte neighborhood."""
+    with Path(record["trace"]).open("rb") as stream:
         start = max(0, record["offset"] - 1024 * 1024)
+        end = start + 4 * 1024 * 1024
+        while start:
+            step = min(start, 64 * 1024)
+            start -= step
+            stream.seek(start)
+            newline = stream.read(step).rfind(b"\n")
+            if newline >= 0:
+                start += newline + 1
+                break
         stream.seek(start)
-        lines = stream.read(4 * 1024 * 1024).splitlines()
-    for line in lines[1 if start else 0:]:
+        while stream.tell() < end:
+            line = stream.readline()
+            if not line:
+                break
+            yield line
+
+
+def native_prompt(record):
+    """Recover matching human text from the background reconciliation pass."""
+    for line in native_lines(record):
         try:
             row = json.loads(line)
         except (ValueError, UnicodeError):
