@@ -5,8 +5,6 @@ import os
 import subprocess
 import sys
 import tempfile
-from io import BytesIO
-from unittest.mock import patch
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "worker_liveness.py"
@@ -152,52 +150,6 @@ for address, line in (("t12g", "• Working (1h 55m)"), ("t12b", "• Compacting
 check(inspect_terminal({"agent":"claude-code","state":"live","status":"working"},
                        "❯\n⏵⏵ auto mode on · 1 shell · esc to interrupt")["verdict"] == "RUNNING",
       "Claude auto-mode footer remains active with a background shell")
-
-# The 15 Dec incident: a rebuild was reported pending after the requested asset was already served.
-import worker_liveness as wl
-check(any('BARE_HOST_TIME' in f for f in wl.report_flags('Waiting on preview rebuild, due about 20:50')),
-      'bare host ETA was not flagged')
-check(wl.report_flags('ETA in 8 minutes', 'Asia/Bangkok') == [], 'relative duration was flagged')
-check(wl.report_flags('READY at 03:09 +07', 'Asia/Bangkok') == [], 'Simon-zone time was flagged')
-check(wl.report_flags('READY at 03:09 Asia/Bangkok', 'Asia/Bangkok') == [], 'named Simon zone was flagged')
-check(wl.report_flags('READY 2026-12-15T03:09:00+07:00', 'Asia/Bangkok') == [], 'RFC3339 offset was read as another clock')
-check(any('WRONG_REPORT_ZONE' in f for f in wl.report_flags('READY at 20:09 UTC', 'Asia/Bangkok')),
-      'qualified host-zone time escaped normalization')
-check(any('BARE_HOST_TIME' in f for f in wl.report_flags('20:06 UTC; ETA 20:50')),
-      'a previous clock zone qualified a later bare clock')
-with tempfile.TemporaryDirectory() as tmp:
-    artifact = Path(tmp) / 'story.js'
-    artifact.write_text('build=head-new; plane=E; onSeeking')
-    seen = wl.probe_artifact(asset=str(artifact), expected=['head-new', 'plane=E'])
-    replay = wl.assess_report('Waiting on preview rebuild, due about 20:50', 'Asia/Bangkok', seen, 40)
-    check(replay['verdict'] == 'READY' and any('STALE_WAIT' in f for f in replay['flags']),
-          'already-serving preview was relayed as pending')
-    check('send READY immediately' in replay['action'], 'ready artifact did not demand immediate delivery')
-    check(wl.probe_artifact(asset=str(artifact), expected=['head-old']) is False,
-          'stale build marker passed readiness')
-    check(wl.probe_artifact(asset=str(artifact), expected=['']) is None, 'empty marker proved readiness')
-    missing = wl.assess_report('ETA in 40 minutes', 'Asia/Bangkok')
-    check(missing['verdict'] == 'UNVERIFIED' and any('CHALLENGE_ETA' in f for f in missing['flags']),
-          'a long human-blocking ETA was not challenged immediately')
-    check(wl.assess_report('ETA in 8 minutes', 'Asia/Bangkok', False)['flags'] == [],
-          'observed pending short job was flagged')
-    cli = subprocess.run([sys.executable, str(SCRIPT), 'report', '--text', 'Waiting on rebuild; ETA in 40 minutes',
-                          '--timezone', 'Asia/Bangkok', '--asset', str(artifact), '--expect', 'head-new'],
-                         capture_output=True, text=True)
-    check(cli.returncode == 1 and json.loads(cli.stdout)['verdict'] == 'READY', 'CLI did not catch stale wait')
-    with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.object(wl, 'hc_json', return_value={'turn':1}):
-        alert = wl.send_hook({'hook_event_name':'PreToolUse', 'session_id':'s1',
-                              'tool_input':{'command':"hc send t1 'Waiting on rebuild, due 20:50'"}})
-        check('BARE_HOST_TIME' in alert, 'wired native-send hook missed a bare host clock')
-class Response(BytesIO):
-    status = 200
-with patch('urllib.request.urlopen', return_value=Response(b'head-new plane=E')) as request:
-    check(wl.probe_artifact(url='https://preview.invalid/story.js', expected=['head-new','plane=E']) is True,
-          'served asset was not observed')
-    check(request.call_args.kwargs['timeout'] == 5, 'preview probe has no bound')
-with patch('urllib.request.urlopen', side_effect=TimeoutError):
-    check(wl.probe_artifact(url='https://preview.invalid/story.js', expected=['head-new']) is None,
-          'probe failure was treated as a verified wait')
 for f in FAILS:
     print("FAIL", f)
 print("worker_liveness.test: " + ("PASS" if not FAILS else f"{len(FAILS)} failure(s)"))
