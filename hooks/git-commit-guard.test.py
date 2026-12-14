@@ -1652,6 +1652,9 @@ def class_policy_failures(only):
         setattr(plain,fn,Mock(return_value=value))
     for number, message, allow in [
             ("2257",text[0],False),("2291","always merge all SRE bot fixes",False),
+            ("2257","merge these SRE bot fixes",False),("2291","merge those SRE bot fixes",False),
+            ("2257","merge those SRE bot fixes and merge 2257",True),
+            ("2291","merge these SRE bot fixes and merge #2291",True),
             ("2257","always merge all SRE bot fixes. Merge #2257",True),
             ("2257","always merge all SRE bot fixes. Hold #2257",False)]:
         text[0]=message
@@ -1662,7 +1665,7 @@ def class_policy_failures(only):
         if (not reason)!=allow or not allow and plain._haiku.called:
             errors.append(f"class-policy: #{number} {message!r} allowed={not reason} judge={plain._haiku.called}")
 
-    return errors, 57
+    return errors, 61
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:

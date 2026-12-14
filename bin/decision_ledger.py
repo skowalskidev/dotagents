@@ -93,7 +93,7 @@ def sensitive(text):
 
 
 def clauses(message):
-    parts = re.split(r'(?<=[.!?])\s+|[;\n]+|\s+and\s+(?=(?:always|never|hold|cancel|merge #)\b)',message,flags=re.I)
+    parts = re.split(r'(?<=[.!?])\s+|[;\n]+|\s+and\s+(?=(?:always|never|hold|cancel)\b|merge\s+(?:#?\d+\b|https?://))',message,flags=re.I)
     out = []
     for part in (part.strip() for part in parts if part.strip()):
         if out and re.match(r'^(?:after|once|when|if|before|except|excluding|unless|only|until|expires?|for (?:this|the next)|ask me before|with my approval)\b',part,re.I):
@@ -194,14 +194,9 @@ def standing_policy(text):
 
 def standing_clause(text):
     """Keep scoped open-ended wording off the finite-order path even if its limits are unsupported."""
-    if (SRE_CLASS.search(text) and re.search(r'\bauto[- ]?merg\w*\b',text,re.I)
-            and re.search(r'\bmerge (?:those|them)\b',text,re.I)
-            and not re.search(r'#\d+|/pull/\d+|\bpr\s*\d+',text,re.I)):
-        return True
     if FINITE.search(text):
         return False
     return (standing_policy(text) is not None or CONTROL.fullmatch(text) is not None
-            or bool(SRE_CLASS.search(text) and re.search(r'\b(?:auto[- ]?merg\w*|merge (?:those|them|these))\b',text,re.I))
             or bool(re.search(r'\b(?:cancel|hold)\b.*(?:all standing orders|s-[0-9a-f]{12})', text, re.I))
             or bool((SRE_CLASS.search(text) or PATH_GLOB.search(text))
                     and re.search(r'\b(?:all|every|always|never|from now on)\b', text,re.I)
@@ -213,9 +208,18 @@ def finite_merge_text(text):
     if not (SRE_CLASS.search(text) or PATH_GLOB.search(text)):
         return text
     parts = clauses(text)
-    keep = [c for c in parts if not standing_clause(c) or not re.search(r'\b(?:auto[- ]?)?merg\w*\b',c,re.I)
-            or re.match(r"^(?:please\s+)?(?:hold|cancel|stop merging|never merge|do not merge|don't merge)\b",c,re.I)]
+    keep = []
+    for clause in parts:
+        merge = re.search(r'\b(?:auto[- ]?)?merg\w*\b', clause, re.I)
+        veto = re.match(r"^(?:please\s+)?(?:hold|cancel|stop merging|never merge|do not merge|don't merge)\b", clause, re.I)
+        if not merge or veto or not (SRE_CLASS.search(clause) or standing_clause(clause)):
+            keep.append(clause)
     return text if len(parts)==len(keep) else ' '.join(keep)
+
+
+def class_merge_quote(quote):
+    """A stored positive receipt must itself be an ordinary permission to authorize a finite merge."""
+    return standing_clause(quote) or finite_merge_text(quote) != quote
 
 
 def policy_rows(event):
@@ -779,7 +783,7 @@ def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H)
         raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
     if not d.get("pr"):
         raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
-    if d["action"] in ("merge", "approve") and (d["status"] != "pending" or standing_clause(d.get("quote", ""))):
+    if d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
     stamp = dt.datetime.now(dt.timezone.utc)
     token = {"t": "relay", "id": decision_id, "action": "hold" if d["action"] in ("hold", "cancel") else "merge",
@@ -822,7 +826,7 @@ def relayed_for(number: str, repo: str) -> dict | None:
             continue
         if newest is None or t["ts"] >= newest["ts"]:
             newest = t
-    return newest if newest and newest["action"] == "merge" and not standing_clause(newest.get('quote','')) else None
+    return newest if newest and newest["action"] == "merge" and not class_merge_quote(newest.get('quote','')) else None
 
 
 def relay_key_sync() -> list:
@@ -1339,7 +1343,7 @@ def orders_nothing(quote: str) -> bool:
     """A merge quote that orders no PR of its own: a bare merge word (binds_nothing), a re-confirmation of earlier
     orders (reaffirms: those orders carry it), or someone else merging their own PRs (third_party_merge)."""
     named = bool(_guard().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
-    return binds_nothing(quote) or (not named and (standing_clause(quote) or reaffirms(quote) or third_party_merge(quote)))
+    return class_merge_quote(quote) or binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)))
 
 
 def _entered_since(node: dict, since: str):
@@ -1482,6 +1486,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
             policy=standing_policy(d.get('quote',''))
             target=next((x for x in state.values() if x.get('kind')=='standing' and x.get('verified') and policy and x.get('quote')==d.get('quote')),None)
             if target:append(root,dict(t='standing-converted',id=d['id'],standing_id=target['id']))
+    prompt = finite_merge_text(prompt)
     remaining = [c for c in clauses(prompt) if not standing_clause(c)]
     if not remaining:
         return
@@ -1814,7 +1819,7 @@ def order_quote(root: Path, decision_id: str) -> str:
     for line in lines:
         try:
             t = json.loads(line)
-            if (t.get("id") == decision_id and t.get("action") == "merge" and not standing_clause(t.get("quote",""))
+            if (t.get("id") == decision_id and t.get("action") == "merge" and not class_merge_quote(t.get("quote",""))
                     and hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
                     and dt.datetime.fromisoformat(t["expires"]) >= stamp):
                 found = str(t.get("quote", ""))
