@@ -1889,6 +1889,8 @@ def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
     if ev == "Stop":
+        if isinstance(final := payload.get("last_assistant_message"), str) and final.strip():
+            return ""
         ident = unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
             return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})

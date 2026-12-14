@@ -7,6 +7,9 @@ Worker briefs, relays and known vendor dashboards share a connector-first check.
 requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
 human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
 
+PR status requests cover all authored open PRs in the repository, requested reviews and session pushes.
+One paginated inventory supplies each row; the final answer is checked for missing or repeated PRs.
+
 ## Claude and Codex
 Listed test accounts get the chosen experiment variant inside the existing flag call, with a
 base/head latency check and no added request. Code-link tester safeguards stay in place.
