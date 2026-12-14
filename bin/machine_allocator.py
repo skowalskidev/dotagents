@@ -99,13 +99,11 @@ SLOT_RAM_GIB = 4
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
 BUSY_STEAL_PERCENT = 15  # the same line the server benchmark used for "refund the VPS"
-# A provider CPU-credit budget: `cpu_budget` on a registry entry is the share of the machine's vCPUs it may use
-# SUSTAINED (0..1). A burstable VPS earns credits under a baseline and is throttled to a floor once they run out
-# (Hostinger KVM 2-8: earns under 60% of allocated CPU, a full balance is ~3 h at 100%, throttled to 30%;
-# https://www.hostinger.com/support/how-cpu-credits-work-on-hostinger-vps/). The box enforces the same number as a
-# systemd CPUQuota on its user slice (cmd_cpu_slice); the allocator stops placing there once the 15-minute load per
-# core reaches it, or once steal shows a throttle in force. Evidence (2026-12-07): ~85% for 5 h, then steal ~60% and
-# usable CPU ~28% from 22:30 to 03:30. This overrides "max out the server" for a budgeted machine only.
+# A local sustained CPU budget: `cpu_budget` is the allowed share of the machine's vCPUs (0..1).
+# Hostinger's CPU-use-limit article documents adaptive limits, without a fixed sustainable entitlement:
+# https://www.hostinger.com/support/6899741-what-is-the-cpu-use-limit-for-vps-at-hostinger/ (2026-12-14).
+# The same value sets the user's systemd CPUQuota. The allocator stops at its 15-minute load/core budget or
+# steal guard; steal may also be shared-host contention, so it does not by itself prove a provider throttle.
 CPU_BUDGET_SLICE = 'user-%d.slice'
 # A DEDICATED machine (`dedicated: true` on its registry entry) is an agent/build box nobody works at: it runs flat
 # out the way CI runners and build farms do, sized by CPU AND memory. Gradle defaults workers to the CPU count
@@ -615,8 +613,8 @@ def needs_filter(machine, task, machines, loads=None):
 
 def budget_reason(machine, load):
     """Why a machine with a provider CPU budget (`cpu_budget`) takes no new work, or None: the 15-minute load per
-    core at or over the budget (sustained use the credits cannot pay for), or steal over BUSY_STEAL_PERCENT (the
-    provider throttle is already in force). A hard no like thrash: new work goes elsewhere or waits."""
+    core at or over our sustained scheduling budget, or steal over BUSY_STEAL_PERCENT (provider throttling or
+    shared-host contention). A hard no like thrash: new work goes elsewhere or waits."""
     budget = machine.get('cpu_budget')
     if not budget:
         return None
@@ -939,6 +937,12 @@ def place(machines, loads, task, count=1, held=()):
               'spill': False, 'spilled_from': None, 'yield': []}
     if not eligible:
         return result
+    # A temporary setup/auth/reachability refusal must not erase the orchestrator's load cap.
+    # A native stage still belongs on its required platform and uses that platform's heavy lease.
+    native = task.get('stage') == 'native' or (task.get('stage') != 'code' and KINDS[task['kind']] == 'ios-simulator')
+    wait_workers = [m for m in machines if not is_orchestrator(m, machines)
+                    and hard_filter(dict(m, state='ready'), task) is None
+                    and needs_filter(m, task, machines, loads)[0] is None]
     max_cores = max(m['audit']['hardware']['cores'] for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
     # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
@@ -980,9 +984,12 @@ def place(machines, loads, task, count=1, held=()):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
-            if lead and any_worker and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
+            if lead and not native and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
                                          'can run waits for one' % load['load_per_core'])
+                continue
+            if lead and not native and wait_workers and task.get('remote_wait') and not high and not measure and prefer != machine['name']:
+                busy[machine['name']] = 'remote-first: wait for a worker before using orchestrator headroom'
                 continue
             if low and lead and any_worker:
                 gate = ('it holds high work' if any(r['name'] == machine['name'] for r in high_rows) else
@@ -1837,7 +1844,8 @@ def cmd_place(args):
                     'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
                     'prefer': getattr(args, 'prefer', None), 'priority': priority,
                     'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False),
-                    'setup': getattr(args, 'setup', False)}
+                    'setup': getattr(args, 'setup', False),
+                    'remote_wait': time.monotonic() < deadline}
             held = _held(now_ts)
             result = place(data['machines'], loads, task, args.count, held)
             result['priority'], result['priority_reason'] = priority, priority_why

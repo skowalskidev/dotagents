@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import select
 import time
 import sys
 import tempfile
@@ -450,8 +451,44 @@ class LoadAndCapacity(unittest.TestCase):
 
     def test_strength_comes_from_hardware_not_current_speed(self):
         # A loaded-but-not-busy Mac keeps its strength; only its free share drops.
-        result = alloc.place([MAC], {'mac': dict(IDLE_MAC, load_per_core=1.0)}, task(size='big'))
+        result = alloc.place([MAC], {'mac': dict(IDLE_MAC, load_per_core=0.8)}, task(size='big'))
         self.assertEqual(result['placements'][0]['strength'], 1.0)
+
+
+class RemoteFirstRefusals(unittest.TestCase):
+    def test_setup_or_unreachable_workers_do_not_remove_the_mac_budget(self):
+        hot = dict(IDLE_MAC, load_per_core=2.4, cpu_idle_percent=50)
+        for remote, load in ((dict(LINUX, state='setup'), IDLE_LINUX), (LINUX, None),
+                             (dict(LINUX, subscriptions=[]), IDLE_LINUX)):
+            with self.subTest(remote=remote, load=load):
+                result = alloc.place([MAC, remote], {'mac': hot, 'box': load}, task())
+                self.assertEqual(result['placements'], [])
+                self.assertIn('core count', result['busy']['mac'])
+                native = alloc.place([MAC, remote], {'mac': hot, 'box': load},
+                                     dict(task(kind='ios'), stage='native'))
+                self.assertEqual(native['placements'][0]['name'], 'mac')
+
+    def test_setup_and_budget_refusals_queue_until_a_remote_is_ready(self):
+        laptop = dict(LINUX, name='laptop', state='setup')
+        vps = dict(LINUX, name='vps', cpu_budget=0.5)
+        loads = {'mac': dict(IDLE_MAC, load_per_core=2.4, cpu_idle_percent=50),
+                 'laptop': IDLE_LINUX, 'vps': dict(IDLE_LINUX, load15_per_core=0.6)}
+        blocked = alloc.place([MAC, laptop, vps], loads, task())
+        self.assertEqual(blocked['placements'], [])
+        self.assertIn('machine in setup', blocked['refused']['laptop'])
+        self.assertIn('provider CPU budget', blocked['busy']['vps'])
+        ready = alloc.place([MAC, dict(laptop, state='ready'), vps], loads, task())
+        self.assertEqual(ready['placements'][0]['name'], 'laptop')
+
+    def test_short_remote_wait_defers_cool_mac_spill_but_not_native_or_explicit_mac(self):
+        box = dict(LINUX, cpu_budget=0.5)
+        loads = {'mac': IDLE_MAC, 'box': dict(IDLE_LINUX, load15_per_core=0.6)}
+        waiting = alloc.place([MAC, box], loads, dict(task(), remote_wait=True))
+        self.assertEqual(waiting['placements'], [])
+        self.assertIn('remote-first', waiting['busy']['mac'])
+        self.assertEqual(alloc.place([MAC, box], loads, task())['placements'][0]['name'], 'mac')
+        self.assertEqual(alloc.place([MAC, box], loads, dict(task(), remote_wait=True,
+                         prefer='mac'))['placements'][0]['name'], 'mac')
 
 
 class ProviderCpuBudget(unittest.TestCase):
@@ -1105,12 +1142,41 @@ class Cli(unittest.TestCase):
             self.assertIn('busy mac: CPU idle 5%', now.stdout)
             waiter = subprocess.Popen(cmd + ['--wait-min', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, env=dict(env, AGENT_ALLOCATOR_PLACE_RETRY_S='0.2'))
-            time.sleep(0.6)
+            readable, _, _ = select.select([waiter.stderr], [], [], 30)
+            self.assertTrue(readable, 'placement did not enter its headroom wait')
+            waiting = waiter.stderr.readline()
             fixture.write_text(json.dumps({'mac': {'load': dict(hot, cpu_idle_percent=70, swap_io_mib_s=0.0)}}))
             out, err = waiter.communicate(timeout=30)
             self.assertEqual(waiter.returncode, 0, out + err)
-            self.assertIn('waiting for headroom', err)
+            self.assertIn('waiting for headroom', waiting + err)
             self.assertIn('place on mac', out)
+
+    def test_remote_wait_uses_a_setup_worker_when_it_becomes_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp) / 'machines.json'
+            registry.write_text(json.dumps({'machines': [MAC, dict(LINUX, state='setup')]}))
+            fixture = Path(tmp) / 'probe.json'
+            fixture.write_text(json.dumps({'mac': {'load': dict(IDLE_MAC, cores=8, ram_gib=24)},
+                                           'box': {'load': dict(IDLE_LINUX, cores=4, ram_gib=16)}}))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry),
+                       AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture), AGENT_ALLOCATOR_PLACE_RETRY_S='0.2')
+            waiter = subprocess.Popen([sys.executable, str(SOURCE), 'place', '--boundary', 'work',
+                                       '--wait-min', '1', '--dry-run'], stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, env=env)
+            try:
+                readable, _, _ = select.select([waiter.stderr], [], [], 30)
+                self.assertTrue(readable, 'placement did not enter its remote wait')
+                waiting = waiter.stderr.readline()
+                self.assertIsNone(waiter.poll())  # a cool Mac does not bypass the remote's short wait
+                registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
+                out, err = waiter.communicate(timeout=30)
+                self.assertEqual(waiter.returncode, 0, out + err)
+                self.assertIn('place on box', out)
+                self.assertIn('remote-first', waiting + err)
+            finally:
+                if waiter.poll() is None:
+                    waiter.kill()
+                    waiter.communicate()
 
     def test_record_flags_busy_sample(self):
         with tempfile.TemporaryDirectory() as tmp:

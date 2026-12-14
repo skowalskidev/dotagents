@@ -54,6 +54,18 @@ def platform_need(args):
 
 
 def place_worker(args, boundary):
+    """Give remotes a bounded placement wait before a cool-orchestrator spill, outside the reservation lock."""
+    deadline = time.monotonic() + max(0, getattr(args, 'wait_min', 0.5)) * 60
+    while True:
+        remaining = deadline - time.monotonic()
+        result = place_worker_once(args, boundary, remote_wait=remaining > 0)
+        if result[0] != machine_allocator.BUSY or remaining <= 0:
+            return result
+        print('waiting for headroom: ' + result[2], file=sys.stderr)
+        time.sleep(min(machine_allocator.PLACE_RETRY_S, max(0, deadline - time.monotonic())))
+
+
+def place_worker_once(args, boundary, remote_wait=False):
     """Use the allocator's policy and reservation lock, never an implicit local fallback."""
     data = machine_allocator.read_registry()
     path = machine_allocator.reservations_path()
@@ -70,7 +82,7 @@ def place_worker(args, boundary):
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
-                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority}
+                'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait}
         for provider in order(args.brief):
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
@@ -559,6 +571,8 @@ def main(argv=None):
                    help='platform requirement; default inferred from the brief (native tools/home config need macOS)')
     p.add_argument('--parent')
     p.add_argument('--wait', type=int, default=60)
+    p.add_argument('--wait-min', type=float, default=0.5,
+                   help='placement headroom wait in minutes before cool-orchestrator spill (default: 0.5)')
     p.add_argument('--boundary', choices=('work', 'personal'),
                    help="the placement's login boundary; refused when the repo's own boundary differs")
     p.add_argument('--priority', choices=machine_allocator.PRIORITIES,
