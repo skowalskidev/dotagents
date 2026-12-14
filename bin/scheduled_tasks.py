@@ -74,9 +74,16 @@ def task_covers(row, sid, task, at=None):
     """A future same-session job covers its item only while native CronList proves it exists."""
     linked = row.get('id') == 'task-' + str(task.get('id')) or bool(
         row.get('task_id') and row['task_id'] in (task.get('id'), task.get('job_id')))
+    if not linked:
+        return False
+    try:
+        kind, due = state(task, at or now())
+        executable = bool(kind == 'pending' and due and state(task, due)[0] not in ('closed', 'expired'))
+    except (KeyError, TypeError, ValueError):
+        return False
     return bool(linked and task.get('status') == 'pending' and task.get('session') == sid
                 and task.get('armed_session') == sid and task.get('listed_session') == sid
-                and task.get('job_id') and state(task, at or now())[0] == 'pending'
+                and task.get('job_id') and executable
                 and not (task.get('last_fired') and not task.get('result')))
 
 
@@ -84,10 +91,11 @@ def session_wake(root, sid, rows):
     """Require an actual same-session CronCreate receipt; never fabricate a job from a saved intention."""
     if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         return ''
+    from obligations import waits_on_simon
     all_tasks = load(Path(root))
     tasks = [t for t in all_tasks if t.get('session') == sid and t.get('status') == 'pending'
              and is_wake_prompt(t.get('prompt'), sid)]
-    active = [r for r in rows if sid in (r.get('session'), r.get('touched_session')) and r.get('owner', '').lower() != 'simon'
+    active = [r for r in rows if sid in (r.get('session'), r.get('touched_session')) and not waits_on_simon(r)
               and r.get('status') not in ('simon', 'done', 'closed')
               and not (r.get('source') == 'scheduled' and r.get('item', '').startswith('SESSION WAKE ['))
               and not any(task_covers(r, sid, t) for t in all_tasks)]

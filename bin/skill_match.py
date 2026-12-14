@@ -147,6 +147,10 @@ def request_text(prompt):
         if re.match(r'^\s*(?:[-*]\s*)?(?:SKILLS REQUIRED\b|(?:Stop|PreToolUse|PostToolUse|UserPromptSubmit)'
                     r'(?:[ :].*)?hook\b|Stop hook output\b|PR evidence\s+\d+/\d+\b|'
                     r'Open work prevents Stop\b|STOP KPI MISS\b|SESSION WAKE\b|HEARTBEAT\b|Block \d+ of \d+)', line, re.I):
+            # A genuine instruction can follow the quoted status on the same line.
+            request = re.search(r'[.!?]\s+((?:please\s+)?(?:capture|add|take|record|show|fix|update|run)\b.*)', line, re.I)
+            if request:
+                lines.append(request[1] + ' ' + ' '.join(re.findall(r'#\d+|/pull/\d+', line)))
             continue
         lines.append(line)
     return '\n'.join(lines)

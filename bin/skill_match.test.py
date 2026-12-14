@@ -64,6 +64,9 @@ class SkillMatchTests(unittest.TestCase):
             self.assertNotIn('sk:ship-screenshot-changes', [r['skill'] for r in sm.match(prompt)], prompt)
         self.assertIn('sk:ship-screenshot-changes', [r['skill'] for r in sm.match(
             'PR #1708 has no mobile screenshots or recordings, add them')])
+        for prompt in ('Stop hook keeps looping on #1708. Capture screenshots for this PR.',
+                       'Stop hook output about #1708. Please capture screenshots.'):
+            self.assertIn('sk:ship-screenshot-changes',[r['skill'] for r in sm.match(prompt)])
 
     def test_a_slack_read_that_asks_for_sign_in_with_routes_untried_flags(self):
         rows = sm.check(self.transcript(self.slack_read(say("Please run /mcp and sign in to Slack, then I'll read it."))))

@@ -4178,7 +4178,7 @@ CONTRACTS: dict[str, dict] = {
             "CronList mirrors live job ids and clears missing-job proof; a firing remains an open obligation until its own turn posts a result, recorded with result_at after last_fired.",
             "A prompt equal to a record's prompt is the task firing: a one-shot is done, a recurring one stamps last_fired.",
             "SessionStart (startup or resume) unarms only that creating session's pending tasks and lists OVERDUE tasks with their prompt and PENDING tasks to re-arm after a CronList check; UserPromptSubmit repeats both until done or re-armed.",
-            "Require the 30-minute session wake only for uncovered agent work. Same-session future CronList-proven jobs cover linked items; overdue or fired-unreported jobs do not. Skip unchanged proven wakes after fact checks; unknown probes proceed (bin/observed_progress.test.py).",
+            "Require the 30-minute session wake only for uncovered agent work. Same-session future CronList-proven jobs cover linked items only before expiry; overdue or fired-unreported jobs do not. Skip unchanged proven wakes after fact checks; unknown probes proceed (bin/observed_progress.test.py).",
             "Catch-up is one run for the most recent missed time within 7 days (anacron, systemd Persistent=true, Desktop scheduled tasks); an older one-shot and a recurring task past 7 days expire quietly.",
             "Skips AGENT_DELEGATED_WORKER=1 and fails open: malformed input prints nothing and exits 0. bin/scheduled_tasks.test.py replays the 27 Nov 2026 missed 7am resume and covers restart-before-time, firing, delete, recurring catch-up, expiry and fail-open.",
         ],

@@ -389,6 +389,13 @@ def store_add(root, row, blocking=True):
     return row
 
 
+def pr_delivery_report(row):
+    """Delivery reports share PR work; data requests and post-release checks own separate work."""
+    text = row.get('item', '') + ' ' + row.get('next', '')
+    return (row.get('source') == 'handoff' and bool(row.get('pr'))
+            and 'DATA REQUEST' not in text.upper() and not LONG_RUNNING.search(text))
+
+
 def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
     items, overrides = {}, {}
@@ -396,7 +403,7 @@ def store_state(root):
         t = r.get("t")
         if t == "open":
             for o in items.values():  # reports share one PR next step within their owning session
-                if (o["state"] in ("open", "blocked") and o.get("source") == r.get("source") == "handoff"
+                if (o["state"] in ("open", "blocked") and pr_delivery_report(o) and pr_delivery_report(r)
                         and o.get("pr") and o.get("pr") == r.get("pr")
                         and o.get("session", "") == r.get("session", "")):
                     o["state"] = "superseded"
@@ -585,9 +592,16 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         direct = [o for o in candidates if _named({'id': o['id']}, reference)]
         # A status-only human blocker can also cite the same immutable head or quoted ask.
         words = re.findall(r"[a-z0-9]+", d['item'].lower())
-        aliases = [o for o in candidates if o.get('source') != 'handoff' and d.get('state') == 'blocked' and waits_on_simon(d)
-                   and (set(SHA_RE.findall(d['item'])) & set(SHA_RE.findall(o.get('item', '') + ' ' + o.get('next', '')))
-                        or len(words) >= 4 and ' '.join(words) in ' '.join(re.findall(r"[a-z0-9]+", o.get('item', '').lower())))]
+        aliases = []
+        for o in candidates:
+            if (o.get('source') == 'handoff' or owner_kind(o.get('owner')) != 'simon'
+                    or d.get('state') != 'blocked' or not waits_on_simon(d)):
+                continue
+            shared_head = (re.match(r'^(?:main|head)\s+[0-9a-f]{7,40}\b', d['item'], re.I)
+                           and set(SHA_RE.findall(d['item'])) & set(SHA_RE.findall(o.get('item', '') + ' ' + o.get('next', ''))))
+            same_ask = len(words) >= 4 and ' '.join(words) in ' '.join(re.findall(r"[a-z0-9]+", o.get('item', '').lower()))
+            if shared_head or same_ask:
+                aliases.append(o)
         if direct or len(aliases) == 1:
             continue
         if not complete and d["pr"] and prs.get(d["pr"]) in ("MERGED", "CLOSED") and not LONG_RUNNING.search(d["item"] + d["next"]) \
@@ -683,7 +697,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
               "since": ask["ts"]}, "waiting")
     canonical = {(r.get('session', ''), r['pr']) for r in out if r.get('pr') and r.get('source') != 'handoff'
                  and not LONG_RUNNING.search(r.get('item', '') + ' ' + r.get('next', ''))}
-    out = [r for r in out if not (r.get('source') == 'handoff' and (r.get('session', ''), r.get('pr')) in canonical)]
+    out = [r for r in out if not (pr_delivery_report(r) and (r.get('session', ''), r.get('pr')) in canonical)]
     return out, old
 
 
@@ -992,7 +1006,9 @@ def session_item(row, sid):
 
 
 def waits_on_simon(row):
-    return owner_kind(row.get("owner")) == "simon" or bool(re.search(r"\bsimon\b", row.get("next", ""), re.I))
+    return owner_kind(row.get("owner")) == "simon" or bool(re.search(
+        r"(?:\b(?:waiting|wait|awaiting|await|needs?|requires?|blocked)\s+(?:(?:on|for|by)\s+)?simon\b|^simon\s*:)",
+        row.get("next", ""), re.I))
 
 
 def _stop_mark(sid):
@@ -1116,12 +1132,32 @@ def reset_human_delivery(root, sid, prompt, tasks):
     import scheduled_tasks
     text = (prompt or "").strip()
     if (not text or text.startswith('SESSION WAKE [') or
-            any(scheduled_tasks.norm(t.get('prompt', '')) == scheduled_tasks.norm(text)
+            any(t.get('session') == sid and t.get('status') == 'pending'
+                and t.get('armed_session') == sid
+                and scheduled_tasks.norm(t.get('prompt', '')) == scheduled_tasks.norm(text)
                 for t, _, _ in tasks) or
             not (own_words(text) or ACK.fullmatch(text))):
         return
     _stop_mark(sid).with_suffix('.simon.json').unlink(missing_ok=True)
     _stop_mark(sid).with_suffix('.wake.json').unlink(missing_ok=True)
+
+
+def human_fingerprint(root, row):
+    """A receipt proves presentation of this exact step and grants no action permission."""
+    import hashlib
+    data = [str(Path(root).resolve()), row.get('id'), row.get('item'), row.get('next'),
+            row.get('owner'), row.get('pr'), row.get('head'), row.get('since'), row.get('reason'),
+            row.get('state'), row.get('status')]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def human_delivery(snapshot):
+    keys = {str(r['id']): human_fingerprint(snapshot.root, r) for r in snapshot.rows if waits_on_simon(r)}
+    try:
+        saved = json.loads(_stop_mark(snapshot.sid).with_suffix('.simon.json').read_text())
+    except (OSError, ValueError):
+        saved = {}
+    return keys, {k:v for k,v in saved.items() if keys.get(k) == v} if isinstance(saved, dict) else {}
 
 
 def continuation_gate(snapshot, said, require_wake=False):
@@ -1134,21 +1170,9 @@ def continuation_gate(snapshot, said, require_wake=False):
             findings.append(wake)
     action = action_block(said)
     ack_path = _stop_mark(snapshot.sid).with_suffix('.simon.json')
-    try:
-        acknowledged = json.loads(ack_path.read_text())
-    except (OSError, ValueError):
-        acknowledged = {}
-    if not isinstance(acknowledged, dict):
-        acknowledged = {}
-    import hashlib
+    human_keys, acknowledged = human_delivery(snapshot)
     def human_key(row):
-        # Retain only fingerprints. A receipt acknowledges presentation, never grants permission.
-        data = [str(snapshot.root.resolve()), row.get('id'), row.get('item'), row.get('next'),
-                row.get('owner'), row.get('pr'), row.get('head'), row.get('since'), row.get('reason'), row.get('state'), row.get('status')]
-        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
-    human_keys = {str(r['id']): human_key(r) for r in snapshot.rows
-                  if waits_on_simon(r)}
-    acknowledged = {k: v for k, v in acknowledged.items() if human_keys.get(k) == v}
+        return human_fingerprint(snapshot.root, row)
     old_simon = [r for r in snapshot.rows if not session_item(r, snapshot.sid) and waits_on_simon(r)]
     own_simon = False
     for r in snapshot.rows:
@@ -1766,7 +1790,8 @@ def hook(payload):
         text = overdue_text(rows)
         miss = stop_miss_notice(sid)
         text = "\n".join(x for x in (miss, text) if x)
-        simon = sum(r["status"] == "simon" for r in rows)
+        human_keys, delivered = human_delivery(snapshot)
+        simon = sum(delivered.get(k) != v for k, v in human_keys.items())
         beat = ""
         if "<hc" in str(payload.get("prompt") or ""):  # a Herdr child-exit or idle note is a heartbeat event
             hb = heartbeat(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""), snapshot=snapshot)

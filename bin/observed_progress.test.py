@@ -168,6 +168,64 @@ class Progress(unittest.TestCase):
             self.assertEqual(ob.stop_miss_notice('s1'),'')
             log.assert_not_called()
 
+    def test_foreign_cancelled_task_cannot_mask_human_message(self):
+        snap=self.human_snapshot()
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
+        task=dict(session='foreign',status='cancelled',prompt='check CI')
+        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
+        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
+
+    def test_data_request_and_postdeploy_report_survive_ready_report(self):
+        for ident, item in [('data','DATA REQUEST: credentials for #101'),
+                            ('smoke','smoke #101 after deploy'),('ready','gate PASS #101')]:
+            ob.store_add(self.root,dict(t='open',id=ident,source='handoff',owner='t1',session='s1',
+                                       item=item,next='serve data request' if ident=='data' else 'review #101',
+                                       pr='101',**{'from':ident}))
+        rows,_=ob.collect(self.root,'','s1',complete=True,include_old=True,facts={})
+        self.assertEqual({r['id'] for r in rows},{'data','smoke','ready'})
+
+    def test_shared_head_never_hides_new_human_permission(self):
+        ob.store_add(self.root,dict(t='open',id='build',source='promise',owner='t1',session='s1',
+                                   item='compile abcdef12',next='compile it',pr=''))
+        ledger=('## 2026-12-14T00:00:00Z · reconcile\n<!-- session: s1 -->\n'
+                '- approve spend abcdef12 -> blocked: Simon approves | owner: simon\n')
+        rows,_=ob.collect(self.root,ledger,'s1',complete=True,include_old=True,facts={})
+        self.assertEqual(len(rows),2)
+        self.assertTrue(any(r['owner']=='simon' for r in rows))
+
+    def test_reviewer_step_mentioning_simon_keeps_wake_active(self):
+        snap=self.human_snapshot()
+        snap.rows[0].update(owner='t1',status='waiting',next=ob.next_for('READY #101','t7',{}))
+        task=dict(session='s1',status='pending',job_id='wake',recurring=True,prompt=st.wake_prompt('s1'))
+        snap.tasks=[(task,'pending',None)];snap.prs={'101':dict(state='OPEN',headRefOid='abcdef1')}
+        self.assertFalse(ob.waits_on_simon(snap.rows[0]))
+        self.assertFalse(ob.quiet_session_wake(snap,task['prompt']))
+        self.assertFalse(ob.quiet_session_wake(snap,task['prompt']))
+
+    def test_cron_expiring_before_its_next_due_cannot_cover_item(self):
+        at=dt.datetime(2026,12,14,12)
+        task=dict(id='weekly',session='s1',status='pending',job_id='weekly',armed_session='s1',
+                  listed_session='s1',recurring=True,created='2026-12-08T13:00:00',
+                  last_fired='2026-12-14T11:00:00',result='OBSERVED',cron='0 11 * * 1')
+        kind,due=st.state(task,at)
+        self.assertEqual(kind,'pending');self.assertEqual(st.state(task,due)[0],'expired')
+        self.assertFalse(st.task_covers(dict(id='task-weekly'),'s1',task,at))
+
+    def test_completed_receipt_allows_cli_hint_and_rejects_error_wrapper(self):
+        receipt='{"started":true,"status":"done"}\nhint: watch checks'
+        self.assertEqual(wl.send_receipt({'stdout':receipt}),dict(started=True,status='done'))
+        self.assertIsNone(wl.send_receipt(dict(stdout=receipt,is_error=True)))
+
+    def test_background_prompt_does_not_demand_reprinting_delivered_items(self):
+        snap=self.human_snapshot()
+        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
+        with patch.object(ob,'_root',return_value=self.root), patch.object(ob,'ObligationSnapshot',return_value=snap), \
+             patch.object(ob,'reconcile_obligations'), patch.object(ob,'record_handoffs'), \
+             patch.object(ob,'quiet_session_wake',return_value=False),patch.object(ob,'heartbeat',return_value={'findings':[]}):
+            snap.observe=lambda:snap
+            output=ob.hook(dict(hook_event_name='UserPromptSubmit',session_id='s1',prompt='<hc from="t9">still waiting</hc>'))
+            self.assertNotIn('NEEDS SIMON',output or '')
+
     def test_wake_is_background_not_a_human_ask(self):
         self.assertEqual(ob.own_words(st.wake_prompt('s1')), '')
 

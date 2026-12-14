@@ -378,7 +378,7 @@ def dispatch(address, text, **kwargs):
 def send_receipt(value):
     """Accept native completion or a turn receipt; started:true alone is never completion."""
     if isinstance(value, dict):
-        if value.get('error') or value.get('exit_code', value.get('exitCode', 0)):
+        if value.get('error') or value.get('is_error') or value.get('exit_code', value.get('exitCode', 0)):
             return None
         if (isinstance(value.get('turn'), int) or
                 value.get('started') is True and value.get('status') == 'done'):
@@ -388,7 +388,7 @@ def send_receipt(value):
                 return send_receipt(value[key])
     if isinstance(value, str):
         try:
-            return send_receipt(json.loads(value))
+            return send_receipt(json.JSONDecoder().raw_decode(value.lstrip())[0])
         except ValueError:
             return None
     return None
