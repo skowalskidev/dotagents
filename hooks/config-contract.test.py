@@ -3929,7 +3929,7 @@ def check_config_branch_ownership() -> None:
     check("config_land_queue.py\" --root \"$REPO\" waiting --minutes 60" in status,
           "hooks/config-status.sh no longer warns at SessionStart about finished branches waiting over 1 h.")
     sync = " ".join((ROOT / "skills/sk/skills/agent-config-sync/SKILL.md").read_text().split())
-    check("config_land_queue.py enqueue" in sync, "agent-config-sync no longer hands landings to the one marshal.")
+    check("config_land_queue.py --root <path> enqueue --reviewed" in sync, "agent-config-sync no longer hands landings to the one marshal with valid global --root ordering.")
     check("config_land_queue.py lag" in (ROOT / "KPIS.md").read_text(), "KPIS.md lost the config landing lag SLI.")
 
 
