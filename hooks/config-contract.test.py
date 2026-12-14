@@ -100,6 +100,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("scenario-preconditions-before-every-walk",
      "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
+    ("existing-stack-phone-preview-is-immediate", "Existing-stack phone preview stays in the orchestrator turn with one bounded helper call, no worker relay or whole-stack restart."),
     ("paced-steps-hand-off-on-done", "Paced steps end on Reply \"done\"; Claude captures the surface, logs and state itself and never asks what the human sees."),
     ("production-compatibility-includes-runtime-gates", "Production verification includes runtime eligibility, current legitimate cohorts and unknown evidence; age and green fixtures cannot clear compatibility gaps."),
     ("pr-feedback-covers-current-revisions", "PR feedback covers every surface and body revision; the landing gate returns late feedback to its single resolver before passing."),
@@ -1406,6 +1407,16 @@ def check_asks_resurface_and_roles_route() -> None:
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
 
+def check_existing_stack_phone_preview_is_immediate() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "phone_preview.test.py")])
+    check(result.returncode == 0, "phone_preview regressions failed:\n" + result.stdout + result.stderr)
+    skill = read("skills/sk/skills/work-preview-on-phone/SKILL.md")
+    check("same turn" in skill and "never relay it to a worker" in skill and "phone_preview.py" in skill,
+          "Existing-stack phone preview again delegates the quick path.")
+    check("phone_preview.py" in read("references/testing-strategy.md").split("## Verify once", 1)[0],
+          "Quick path no longer includes the existing-stack phone helper.")
+
+
 def check_ready_machine_hands_queued_work_out() -> None:
     for test, case in (("work_queue.test.py", "ReadyMachine"), ("machine_allocator.test.py", "Cli")):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
@@ -2126,7 +2137,7 @@ def _declared_config_parts() -> set[str]:
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
     for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
-                    "dotfiles/remote-box-*.sh"):
+                    "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
                   if p.is_file() and not p.name.endswith(".test.py")}
     for p in (ROOT / "hooks").glob("*"):
@@ -3620,6 +3631,9 @@ def check_heavy_checks_start_at_convergence() -> None:
     handoff = (ROOT / "references/workflow-loops.md").read_text()
     check("DON'T record a heavy check" in handoff and "move a recorded heavy step to convergence" in handoff,
           "Handoff and resume lost the convergence-last next-action order")
+    for required in ('nested parallelism', 'actual cgroup', 'quiet CPU', 'independent mutable checkout',
+                     'preserve raw coverage', 'writable `node_modules` symlink'):
+        check(required in reference, 'Resource sizing and artifact isolation lost: ' + required)
 
 
 def check_screenshot_refresh_follows_final_batch() -> None:
@@ -4133,7 +4147,18 @@ def check_dashboard_runtime_preserves_completion() -> None:
     package = ROOT / "bin"
     for name in ("workflow-dashboard.py", "workflow-dashboard.html", "workflow-dashboard.test.py"):
         check((package / name).is_file(), f"Missing dashboard runtime file: {name}")
-    result = run(["/usr/bin/python3", str(package / "workflow-dashboard.test.py")])
+    # The standard criterion must execute browser assertions, not pass by skipping a missing dependency.
+    missing = run([sys.executable, '-S', str(package / 'workflow-dashboard.test.py')],
+                  env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
+    check(missing.returncode != 0 and 'SETUP: Python Playwright is required' in missing.stderr,
+          'Missing Python Playwright must fail the strict dashboard invocation rather than skip browser assertions.')
+    uv = shutil.which('uv')
+    check(bool(uv), 'SETUP: uv is required for dashboard browser coverage (README Agent setup).')
+    if not uv:
+        return
+    result = run([uv, 'run', '--no-project', '--offline', '--with', 'playwright',
+                  'python3', str(package / 'workflow-dashboard.test.py')],
+                 env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
     check(result.returncode == 0, "Dashboard runtime regression: " + result.stdout + result.stderr)
 
 
@@ -4599,9 +4624,10 @@ def host_platform():
 
 
 def check_remote_box_one_root_script_covers_every_capability() -> None:
+    import tempfile
     sudo = read("dotfiles/remote-box-sudo.sh")
     caps = re.findall(r"^# cap: ([\w-]+)$", sudo, re.M)
-    want = ["apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
+    want = ["reboot-permission", "tailnet", "boot-services", "apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
             "performance", "docker", "docker-memory-cap", "groups", "android-libs", "user-manager"]
     check(caps == want, f"remote-box-sudo.sh must carry one `# cap:` section per capability, in order: {want}; got {caps}")
     check(caps and caps[-1] == "user-manager" and 'systemctl restart "user@$(id -u).service"' in sudo,
@@ -4623,9 +4649,237 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
     skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
     check("ONE root" in skill and "Simon's line" in skill,
           "setup-remote-machine-copilot must hand Simon the one root-script line the preflight prints.")
+    check('remote-box-root-check-v1' in sudo and 'check_root_setup; exit' in sudo
+          and sudo.index('check_root_setup; exit') < sudo.index('\nsudo -v'),
+          "The read-only root-setup audit must exit before the first sudo invocation.")
+    check(sudo.index('# cap: reboot-permission') < sudo.index('# cap: apt-tools')
+          and '/etc/sudoers.d/90-agent-reboot' in sudo and 'NOPASSWD: /usr/bin/systemctl reboot' in sudo,
+          'The explicitly authorized exact reboot rule must be installed at the start of one-time setup.')
+    launcher = sudo.split('# cap: launchers', 1)[1].split('# cap: never-sleep', 1)[0]
+    check('exec "$HOME/.agents/bin/codex-launch.py"' in launcher and 'export AGENT_CODEX_BIN' not in launcher
+          and 'AGENT_CODEX_WRAPPER_BIN="$0"' in launcher,
+          'The root Codex entry must delegate native discovery without a versioned runtime pin')
+    with tempfile.TemporaryDirectory() as directory:
+        temp = Path(directory)
+        calls = temp / 'calls'
+        stub = temp / 'ssh'
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ROOT_CHECK_CALLS"\n'
+                        'case "$*" in *"hostname -s"*) echo box;; *"remote-box-root-check-v1"*) exit 0;; '
+                        '*"sudo -n -l"*|*"command -v rg"*) exit 0;; '
+                        '*) echo "unexpected privileged probe" >&2; exit 90;; esac\n')
+        stub.chmod(0o755)
+        outcome = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box'],
+                      env={**os.environ, 'REMOTE_BOX_SSH': str(stub), 'ROOT_CHECK_CALLS': str(calls)})
+        check(outcome.returncode == 0 and 'root setup already complete' in outcome.stdout
+              and "Simon's line" not in outcome.stdout and 'sudo -n true' not in calls.read_text()
+              and 'sudo -n -l' not in calls.read_text(),
+              f"A provisioned box must never re-ask for sudo: {outcome.stdout!r} {outcome.stderr!r}")
+        stub.write_text('#!/bin/sh\ncase "$*" in *"hostname -s"*) echo box;; '
+                        '*"remote-box-root-check-v1"*|*"command -v rg"*) exit 0;; *) exit 1;; esac\n')
+        no_reboot = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box', '--startup-risk'],
+                        env={**os.environ, 'REMOTE_BOX_SSH': str(stub)})
+        check('reboot permission only' in no_reboot.stdout and '--enable-agent-reboot' in no_reboot.stdout
+              and 'bash dotfiles/remote-box-login.sh' not in no_reboot.stdout,
+              'An otherwise provisioned box must front-load only its missing exact reboot permission')
+        stub.write_text('#!/bin/sh\ncase "$*" in *"hostname -s"*) echo box;; *) exit 1;; esac\n')
+        bootstrap = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box'],
+                        env={**os.environ, 'REMOTE_BOX_SSH': str(stub)})
+        check('sudo needs his password' in bootstrap.stdout and 'sha256sum -c --quiet' in bootstrap.stdout,
+              "An unprovisioned box must retain the human-only checksum-pinned root bootstrap.")
+        denied = temp / 'sudo'
+        invoked = temp / 'sudo-called'
+        denied.write_text('#!/bin/sh\ntouch "$ROOT_CHECK_SUDO_CALLED"\nexit 90\n')
+        denied.chmod(0o755)
+        # The audit is read-only, but even its status read belongs to this synthetic host, not
+        # the developer's real Tailscale daemon. Reuse this fake for the lifecycle cases below.
+        fake_tailscale = temp / 'tailscale'
+        fake_tailscale.write_text('#!/bin/sh\nprintf \'{"BackendState":"%s"}\\n\' "${ROOT_CHECK_TAILNET_STATE:-Running}"\n')
+        fake_tailscale.chmod(0o755)
+        audit = run(['bash', str(ROOT / 'dotfiles/remote-box-sudo.sh'), '--check'],
+                    env={**os.environ, 'PATH': str(temp) + ':' + os.environ['PATH'],
+                         'ROOT_CHECK_SUDO_CALLED': str(invoked)})
+        check(audit.returncode in (0, 1) and not invoked.exists(),
+              f"Root setup --check must be unprivileged even on an incomplete host: {audit.stderr!r}")
+        # Execute installation-only mode with every privileged filesystem operation remapped into this
+        # fixture. A real visudo parses the candidate; no sudo command or system action reaches the host.
+        policy_root = temp / 'policies'
+        policy_root.mkdir()
+        policy_log = temp / 'sudo-actions'
+        fake_id = temp / 'id'
+        fake_id.write_text('#!/bin/sh\nprintf "%s\\n" "${ROOT_CHECK_USER:-fixture}"\n')
+        fake_id.chmod(0o755)
+        fake_sudo = temp / 'sudo'
+        fake_sudo.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, shutil, subprocess, sys
+a=sys.argv[1:]
+root=pathlib.Path(os.environ['ROOT_CHECK_POLICY_ROOT'])
+with open(os.environ['ROOT_CHECK_POLICY_LOG'], 'a') as f: f.write(json.dumps(a)+'\\n')
+def local(value):
+    prefix='/etc/sudoers.d/'
+    if value.startswith(prefix): return str(root/value[len(prefix):])
+    return value
+if a == ['-v']: sys.exit(0)
+if a and a[0] in ('tailscale','systemctl') and os.environ.get('ROOT_CHECK_ALLOW_TAILNET')=='1':
+    assert a in (['systemctl','enable','--now','tailscaled'], ['tailscale','set','--ssh=false'], ['tailscale','up']), a
+    sys.exit(0)
+if a and a[0]=='install':
+    assert a[1:7]==['-o','root','-g','root','-m','0440'], a
+    shutil.copyfile(a[-2],local(a[-1])); os.chmod(local(a[-1]),0o440)
+elif a and a[0]=='/usr/sbin/visudo':
+    if a[1:]==['-c'] and os.environ.get('ROOT_CHECK_BAD_FULL_POLICY')=='1': sys.exit(1)
+    target=local(a[-1]) if a[1:3]==['-c','-f'] else str(root/'90-agent-reboot')
+    parsed=subprocess.run([os.environ['ROOT_CHECK_VISUDO'],'-c','-f',target],capture_output=True,text=True)
+    sys.stderr.write(parsed.stderr); sys.stdout.write(parsed.stdout); sys.exit(parsed.returncode)
+elif a and a[0]=='cp': shutil.copy2(local(a[-2]),local(a[-1]))
+elif a and a[0]=='cmp': sys.exit(0 if pathlib.Path(local(a[-2])).read_bytes()==pathlib.Path(local(a[-1])).read_bytes() else 1)
+elif a and a[0]=='mv': shutil.move(local(a[-2]),local(a[-1]))
+elif a and a[0]=='rm':
+    for p in a[1:]:
+        if p!='-f': pathlib.Path(local(p)).unlink(missing_ok=True)
+else: raise SystemExit('unexpected privileged action: '+str(a))
+''')
+        fake_sudo.chmod(0o755)
+        visudo = shutil.which('visudo') or '/usr/sbin/visudo'
+        policy_env = {**os.environ, 'PATH': str(temp) + ':' + os.environ['PATH'],
+                      'AGENT_HOME': str(ROOT), 'ROOT_CHECK_POLICY_ROOT': str(policy_root),
+                      'ROOT_CHECK_POLICY_LOG': str(policy_log), 'ROOT_CHECK_VISUDO': visudo}
+        installer = temp / 'root-installer.sh'
+        # Namespace the unprivileged file-existence checks as well as sudo's writes. Production paths
+        # remain fixed; the fixture copy alone points at its private directory.
+        installer.write_text(sudo.replace('reboot_rule=/etc/sudoers.d/90-agent-reboot',
+                                         'reboot_rule="$ROOT_CHECK_POLICY_ROOT/90-agent-reboot"')
+                             .replace('reboot_candidate="/etc/sudoers.d/.90-agent-reboot.$$"',
+                                      'reboot_candidate="$ROOT_CHECK_POLICY_ROOT/.90-agent-reboot.$$"'))
+        install = run(['bash', str(installer), '--enable-agent-reboot'], env=policy_env)
+        rule = policy_root / '90-agent-reboot'
+        wanted = 'fixture ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n'
+        check(install.returncode == 0 and rule.is_file() and rule.read_text() == wanted,
+              'Reboot-only installer did not publish exactly the authorized command: '+install.stdout+install.stderr)
+        if rule.exists():
+            check(rule.stat().st_mode & 0o777 == 0o440, 'Reboot sudoers mode must be 0440')
+        else:
+            return
+        actions = [json.loads(line) for line in policy_log.read_text().splitlines()]
+        check(['/usr/sbin/visudo', '-c'] in actions
+              and any(a[:3] == ['/usr/sbin/visudo', '-c', '-f'] for a in actions),
+              'Reboot installer must validate both candidate and full policy')
+        check(all(a[0] in ('-v','install','/usr/sbin/visudo','cp','cmp','mv','rm') for a in actions),
+              'Reboot-only mode ran packages, services or a reboot')
+        # Exact argument matching is the sudo policy boundary: no wildcard, omitted arguments or shell.
+        command = wanted.split('NOPASSWD: ',1)[1].strip()
+        check(command == '/usr/bin/systemctl reboot' and all(value != command for value in (
+              '/usr/bin/systemctl reboot --force', '/usr/bin/systemctl restart docker', '/bin/sh', '/usr/bin/apt-get update')),
+              'Reboot rule widened command/argument authority')
+        prior_policy = wanted
+        rule.chmod(0o600)
+        rule.write_text(prior_policy)
+        rule.chmod(0o440)
+        rollback = run(['bash', str(installer), '--enable-agent-reboot'],
+                       env={**policy_env, 'ROOT_CHECK_BAD_FULL_POLICY': '1'})
+        check(rollback.returncode != 0 and rule.read_text() == prior_policy,
+              'Failed full policy validation must restore the previous rule')
+        rejected = run(['bash', str(installer), '--enable-agent-reboot'],
+                       env={**policy_env, 'ROOT_CHECK_USER': 'fixture ALL=ALL'})
+        check(rejected.returncode != 0 and rule.read_text() == prior_policy,
+              'Unsafe username text must not enter a sudoers rule')
+        rule.chmod(0o600)
+        rule.write_text('fixture ALL=(root) /usr/bin/true\n')
+        rule.chmod(0o440)
+        custom = run(['bash', str(installer), '--enable-agent-reboot'], env=policy_env)
+        check(custom.returncode != 0 and rule.read_text() == 'fixture ALL=(root) /usr/bin/true\n',
+              'A pre-existing custom sudoers policy must not be rewritten')
+        fake_hostname = temp / 'hostname'
+        fake_hostname.write_text('#!/bin/sh\necho fixture\n')
+        fake_hostname.chmod(0o755)
+        policy_log.write_text('')
+        ordinary = run(['bash', str(installer)], env=policy_env)
+        defaults = [json.loads(line) for line in policy_log.read_text().splitlines()]
+        check(ordinary.returncode != 0 and all(a[0] not in ('install','/usr/sbin/visudo') for a in defaults),
+              'Default safe-host bootstrap must not install a reboot grant without the affected capability selection')
+        tailnet = temp / 'tailnet.sh'
+        tailnet.write_text('set -euo pipefail\n' + sudo.split('# cap: tailnet\n', 1)[1].split('# cap: boot-services', 1)[0])
+        for state in ('Running', 'Stopped', 'Starting', 'NeedsLogin', 'NeedsMachineAuth', 'NoState', 'Unknown'):
+            policy_log.write_text('')
+            joined = run(['bash', str(tailnet)], env={**policy_env, 'ROOT_CHECK_ALLOW_TAILNET':'1',
+                                                     'ROOT_CHECK_TAILNET_STATE':state})
+            actions = [json.loads(line) for line in policy_log.read_text().splitlines()]
+            expected = [['systemctl','enable','--now','tailscaled']]
+            if state != 'Unknown': expected += [['tailscale','set','--ssh=false']]
+            if state not in ('Running','Unknown'): expected += [['tailscale','up']]
+            check((joined.returncode == 0) == (state != 'Unknown') and actions == expected,
+                  'Tailnet state '+state+' must preserve preferences, disable Tailscale SSH and reject unknown state: '+joined.stderr)
+        startup_home = temp / 'startup-home'
+        (startup_home / '.local/bin').mkdir(parents=True)
+        native_hc = startup_home / '.local/bin/hc'
+        native_hc.write_text('#!/bin/sh\nexit 0\n')
+        native_hc.chmod(0o755)
+        systemctl_log = temp / 'systemctl-calls'
+        fake_systemctl = temp / 'systemctl'
+        fake_systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ROOT_CHECK_SYSTEMCTL_LOG"\n')
+        fake_systemctl.chmod(0o755)
+        startup_env = {**policy_env, 'HOME': str(startup_home), 'ROOT_CHECK_SYSTEMCTL_LOG': str(systemctl_log)}
+        startup = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=startup_env)
+        unit = (startup_home / '.config/systemd/user/agents-herdr-start.service').read_text()
+        # A boot user manager has no interactive shell setup. Exercise only command lookup, not
+        # real CLIs or a service: stable user links must work from the unit's own explicit PATH.
+        pinned = startup_home / 'pinned-node/bin'
+        pinned.mkdir(parents=True)
+        for name in ('node','npm','npx','bun','bunx'):
+            native = pinned / name
+            reply = ('$ROOT_CHECK_NODE_EXEC' if name=='node' else '$ROOT_CHECK_NPM_PREFIX')
+            native.write_text('#!/bin/sh\nprintf "%s\\n" "'+reply+'"\n' if name in ('node','npm') else '#!/bin/sh\nexit 0\n')
+            native.chmod(0o755)
+        # Execute the actual bootstrap link recipe using only fixture CLIs, then prove links point
+        # at the selected installation rather than a different/mutable default alias.
+        userspace = read('dotfiles/remote-box-userspace.sh')
+        links = userspace.split('node_exec=',1)[1].split('# Deno',1)[0]
+        bun_link = 'npm_bin='+userspace.split('npm_bin=',1)[1].split('npx -y playwright',1)[0]
+        linked = run(['/bin/sh','-c','set -e\nnode_exec='+links+'\n'+bun_link],env={
+            'HOME':str(startup_home),'PATH':str(pinned)+os.pathsep+os.defpath,
+            'ROOT_CHECK_NODE_EXEC':str(pinned/'node'),'ROOT_CHECK_NPM_PREFIX':str(pinned.parent)})
+        check(linked.returncode==0 and all((startup_home/'.local/bin'/name).resolve()==(pinned/name).resolve()
+              for name in ('node','npm','npx','bun','bunx')),
+              'Bootstrap links must retain the selected installation for node/npm/npx and expose global Bun: '+linked.stderr)
+        for folder,name in (('.cargo/bin','cargo'),('.deno/bin','deno')):
+            native = startup_home / folder / name
+            native.parent.mkdir(parents=True,exist_ok=True)
+            native.write_text('#!/bin/sh\nexit 0\n'); native.chmod(0o755)
+        lookup = 'set -e; for b in node npm npx bun bunx hc deno cargo; do command -v "$b"; done'
+        minimal = run(['/bin/sh','-c',lookup],env={'HOME':str(startup_home),'PATH':str(temp/'empty-system-path')})
+        check(minimal.returncode != 0, 'Minimal boot environment control unexpectedly found user runtimes')
+        path_match = re.search(r'^Environment="PATH=([^"\n]+)"$',unit,re.M)
+        unit_path = path_match.group(1).replace('%h',str(startup_home)) if path_match else ''
+        boot = run(['/bin/sh','-c',lookup],env={'HOME':str(startup_home),'PATH':unit_path})
+        wanted_paths = [str(startup_home/folder/name) for folder,name in (
+            ('.local/bin','node'),('.local/bin','npm'),('.local/bin','npx'),('.local/bin','bun'),('.local/bin','bunx'),('.local/bin','hc'),
+            ('.deno/bin','deno'),('.cargo/bin','cargo'))]
+        check(bool(path_match) and boot.returncode == 0 and boot.stdout.splitlines() == wanted_paths
+              and 'fnm/aliases/default' not in unit_path,
+              'Native boot startup must supply stable user runtimes without shell profiles or a mutable fnm-default PATH')
+        check(startup.returncode == 0 and systemctl_log.read_text().splitlines() == [
+              '--user daemon-reload', '--user enable --now agents-herdr-start.service']
+              and 'Type=oneshot' in unit and 'ExecStart=%h/.local/bin/hc server start' in unit
+              and 'RemainAfterExit=yes' in unit and 'WantedBy=default.target' in unit and 'Restart=' not in unit,
+              'User startup must trigger native Herdr only, without root, serve loop or restart ownership')
+        native_hc.unlink()
+        missing_hc = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=startup_env)
+        check(missing_hc.returncode != 0 and 'install native hc first' in missing_hc.stderr,
+              'Missing native hc must fail with a setup step, not silently install a different daemon')
+    verify = ref.split('## 7 · Verify', 1)[-1]
+    check('as the ordinary user' in verify and '--tools WebSearch,WebFetch' in verify
+          and 'never permission or authentication policy' in verify
+          and 'raw receipts before deleting' in verify,
+          "Verify must stay unprivileged, check supported tool exposure and preserve raw receipts before cleanup.")
 
 
 def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
+    reference = read('references/remote-machine-setup.md')
+    skill = read('skills/sk/skills/setup-remote-machine-copilot/SKILL.md')
+    check('ONE named native terminal' in reference
+          and 'never ask him to copy-paste an agent-doable command' in reference
+          and 'never type a password' in reference and 'native human approval' in reference
+          and 'never apply or auto-submit' in skill,
+          'Setup must prepare native human gates without command-pasting asks, password typing or agent-applied permission widening')
     import tempfile
     scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
                "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
@@ -4648,12 +4902,16 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
         check(r.returncode == 1 and "ssh-keygen -R 10.9.9.9" in r.stdout,
               f"a changed host key must print the ssh-keygen -R fix and exit 1; got {r.returncode}: {r.stdout!r}")
     user = read("dotfiles/remote-box-userspace.sh")
+    check('UV_INSTALL_DIR="$HOME/.local/bin"' in user and 'UV_NO_MODIFY_PATH=1' in user
+          and 'uv run --no-project --with "playwright==$playwright_version"' in user
+          and 'command -v rg' in user and 'sha256sum --check --strict "$rg_archive.sha256"' in user,
+          'Remote user-space bootstrap must provide Python browser coverage and verified rg without sudo.')
     fnm_at = user.find("fnm env --shell bash)\"'")
     usr_at = user.find("export PATH=\"/usr/local/bin:$PATH\"")
     check(0 <= fnm_at < usr_at, "remote-box-userspace.sh's PATH block must put /usr/local/bin first AFTER fnm env.")
-    check("aliases/default/bin/" in user
-          and "for b in node npm npx" in user,
-          "remote-box-userspace.sh must link node, npm and npx into ~/.local/bin from fnm's default alias.")
+    check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
+          and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
+          'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
     check("Non-login PATH" in ref and "for b in node npm npx codex claude" in ref,
           "§ 7 must verify node, npm, npx, codex and claude on the non-login PATH.")
     login = read("dotfiles/remote-box-login.sh")
