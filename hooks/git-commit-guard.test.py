@@ -1463,6 +1463,30 @@ def class_policy_failures(only):
         control[0]=(g._aware(event['ts']),True,event)
         if g.class_merge_decision(payload,command,['gh','pr','merge','401'],TMP,'acme/bot','401') is not None:
             errors.append('ordinary explicit order entered class pin gate')
+    # The same verified policy must reach the full monitoring bar for every matching
+    # PR without asking the per-PR language judge about its number or title.
+    import monitoring_only
+    verified = {**order, "status": "active", "verified": True, "source_complete": True,
+                "scope": {"class": "sre-bot-fixes"}}
+    control[0] = None
+    numbers = ("2338", "2279", "2337", "2284", "2262")
+    bar_calls = []
+    with patch.object(dl, "root_of", return_value=TMP), patch.object(dl, "policy_states", return_value={"s": verified}), \
+            patch.object(monitoring_only, "origin_slug", return_value="acme/bot"), \
+            patch.object(monitoring_only, "spec_for", return_value=({"paths": ["ops/sre-agent/**"]}, "")), \
+            patch.object(g, "judged_merge", side_effect=AssertionError("per-PR judge reached")), \
+            patch.object(g, "monitoring_merge", side_effect=lambda _p, _c, w: (bar_calls.append(w[3]) or True, "", True)):
+        for number in numbers:
+            cmd = command.replace("401", number)
+            facts.update(number=int(number), url=f"https://github.com/acme/bot/pull/{number}",
+                         author={"login": "app/pointsgpt-sre-agent"}, changedFiles=1,
+                         files=[{"path": "ops/sre-agent/health.py", "changeType": "MODIFIED"}])
+            denial = g._merge_denial({**payload, "tool_input": {"command": cmd}},
+                                     [g.Word(t) for t in cmd.split()[3:]], TMP, g.Scan(cmd, str(TMP)))
+            if denial:
+                errors.append(f"class-policy: #{number} missed the existing monitoring bar: {denial}")
+    if bar_calls != list(numbers):
+        errors.append("class-policy: identical SRE PRs did not each reach the monitoring bar once")
     g.class_merge_decision = lambda *_: (False, "standing policy holds this PR")
     g.standing_order = lambda *_: (_ for _ in ()).throw(AssertionError("ordinary approval path reached"))
     reason = g._merge_denial(payload, [g.Word(t) for t in words[3:]], TMP, g.Scan(command, str(TMP)))
@@ -1547,7 +1571,7 @@ def class_policy_failures(only):
     with patch.object(dl,'root_of',return_value=FEATURE), patch.object(obligations,'registered',return_value=[str(POLICY_LEDGER)]):
         if resolver.policy_checkout(FEATURE,'acme/bot') != BOTREPO:
             errors.append('class-policy: an explicitly targeted repository skipped its registered veto journal')
-    return errors, 33
+    return errors, 39
 
 
 def long_transcript(path: Path, order: str, mb: int = LONG_MB) -> Path:
