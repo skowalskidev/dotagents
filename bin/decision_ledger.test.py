@@ -531,6 +531,119 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     os.environ["PATH"] = old_path
 
 
+def supersession(dl):
+    """Real local ancestry, fake GitHub writes, signed native decisions; no live PR changes."""
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(prefix='supersession-') as tmp:
+        root = Path(tmp)
+        real_run = subprocess.run
+        msg = root / 'commit.txt'
+        msg.write_text('test: fixture\n')
+        def git(*args):
+            env = dict(os.environ, GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                       GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+            return real_run(['git', *args], cwd=root, env=env, text=True, capture_output=True, check=True).stdout.strip()
+        git('init', '-q')
+        git('commit', '--allow-empty', '-F', str(msg))
+        base = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'first')
+        (root / 'first').write_text('first')
+        git('add', 'first'); git('commit', '-F', str(msg))
+        a = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'second', base)
+        (root / 'second').write_text('second')
+        git('add', 'second'); git('commit', '-F', str(msg))
+        b = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'combined', a)
+        git('merge', '--no-ff', b, '-F', str(msg))
+        head = git('rev-parse', 'HEAD')
+        def rows():
+            def pr(n, sha):
+                return dict(number=n, state='OPEN', author={'login': 'owner'}, title='Change',
+                            url=f'https://github.com/org/repo/pull/{n}', headRefOid=sha, body='')
+            data = {'101': pr(101, a), '102': pr(102, b), '201': pr(201, head)}
+            data['201']['body'] = 'Supersedes: #101, #102'
+            return data
+        data, closed = rows(), []
+        def run(cmd, **kwargs):
+            if cmd[:3] == ['gh', 'pr', 'close']:
+                closed.append(cmd)
+                data[cmd[3]]['state'] = 'CLOSED'
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            return real_run(cmd, **kwargs)
+        def order(i, n):
+            dl.append(root, dict(t='decision', id=i, action='merge', target=n, session='native',
+                                 condition='when_ready', quote='merge #' + n))
+        order('a', '101'); order('b', '102')
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            result = dl.supersede_prs(root, ['101', '102'], '201')
+            again = dl.supersede_prs(root, ['101', '102'], '201')
+        state = dl.replay(root)
+        check(result['closed'] == ['101', '102'] and len(closed) == 2 and not again['orders_moved'],
+              'supersession closes each original once and reruns idempotently')
+        check(all(state[i]['pr'] == '201' and state[i]['status'] == 'pending' for i in ('a', 'b')),
+              'both signed merge orders transfer to the combined PR')
+        check(all('--delete-branch' not in cmd and 'Superseded by #201' in cmd[-1] for cmd in closed)
+              and git('branch', '--list', 'first', 'second').count('\n') == 1,
+              'supersession comments link the replacement and keep original branches')
+        check(dl.decision_for(root, '101', ['merge #101'], bind_ok=False) is None and
+              dl.decision_for(root, '201', ['merge #101', 'merge #102'], bind_ok=False),
+              'the existing native order binds only to its replacement, not the closed original')
+        dl.mark_prompted(root, dl.ready(root), now_s=100)
+        check('Standing merge orders' not in dl.prompt_text(root, dl.ready(root), now_s=101, open_numbers=set()),
+              'Standing merge orders drops closed PRs even from a stale ready snapshot')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('a', '101'); order('b', '102')
+        dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101', '102'], '201')
+        state = dl.replay(root)
+        check(state['hold-b']['pr'] == '201' and state['hold-b']['quote'] == 'hold #102'
+              and all(state[i]['status'] == 'superseded' and state[i]['pr'] == '201' for i in ('a', 'b')),
+              'supersession transfers the hold and keeps every combined order held')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('a', '101'); order('b', '102')
+        dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
+        def partial(cmd, **kwargs):
+            if cmd[:4] == ['gh', 'pr', 'close', '102']:
+                return subprocess.CompletedProcess(cmd, 1, '', 'failed')
+            return run(cmd, **kwargs)
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=partial):
+            try:
+                dl.supersede_prs(root, ['101', '102'], '201')
+                check(False, 'a failed close was called complete')
+            except RuntimeError:
+                pass
+        state = dl.replay(root)
+        check(data['101']['state'] == 'CLOSED' and data['102']['state'] == 'OPEN' and state['a']['pr'] == '201'
+              and state['a']['status'] == 'superseded' and state['hold-b']['pr'] == '201',
+              'a partial close transfers the closed input and retains the remaining input hold')
+        for flaw in ('author', 'body', 'ancestry'):
+            data, closed = rows(), []
+            if flaw == 'author': data['201']['author'] = {'login': 'someone-else'}
+            if flaw == 'body': data['201']['body'] = 'Same topic only'
+            if flaw == 'ancestry': data['201']['headRefOid'] = base
+            with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+                    patch.object(dl.subprocess, 'run', side_effect=run):
+                try:
+                    dl.supersede_prs(root, ['101', '102'], '201')
+                    check(False, 'supersession accepted invalid ' + flaw)
+                except ValueError:
+                    pass
+            check(not closed, 'supersession closed a PR before validating ' + flaw)
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        with patch.object(dl, '_gh_pr', side_effect=lambda root, n: dict(data[n])), \
+                patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101', '102'], '201')
+        check(not dl.replay(root), 'a Supersedes marker minted a merge order without a signed native source')
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -740,6 +853,7 @@ def main() -> int:
           "a merged PR's order is still pending (announced on every prompt)")
     gh_view.write_text(f"#!/bin/sh\ncat {PRS}\n")
 
+    supersession(dl)
     finish_line(env, dl)
     order_binding(env, dl)
     order_quote(env, dl)

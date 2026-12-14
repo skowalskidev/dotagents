@@ -546,6 +546,24 @@ branch and breaks a branch that keeps going (GitHub and GitLab both document thi
 more to a squashed branch. TEST: after a squash merge the hand-back names the leftover branch and its
 gate result.
 
+### Superseding PRs
+
+**DO close every superseded PR immediately after the consolidated replacement is pushed and opened,**
+before a hand-back or Simon's test. Keep the original branches for recovery. Put `Supersedes: #A, #B`
+in the replacement body, then run `python3 ~/.agents/bin/decision_ledger.py supersede --root <repo>
+--from <A> --from <B> --to <N>` (repeat `--from` for every original).
+The shared command verifies same-author/repo GitHub records and that each original's head is an
+ancestor of the pushed replacement. It closes each with `Superseded by #N`, verifies CLOSED, then
+transfers signed merge orders and holds to the replacement. It retains quotes and native provenance,
+keeps held orders held and retracted orders retracted, and requires the replacement's own current
+ship gate and CI before any merge. A body marker creates no merge order. No branch is deleted.
+If a close fails, preserve the branches and name that original as blocked; verified closed inputs'
+orders still move, with holds retained. Rerun after fixing the failure.
+TEST: every original is CLOSED, no live merge order or original-bound hold still targets one, the
+replacement stays draft, and `Standing merge orders` lists only currently open PRs.
+`bin/decision_ledger.test.py` proves closure, transfer, retained holds, exact-head ancestry, rejected
+unrelated replacements and the closed-PR report filter. A bare branch waits for a replacement PR.
+
 ### Simon's merge order stands until the PR merges
 
 Simon, 2026-12-08: "fix the config because I've already told you to merge ... look through all of the times

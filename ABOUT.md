@@ -7,6 +7,9 @@ Worker briefs, relays and known vendor dashboards share a connector-first check.
 requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
 human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
 
+Consolidation closes superseded PRs as soon as the pushed replacement opens, keeps their branches,
+and transfers existing merge orders and holds. Closed PRs leave the standing-order report.
+
 ## Claude and Codex
 
 Both agents use the same rules, references and skills in this repository, and the same local connector registry through one loader.
