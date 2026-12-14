@@ -581,16 +581,36 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   exactly `DATA REQUEST:`, one line per read:
   `- capability: <cap> | query: <the read> | answers: <the question it settles> | why: <the decision>`.
   DON'T ask for a credential, a key or a token, and DON'T continue on an assumed answer.
-- **Home side: DO watch each remote space you dispatched while its task runs:** `hc wait
-  <machine>/<tN>` as a background wait (it ends when the worker's turn ends or it blocks), then `hc read` for a
-  `DATA REQUEST:` line; never `--output` on an agent (`references/parallelization.md` § Reports from a worker
-  on another machine). Ended with the task. No daemon.
-- **DO gate, run, redact, reply:** `hc read` the screen into `bin/data_broker.py gate --task <id>
-  --terminal <machine>/<tN>`. `run` reads go through `connector_registry.py` on the home machine with
-  every existing gate (prod read-only, spend approval for a billable read, never echo a secret); `deferred`
-  reads run after the production quiet window :20-:35; `refused` (a write, a credential ask, no route) goes
-  back with its reason. Send the answer with `data_broker.py reply ... --file <result>`, which redacts
-  emails, keys, tokens and phone numbers before `hc send`.
+- **Home side: DO start one bounded event-driven runner at remote-task dispatch:** prepare a mode-600
+  home-owned config, then `python3 ~/.agents/bin/data_broker.py start --config <file> --parent <supervisor>`.
+  `hc events --terminal` wakes it on worker transitions; it replies directly with `hc send` to the worker.
+  It runs at most 10 hours or 100 reads, ends on worker exit or `BROKER DONE: <task>`, and reports an
+  explicit timeout. Close its owned Herdr terminal with the task. No daemon, LaunchAgent or cron.
+- **DO pre-approve fixed read templates once per task**, including every guarded-rollout checkpoint.
+  The config binds `version: 1`, `task`, `terminal`, its `terminal_birth` (`hc get` created_ms), the
+  original `session_id`, home `cwd`, exact `origin`, registry `boundary` and `project`, and UTC `expires`.
+  Its `templates` list holds `id`, `capability`, `adapter`, `cost`, fixed `query` and allowed `columns`.
+  Automatic execution currently supports `supabase.read` with `adapter: supabase-sql` and
+  `cost: unmetered`; other adapters remain gated, never executed as worker-supplied shell commands.
+  Obtain project refs and token variable names only from the selected registry manifest.
+  Keep task configs and actual SQL in private task state, never the public config repository.
+- **DO have workers request `query: template:<id>`** (or the exact approved SQL), with a unique
+  `request-id` per checkpoint. Templates accept no worker substitutions. A changed query is refused.
+  `serve` applies the existing read-only/credential gates, resolves and records registry routes in
+  order, and uses the provider's read-only SQL endpoint with a 15-second statement timeout.
+  It defers :20-:35 UTC until :36 automatically, rechecks connector quiet windows before loading a
+  credential, and refuses metered or free-trial reads without consuming them. Per-call spend approval
+  remains outside this runner. A pending read survives a worker turn while the task runner is alive.
+- **DO project every result through the template's allowed columns and drop PII/credential columns**,
+  redact scalar strings and exact credential values, then send only the aggregate rows plus a receipt
+  reference to the worker. A signed home-only `data-broker-result` receipt binds the immutable template,
+  query digest, actual result, route, project, task and session. No signing key reaches the worker.
+  The orchestrator sees one audit line in terminal metadata/stdout, never a read request in its chat.
+  A `rollout_scope` binds `repo`, `original_pr`, `original_merge_sha` and the owning session for the
+  separate `guarded_rollback` runtime; the broker itself executes no production writes.
+- **DO keep servers keyless (Simon's broker-only decision, 15 Dec 2026).** Revisit a server-scoped
+  read-only role only if measured broker waits recur and Simon explicitly authorizes that change.
+  A busy broker or sleeping orchestrator never authorizes copying a production key to a server.
 - **DON'T probe a secret's value for a remote session, in any form:** a listing with digests, a
   digest or hash compared to guessed values, a printed key. A hash comparison leaks the value one guess at
   a time. `gate` cuts that clause out, refuses it, notes it in the task's `notes.md` and gates the rest; a

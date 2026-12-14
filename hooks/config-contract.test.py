@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks."),
@@ -4053,6 +4054,16 @@ def check_pr_landing_gate_refuses_missing_rows() -> None:
     loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
     check("note design" in loops and "## Design match (head <sha>)" in loops and "Verdict: PASS" in loops,
           "workflow-loops.md design-source section lost the recorded boards or the enforced PASS loop")
+
+
+def check_broker_task_runner_keeps_boundary() -> None:
+    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/data_broker.test.py")], capture_output=True, text=True, timeout=60)
+    check(result.returncode == 0, "Task broker regression tests failed: " + result.stdout + result.stderr)
+    text = " ".join(read("references/connectors-setup.md").split())
+    for phrase in ("bounded event-driven runner", "10 hours or 100 reads", "BROKER DONE:",
+                   "unique `request-id`", "15-second statement timeout", "servers keyless",
+                   "Simon explicitly authorizes", "never a read request in its chat"):
+        check(phrase in text, "Remote data runner policy lost: " + phrase)
 
 
 def check_merge_word_runs_deploy_tldr() -> None:
