@@ -230,6 +230,23 @@ fence_for() {
 
 # resolve — set LEDGER, or return 1 after emitting (or not). The five outcomes ARE the safety
 # contract; see the table in references/planning-and-tracking.md.
+ledger_snapshot() {
+  # Peer deliveries cannot rearm an unchanged agent reminder. Parse fences before entry headings.
+  awk '
+    {
+      if (!fence && /^## [0-9][0-9][0-9][0-9]-.* · /)
+        peer=($0 ~ / · peer · session /)
+      if (!peer && NF) print
+      line=$0; sub(/^ */, "", line)
+      if (line ~ /^(```|~~~)/) {
+        mark=substr(line,1,1); match(line,"^" mark "+"); width=RLENGTH; tail=substr(line,width+1)
+        if (!fence) { fence=width; delimiter=mark }
+        else if (mark==delimiter && width>=fence && tail ~ /^[[:space:]]*$/) fence=0
+      }
+    }
+  ' "$LEDGER" | cksum
+}
+
 resolve() {
   cwd="$(jf '.cwd')"
   [ -n "$cwd" ] || cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
@@ -1054,7 +1071,7 @@ submit)
   # Simon's own lowercase "from the tokyo session, merge it" stays his ask.
   kind=ask
   own="$(printf '%s' "$stripped" | jq -Rrs '
-    gsub("<(agent-message|cross-session-message)\\b[^>]*>.*?</(agent-message|cross-session-message)>"; ""; "mgi")
+    gsub("<(agent-message|cross-session-message|hc)\\b[^>]*>.*?</(agent-message|cross-session-message|hc)>"; ""; "mgi")
     | gsub("^\\s+|\\s+$"; "")
     | if test("\\A(Another Claude session\\b|(From|Relayed from|Forwarded from|Message from)\\s+(the\\s+)?[A-Za-z0-9._-]+(\\s+session\\b(?![\u0027\u2019])|\\s*\\(session\\b))")
       then "" else gsub("Another Claude session sent a message:"; ""; "g") | gsub("^\\s+|\\s+$"; "") end' 2>/dev/null)" || { mark_unrecorded; exit 0; }
@@ -1085,6 +1102,7 @@ $(basename "$target"). Fold it back into intent-ledger.md before teardown."
     printf '%s\n%s\n%s\n' "$fence" "$prompt" "$fence"
   } >> "$target" 2>/dev/null || {
     mark_unrecorded; exit 0; }
+  [ "$kind" = peer ] && exit 0  # Retain the report as data, without human-ask or reconcile debt.
 
   # A typed /sk:<stage> command runs that stage skill, so it earns the receipt a skill run does.
   # Only the leading command counts; the rest of the line is its arguments.
@@ -1610,7 +1628,7 @@ stop)
         if (mark == delimiter && width >= fence && tail ~ /^[[:space:]]*$/) { fence=0; next }
       }
     }
-    !fence && /^## [0-9][0-9][0-9][0-9]-.* · ((ask|peer) · session .+|plan|pivot)$/ { pending=1 }
+    !fence && /^## [0-9][0-9][0-9][0-9]-.* · (ask · session .+|plan|pivot)$/ { pending=1 }
     !fence && /^## [0-9][0-9][0-9][0-9]-.* · reconcile$/ { pending=0 }
     END { print pending+0 }
   ' "$LEDGER")"
@@ -1619,7 +1637,7 @@ stop)
     # Routing (bin/routing_check.py): a config edit made without /sk:agent-config-update blocks once per snapshot.
     rmiss="$(python3 "$HOME/.agents/bin/routing_check.py" "$(jf '.transcript_path')" 2>/dev/null)"
     if [ -n "$rmiss" ]; then
-      rsnap2="$(cksum < "$LEDGER")"
+      rsnap2="$(ledger_snapshot)"
       if [ "$(cat "$STATE/$SID.routinggate" 2>/dev/null)" != "$rsnap2" ]; then
         printf '%s\n' "$rsnap2" > "$STATE/$SID.routinggate" 2>/dev/null || exit 0
         jq -cn --arg r "$rmiss" '{decision:"block",reason:($r + "\nInvoke the skill now and redo the change through it. This fires at most once per ledger snapshot.")}'
@@ -1634,7 +1652,7 @@ stop)
     # stop_hook_active continuation (its own marker bounds it), so hand-back waits on the next run.
     ropen="$(runtime_open "$LEDGER")"
     if [ -n "$ropen" ]; then
-      rsnap="$(cksum < "$LEDGER")"
+      rsnap="$(ledger_snapshot)"
       if [ "$(cat "$STATE/$SID.runtimegate" 2>/dev/null)" != "$rsnap" ]; then
         printf '%s\n' "$rsnap" > "$STATE/$SID.runtimegate" 2>/dev/null || exit 0
         jq -cn --arg l "$ropen" --arg r "The newest reconciliation in $LEDGER lists runtime clauses still open:" \
@@ -1656,7 +1674,7 @@ This fires at most once per ledger snapshot." \
     case "$(jf '.last_assistant_message')" in *"You can archive this session"*)
       unmet="$(unmet_asks "$LEDGER")"
       if [ -n "$unmet" ]; then
-        usnap="$(cksum < "$LEDGER")"
+        usnap="$(ledger_snapshot)"
         if [ "$(cat "$STATE/$SID.unmetgate" 2>/dev/null)" != "$usnap" ]; then
           printf '%s\n' "$usnap" > "$STATE/$SID.unmetgate" 2>/dev/null || exit 0
           jq -cn --arg l "$unmet" --arg r "The newest reconciliation in $LEDGER still lists asks that are not done:" \
@@ -1676,7 +1694,7 @@ before then. This fires at most once per ledger snapshot." '{decision:"block",re
     lstate="$(learning_state)"
     n="$(printf '%s' "$lstate" | cut -f2)"
     [ "${n:-0}" -gt 0 ] 2>/dev/null || exit 0
-    lsnap="$(cksum < "$LEDGER")"
+    lsnap="$(ledger_snapshot)"
     [ "$(cat "$STATE/$SID.learngate" 2>/dev/null)" = "$lsnap" ] && exit 0
     printf '%s\n' "$lsnap" > "$STATE/$SID.learngate" 2>/dev/null || exit 0
     if [ "$(printf '%s' "$lstate" | cut -f4)" = 1 ]; then
@@ -1709,7 +1727,7 @@ a reconcile with nothing open then lets the learning run unasked. This fires at 
   # background_tasks, Claude Code hooks reference): reconcile at the real hand-back, never on every wait
   # (KPIS.md: Stop blocks per request; 61% of session time was such waits, 2026-11-27 audit).
   [ "$(printf '%s' "$INPUT" | jq -r '(.background_tasks // []) | length' 2>/dev/null)" -gt 0 ] 2>/dev/null && exit 0
-  snapshot="$(cksum < "$LEDGER")"
+  snapshot="$(ledger_snapshot)"
   [ "$(cat "$STATE/$SID.stopblock" 2>/dev/null)" = "$snapshot" ] && exit 0
   printf '%s\n' "$snapshot" > "$STATE/$SID.stopblock" 2>/dev/null || exit 0
   # A stretch of pure status questions or thanks adds nothing to reconcile: the Haiku step says so and the
