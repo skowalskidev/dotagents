@@ -362,6 +362,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon gets a remote agent box that is verified ready, never one reported ready by hand.",
         "purpose": "How to set up and verify a remote Linux machine for Claude Code and Codex on this config.",
         "criteria": [
+            "Record learnings from remote-machine, connector or toolchain setup open; keep repairs unlanded until every required setup check passes end to end, then fold them in together. Individually green findings cannot start mid-setup landings; preserve explicit holds.",
             "Cover reaching the box, Herdr registration, GitHub, both agents on subscriptions, this config and skills, pinned runtimes and verification, each with a TEST.",
             "Keep production keys, a repo's root .env and credential directories off the box; agent tasks run in Herdr spaces, bare ssh only for setup.",
             "Cite each third-party tool's official page for every claim about it.",
@@ -1052,7 +1053,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Turns a config part that underperformed, or was never invoked, into a durable "
                    "fix at its root under scoped standing authorization.",
         "criteria": [
-            "A config repair lands only after the task check it cites is fixed and verified green; the lesson is recorded meanwhile, except a defect blocking the fix itself.",
+            "A config repair waits for its task check to pass. Multi-step setup learnings wait for the whole setup to verify end to end and land together, per references/remote-machine-setup.md; record them open meanwhile. Other tasks retain the no-route blocking exception.",
             "Automatically repair evidence-backed own-config defects, validate, merge, push, activate and clean up under rules/self-healing-config.md; ask only outside its scope.",
             "Run config learning and bounded analysis once at the session's end on Simon's go, never per task batch, so it never slows the work. The active session owns repairs while delegated participants return evidence.",
             "A config defect blocking Simon's ask is routed around and its repair queued for the session's end; repair first only for a config ask, with no route around, or on his word.",
@@ -3021,6 +3022,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Guided setup and check of a remote Linux machine as an agent box.",
         "criteria": [
             "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
+            "Apply the shared Setup learnings rule: collect open findings during setup, fold them in together after whole-setup verification.",
             "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
             "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
         ],
@@ -3113,6 +3115,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The one sanctioned path to change ~/.agents: routes a correction or a new part to its right home.",
         "criteria": [
             "Resolves standing or explicit authorization before applying; asks only for decisions outside that scope.",
+            "Hold multi-step setup learnings until every required setup check passes, then fold them in together; one repaired finding cannot trigger a mid-setup landing.",
             "Asks about a safeguard change only when it fails rules/self-healing-config.md § Safeguard changes.",
             "Drafts tracked changes in a config-update/<slug> worktree from origin/main; reviews, validates and secret-scans before landing.",
             "Existing authorization covers validation, main, push, safe activation and cleanup without another commit or merge question.",

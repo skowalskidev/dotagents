@@ -8,6 +8,8 @@ argument-hint: "[ssh alias or host] [repo to clone]  — no arg = check the mach
 
 The method, commands and per-step TESTs live in `references/remote-machine-setup.md`. Read it
 first; this file only orders the run.
+Apply its § Setup learnings: record findings open during setup and fold them in together after the
+whole verification passes.
 
 ## Step 0 · Open the record and survey
 

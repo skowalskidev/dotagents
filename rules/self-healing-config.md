@@ -3,8 +3,8 @@
 DO run config learning once, at the session's end: unasked when nothing needs Simon, else on his go (`references/session-performance.md`
 § End-of-session learning, `/sk:agent-config-self-optimize-analysis-after-run`), never per task batch;
 no cron or watcher but `references/session-performance.md` § Nightly learning.
-DO land each verified repair at once, one at a time (`references/git-pr-deploy.md` § Land each finished
-unit on its own).
+DO land verified units per `references/git-pr-deploy.md`; hold setup learnings per
+`references/remote-machine-setup.md`.
 DO route around a config defect blocking Simon's ask (another route); queue its repair in
 `.context/config-lessons.md` for session end, unless the ask is config, no route exists or he says fix now.
 TEST: no repair runs while his ask waits.
