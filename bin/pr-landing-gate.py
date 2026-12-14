@@ -117,7 +117,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from outbound_message import markdown_table_problems
+from outbound_message import rendered_table_problems
 
 # The PR body's section headings, in body order. Key = gate row name, value = canonical heading.
 SECTIONS = {
@@ -1090,7 +1090,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     title, brief: the PR title and any ticket or brief text; naming a port there owes the Parity section.
     """
-    missing = ["Markdown tables: " + problem for problem in markdown_table_problems(body)]
+    missing = rendered_table_problems(body, body_html)
     found, order = sections(body)
     heads = [text for _, text, _ in order]
     matrix = found.get("Test matrix")

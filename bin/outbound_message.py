@@ -117,14 +117,39 @@ def markdown_table_problems(text: str) -> list[str]:
         if row:
             if re.match(r'^\s+\|', line):
                 found.append(f'line {i}: table row is indented; start at column 0 outside the list')
-            if previous.strip() and not was_row:
-                found.append(f'line {i}: table needs a blank line before it')
-        elif was_row and line.strip():
-            found.append(f'line {i}: non-table text follows a table without a blank line')
+        elif was_row and re.match(r'^\s+\S', line):
+            found.append(f'line {i}: indented continuation is glued to the table; separate it at column 0')
         if mark:
             fence = mark.group(1)
         previous, was_row = line, row
     return found
+
+
+def markdown_table_count(text: str) -> int:
+    """Table-intent blocks (header + delimiter) outside fenced examples, plus explicit HTML tables."""
+    lines = human_lines(text)
+    total = len(re.findall(r'<table\b', '\n'.join(lines), re.I))
+    for before, delimiter in zip(lines, lines[1:]):
+        cells = delimiter.strip().strip('|').split('|')
+        if '|' in before and '|' in delimiter and len(cells) >= 2 and all(
+                re.fullmatch(r'\s*:?-+:?\s*', c) for c in cells):
+            total += 1
+    return total
+
+
+def rendered_table_problems(text: str, body_html: str) -> list[str]:
+    """PR-table verdict comes from GitHub's GFM HTML, never blank-line style."""
+    from html.parser import HTMLParser
+    class Tables(HTMLParser):
+        count = 0
+        def handle_starttag(self, tag, attrs):
+            if tag.lower() == 'table':
+                self.count += 1
+    parser = Tables()
+    parser.feed(body_html or '')
+    expected = markdown_table_count(text)
+    return ([f'Markdown tables: {expected} intended tables, GitHub rendered {parser.count}; inspect the missing table']
+            if parser.count < expected else [])
 
 
 FIX = ("Fix: line 1 is the ask or the verdict; then one fact per bullet (\"- \"), each at most 20 "
@@ -210,6 +235,29 @@ def send_approval(text: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == 'check-pr-markdown':
+        import argparse, json, subprocess
+        parser = argparse.ArgumentParser(description='Validate a PR draft against GitHub GFM rendering')
+        parser.add_argument('file', type=Path)
+        parser.add_argument('--context', required=True, help='OWNER/REPO from the resolved project')
+        args = parser.parse_args(argv[1:])
+        if not re.fullmatch(r'[\w.-]+/[\w.-]+', args.context):
+            parser.error('--context must be OWNER/REPO')
+        text = args.file.read_text()
+        try:
+            result = subprocess.run(['gh', 'api', 'markdown', '--input', '-'],
+                                    input=json.dumps(dict(text=text, mode='gfm', context=args.context)),
+                                    capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            print('GitHub renderer unavailable; PR table rendering remains unverified')
+            return 2
+        if result.returncode:
+            print('GitHub renderer failed; PR table rendering remains unverified')
+            return 2
+        found = rendered_table_problems(text, result.stdout)
+        print('; '.join(found) if found else 'ok: GitHub rendered every intended table')
+        return 1 if found else 0
+
     if len(argv) != 2 or argv[0] not in ("check", "check-action", "check-markdown"):
         print("usage: outbound_message.py check|check-action|check-markdown <file|->", file=sys.stderr)
         return 2

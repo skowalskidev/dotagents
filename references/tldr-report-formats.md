@@ -341,13 +341,16 @@ sessions in the 14 days to 27 Nov 2026, because answers outside the full workflo
 
 ## Data table
 
-**DO start every Markdown table at column 0, outside any list, with a blank line before and after.**
-Never put indented continuation text immediately after a table; end the table, add a blank line,
-then write that text at column 0. This applies to chat tables and PR bodies/templates alike.
-Run `python3 ~/.agents/bin/outbound_message.py check-markdown <draft-file>` before sending or writing
-one. The fetched PR-body landing gate imports the same check. TEST: the #1605 list-table followed
-by an indented "Folding in:" line fails; a top-level table separated from prose by blank lines passes.
-Literal fenced examples are exempt.
+**DO keep terminal-chat tables outside list items:** rows start at column 0, and text following
+one starts at column 0 after a blank line. `outbound_message.py check-markdown <draft>` flags
+indented rows and text glued to a table as an indented continuation; it does not reject adjacent
+ordinary prose merely for missing blank lines. Fenced examples stay literal.
+**DO judge PR tables by GitHub's own renderer.** Run `outbound_message.py check-pr-markdown <body-file>
+--context <OWNER/REPO>`: it calls `gh api /markdown` with `mode: gfm`. The fetched PR-body gate compares
+intended tables with actual `<table>` elements in GitHub's `body_html`. Missing rendering fails;
+blank-line style alone never does. An unavailable renderer is unverified, never a broken-table claim.
+TEST: the indented chat/Folding in example fails, while a PR whose GitHub HTML renders its table
+passes even with adjacent prose (the #1967 false-positive control).
 
 The pointer lives in `rules/communication.md` § Answer first. This section owns the shape of any table
 that goes to Slack, a chat or an email, and of any figures table shown to Simon.

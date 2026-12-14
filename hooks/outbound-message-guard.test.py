@@ -281,8 +281,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         draft = Path(td)/'tables.md'
         for text, want in [('- #1605 combined\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n  Folding in: #1974', 1),
-                           ('| A | B |\n|---|---|\n| 1 | 2 |\nFolding in: #1974', 1),
-                           ('Intro\n| A | B |\n|---|---|', 1),
+                           ('| A | B |\n|---|---|\n| 1 | 2 |\n  Folding in: #1974', 1),
+                           ('Intro\n| A | B |\n|---|---|\nCounts: fine', 0),
                            ('Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFolding in: #1974', 0),
                            ('```md\n  | A | B |\n  text\n```', 0)]:
             draft.write_text(text)
