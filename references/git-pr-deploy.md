@@ -803,10 +803,17 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   oldest first, each failure confirmed once; only the landing that first fails one is reverted (its own
   before..sha), and a criterion already red on the base reverts nothing (`red-before`). Every verdict goes
   to `<git-common-dir>/agent-config-postmerge.jsonl` and the lander's terminal. Re-land a fix as a new unit.
-- **A pipeline fix lands first and takes effect at once:** a branch changing `bin/config-land-check.py` or
-  `bin/config_land_queue.py` is queued ahead of other fresh entries (GitHub merge queue's jump-the-queue), and
-  the marshal re-executes the live checkout's script between landings when a landing changed it, so no one
-  restarts it by hand.
+- **Land the most important repair first:** `config_land_queue.py enqueue` derives P1 from the required
+  Evidence block's dated current-session report of a live symptom and the actual changed files
+  (chat/Stop/prompt errors and machine overload included); P2 covers standing instructions and merge
+  orders; P3 covers other maintenance. No manually typed rank or branch-name keyword grants priority.
+  The ready queue lands lowest rank first and FIFO by enqueue time within a rank. `status` shows the
+  rank and reason; already-queued legacy entries are classified on read. Retry backoff leaves ready
+  higher-priority entries runnable. A running check is never killed or preempted.
+  The marshal re-executes its live script between landings when a landing changed it, so a queue fix
+  takes effect without a hand restart. TEST: a later-enqueued P1 lands before an earlier P3 in the
+  offline real-Git/fake-lander suite; standing rules get P2, and old incidents or rank words alone do
+  not gain live priority.
   Practice: GitHub merge queue batching ([managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
   Bors-NG batch and bisect ([bors docs](https://bors.tech/documentation/)), Actions concurrency
   coalescing ([concurrency](https://docs.github.com/en/actions/using-jobs/using-concurrency)).
