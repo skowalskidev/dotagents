@@ -248,6 +248,17 @@ DURATION_STATUS = re.compile(r"^\s*(?:[•●◦]\s*)?(?:Working|Thinking|Runnin
                              r"\((?:\d+(?:ms|[hms])\s*)+\)\s*$", re.I | re.M)
 
 
+def codex_duration_footer(tail: str) -> bool:
+    """A renderer status directly above the live composer supersedes a cached idle state."""
+    lines = [line.strip() for line in tail.splitlines() if line.strip()]
+    for i in range(len(lines)-1, 0, -1):
+        if lines[i].startswith("›"):
+            status = lines[i-1]
+            return bool(re.fullmatch(r"›(?:\s+Ask Codex[^\n]*)?", lines[i])
+                        and status.startswith(("•", "●", "◦")) and DURATION_STATUS.fullmatch(status))
+    return False
+
+
 def inspect_terminal(terminal: dict, screen: str) -> dict:
     """Fresh Herdr status plus screen evidence; Codex's input stays visible while working."""
     status = terminal.get("status")
@@ -258,8 +269,8 @@ def inspect_terminal(terminal: dict, screen: str) -> dict:
                           tail, re.I | re.M))
     if terminal.get("agent") == "claude-code":
         busy = busy or bool(re.search(r"^\s*⏵⏵\s+[^\n]*\besc to interrupt\b", tail, re.I | re.M))
-    if terminal.get("agent") == "codex" and status == "working":
-        busy = busy or bool(DURATION_STATUS.search(tail))
+    if terminal.get("agent") == "codex":
+        busy = busy or (bool(DURATION_STATUS.search(tail)) if status == "working" else codex_duration_footer(tail))
     idle = bool(re.search(r"(?:^|\n)\s*[❯›>]\s*(?:Ask Codex[^\n]*)?\s*(?:\n|$)", screen or ""))
     alive = terminal.get("state") not in ("finished", "exited", "ended", "dead") and terminal.get("agent") in ("codex", "claude-code")
     queued = bool(re.search(r"Messages to be submitted(?: after next tool call)?", tail, re.I))
