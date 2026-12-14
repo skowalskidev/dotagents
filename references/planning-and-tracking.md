@@ -239,6 +239,12 @@ TEST: `bin/obligations.test.py` replays the Reviewer skill landing while "start 
 (the next prompt lists it and Stop blocks), and a clause delegated to a session and unchecked for 5 h
 (listed as overdue).
 
+A completed native final reply accounts for the input it answers, including queued questions.
+Both Stop hooks use one receipt that links the typed input and exact reply. An empty final, tool
+progress or peer reply cannot cover a human question. PRs, worker assignments and blocked actions
+keep their own evidence requirements. A substantive request with no tracked work receives an owned
+work item. No separate reconciliation note is needed merely to acknowledge the input.
+
 ### Open obligations
 
 Simon, 2026-12-08: "add a class fix for not following through with agreed on tasks and sub tasks and checking

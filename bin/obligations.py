@@ -188,7 +188,7 @@ def due(ledger_text, evts, now=None):
     return out
 
 
-def stats(texts, evts, now=None):
+def stats(texts, evts, now=None, overrides=None):
     """KPIS.md Ask coverage SLIs for delegated (owned) clauses across ledgers."""
     now = time.time() if now is None else now
     unowned = fired = done24 = 0
@@ -213,7 +213,7 @@ def stats(texts, evts, now=None):
     ages.sort()
     p90 = round(ages[min(len(ages) - 1, int(0.9 * len(ages)))], 1) if ages else None
     return {"delegatedUnowned": unowned, "firedUnactioned": fired, "openDelegated": len(ages),
-            "openAgeHoursP90": p90, "delegatedDoneLast24h": done24, **ask_stats(texts, now)}
+            "openAgeHoursP90": p90, "delegatedDoneLast24h": done24, **ask_stats(texts, now, overrides)}
 
 
 def register(ledger, path=None):
@@ -362,6 +362,10 @@ STORE_LOCK_TRIES = 5
 STORE_LOCK_BACKOFF_S = 0.5
 
 
+class StoreContention(BlockingIOError):
+    """The obligation store exhausted its bounded flock retries."""
+
+
 class store_lock:
     """The store's flock: store_add appends under it, bin/state_retention.py rewrites under it."""
 
@@ -378,9 +382,9 @@ class store_lock:
                 try:
                     fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB))
                     break
-                except BlockingIOError:
+                except BlockingIOError as exc:
                     if self.blocking or attempt + 1 == STORE_LOCK_TRIES:
-                        raise
+                        raise StoreContention(*exc.args) from exc
                     time.sleep(STORE_LOCK_BACKOFF_S)
         except BaseException:
             self.f.close()
@@ -419,6 +423,11 @@ def store_state(root):
                         and o.get("session", "") == r.get("session", "")):
                     o["state"] = "superseded"
             items[r["id"]] = {**r, "state": "open", "since": r["ts"]}
+        elif t == 'answer':
+            prefix = 'answer:' + r['session'] + ':'
+            overrides[prefix + r['id']] = r
+            if r['evidence'].get('native_ask'):
+                overrides['native-' + prefix + r['evidence']['native_ask']] = r
         elif t in ("close", "block", "update"):
             target = str(r.get("id", ""))
             old=overrides.get(target)
@@ -584,7 +593,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
         close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
         o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") else None)
-        if o and o["ts"] >= (d.get("since") or 0):
+        if o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
             if o.get("session"):
@@ -708,11 +717,10 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
     # Keep unreconciled asks in the same view as Stop; their IDs must be closable before a refusal.
-    import hashlib
-    for ask in ask_verdicts(ledger_asks(ledger_text,session),ledger_text,now):
+    for ask in ask_verdicts(ledger_asks(ledger_text,session),ledger_text,now,overrides):
         if ask["verdict"] != "none":
             continue
-        ident = "ask-" + hashlib.sha256((str(ask["ts"]) + ask["ask"]).encode()).hexdigest()[:12]
+        ident = ask["id"]
         pr = PR_RE.search(ask["ask"])
         push({"id": ident, "source": "ask", "session": ask["session"],
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
@@ -1653,7 +1661,7 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     out["open"] = [f"{r['item'][:90]} (owner {r.get('owner') or 'none'}; next: {(r.get('next') or '?')[:80]})"
                    for r in rows if r["status"] in ("overdue", "worker", "waiting")]
     day = now - 86400
-    for r in ask_verdicts([a for a in ledger_asks(text, sid) if a[0] >= day], text, now):
+    for r in ask_verdicts([a for a in ledger_asks(text, sid) if a[0] >= day], text, now, store_state(root)[1]):
         if not r["closed"] and r["verdict"] != "blocked":
             out["open"].append(f"ask \"{r['ask'][:90]}\" has no DONE or BLOCKED verdict"
                                + (f" (owner {r['owner']})" if r["owner"] else " and no owner: name one"))
@@ -1985,6 +1993,17 @@ def _ledger_text(root):
         return ""
 
 
+def record_store_deferral(payload):
+    try:
+        import atomic_file
+        path = _stop_mark(str(payload.get('session_id') or '')).with_suffix('.deferred.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps(dict(at=time.time(), reason='store-lock-contention',
+                               allowed=True, stop_hook_active=bool(payload.get('stop_hook_active')))))
+    except OSError:
+        pass  # Diagnostic failure cannot turn coordination contention into a Stop block.
+
+
 def hook(payload):
     # Lock coordination never invents a work failure or consumes a Stop refusal.
     is_stop = payload.get('hook_event_name') == 'Stop'
@@ -2006,13 +2025,7 @@ def hook(payload):
             else:
                 import atomic_file
                 atomic_file.write_text(path, previous)
-            try:
-                import atomic_file
-                atomic_file.write_text(path.with_suffix('.deferred.json'),json.dumps({
-                    'at':time.time(),'reason':'store-lock-contention','allowed':True,
-                    'stop_hook_active':bool(payload.get('stop_hook_active'))}))
-            except OSError:
-                pass  # Diagnostic failure cannot turn coordination contention into a Stop block.
+            record_store_deferral(payload)
         return ''
 
 
@@ -2030,6 +2043,7 @@ def _hook(payload):
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import scheduled_tasks
             start, _ = turn_window(str(payload.get("transcript_path") or ""))
+            reconcile_replies(root, _ledger_text(root), payload)
             scheduled_tasks.on_result(root, sid, str(payload.get("last_assistant_message") or ""), start)
         snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""),
                                       str(payload.get("transcript_path") or ""), deadline=deadline)
@@ -2367,14 +2381,177 @@ def _tokens(text):
     return {w for w in WORD.findall(text.lower()) if w not in STOP}
 
 
-def ask_verdicts(asks, ledger_text, now=None):
+def ask_id(ts, ask):
+    import hashlib
+    return "ask-" + hashlib.sha256((str(ts) + " ".join(ask.split())[:200]).encode()).hexdigest()[:12]
+
+
+def numbered_asks(asks, counts=None):
+    """The ledger timestamps to seconds; preserve each occurrence even for identical input."""
+    counts = {} if counts is None else counts
+    for t, sid, ask in asks:
+        base = ask_id(t, ask)
+        key = (sid, base)
+        count = counts[key] = counts.get(key, 0) + 1
+        yield t, sid, ask, base if count == 1 else f"{base}-{count}"
+
+
+def question_only(text):
+    """A final reply addresses an information request. A request to act keeps its work verdict."""
+    plain = re.sub(r"^(?:(?:ok(?:ay)?|so|hey|please)[, ]+)+", "", text.strip(), flags=re.I)
+    if re.search(r"(?:[.!?;]\s+|\n|\b(?:and|then|also)\s+)(?:please\s+)?(?:merge|fix|build|deploy|"
+                 r"implement|update|create|send|push|close|open|delete|remove|run|ship|check)\b", plain, re.I):
+        return False
+    return bool(re.match(r"(?:what|which|where|why|who|when|how|is|are|was|were|has|have|does|did|"
+                         r"do (?:I|we)|(?:can|could|would) you (?:explain|tell|show|summarize)|"
+                         r"tell me|show me|give me|explain|describe|list|summarize)\b", plain, re.I))
+
+
+def pending_reply_asks(ledger, sid):
+    """Only complete, current-session ask sections since reconciliation; a new plan or pivot stays pending."""
+    rows, section, fence, body, eligible = [], None, '', [], True
+    counts, captured = {}, False
+    for line in ledger.splitlines():
+        if fence:
+            if line.strip() == fence:
+                if section:
+                    words = own_words("\n".join(body))
+                    captured = True
+                    rows.extend(numbered_asks(((section[0], section[1], q) for q in split_asks(words) if q), counts))
+                fence, body = '', []
+            else:
+                body.append(line)
+            continue
+        marker = re.fullmatch(r'\s*(`{3,}|~{3,})\s*', line)
+        if marker:
+            fence = marker[1]
+            continue
+        head = HEADING.match(line)
+        if not head:
+            continue
+        section = None
+        if head[2] == 'reconcile':
+            rows, eligible, captured = [], True, False
+        elif head[2] in ('plan', 'pivot'):
+            eligible = False
+        elif head[2] == 'ask':
+            ask = ASK_HEAD.match(line)
+            if ask and ask[2] == sid:
+                section = (_stamp(ask[1]), sid)
+            else:
+                eligible = False
+    return rows, captured and eligible and not fence
+
+
+def transcript_answers(path, sid, asks, since, prior):
+    """Read backward from the latest native final to its matching typed and queued inputs."""
+    import hashlib
+    index = _transcript_index()
+    remaining, replies, final = list(asks), {}, None
+    inputs, wanted = [], {q for _, _, q, _ in asks}
+    for raw in index.reverse_lines(path):
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get('sessionId') != sid or e.get('isSidechain') or e.get('isMeta'):
+            continue
+        ts = _local(e.get('timestamp', ''))
+        if not ts:
+            continue
+        if ts < since - 5:
+            break
+        msg, attachment = e.get('message') or {}, e.get('attachment') or {}
+        if e.get('type') == 'assistant':
+            if msg.get('stop_reason') == 'end_turn' and e.get('uuid'):
+                parts = msg.get('content') or []
+                text = index.content_text(parts)
+                if text.strip() and not any(isinstance(x, dict) and x.get('type') == 'tool_use' for x in parts):
+                    final = (ts, e['uuid'], hashlib.sha256(text.encode()).hexdigest())
+            continue
+        queued = e.get('type') == 'attachment' and attachment.get('type') == 'queued_command'
+        if e.get('type') != 'user' and not queued:
+            continue
+        content = index.content_text(attachment.get('prompt') if queued else msg.get('content'))
+        if not content:
+            continue  # tool results do not start a user turn
+        origin = e.get('origin') or {}
+        human = (isinstance(origin, dict) and origin.get('kind') in (None, 'human') and
+                 e.get('turnOrigin') in (None, 'human') and e.get('promptSource') in (None, 'typed', 'queued', 'queued_command'))
+        for part in split_asks(own_words(content) if human else ''):
+            if part in wanted and e.get('uuid'):
+                inputs.append((ts, part, e['uuid'], final))
+        if not queued:
+            final = None  # A different user/peer turn cannot borrow this final.
+    # Pair in source order, including unanswered occurrences. A repeated question must not
+    # reuse a prior final while its own transcript record is still being flushed.
+    for ts, part, input_uuid, reply in reversed(inputs):
+        candidates = [(abs(ts-t), i) for i, (t, _, q, ident) in enumerate(remaining)
+                      if q == part and abs(ts-t) <= 5 and (input_uuid not in prior or ident in prior[input_uuid])]
+        if candidates:
+            _, pos = min(candidates)
+            t, _, _, ident = remaining.pop(pos)
+            if reply and reply[0] >= t:
+                replies[ident] = dict(transcript=str(path), input=input_uuid, native_ask=ask_id(ts, part),
+                                     reply=reply[1], sha256=reply[2])
+    return replies
+
+
+def reconcile_replies(root, ledger, payload):
+    """Store pointers to exact final answers; both Stop gates consume the same scoped receipts."""
+    sid, path = payload.get('session_id'), payload.get('transcript_path')
+    if not sid or not path:
+        return False
+    pending, eligible = pending_reply_asks(ledger, sid)
+    if not pending:
+        return eligible
+    asks = [x for x in pending if x[0] is not None]
+    if not asks:
+        return False
+    _, overrides = store_state(root)
+    prefix = 'answer:' + sid + ':'
+    questions = {ident: q for _, _, q, ident in asks}
+    missing = [x for x in asks if prefix + x[3] not in overrides]
+    if missing:
+        prior = {}
+        for key, row in overrides.items():
+            if key.startswith(prefix):
+                prior.setdefault(row['evidence']['input'], set()).add(row['id'])
+        evidence = transcript_answers(path, sid, asks, min(x[0] for x in missing), prior)
+        if evidence:
+            with store_lock(root, blocking=False):
+                items, overrides = store_state(root)
+                ledger_work = ledger_items(ledger, session=sid, include_old=True)[0]
+                work = [r for r in items.values() if r.get('session') == sid] + ledger_work
+                with (Path(root) / STORE).open('a', encoding='utf-8') as stream:
+                    for ident, proof in evidence.items():
+                        if prefix + ident in overrides:
+                            continue
+                        ask = questions[ident]
+                        if not question_only(ask) and not any(
+                                row.get('item') == ask or _named(row, ask) for row in work):
+                            # A conversational answer is never a completion receipt for an untracked action.
+                            action_id = 'work-' + ident
+                            if action_id not in items:
+                                pr = PR_RE.search(ask)
+                                action = dict(t='open', ts=_now(), id=action_id, source='request', session=sid,
+                                              owner='orchestrator', item=ask, next='Complete the requested action and verify its outcome',
+                                              pr=pr[1] if pr else '')
+                                stream.write(json.dumps(action) + '\n')
+                        row = dict(t='answer', ts=_now(), id=ident, session=sid, evidence=proof)
+                        stream.write(json.dumps(row) + '\n')
+                        overrides[prefix + ident] = row
+    return eligible and all(prefix + x[3] in overrides for x in pending)
+
+
+def ask_verdicts(asks, ledger_text, now=None, overrides=None):
     """Each ask with its newest matching reconcile verdict. A reconcile line matches when it was written after the ask
     and shares 40% of the ask's first 12 content words (min 2), or quotes the ask's opening words."""
     now = _now(now)
     lines = [(stamp, line) for stamp, ls in reconciles(ledger_text) for line in ls if VERDICT_RE.search(line)]
     idx = [(stamp, line, _tokens(line.split("->")[0]), line.split("->")[0].lower()) for stamp, line in lines]
     rows = []
-    for t, sid, ask in asks:
+    for t, sid, ask, ident in numbered_asks(asks):
         words = [w for w in WORD.findall(ask.lower()) if w not in STOP][:12]
         want, head = set(words), " ".join(ask.lower().split())[:40]
         best = None
@@ -2385,22 +2562,27 @@ def ask_verdicts(asks, ledger_text, now=None):
             if hit:
                 best = (stamp, line)
         verdict = VERDICT_RE.search(best[1]).group(1).lower() if best else "none"
-        closed = verdict in CLOSING
+        key = 'answer:' + sid + ':' + ident
+        receipt = (overrides or {}).get(key) or (overrides or {}).get('native-' + key, {})
+        if verdict == 'none' and receipt.get('t') == 'answer' and receipt.get('session') == sid:
+            verdict = 'answered'
+        closed = verdict in CLOSING or verdict == 'answered'
         who = OWNER.search(best[1]) if best else None
-        rows.append({"ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
+        rows.append({"id": ident, "ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
                      "owner": who.group(1).strip() if who else "",
                      "line": best[1][:200] if best else "", "closed": bool(closed),
+                     **({"evidence": receipt["evidence"]} if verdict == "answered" else {}),
                      "breach": not closed and verdict != "blocked" and now - t > ASK_SLA_H * 3600})
     return rows
 
 
-def ask_stats(texts, now=None):
+def ask_stats(texts, now=None, overrides=None):
     """KPIS.md: asks closed with a verdict / asks typed, and asks open past the SLA with no stated blocker."""
     now = _now(now)
     typed = closed = breach = 0
     for text in texts:
         asks = [a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400]
-        rows = ask_verdicts(asks, text, now)
+        rows = ask_verdicts(asks, text, now, overrides)
         typed += len(rows)
         closed += sum(r["closed"] for r in rows)
         breach += sum(r["breach"] for r in rows)
@@ -2439,7 +2621,7 @@ def index(remote=(), now=None):
         text = Path(ledger).read_text(encoding="utf-8")
         rows, _ = collect(root, text, now=now)
         out += [{**r, "root": str(root)} for r in rows]
-        out += ask_rows([a for a in ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now)
+        out += ask_rows([a for a in ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now, store_state(root)[1])
                          if a['verdict'] != 'none'],
                         live_terminals(), now, str(root))
     import subprocess
@@ -2517,6 +2699,8 @@ def main(argv):
         c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
         c.add_argument("--root")
     sub.add_parser("hook")
+    replies = sub.add_parser("answered-input")
+    replies.add_argument("ledger")
     hb = sub.add_parser("heartbeat", help="the five stall checks for a driving session; exit 1 on any finding")
     hb.add_argument("--root")
     hb.add_argument("--session", default="")
@@ -2551,6 +2735,16 @@ def main(argv):
             except Exception:  # noqa: BLE001 - cleanup never fails the event
                 pass
         return 0
+    if a.cmd == "answered-input":
+        payload = json.load(sys.stdin)
+        try:
+            clear = reconcile_replies(_root(payload.get('cwd')), Path(a.ledger).read_text(), payload)
+        except StoreContention:
+            record_store_deferral(payload)
+            return 0
+        except (OSError, ValueError):
+            clear = False
+        return 0 if clear else 1
     if a.cmd == "hook":
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
@@ -2591,7 +2785,7 @@ def main(argv):
         text = _ledger_text(root)
         asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
         since = _local(a.since) if a.since else 0
-        rows = [r for r in ask_verdicts([x for x in asks if x[0] >= since], text) if not a.open or not r["closed"]]
+        rows = [r for r in ask_verdicts([x for x in asks if x[0] >= since], text, overrides=store_state(root)[1]) if not a.open or not r["closed"]]
         if a.json:
             print(json.dumps(rows))
         else:
@@ -2635,8 +2829,11 @@ def main(argv):
             print(json.dumps(store_add(root, row)))
         return 0
     if a.cmd == "stats":
-        texts = [Path(p).read_text(encoding="utf-8") for p in (a.ledgers or registered()) if Path(p).exists()]
-        print(json.dumps(stats(texts, events())))
+        paths = [Path(p) for p in (a.ledgers or registered()) if Path(p).exists()]
+        receipts = {}
+        for path in paths:
+            receipts.update({k:v for k,v in store_state(path.parent.parent)[1].items() if v.get('t') == 'answer'})
+        print(json.dumps(stats([p.read_text(encoding='utf-8') for p in paths], events(), overrides=receipts)))
         return 0
     try:
         text = Path(a.ledger).read_text(encoding="utf-8")

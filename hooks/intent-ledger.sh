@@ -1633,6 +1633,10 @@ stop)
     !fence && /^## [0-9][0-9][0-9][0-9]-.* · reconcile$/ { pending=0 }
     END { print pending+0 }
   ' "$LEDGER")"
+  if [ "$pending" = 1 ] && [ -n "$(jf '.transcript_path')" ] &&
+     printf '%s' "$INPUT" | python3 "$CFG_ROOT/bin/obligations.py" answered-input "$LEDGER"; then
+    pending=0
+  fi
   # Unreconciled work comes first: the turn is mid-task, so only the reconciliation below can block.
   if [ "$pending" != 1 ]; then
     # Routing (bin/routing_check.py): a config edit made without /sk:agent-config-update blocks once per snapshot.
@@ -1733,7 +1737,7 @@ a reconcile with nothing open then lets the learning run unasked. This fires at 
   printf '%s\n' "$snapshot" > "$STATE/$SID.stopblock" 2>/dev/null || exit 0
   # A stretch of pure status questions or thanks adds nothing to reconcile: the Haiku step says so and the
   # turn ends unblocked. Any new work, a plan or pivot entry, or no verdict keeps the block below.
-  status_only && exit 0
+  [ -z "$(jf '.transcript_path')" ] && status_only && exit 0
   jq -cn --arg r "This worktree has recorded input newer than its last reconciliation. Before \
 finishing: read the living gauntlet plan and only the entries since the newest reconcile in $LEDGER \
 (never the whole file: tail -n +\$(grep -n ' · reconcile\$' $LEDGER | tail -1 | cut -d: -f1) $LEDGER), \
