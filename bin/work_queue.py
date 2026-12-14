@@ -141,6 +141,26 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None):
     return row, line, rows, workers
 
 
+def ready_machine(name):
+    """Hand a newly ready machine fitting queued work in the same event, without a fill-window delay."""
+    machines = machines_by_name()
+    machine = machines.get(name)
+    rows = alloc.read_parked()
+    row = pick(rows, machine) if machine else None
+    if row is None:
+        return f'idle: {name} has nothing queued that fits it'
+    if quota_hold():
+        return f'held: {name} is ready; subscription quota holds queued work'
+    load = alloc.probe_load(machine)
+    why = alloc.fill_reason(machine, load, list(machines.values()))
+    if why:
+        return f'held: {name} is ready; {why}; task stays queued'
+    workers = read_workers()
+    _, line, rows, workers = take_next(rows, workers, name, machines=machines)
+    write(rows, workers)
+    return 'QUEUE NEXT: ' + line
+
+
 def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None, worker_alive=True):
     """Record a done/ready/blocked report, then hand the freed machine its next item. Returns (lines, rows, workers)."""
     ts = now_ts() if ts is None else ts
