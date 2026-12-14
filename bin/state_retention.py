@@ -296,10 +296,12 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
     state = dl.replay(root)
     t = now()
     keep_ids = set()
+    has_policy = any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold") for d in state.values())
     for d in state.values():
         age = t - _stamp(str(d.get("ts", "")))
         if (d["status"] in ("pending", "queued") or age < DAY
-                or d.get("kind") == "finish-line"  # followup_for reads it for as long as follow-ups can open
+                or d.get("kind") in ("finish-line","standing")  # Policies and their cancellation history never expire.
+                or ((has_policy or d.get("pr")) and d["action"] in ("hold", "cancel"))
                 or (d["action"] in ("hold", "cancel") and age < 30 * DAY)):
             keep_ids.add(d["id"])
     kept_prs = {state[i]["pr"] for i in keep_ids if state[i].get("pr")}
@@ -311,7 +313,7 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
             gone.append(line)
             continue
         recent = t - _stamp(str(e.get("ts", ""))) < DAY
-        if (recent or e.get("id") in keep_ids
+        if (recent or e.get("id") in keep_ids or e.get("t") in ("standing", "standing-end")
                 or (e.get("t") in ("queued", "executed", "ejected") and str(e.get("pr", "")) in kept_prs)):
             out.append(line)
         else:
@@ -321,7 +323,7 @@ def _compact_decisions(root: Path, path: Path, dl, before: int, dry: bool) -> di
     probe = Path(tempfile.mkdtemp(prefix=".decisions-probe.", dir=str(path.parent)))  # own name: never shared
     (probe / ".context").mkdir()
     (probe / ".context" / "decisions.jsonl").write_text("".join(x + "\n" for x in out), encoding="utf-8")
-    after = dl.replay(probe)
+    after = dl.replay(probe,source_root=root)
     same = all(after.get(i, {}).get("status") == state[i]["status"] and after.get(i, {}).get("pr") == state[i]["pr"]
                for i in keep_ids)
     if not same or dry:

@@ -5,8 +5,8 @@ worker (`AGENT_DELEGATED_WORKER=1`) writes none of it and returns results.
 
 **DO run `python3 ~/.agents/bin/workflow-dashboard.py init --root .` on the first task-bearing
 prompt, then fill its skeleton from the actual request and existing authorization.**
-On EVERY user message, hook or skill or neither, read the plan and record new asks and decisions
-first. Preserve unfinished work. Apply `references/workflow-loops.md` § Continuous request reconciliation.
+On every user message, capture asks and standing policies first. Keep unfinished work. Standing orders:
+`references/planning-and-tracking.md`; reconciliation: `references/workflow-loops.md`.
 Default to current execution, judge off (on for a design-match ask, `references/workflow-loops.md`),
 without re-locking authorized work.
 Refresh the dashboard after every transition across ALL workstreams. Absorb per-task plans into it.

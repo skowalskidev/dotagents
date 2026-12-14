@@ -169,11 +169,12 @@ def main() -> int:
     if not found:
         return 0
 
-    try:
-        if typed_allowance(str(payload.get("transcript_path") or ""), text):
-            return 0
-    except Exception:
-        return 0  # fail open: a broken reader must not block a send Simon asked for
+    if not outbound_message.action_needed_problems(text):
+        try:
+            if typed_allowance(str(payload.get("transcript_path") or ""), text):
+                return 0
+        except Exception:
+            return 0  # fail open: a broken reader must not block a send Simon asked for
 
     print(json.dumps({
         "hookSpecificOutput": {

@@ -593,6 +593,17 @@ gate PASS, and that session runs the pinned merge on his logged order with no re
 PASS from the overlay's gateOwners ledger. WHY: one guard decides on one ledger, so no order text or key copy
 crosses machines; a verified relay token (§ Relayed merge orders) stays the path for a worker that must merge
 itself.
+DO keep delegated ship receipts and gates in the worker checkout's ignored
+`.context/worker-ship-evidence.md`, through the existing `intent-ledger.sh skill|receipt|stages|gate`
+commands. The supervisor's asks, plan and intent ledger stay untouched. A completed stage whose
+receipt was suppressed can use the existing `receipt <stage> <checkout>` recovery path only after
+checking that stage actually ran on that head; `gate ... PASS <tier> ...` still checks required
+receipts, fetched PR landing rows and exact-head CI. No blanket MERGE verdict replaces these checks.
+The remote guard finds the branch's registered worktree and reads its worker ship evidence beside
+normal gate records, preserving full head, tier, commit-time, fence and newest-veto checks.
+A delegated worker records PASS or BLOCKED; the parent owns every waiver and the actual merge.
+TEST: the delegated #2072 pattern records a full-head PASS without any intent-ledger write, while
+missing stages, a newer head, lower tier, later BLOCKED or worker waiver fails.
 **DO carry out an order of his by every other allowed route, in the same turn, when a guard or tool blocks
 it; ask him again only after each route failed, naming each one and its failure.** For a merge, in order:
 rerun the same pinned command once (a timeout never voids his order), hand it to the session holding the

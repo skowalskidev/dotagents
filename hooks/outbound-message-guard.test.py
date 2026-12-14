@@ -256,6 +256,40 @@ def main() -> int:
         expect("hook refuses the moved --check and names bin/outbound_message.py",
                f"{old.returncode}:{'bin/outbound_message.py' in old.stderr}", "2:True")
 
+    with tempfile.TemporaryDirectory() as td:
+        draft = Path(td)/'action.txt'
+        examples = [('Action needed: run the Tailscale command from earlier', 1),
+                    ('Action needed:\n\n- Run the Tailscale command from earlier', 1),
+                    ('Action needed: run the command above', 1),
+                    ('Action needed: follow my earlier message', 1),
+                    ('Action needed: do as before', 1),
+                    ('Action needed: enable Tailscale\n\nYour call\n1. Run the command from earlier', 1),
+                    ('Action needed: approve [Serve](https://example.invalid/serve)\n\nYour call\n1. Reply `done` after approval.', 0),
+                    ('Action needed: run this command\n\n```sh\nprintf above\n```', 1),
+                    ('Action needed: approve the example\n\n```json\n{\"value\": 1}\n```', 0),
+                    ('Action needed: run `ssh example.invalid sudo tailscale up`', 1),
+                    ('Action needed: run `! ssh example.invalid`', 1),
+                    ('Action needed: type your Asus password in Herdr terminal asus-tailscale.', 0),
+                    ('Action needed: approve the login in the test browser tab [Sign in](https://example.invalid/login).', 0),
+                    ('No action needed\nThe example from earlier is quoted below.', 0)]
+        for text, want in examples:
+            draft.write_text(text)
+            r = subprocess.run([sys.executable, str(CHECK), 'check-action', str(draft)], text=True,
+                               capture_output=True, timeout=20)
+            expect('action-needed CLI '+text.splitlines()[0], r.returncode, want)
+
+    with tempfile.TemporaryDirectory() as td:
+        draft = Path(td)/'tables.md'
+        for text, want in [('- #1605 combined\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n  Folding in: #1974', 1),
+                           ('| A | B |\n|---|---|\n| 1 | 2 |\n  Folding in: #1974', 1),
+                           ('Intro\n| A | B |\n|---|---|\nCounts: fine', 0),
+                           ('Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nFolding in: #1974', 0),
+                           ('```md\n  | A | B |\n  text\n```', 0)]:
+            draft.write_text(text)
+            r = subprocess.run([sys.executable, str(CHECK), 'check-markdown', str(draft)],
+                               text=True, capture_output=True, timeout=20)
+            expect('Markdown table CLI', r.returncode, want)
+
     for f in FAILURES:
         print(f"FAIL {f}")
     print(f"{'ok' if not FAILURES else 'FAILED'}: outbound-message-guard ({len(FAILURES)} failures)")

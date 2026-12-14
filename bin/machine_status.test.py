@@ -11,6 +11,26 @@ import machine_status as m
 
 
 class Status(unittest.TestCase):
+    def test_render_uses_session_count_and_keeps_raw_names_separate(self):
+        row=dict(at=1000,cpu_percent=50,load=[1,1,1],ram_used_gib=4,ram_total_gib=16,
+                 swap_used_gib=0,swap_total_gib=1,disk_used_gib=10,disk_total_gib=80,disk_percent=12.5,
+                 process_rss_mib=dict(agents=0,builds=0,containers=0),agent_processes=1,
+                 agent_sessions=4,agent_count_source='Herdr native sessions',stale_candidates=0,uptime_s=60,logs={})
+        text=m.render({'box':row})
+        self.assertIn('4/0',text)
+        self.assertIn('raw executable-name lower bound=1',text)
+        row['agent_sessions']=None
+        self.assertIn('?/0',m.render({'box':row}))
+
+    def test_version_named_native_foreground_is_agent_but_build_child_is_not(self):
+        procs=[dict(pid=1,name='2.1.346',kind=m.proc_kind('2.1.346')),
+               dict(pid=2,name='MainThread',kind=m.proc_kind('MainThread')),
+               dict(pid=3,name='codex',kind=m.proc_kind('codex'))]
+        raw=m.mark_agent_foregrounds({'t2':dict(foreground=dict(pid=1))},procs)
+        self.assertEqual(raw,1)
+        self.assertEqual(procs[0]['kind'],'agents')
+        self.assertNotEqual(procs[1]['kind'],'agents')
+
     def test_empty_grep_is_known_only_after_readable_scope_probe(self):
         def probe(argv, *args, **kwargs):
             if '--grep' in argv:
