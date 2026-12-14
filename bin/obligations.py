@@ -885,22 +885,30 @@ def _named(row, text):
                for token in (row.get("id"), row.get("item")))
 
 
+def action_fence(fence,line):
+    marker=re.match(r'^\s*(`{3,}|~{3,})(.*)$',line)
+    if not marker:
+        return fence
+    if fence:
+        if marker[1][0]==fence[0] and len(marker[1])>=len(fence) and not marker[2].strip():
+            return None
+        return fence
+    return marker[1]
+
+
 def action_region(said):
     lines=(said or '').splitlines()
     start=None;fence=None
     for i,line in enumerate(lines):
-        marker=re.match(r'^\s*(`{3,}|~{3,})',line)
-        if marker:
-            fence=None if fence==marker[1][0] else marker[1][0]
-        elif not fence and ACTION_RE.match(line):
+        previous=fence;fence=action_fence(fence,line)
+        if not previous and not fence and ACTION_RE.match(line):
             start=i;break
     if start is None:
         return ''
     block=[lines[start]];fence=None
     for line in lines[start+1:]:
-        marker=re.match(r'^\s*(`{3,}|~{3,})',line)
-        if marker:
-            fence=None if fence==marker[1][0] else marker[1][0]
+        previous=fence;fence=action_fence(fence,line)
+        if previous or fence:
             block.append(line);continue
         if fence or not line.strip() or re.match(r'\s*(?:[-*]|\d+[.)]|>)\s',line):
             block.append(line);continue
@@ -909,7 +917,12 @@ def action_region(said):
 
 
 def action_block(said):
-    source=action_region(said)
+    lines=[];fence=None
+    for line in action_region(said).splitlines():
+        previous=fence;fence=action_fence(fence,line)
+        if not previous and not fence:
+            lines.append(line)
+    source='\n'.join(lines)
     source=re.sub(r'`((?:reply\s+)?(?:merge|approve|review|walk)\s+#?\d+)`',r'\1',source,flags=re.I)
     return _strip_quoted(source).strip()
 
@@ -2098,11 +2111,13 @@ def human_status_step(row):
     if re.search(r'\bobligations\.py\s+open\b',step):
         return "Agent renders the pending list."
     shell=re.search(r'\bgh\s+pr\s+merge\b',step)
-    conditional=re.search(r"\b(?:not|don't|hold|until|before|after|choose|or|if|unless)\b",step,re.I)
+    shell_only=re.fullmatch(r'\s*(?:run\s+)?gh\s+pr\s+merge\s+#?\d+[.!]?\s*',step,re.I)
     direct=re.fullmatch(r'\s*(?:(?:reply|type|say)\s+)?`?merge\s+#?\d+`?[.!]?\s*',step,re.I)
-    if row.get('simon') and row.get('pr') and (direct or shell and not conditional):
+    if row.get('simon') and row.get('pr') and (direct or shell_only):
         return f"Reply merge {row['pr']}."
     if shell:
+        if re.search(r'\b(?:for|while)\b.*\bdo\b',step[:shell.start()]):
+            return f"Agent handles merge {row.get('pr') or 'workflow'} with the recorded prerequisites."
         end=shell.end()
         argument=re.match(r'\s+#?\d+\b',step[end:])
         if argument:
