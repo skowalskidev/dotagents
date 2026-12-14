@@ -579,6 +579,7 @@ def compact_obligations(root: Path, dry: bool = False) -> dict:
         t, out, gone = now(), [], []
         open_before = {k: o["state"] for k, o in items.items() if o["state"] in ("open", "blocked")}
         live = set(open_before) | {"#" + str(items[k].get("pr")) for k in open_before if items[k].get("pr")}
+        live |= {r["id"] for r in overrides.values() if r.get("t") == "answer"}
         live |= overrides_kept(overrides, t)
         for line in lines:
             try:

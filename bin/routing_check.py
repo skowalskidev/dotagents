@@ -67,7 +67,7 @@ def _skill_event():
     return mod
 
 
-ROUTING_V = 3  # bump when _routing_step changes what it records
+ROUTING_V = 4  # bump when _routing_step changes what it records
 
 
 def _routing_init():
@@ -85,7 +85,7 @@ def _routing_step(state, entry, _streams):
         invoked = _skill_event().invoked(n, i)
         if START in invoked:
             state["started"] = True
-        if GATE in invoked:
+        if GATE in invoked or GATE in _skill_event().declined(n,i):
             state["gated"] = True
         p = str(i.get("file_path", "") or i.get("notebook_path", ""))
         if (n in EDITS and p and state["started"] and not state["plan_edit"]
@@ -113,7 +113,7 @@ def missed(path):
     rows = []
     if state.get("plan_edit") and not state.get("gated"):
         rows.append(f"planned work edited ({state['plan_edit']}) without /{GATE}: run it on the plan's parts "
-                    "(correct, change, drop or greenlight each), or write `Not using /" + GATE + ": <reason>`")
+                    "(correct, change, drop or greenlight each), or record a tool-side decline with python3 ~/.agents/bin/skill_event.py decline " + GATE + " '<reason>'")
     if not state["edited"] or state["routed"]:
         return rows
     return rows + [f"config edited ({state['edited']}) without /sk:{SKILL}: route it through the skill "

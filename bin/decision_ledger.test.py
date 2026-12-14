@@ -104,10 +104,10 @@ QUEUE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 if a[:2] == ["pr", "view"]:
-    print(json.dumps({"state": os.environ["Q_STATE"], "url": "https://github.com/o/r/pull/" + a[2]}))
+    print(json.dumps({"state": os.environ["Q_STATE"], "headRefOid":"a"*40,"url": "https://github.com/o/r/pull/" + a[2]}))
 elif a[:2] == ["api", "graphql"]:
     entry = {"state": "QUEUED"} if os.environ.get("Q_QUEUED") == "1" else None
-    node = {"state": os.environ["Q_STATE"], "mergeQueueEntry": entry}
+    node = {"state": os.environ["Q_STATE"], "headRefOid":"a"*40,"mergeQueueEntry": entry}
     if os.environ.get("Q_AUTO") == "1":
         node["autoMergeRequest"] = {"enabledAt": "2026-12-08T11:00:00Z"}
     if os.environ.get("Q_TIMELINE") is not None:
@@ -201,6 +201,8 @@ def order_binding(env: dict, dl) -> None:
     # A real ejection still asks for the re-queue once: added to the queue after the run, then out of it.
     queue_gh(env, "OPEN", timeline=["2999-01-01T00:00:00Z"])
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
+    check(not out,"queue ejection created a visible Stop acknowledgement")
+    out = prompt(env,"thanks")
     check("left the merge queue" in out and "#1350" in out, f"a real ejection was not surfaced: {out[:160]}")
     (TMP / "bin" / "gh").write_text(f"#!/bin/sh\ncat {PRS}\n")
 
@@ -780,13 +782,39 @@ def main() -> int:
     check(len(state) == 3 and all(not d["pr"] for d in state.values()), "decisions were not logged unbound")
     check((PROJECT / ".context" / "decisions.jsonl").exists(), "decisions.jsonl was not written")
 
-    # 2. PR B opens later: the Stop hook binds it and blocks once with the carry-out line
+    # 2. Stop binds PR B silently; the next prompt receives its actionable context.
     prs((A, "Older unrelated work", "poi-9-older"), (B, "Alert rule for the split test", "poi-1-alert-rule"))
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
-    check('"block"' in out and f"#{B}" in out and f"merge {B}" in out, f"Stop did not surface the bound merge: {out[:200]}")
+    check(not out, f"Stop visibly acknowledged the bound merge: {out[:200]}")
+    context=json.loads(prompt(env,"thanks"))["hookSpecificOutput"]
+    check(context["hookEventName"]=="UserPromptSubmit" and f"merge {B}" in context["additionalContext"],
+          "fresh bound order missing from quiet prompt context")
     check(hook(env, {"hook_event_name": "Stop", "session_id": "s1"}) == "", "Stop blocked twice for one decision")
     state = dl.replay(PROJECT)
     check({d["pr"] for d in state.values() if d["pr"]} == {B}, "a decision was bound to something other than the new PR")
+
+    # An outside queue operation has no local Bash receipt. The existing list snapshot proves its head.
+    head='a'*40
+    node=dict(state='OPEN',headRefOid=head,mergeQueueEntry={'id':'entry'})
+    from unittest.mock import patch
+    page={'data':{'repository':{'pullRequests':{'nodes':[{**node,'number':2336}]}}}}
+    with patch.object(dl.subprocess,'run',return_value=subprocess.CompletedProcess([],0,json.dumps(page))) as calls:
+        inventory=dl.open_prs(PROJECT)
+        check(calls.call_count==1 and inventory[0]['head']==head and
+              dl.platform_queue_wait(inventory[0]['queue'],head),'queue inventory required a per-PR probe')
+    for fact, expected in ((node,True),({**node,'state':'CLOSED'},False),({**node,'headRefOid':'b'*40},False),
+                           ({**node,'mergeQueueEntry':None,'autoMergeRequest':{'enabledAt':'now'}},True)):
+        check(dl.platform_queue_wait(fact,head)==expected, 'queue fact missed head or platform state')
+    with tempfile.TemporaryDirectory() as temp:
+        root=Path(temp)
+        order=dict(t='decision',id='o2336',target='2336',action='merge',session='fixture',
+                   head=head,quote='merge #2336',condition='when_ready')
+        dl.append(root,order)
+        dl.observed_queue(root,[{'number':'2336','queue':node}],'fixture')
+        check(dl.replay(root)['o2336']['status']=='queued' and not dl.ready(root,'fixture'),
+              'platform-armed order still asked to queue')
+        dl.append(root,dict(t='decision',id='hold2336',target='2336',action='hold'))
+        check(dl.replay(root)['o2336']['status']=='superseded','later hold did not supersede platform wait')
 
     # 3. the guard: B allowed, A denied, restart-safe (fresh module and processes)
     g = load_guard()
@@ -862,7 +890,9 @@ def main() -> int:
     check(dl.decision_for(PROJECT, B, ["yes merge it"]) is not None, "a queued order stopped standing for the guard")
     queue_gh(env, "OPEN", queued=False)
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
-    check('"block"' in out and "left the merge queue" in out and f"#{B}" in out,
+    check(not out,"Stop blocked on a requeue reminder")
+    out = prompt(env,"thanks")
+    check("left the merge queue" in out and f"#{B}" in out,
           f"an ejected merge was not surfaced for a re-queue: {out[:200]}")
     check(any(d["status"] == "pending" and d.get("ejected") for d in dl.replay(PROJECT).values()),
           "an ejected merge did not go back to pending")
