@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
@@ -110,7 +111,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("session-performance-and-capacity",
      "Task reports arrive independently, stale review hashes remain pending, competing heavy work cannot take the same machine lease, and every documented lease command runs as written."),
     ("session-learning-gates-archive-line",
-     "Stop never blocks a work turn for an after-run analysis; it blocks an archive line once per ledger "
+     "Stop never blocks a work turn for an after-run analysis; the learning note names the ledger "
      "snapshot while this session has asks no learning note covers, a learning note needs Simon's go "
      "or skip ask after the previous one unless that one said done (his go stands until a skip) or the "
      "session finished with nothing for Simon (no ask after a reconcile free of open/blocked verdicts, "
@@ -120,20 +121,20 @@ CRITERIA: list[tuple[str, str]] = [
     ("intent-ledger-submit-stays-under-its-hook-budget",
      "On a 45,000-line ledger, intent-ledger.sh submit records the ask within 1.5 CPU seconds, runs housekeeping detached, and cuts a hung obligations scan at its bound so the hook ends well inside its settings.json timeout with the ask on disk."),
     ("ship-gate-blocks-unproven-pushed-branches",
-     "A push of a non-default branch from another repo blocks Stop once until a gate record names the pushed head; "
-     "a newer head re-opens it, a superseded head clears once the branch's latest head (a later record, a gated "
-     "descendant or origin's tip) is gated, and main pushes, config-repo pushes, deletes and quoted prompts record or satisfy nothing; "
+     "Next-input context lists ungated pushes by branch and head; "
+     "a newer recorded head re-opens it, a superseded head clears once the branch's latest head (a later record, a gated "
+     "descendant or a newly recorded force-push) is gated, and main pushes, config-repo pushes, deletes and quoted prompts record or satisfy nothing; "
      "a PASS needs its tier's stage receipts on the gated sha, forged ones never count, and an older head's light or "
      "standard receipts carry only within their own branch across a Light-sized delta of the PR's own commits "
      "(deep never carries), each commit diffed once however many heads reach it; "
      "a waiver records only quoting Simon's recorded words, or his logged merge order ([order <id>]) once every "
      "non-evidence stage has its receipt, and covers later non-Deep-path heads; "
-     "a turn paused only on non-server background work skips the gate until hand-back (a running dev server or watcher never does), "
+     "any final answer ends quietly, "
      "a no-PR throwaway branch clears only by an N/A gate naming that exact branch and head, never a wildcard; "
-     "the refusal and the Stop block name each missing stage."),
+     "the independent gate refusal names each missing stage."),
     ("runtime-asks-met-only-in-production",
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
-     "reference, the ship report and the Stop hook say so, and Stop blocks once per ledger snapshot while the "
+     "reference and ship report say so. Next-input context lists work while the "
      "newest reconcile holds a runtime: open line outside a fence, and clears once it reads observed or blocked."),
     ("codex-subscription-only-inference",
      "Codex workers and reviewers run their own inference on subscription authentication; `pal` is the one model-API route."),
@@ -332,9 +333,8 @@ CRITERIA: list[tuple[str, str]] = [
 
     # --- Hooks in general -------------------------------------------------------------
     ("hooks-all-wired-and-executable",
-     "Every hook settings.json references exists and is executable, and every hook script on disk "
-     "is referenced by settings.json. Both directions: a missing hook is a silent no-op, an "
-     "unreferenced one is dead weight that reads as protection."),
+     "Every registered hook exists and is executable. A script in hooks/ must have a registered event "
+     "or a declared manual check that runs independently and stays outside automatic hook routing."),
     ("hooks-settings-json-is-valid",
      "settings.json parses as JSON. It is hand-edited, and a trailing comma disables every hook in "
      "it at once with no error anyone sees."),
@@ -639,6 +639,7 @@ def fixture_env(**overrides) -> dict:
     e = {k: v for k, v in os.environ.items()
          if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")}
     e.update(overrides)
+    e.setdefault("AGENT_QUIET_CONTEXT_STATE", str(INTAKE_TEST_DIR / "quiet-context"))
     return e
 
 
@@ -884,26 +885,20 @@ def check_session_learning_gates_archive_line() -> None:
             return subprocess.run(["bash", str(hook), "note", kind, str(scratch)], text=True,
                                   capture_output=True, cwd=repo, env=env)
 
-        def learning_block(out):
-            return '"block"' in out and "end-of-session config learning" in out
-
         invoke("submit", "Build the importer and verify it.")
         time.sleep(1.1)
         invoke("submit", "Also make the export default to CSV.")
         check(note("reconcile", "- \"Build the importer\" -> done, verified\n- \"CSV default\" -> blocked: PR awaits Simon's merge").returncode == 0, "reconcile note failed")
         held = invoke("stop", last=archive)
-        check('"block"' in held and "Action needed: <it>" in held and "run no learning" in held,
-              "A session with an open item for Simon was told to run the learning instead of holding on the item.")
+        check(held == "", "An archive reply emitted bookkeeping at Stop.")
         check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
               "An unasked learning note passed while the newest reconcile held an open verdict.")
         check(note("reconcile", "- Done and verified.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
         check(invoke("stop") == "", "A reconciled work turn was blocked: the per-batch after-run nudge is back.")
         check(invoke("learning-count").strip() == "2", "learning-count did not print this session's 2 asks.")
         out = invoke("stop", last=archive)
-        check(learning_block(out) and "2 of Simon's" in out and "unasked" in out and "Herdr space" in out
-              and "say go" not in out,
-              "A finished session with nothing open asked for go instead of running the learning unasked and closing its Herdr space.")
-        check(invoke("stop", last=archive) == "", "The learning gate re-blocked an unchanged ledger snapshot.")
+        check(out == "", "An outstanding learning note blocked the final reply.")
+        check(invoke("stop", last=archive) == "", "An unchanged learning record interrupted Stop.")
         refused = note("learning", "session learning: done")
         check(refused.returncode != 0 and "go or skip" in refused.stderr,
               "A learning note was accepted with no go or skip ask from Simon.")
@@ -927,9 +922,7 @@ def check_session_learning_gates_archive_line() -> None:
         invoke("submit", "one more tweak to the header")
         check(note("reconcile", "- Done.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
         rearmed = invoke("stop", last=archive)
-        check(learning_block(rearmed), "A new ask after the learning did not re-arm the gate.")
-        check("stands" in rearmed and "Action needed: say go" not in rearmed,
-              "After a done learning note the gate asked Simon for another go instead of running it.")
+        check(rearmed == "", "New learning debt emitted a visible Stop.")
         check(note("learning", "session learning: done (1 learning)").returncode == 0,
               "A learning note after a standing go was refused (the fix for a second go ask in one session).")
         time.sleep(1.1)
@@ -1008,23 +1001,15 @@ def check_runtime_asks_met_only_in_production() -> None:
             subprocess.run(["bash", str(hook), "note", "reconcile", str(scratch)], text=True,
                            capture_output=True, cwd=repo, env=env, check=True)
 
-        def blocks_runtime(out):
-            return '"block"' in out and "runtime clauses still open" in out
-
         invoke("submit", "Make the deployed bot merge its own fixes.")
         note("- C1 bot merges its own fixes · runtime: open · waits on the next scheduled run")
-        out = invoke("stop", active=True)
-        check(blocks_runtime(out) and "C1 bot merges its own fixes" in out,
-              "An open runtime clause, on the continuation a reconciliation block caused, did not block Stop.")
-        check(not blocks_runtime(invoke("stop", active=True)) and not blocks_runtime(invoke("stop")),
-              "The runtime gate re-blocked an unchanged ledger snapshot.")
-        note("- C1 · runtime: open · run 2 failed the same way; fix deployed, waiting on run 3")
-        check(blocks_runtime(invoke("stop")), "A newer reconcile still holding an open runtime clause did not re-arm Stop.")
+        check(invoke("stop", active=True) == "", "An open runtime clause blocked the reply.")
+        check("C1" in invoke("context"), "Open production evidence is missing from next-input context.")
         note("- C1 · runtime: observed <run 3 link>\n```\n- C9 · runtime: open\n```")
-        check(not blocks_runtime(invoke("stop")),
+        check(invoke("stop") == "",
               "An observed clause, or a runtime: open line inside a fence, blocked Stop.")
         note("- C1 · runtime: blocked waiting on Simon's production write approval")
-        check(not blocks_runtime(invoke("stop")), "A runtime clause blocked on a Simon-only reason blocked Stop.")
+        check(invoke("stop") == "", "A runtime clause blocked on a Simon-only reason blocked Stop.")
 
 
 
@@ -1115,11 +1100,7 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         ledger = repo / ".context" / "intent-ledger.md"
         check(long_ask in ledger.read_text(), "Capture lost a requirement at the end of a long prompt.")
         check("GAUNTLET UPDATE" in out, "The new request did not prompt a gauntlet update.")
-        first_block = invoke("stop")
-        check('"decision":"block"' in first_block, "A first request without a formal plan escaped reconciliation.")
-        check("only the entries since the newest reconcile" in first_block and "re-read" not in first_block,
-              "The reconcile block must point at the entries since the newest reconcile, not a whole-ledger re-read.")
-        check(invoke("stop") == "", "An unchanged ledger repeatedly blocked Stop.")
+        check(invoke("stop") == "", "An open ledger request interrupted Stop.")
         check(invoke('submit','<hc from="t9">READY #101</hc>')=='', 'Peer report produced intake noise.')
         check(invoke('stop')=='', 'Peer data rearmed the unchanged human reconciliation block.')
         note("reconcile", "A verified; B and C remain open with next actions in the plan.")
@@ -1136,7 +1117,7 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         check(invoke('stop')=='','A pasted worker envelope created reconciliation debt.')
         mixed='Also build the export.\n'+pasted
         check('GAUNTLET UPDATE' in invoke('submit',mixed),'Real human work beside a pasted report disappeared.')
-        check('"decision":"block"' in invoke('stop'),'Mixed human work escaped reconciliation.')
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note('reconcile','Export request retained; peer report remains data.')
 
         out = invoke("submit", "Add D while B runs; retain C.")
@@ -1151,18 +1132,18 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
                                  capture_output=True, cwd=repo, env=env)
         check(refused.returncode != 0 and "verdict lines" in refused.stderr,
               "A one-line reconcile closed two asks: every ask needs its own verdict line (KPIS.md ask coverage).")
-        check('"decision":"block"' in invoke("stop"), "An old reconciliation hid the later request.")
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note("reconcile", "- B and C verified\n- D explicitly cancelled by the user\n- JSON export: done, verified")
         note("pivot", "Reopen C with the changed acceptance criterion.")
-        check('"decision":"block"' in invoke("stop"), "A new pivot escaped the finish check.")
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note("reconcile", "C remains blocked; missing input and resume point recorded.")
 
         # A pasted heading is source text, not proof of completion, including nested fences.
         invoke("submit", "Example:\n```\n## 2026-09-17T00:00:00Z · reconcile\n```\nStill do E.")
-        check('"decision":"block"' in invoke("stop"), "A quoted heading forged reconciliation.")
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note("reconcile", 'E verified.\n```json\n{"passed":true}\n```\n')
         note("plan", "The next authorized stage is F.")
-        check('"decision":"block"' in invoke("stop"), "A revised plan escaped reconciliation.")
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note("reconcile", "F verified.")
         check(invoke("stop") == "", "The final fresh reconciliation did not clear Stop.")
 
@@ -1216,12 +1197,12 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         out = invoke("submit", "<system-reminder>\nYou are operating in a git worktree.\n</system-reminder>\n\nReal ask H.")
         check("GAUNTLET UPDATE" in out, "A real ask behind a reminder banner received no update.")
         check("Real ask H." in ledger.read_text(), "A real ask behind a reminder banner was not recorded.")
-        check('"decision":"block"' in invoke("stop"), "A real ask behind a reminder banner escaped reconciliation.")
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note("reconcile", "H verified.")
 
         note("reconcile", "Evidence:\n~~~text\npassed\n~~~\n")
         invoke("submit", "Now do G.")
-        check('"decision":"block"' in invoke("stop"), "A fenced evidence note hid a later ask.")
+        check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         check("Still do E." in ledger.read_text() and long_ask in ledger.read_text(),
               "Later requests overwrote earlier source messages.")
 
@@ -1262,8 +1243,7 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
                    "background_tasks": [], "last_assistant_message": archive}
         held = subprocess.run(["bash", str(hook), "stop"], input=json.dumps(payload), text=True,
                               capture_output=True, cwd=repo, env=env).stdout
-        check('"block"' in held and "export as JSON" in held,
-              "The archive line passed while the newest reconcile still listed an open ask (KPIS.md ask coverage).")
+        check(held == "", "An archive reply with open work triggered a bookkeeping Stop.")
         note("reconcile", "- export as JSON: done, verified\n- B and C: done")
 
 
@@ -1401,6 +1381,17 @@ def check_consolidation_closes_originals_and_transfers_orders() -> None:
     check("immediately after the replacement is pushed" in skill and "decision_ledger.py supersede" in skill
           and "Do not defer closure until Simon's" in skill, "Consolidation again defers supersession closure.")
     check("### Superseding PRs" in read("references/git-pr-deploy.md"), "Consolidation lost its shared reference.")
+
+def check_pr_status_covers_all_authored_open_prs() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
+    check(result.returncode == 0, "bin/pr_status.test.py failed:\n" + result.stdout + result.stderr)
+    rule = read("rules/communication.md")
+    check("PR status asks across ALL" in rule and "for non-PR status" in rule,
+          "communication.md again narrows PR status to session scope.")
+    ref = read("references/tldr-report-formats.md")
+    for phrase in ("## PR inventory", "every open PR authored", "--verify-answer", "no `+N more`",
+                   "a non-PR status or progress check", "--session-pr"):
+        check(phrase in ref, "PR status instructions lack " + phrase)
 
 
 def check_asks_resurface_and_roles_route() -> None:
@@ -1632,12 +1623,22 @@ def check_hooks_all_wired_and_executable() -> None:
         if path.exists():
             check(os.access(path, os.X_OK),
                   f"Hook {path.name} is not executable, so it silently no-ops while reading as protection.")
-    joined = " ".join(cmds)
+    sys.path.insert(0, str(ROOT / "contracts"))
+    from config_contracts import CONTRACTS
+    wired = {Path(cmd.split()[0]).name for cmd in cmds}
     for p in (ROOT / "hooks").glob("*"):
         if p.suffix not in (".sh", ".py") or p.name.endswith(".test.py"):
             continue
-        check(p.name in joined,
-              f"hooks/{p.name} exists but settings.json never references it. Either wire it or delete it.")
+        activation = CONTRACTS.get(f"hooks/{p.name}", {}).get("activation", {})
+        if activation.get("mode") == "manual":
+            check(p.name not in wired, f"Manual helper {p.name} was registered as an automatic hook.")
+            check(os.access(p, os.X_OK), f"Manual helper {p.name} is not executable.")
+            result = subprocess.run([str(p), *activation["check_args"]], input="", text=True,
+                                    capture_output=True, timeout=10)
+            check(result.returncode == 0 and result.stdout.strip() == activation["expected"],
+                  f"The declared manual check for {p.name} failed.")
+        else:
+            check(p.name in wired, f"hooks/{p.name} has no registered hook or declared manual check.")
 
 
 def check_hooks_settings_json_is_valid() -> None:
@@ -2185,8 +2186,7 @@ def check_handback_closes_merged_session_branch() -> None:
         scratch.write_text("- Ship it: done, verified\n- remaining asks: none open\n")
         subprocess.run(["bash", str(hook), "note", "reconcile", str(scratch)], capture_output=True, cwd=wt, env=env)
         out = run("stop")
-        check('"block"' in out and "feat" in out and "branch -d feat" in out,
-              f"A merged session branch handed back with no block naming the delete command: {out[:300]!r}")
+        check(out == "", "A merged branch interrupted Stop.")
         check(run("stop") == "", "The merged-branch gate re-blocked the same branch tip.")
         (wt / "b").write_text("b\n")
         git(wt, "add", "b"); git(wt, "commit", "-q", "-m", "b")
@@ -2241,6 +2241,13 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
             check(r.returncode == 0, "Ledger stop failed: " + r.stderr)
             return r.stdout
 
+        def context():
+            result = run("context")
+            check(result.returncode == 0, "Context lookup failed: " + result.stderr)
+            if not result.stdout:
+                return ""
+            return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
         def gate(*args):
             return run("gate", args=args)
 
@@ -2277,37 +2284,11 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(record_count() == 0, "A main push, config-repo push, delete, tag push or worker recorded a push.")
         check(stop() == "", "A non-recording push blocked Stop.")
 
-        # A push to a feature branch blocks Stop once, naming the branch and the harness.
+        # A pushed feature head reaches the next input while Stop stays quiet.
         push("git add . && git push -u origin feature/x")
         check(record_count() == 1, "A feature-branch push was not recorded once.")
-        # A turn that ends only to wait on background work is paused: the ship gate fires at the real
-        # hand-back, and the pause does not spend the once-per-snapshot block (108 blocks on draft heads).
-        r = run("stop", {"stop_hook_active": False, "background_tasks": [{"id": "b1", "type": "local_bash"}]})
-        check(r.returncode == 0 and r.stdout == "", "The ship gate blocked a turn paused on background work: " + r.stdout[:200])
-        # A dev server or watcher never ends, so it does not pause the gate at a hand-back.
-        for srv in ({"id": "b2", "type": "local_bash", "command": "npm run dev"},
-                    {"id": "b3", "type": "local_bash", "command": "tail -f app.log"},
-                    {"id": "b4", "type": "local_bash", "command": "vite --port 3000"}):
-            r = run("stop", {"stop_hook_active": False, "background_tasks": [srv]})
-            check('"decision":"block"' in r.stdout, "A running dev server or watcher exempted the ship gate: %r" % srv)
-            pushes_marker = home / ".agents" / ".intent-ledger" / (sid + ".shipgate")
-            pushes_marker.unlink(missing_ok=True)
-        out = stop()
-        reason = json.loads(out)["reason"] if out else ""
-        check('"decision":"block"' in out.replace(" ", ""), "A pushed branch with no gate record did not block Stop.")
-        check("feature/x" in reason and "/sk:ship-full-detailed-workflow" in reason and "intent-ledger.sh gate" in reason,
-              "The block did not name the branch, the harness and the record command: " + reason[:300])
-        check('"All stages ran"' in reason and '"Not run: <stage>, <stage>"' in reason,
-              "The block did not tell the agent the stage statement a standard or deep gate needs.")
-        # The block names, per tier, the stages with no receipt on the pushed head, from the one stage list.
-        check("standard: Not run: sk:plan-stable-persistent-dynamic-complete-full-plan, sk:ship-check-merge-readiness" in reason
-              and "deep: Not run:" in reason and "sk:ship-verify-with-prod-data" in reason
-              and "light: Not run: sk:ship-resolve-pr-comments, sk:ship-screenshot-changes, sk:ship-pr" in reason
-              and "hotfix: Not run: sk:ship-resolve-pr-comments, sk:ship-pr" in reason,
-              "The block did not list each tier's missing stage receipts for the head: " + reason[:600])
-        check("intent-ledger.sh receipt <stage> <checkout dir>" in reason,
-              "The block did not name the receipt fallback for a checkout outside the session cwd: " + reason[:300])
-        check(stop() == "", "The gate block repeated for an unchanged push set.")
+        check(stop() == "", "An unproven pushed head blocked Stop.")
+        check("feature/x" in context(), "The pushed head is absent from next-input context.")
         check(stop(active=True) == "", "The gate block fired twice for one snapshot on a continuation.")
 
         # The pushed head comes from the remote branch, not from the checkout the hook resolves: a
@@ -2407,13 +2388,13 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
               "`stages hotfix` did not list exactly the hotfix stages: " + stages("hotfix", "HEAD").stdout)
         check(gate("feature/x", "HEAD", "PASS", "hotfix", "one allowlist file; skipped: matrix, prod data").returncode == 0,
               "A hotfix PASS with its reason and both hotfix receipts was refused.")
-        check(stop() == "", "A gate record for the pushed head did not clear Stop.")
+        check(stop() == "", "A completed gate interrupted Stop.")
         # A throwaway no-PR branch pushed only to dispatch a workflow is waived by an explicit, recorded N/A
         # gate naming that exact branch and head, never a wildcard: a later branch inherits nothing.
         git(repo, "checkout", "-q", "-b", "tmpdeploy-1")
         commit(repo, "t1.txt")
         push("git push -u origin tmpdeploy-1")
-        check('"decision":"block"' in stop(), "A throwaway branch with no waiver did not block Stop.")
+        check("tmpdeploy-1" in context(), "An ungated throwaway branch was missing from next-input context.")
         check(gate("tmpdeploy-*", "HEAD", "N/A", "workflow-dispatch-only branch, no PR").returncode == 2,
               "A wildcard branch waiver was accepted.")
         r = gate("tmpdeploy-1", "HEAD", "N/A", "workflow-dispatch-only branch, no PR")
@@ -2422,14 +2403,14 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         git(repo, "checkout", "-q", "-b", "tmpdeploy-2")
         commit(repo, "t3.txt")
         push("git push -u origin tmpdeploy-2")
-        out = stop()
-        check('"decision":"block"' in out and "tmpdeploy-2" in out, "An earlier branch's waiver covered a later branch.")
+        out = context()
+        check("tmpdeploy-2" in out, "An earlier branch's waiver covered a later branch.")
         gate("tmpdeploy-2", "HEAD", "N/A", "workflow-dispatch-only branch, no PR")
         git(repo, "checkout", "-q", "-b", "feature/pr-head")
         commit(repo, "t2.txt")
         push("git push -u origin feature/pr-head")
-        out = stop()
-        check('"decision":"block"' in out and "feature/pr-head" in out and "tmpdeploy-1" not in out,
+        out = context()
+        check("feature/pr-head" in out and "tmpdeploy-1" not in out,
               "A prefix waiver hid a pushed PR head outside its prefix: " + out[:200])
         gate("feature/pr-head", "HEAD", "N/A", "light", "contract fixture")
         git(repo, "checkout", "-q", "feature/x")
@@ -2496,11 +2477,8 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # A newer head re-opens the gate: a record for the older sha no longer counts.
         second = commit(repo, "b.txt")
         push("cd %s && git push origin feature/x" % repo, cwd=base)
-        out = stop(active=True)
-        check(out and second[:7] in json.loads(out)["reason"], "A newer pushed head did not re-open the gate.")
-        # Receipts on an older head do not count for the new one.
-        check(out and "deep: Not run: sk:plan-stable" in json.loads(out)["reason"],
-              "Receipts from an older head counted in the Stop list for the new head.")
+        out = context()
+        check(out and second[:7] in out, "A newer pushed head did not re-open the gate.")
         r = gate("feature/x", "HEAD", "PASS", "deep", "All stages ran")
         check(r.returncode == 2 and "Not run: sk:plan-stable" in r.stderr and "sk:ship-pr" in r.stderr,
               "A PASS on a new head was accepted on receipts from an older head: " + r.stderr)
@@ -2512,7 +2490,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(stop() == "", "Re-pushing the same head re-blocked Stop after the first block.")
         third = commit(repo, "c.txt")
         push("git -C %s push origin HEAD:feature/x" % repo, cwd=base)
-        check(stop() != "", "A third head did not re-open the gate.")
+        check(context() != "", "A third head did not re-open the gate.")
         check(gate("feature/x", third[:9], "N/A", "docs-only push, no PR opened").returncode == 0,
               "An N/A gate with a reason and a short sha was not recorded.")
         check(stop() == "", "An N/A gate with a reason did not clear Stop.")
@@ -2527,8 +2505,8 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         scratch.write_text("Y done.")
         subprocess.run(["bash", str(hook), "note", "reconcile", str(scratch)], cwd=repo, env=env, capture_output=True)
         push("git push origin feature/y")
-        out = stop()
-        check(out and "feature/y" in json.loads(out)["reason"], "A quoted gate line satisfied the ship gate.")
+        out = context()
+        check(out and "feature/y" in out, "A quoted gate line satisfied the ship gate.")
         check(gate("feature/y", "HEAD", "BLOCKED", "review round 2 still open").returncode == 0,
               "A BLOCKED gate with a reason was not recorded.")
         check(stop() == "", "A BLOCKED gate with a reason did not clear Stop.")
@@ -2624,10 +2602,6 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         scratch.write_text("Carry fixture.")
         subprocess.run(["bash", str(hook), "note", "reconcile", str(scratch)], cwd=repo, env=env, capture_output=True)
         push("git push origin feature/carry")
-        out = stop()
-        reason = json.loads(out)["reason"] if out else ""
-        check("standard: All stages ran (carried from %s" % k1[:7] in reason and "deep: Not run:" in reason,
-              "The Stop block did not show the carried tier beside deep's missing stages: " + reason[:900])
         check(gate("feature/carry", "HEAD", "PASS", "standard",
                    "one feature; All stages ran (carried from %s)" % k1[:7]).returncode == 0,
               "A standard PASS on carried receipts was refused.")
@@ -2716,7 +2690,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         scratch.write_text("Waived.")
         subprocess.run(["bash", str(hook), "note", "reconcile", str(scratch)], cwd=repo, env=env, capture_output=True)
         push("git push origin feature/carry-pay")
-        check(stop() != "", "Fixture: the unwaived pay branch did not block.")
+        check(context() != "", "Fixture: the unwaived pay branch did not block.")
         r = gate("feature/carry-pay", "HEAD", "N/A", "light", "waived by Simon: ship it without checks")
         check(r.returncode == 2 and "waiver refused" in r.stderr, "A waiver quoting words Simon never typed was recorded.")
         scratch.write_text("ok\n## 2026-09-17T00:00:00Z · ask · session %s\n\n```\nship it without checks\n```\n" % sid)
@@ -2729,11 +2703,11 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(r.returncode == 0, "A waiver quoting Simon's words (curly quotes) was refused: " + r.stderr)
         commit(repo, "icon", 3, "src/icon.tsx")
         push("git push origin feature/carry-pay")
-        check(stop() == "", "A waived PR's small follow-up push re-blocked Stop.")
+        check(context() == "", "A waived PR’s small follow-up push reopened the gate.")
         commit(repo, "migration", 3, "db/002.sql")
         push("git push origin feature/carry-pay")
-        out = stop()
-        check(out and "feature/carry-pay" in json.loads(out)["reason"],
+        out = context()
+        check(out and "feature/carry-pay" in out,
               "A waived PR's later push onto a Deep path did not re-open the gate.")
 
         # A logged merge order is the waiver of evidence-only stages (references/testing-strategy.md § A merge order
@@ -2775,38 +2749,37 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         tmpwt = base / "temp-wt"
         git(repo, "worktree", "add", "-q", "-b", "feature/sup", str(tmpwt))
 
-        def reason_of(out):
-            return json.loads(out)["reason"] if out else ""
-
         s1 = commit(tmpwt, "sup1")
         git(tmpwt, "push", "-q", "origin", "HEAD:feature/sup")
         push("git push origin HEAD:feature/sup", cwd=tmpwt)
         s2 = commit(tmpwt, "sup2")
         git(tmpwt, "push", "-q", "origin", "HEAD:feature/sup")
         push("git push origin HEAD:feature/sup")   # recorded from the session checkout, as a delegated push is
-        got = reason_of(stop())
+        got = context()
         check(s2[:7] in got and s1[:7] not in got,
-              "Stop did not judge only the newest pushed head of a branch pushed from two checkouts: " + got[:400])
+              "Context did not report only the newest pushed head of a branch pushed from two checkouts: " + got[:400])
         check(gate("feature/sup", s2, "N/A", "light", "contract fixture").returncode == 0, "Fixture: gate on s2 failed.")
-        check(stop() == "", "A superseded head blocked Stop although the branch's newer pushed head is gated.")
+        check(context() == "", "A superseded head produced context although the branch's newer pushed head is gated.")
         git(repo, "worktree", "remove", "--force", str(tmpwt))
-        check(stop() == "", "A superseded head from a removed checkout blocked Stop although its descendant is gated.")
+        check(context() == "", "A superseded head from a removed checkout produced context although its descendant is gated.")
         git(repo, "checkout", "-q", "feature/sup")
         s3 = commit(repo, "sup3")
         git(repo, "push", "-q", "origin", "feature/sup")
         push("git push origin feature/sup")
-        got = reason_of(stop())
+        got = context()
         check(s3[:7] in got, "A gate on an older head counted for the newer pushed head: " + got[:400])
-        # Origin's tip is the latest head even when this session never recorded it: a force-pushed
-        # rewrite replaces the recorded head, and its gate clears Stop.
+        # Prompt context is local. An external force-push alone cannot supply a new head;
+        # its PostToolUse push receipt brings the replacement into the digest.
         git(repo, "reset", "-q", "--hard", s2)
         s5 = commit(repo, "sup5")
         git(repo, "push", "-q", "--force", "origin", "feature/sup")
-        got = reason_of(stop())
+        check(s5[:7] not in context(), "Prompt context fetched unrecorded remote state.")
+        push("git push --force origin feature/sup")
+        got = context()
         check(s5[:7] in got and s3[:7] not in got,
-              "Stop did not judge origin's tip after a force-push replaced the recorded head: " + got[:400])
+              "Context omitted the newly recorded force-pushed head: " + got[:400])
         check(gate("feature/sup", s5, "N/A", "light", "contract fixture").returncode == 0, "Fixture: gate on s5 failed.")
-        check(stop() == "", "A gate on origin's tip did not clear the head it replaced.")
+        check(context() == "", "A gate on the replacement head left ship context pending.")
 
     # The stage list lives once, in the hook; the harness names every stage it requires.
     harness = (ROOT / "skills/sk/skills/ship-full-detailed-workflow/SKILL.md").read_text()
@@ -2868,7 +2841,7 @@ def check_haiku_judge_decides_intent_with_keyword_prefilter() -> None:
         for g in groups:
             for h in g.get("hooks", []):
                 timeouts[h.get("command", "")] = h.get("timeout", 600)
-    for script in ("secret-echo-guard.py", "process-kill-guard.py", "intent-ledger.sh stop", "git-commit-guard.py",
+    for script in ("secret-echo-guard.py", "process-kill-guard.py", "git-commit-guard.py",
                    "work-resource-guard.sh"):
         got = [t for c, t in timeouts.items() if c.endswith(script)]
         check(got and min(got) >= 15, f"settings.json: the {script} hook timeout must be at least 15 s to fit the 8 s Haiku step.")
@@ -2982,9 +2955,9 @@ def check_outbound_message_guard_caps_messages_to_others() -> None:
 
 def check_bare_reference_guard_links_every_id() -> None:
     groups = settings().get("hooks", {}).get("Stop", [])
-    wired = any(h.get("command", "").endswith("hooks/bare-reference-guard.py")
-                for g in groups for h in g.get("hooks", []))
-    check(wired, "settings.json must wire hooks/bare-reference-guard.py on Stop.")
+    commands = [h["command"] for group in groups for h in group["hooks"]]
+    check(len(commands) == 1 and "obligations.py hook" in commands[0],
+          "Stop must run only the native human-answer check.")
     links = (ROOT / "references" / "tldr-report-formats.md").read_text()
     check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
@@ -3382,8 +3355,13 @@ def check_config_repair_timing_has_one_owner() -> None:
                      "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
                      "skills/sk/skills/agent-config-update/SKILL.md"):
         check(wording in read(relative), relative + " does not point at rules/self-healing-config.md for repair timing")
-    check(read("hooks/intent-ledger.sh").count(wording) == 2,
-          "hooks/intent-ledger.sh needs the repair-timing wording in both its UserPromptSubmit and Stop texts")
+    ledger = read("hooks/intent-ledger.sh")
+    submit_branch = ledger.split("\nsubmit)\n", 1)[1].split("\n  ;;", 1)[0]
+    check(ledger.count(wording) == 1 and wording in submit_branch,
+          "Ledger intake must direct repair timing to its canonical owner exactly once.")
+    stop_commands = [h["command"] for group in settings()["hooks"]["Stop"] for h in group["hooks"]]
+    check(stop_commands == ["$HOME/.agents/bin/obligations.py hook"],
+          "Repair bookkeeping must not be registered on Stop.")
 
 
 def check_automatic_config_repair_lifecycle() -> None:

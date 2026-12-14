@@ -244,6 +244,10 @@ def find_terminal(owner, terminals):
     return matches[0] if matches and len(matches) == 1 else None
 
 
+DURATION_STATUS = re.compile(r"^\s*(?:[•●◦]\s*)?(?:Working|Thinking|Running|Compacting)\s*"
+                             r"\((?:\d+(?:ms|[hms])\s*)+\)\s*$", re.I | re.M)
+
+
 def inspect_terminal(terminal: dict, screen: str) -> dict:
     """Fresh Herdr status plus screen evidence; Codex's input stays visible while working."""
     status = terminal.get("status")
@@ -252,6 +256,10 @@ def inspect_terminal(terminal: dict, screen: str) -> dict:
     tail = "\n".join((screen or "").splitlines()[-10:])
     busy = bool(re.search(r"^\s*(?:[•●◦]\s*)?(?:Working|Thinking|Running|Compacting)\s*\([^\n]*interrupt",
                           tail, re.I | re.M))
+    if terminal.get("agent") == "claude-code":
+        busy = busy or bool(re.search(r"^\s*⏵⏵\s+[^\n]*\besc to interrupt\b", tail, re.I | re.M))
+    if terminal.get("agent") == "codex" and status == "working":
+        busy = busy or bool(DURATION_STATUS.search(tail))
     idle = bool(re.search(r"(?:^|\n)\s*[❯›>]\s*(?:Ask Codex[^\n]*)?\s*(?:\n|$)", screen or ""))
     alive = terminal.get("state") not in ("finished", "exited", "ended", "dead") and terminal.get("agent") in ("codex", "claude-code")
     queued = bool(re.search(r"Messages to be submitted(?: after next tool call)?", tail, re.I))
@@ -270,6 +278,7 @@ def observe_terminal(terminal, screen, observations, now=None, eta_seconds=None)
     # A busy timer ticking is not task progress. Never persist screen text (it can contain private output).
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", screen or "")
     text = re.sub(r"^.*(?:esc to interrupt|tokens? left|context left).*$", "", text, flags=re.M | re.I)
+    text = DURATION_STATUS.sub("", text)
     fingerprint = hashlib.sha256((str(terminal.get("turn")) + text.strip()).encode()).hexdigest()
     old = observations.get(address, {})
     since = old.get("since", at) if old.get("fingerprint") == fingerprint else at
@@ -494,6 +503,8 @@ def cmd_hook() -> int:
         return 0
     if not isinstance(payload, dict):
         return 0
+    if payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart"):
+        return 0
     session = str(payload.get("session_id") or "")
     d = subagent_dir(session, str(payload.get("transcript_path") or ""))
     if d is None:
@@ -502,26 +513,12 @@ def cmd_hook() -> int:
     horizon = now.timestamp() - STALE_HOURS * 3600
     recent = [p for p in d.glob("agent-*.jsonl") if p.stat().st_mtime >= horizon]
     stalled = [r for r in (inspect(p, QUIET_MIN, now) for p in recent) if r["verdict"] == "STALLED"]
-    if not stalled:
-        return 0
-    store = state_dir() / f"{session or d.parent.name}.json"
-    try:
-        seen = json.loads(store.read_text())
-    except (OSError, ValueError):
-        seen = {}
-    fresh = [r for r in stalled if seen.get(r["agent"]) != r["last_at"]]
-    if not fresh:
-        return 0
-    for r in fresh:
-        seen[r["agent"]] = r["last_at"]
-    try:
-        store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_text(json.dumps(seen))
-    except OSError:
-        return 0  # no record means it could block forever; skip rather than loop
-    print(json.dumps({"decision": "block", "reason":
-                      "A delegated worker stopped without handing back: " + " | ".join(line(r) for r in fresh)
-                      + ". " + TAKEOVER}))
+    import obligations
+    findings = [(r["agent"], f"Delegated worker agent-{r['agent']} stopped without hand-back; last entry {r['last_at']}. " + TAKEOVER)
+                for r in stalled]
+    text = obligations.quiet_context(obligations._root(payload.get("cwd")), session, "worker-liveness", findings)
+    if text:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"], "additionalContext": text}}))
     return 0
 
 

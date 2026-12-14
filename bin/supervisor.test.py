@@ -38,6 +38,8 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-"))
         self.env = mock.patch.dict(os.environ, {
             "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
+            "AGENT_QUIET_CONTEXT_STATE": str(self.tmp / "quiet"),
+            "AGENT_DELEGATED_WORKER": "0",
             "AGENT_SUPERVISOR_TASKS_ROOT": str(self.tmp / "tasks"),
             "AGENT_SUPERVISOR_CAPACITY_DIR": str(self.tmp / "cap"),
             "AGENT_CLAUDE_SESSIONS_DIR": str(self.tmp / "sessions"),
@@ -355,14 +357,14 @@ class HookAndReadouts(Base):
         with mock.patch.object(sv.subprocess, "Popen") as popen:
             out = sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit", "cwd": "/"})
             again = sv.hook({"session_id": SID, "hook_event_name": "Stop", "cwd": "/"})
-        self.assertEqual(out, "Supervisor stopped x")
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "Supervisor stopped x")
         sv.write_proposals({"abc": {"id": "abc", "sid": SID, "kind": "task", "target": "b1", "reason": "quiet",
                                     "created": time.time()}})
         with mock.patch.object(sv.subprocess, "Popen"):
             shown = sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit", "cwd": "/"})
         self.assertIn("supervisor.py apply abc", shown)
         self.assertEqual(again, "")
-        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(sum(bool(call.args and isinstance(call.args[0], list) and str(Path(sv.__file__).resolve()) in call.args[0]) for call in popen.call_args_list), 1)
         self.assertEqual(sv.take_inbox(OTHER), ["not mine"])
 
     def test_a_delegated_worker_does_not_take_the_fleet_lines(self):
@@ -370,7 +372,7 @@ class HookAndReadouts(Base):
         with mock.patch.object(sv.subprocess, "Popen"), mock.patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
             self.assertEqual(sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit"}), "")
         with mock.patch.object(sv.subprocess, "Popen"):
-            self.assertEqual(sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit"}), "fleet")
+            self.assertEqual(json.loads(sv.hook({"session_id": SID, "hook_event_name": "UserPromptSubmit"}))["hookSpecificOutput"]["additionalContext"], "fleet")
 
     def test_session_line_and_summary(self):
         t = time.time()

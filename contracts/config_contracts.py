@@ -44,11 +44,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/scenario-handoff-guard.py": {
         "mission": "Simon's walk turns stay open until their exact starting state and entry have fresh proof.",
-        "purpose": "Adapt Stop messages to the shared scenario handoff validator, blocking missing or invalid proof.",
+        "purpose": "Report missing or invalid scenario handoff proof on the next input.",
         "criteria": [
             "Delegate walk detection and packet validation to scenario_preconditions.handoff_errors; reuse the existing transcript reader when the host omits the final message.",
-            "Block missing, stale, changed-draft or mismatched scenario evidence in registered walks and active Reviewer items, including Stop continuations; ordinary manual setup passes outside a walk.",
-            "Remain wired to Stop with a five-second timeout, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
+            "Report missing, stale, changed-draft or mismatched scenario evidence in registered walks and active Reviewer items, on the next prompt; ordinary manual setup passes outside a walk.",
+            "Run on UserPromptSubmit, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
         ],
     },
     "bin/scenario_preconditions.py": {
@@ -602,7 +602,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/supervisor.py": {
         "mission": "Simon never hunts for a stale task or a stuck worker: the config finds each one, names its owner and hands that owner's agent the exact visible command, and Herdr only shows the state.",
-        "purpose": "One reconcile pass on each turn (hook on UserPromptSubmit and Stop) and every session-reaper tick that detects stale background tasks, stuck config landers and stalled queue workers, writes stop or re-queue proposals for the owning session, starts the reaper's cleanup and records the stale-items KPI.",
+        "purpose": "One reconcile pass on each turn (hook on UserPromptSubmit) and every session-reaper tick that detects stale background tasks, stuck config landers and stalled queue workers, writes stop or re-queue proposals for the owning session, starts the reaper's cleanup and records the stale-items KPI.",
         "criteria": [
             "A pass never signals a process and never ends a terminal: it writes proposals (reason and ownership proof) to state/supervisor/proposed.json; only `apply <id>`, run by the owning session's agent as a visible command the permission system reviews, acts, after re-checking the proof on a fresh process table (bin/supervisor.test.py RealProcesses test_a_pass_signals_nothing_and_proposes_only_its_own_task_then_apply_stops_it, test_apply_refuses_when_the_task_wrote_output_since).",
             "A background shell task is stale after 30 min with no output and no live wait beacon (pid running, beat within 2 x every + 60 s); a live beacon makes it queued until its until, at most 6 h after it began (Classify).",
@@ -671,12 +671,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/worker_liveness.py": {
         "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
-        "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED; as a Stop hook it blocks once per newly stalled worker.",
+        "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED; next-input context reports newly stalled workers.",
         "criteria": [
             "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
-            "`hook` blocks a Stop once per (agent, last entry time) recorded under state/worker-liveness/, only for transcripts changed in the last 24 hours; it never blocks without recording, and fails open on a malformed payload.",
+            "The prompt hook reports newly stalled workers once for the session. A changed finding returns as next-input context.",
             "inspect_terminal requires live agent status plus a fresh non-idle Herdr screen; a stale working status at an idle prompt is STALLED, while Codex's input remaining visible during Working is RUNNING.",
             "Herdr workers are WEDGED when queued messages sit at an idle prompt without a busy indicator, or their turn and substantive screen stay unchanged past 2x ETA; obligations and heartbeat share these observations and give a relaunch next action.",
             "Accept started:true plus status:done as completed native delivery, even without a turn field. Otherwise require a turn advance; healthy busy delivery stays pending. Reject error receipts. Hooks observe only (bin/observed_progress.test.py).",
@@ -915,14 +915,15 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon acts on the first line of any reply, and every question he must answer is in one place at the end.",
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
+            "PR status asks use the repository-wide PR inventory in references/tldr-report-formats.md; session scope applies only to non-PR status answers. bin/pr_status.test.py rejects missing authored PR rows.",
             "Run agent-doable commands and render pending steps directly, one line each. Ask Simon for reply words or a human-only UI step; provide command blocks only on an explicit command request.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
             "A message for anyone but Simon, or a draft he sends as himself (Slack/DM, email, PR or ticket comment), carries its ask or fact on line 1 and at most 5 lines in all, no preamble, detail only on request; multi-step work an AI agent could do rides in ONE fenced paste-ready agent prompt in the same message, never a ticket, and the caps skip it; its shape and pre-send check live in references/tldr-report-formats.md § Message for someone else and hooks/outbound-message-guard.py enforces the cap on Slack and Gmail sends.",
-            "Once every ask is delivered and verified and nothing needs Simon (no session PR to merge or decide, no decision, no untold tangent or follow-up, no unread answer), the end-of-session config learning runs unasked, the archive line follows its learning note and the session's Herdr space closes; while anything needs him the hand-back ends on it with 'Action needed' and no learning runs; his go or skip still runs or records it, and the Stop hook requires the learning note before the archive line.",
+            "Once every ask is delivered and verified and nothing needs Simon (no session PR to merge or decide, no decision, no untold tangent or follow-up, no unread answer), the end-of-session config learning runs unasked, the archive line follows its learning note and the session's Herdr space closes; while anything needs him the hand-back ends on it with 'Action needed' and no learning runs; his go or skip still runs or records it, and the archive workflow requires the learning note.",
             "A finished session (every ask verdicted, no running work, lease or port, clean pushed worktree, session learning recorded) ends its last message with the single line 'You can archive this session: everything here is done.'; never mid-run or while the session holds anything Simon needs: CI or a job on a pushed head, an open session PR awaiting his merge or deploy, or a promised smoke or reply. When only his merge remains, it ends with the PR status block (each PR to merge linked under Needs your ok, in order) and no archive line. After a deploy, 'finished' also needs the production check passed.",
             "The final message of every turn that answers a Simon prompt, including the reply that delivers background work that prompt started, opens (right after line 1) with one answer bullet per question and point the prompt made, mid-run ones included, in his order, before any status; it never ends a long run on status alone or re-answers an already answered prompt. A check ask (ensure it works, see if X happened) ends with one bold Yay/Nay verdict line over a TLDR body of at most 3 bullets, an unchecked scope stated inside the verdict. Shape, pre-send check and WHY live in references/tldr-report-formats.md § Answer the prompt; rules/process.md's mid-run-question line points here instead of restating it.",
-            "A turn started by a background event (task notification, monitor expiry, Stop-hook feedback) with no new outcome, decision or ask produces nothing or one line naming the new fact; the unchanged pending-ask block returns only on Simon's message, a changed ask or a real outcome, and hooks/intent-ledger.sh stop tells the model so. The plan and ledger keep the ask.",
+            "A turn started by a background event (task notification, monitor expiry, Stop-hook feedback) with no new outcome, decision or ask produces nothing or one line naming the new fact; the unchanged pending-ask block returns only on Simon's message, a changed ask or a real outcome, and its next input carries the changed context. The plan and ledger keep the ask.",
             "Closure is reasonable: once the ask's outcome is delivered and verified to a reasonable level, stop; what only time, a real customer or a future event can confirm is dropped or one short clause, at most 2 optional follow-ups that never withhold the archive line, and no new question at hand-back unless a decision only Simon can make blocks the outcome. Never weakens CI, tests, reachable walkthroughs, security or a requested feature.",
             "Owns the five writing rules. copilot-testing and parallelization point here and do "
             "not restate them.",
@@ -1565,6 +1566,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
+            "PR inventory renders every authored open PR, requested review and session-pushed PR exactly once with state, CI, conflicts and owner; it composes bin/pr_status.py and its answer validator, with no row cap. Status table is for non-PR progress only.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
             "§ Priority line: while a high-priority item is open, every reply to Simon opens with one `Priority:` line per item (at most 3), above the Action needed line, holding its blocker or its exact merge words, built from a fresh read of its worker and PR.",
@@ -1901,10 +1903,10 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/routing_check.py": {
         "mission": "A change Simon asks for runs through the skill its route requires, checked rather than remembered.",
-        "purpose": "Flags at Stop a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
+        "purpose": "Reports on next input a session that edited the config repo without /sk:agent-config-update (the route /sk:meta-dotagents-copilot-start-here-for-any-task gives a config change).",
         "criteria": [
             "A config edit with no /sk:agent-config-update run (bin/skill_event.py: Skill tool, a Read of its SKILL.md, or a shell reader of it as Codex runs skills) is flagged, and so is one after only an echo of its path; with it, a question-only turn, or an edit outside the config, nothing is (bin/routing_check.test.py).",
-            "Once /sk:meta-dotagents-copilot-start-here-for-any-task has run, a later edit outside .context, the scratchpad and /tmp with no /sk:work-does-this-make-sense-to-build run and no `Not using /sk:work-does-this-make-sense-to-build: <reason>` line is flagged; an edit with no start-here run is not.",
+            "Once /sk:meta-dotagents-copilot-start-here-for-any-task has run, a later edit outside .context, the scratchpad and /tmp with no /sk:work-does-this-make-sense-to-build run and no tool-side skill_event.py decline receipt for that skill is flagged; an edit with no start-here run is not.",
         ],
     },
     "bin/draft_mode.py": {
@@ -1939,42 +1941,49 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/skill_match.py": {
         "mission": "Every task-bearing prompt runs the skills that fit it, found mechanically rather than remembered.",
-        "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py checks the last request at Stop, bin/kpi.py measures the miss rate.",
+        "purpose": "Matches a prompt or worker brief to installed sk/sk-work skills (named, quoted description triggers, SIGNALS for known-skipped shapes) with no model call; hooks/task-intake.sh injects them as SKILLS REQUIRED, bin/routing_check.py reports a missing route on the next prompt, bin/kpi.py measures the miss rate.",
         "criteria": [
             "Match instructions outside fenced and quoted evidence; generated hook/status lines never require a screenshot skill. Direct capture and missing-evidence requests still route (bin/skill_match.test.py).",
-            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a run of the skill (bin/skill_event.py: a Skill call, or a Read or shell read of its SKILL.md), a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a `Not using /sk:<name>: <reason>` line honours a match (bin/skill_match.test.py).",
+            "The 3 Dec misses replayed as transcripts flag: a sign-in ask while a resolved connector route holds no outcome, and two PR screenshot asks with no /sk:ship-screenshot-changes; a run of the skill (bin/skill_event.py: a Skill call, or a Read or shell read of its SKILL.md), a worker brief naming the skill, its signal's evidence, a Write or Edit of that skill's SKILL.md (an ask to build it) or a tool-side skill_event.py decline receipt honours a match (bin/skill_match.test.py).",
             "A question-only turn and a compaction summary never flag; chatter such as a post-merge notice matches nothing.",
             "A port, counterpart or 'just as the iOS app' ask raises the port-parity signal naming references/planning-and-tracking.md § Port parity; a Read, Write or Edit of a *-parity.md inventory or a command naming Port parity honours it; a port number ask never matches (bin/skill_match.test.py test_d).",
             "A verify-online or best-most-popular-practice ask, typed with typos or reordered, raises the best-practice-check signal for /sk:meta-verify-best-most-popular-approaches-online even as a question or with no edit or shell call; a Skill run of it or a WebSearch or WebFetch call honours it, and look-at-the-logs or is-the-build-online asks never match (bin/skill_match.test.py test_e).",
         ],
     },
+    "bin/pr_status.py": {
+        "mission": "Simon sees every PR he owns or must review in one repository status answer.",
+        "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
+        "criteria": [
+            "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
+            "Render one linked row per PR with state, reply words, CI, conflicts and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence; unknown checks and conflicts stay unknown.",
+            "Verify every inventory row occurs exactly once in the final draft, including all authored open PRs. The 24-PR fixture rejects the reported 13-row session subset and duplicate rows.",
+        ],
+    },
     "bin/obligations.py": {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
-        "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts and enforces per-item Stop admission.",
+        "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "An active merge order remains open in platform wait on a fresh matching-head queue entry or auto-merge request; ejection, head drift or missing evidence restores its actionable next step. The wait does not grant merge permission (bin/obligations.test.py).",
+            "Stop blocks only when a human input in the current turn lacks a nonempty final reply. Background events, workers and completed human turns finish quietly.",
+            "The next input receives deduplicated operational context. A pending PR, handoff, ledger note, skill or worker cannot block Stop.",
             "Stop never demands an open-command pointer from Simon. Named reply words deliver human steps, including older items; status renders merge reply words instead of shell loops (bin/observed_progress.test.py).",
             "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
-            "hooks/intent-ledger.sh shows due on every prompt; bin/obligations.py owns Stop admission on every attempt, including stop_hook_active; bin/config-land-check.py writes a landed event after each landing.",
+            "hooks/intent-ledger.sh shows due on every prompt; bin/obligations.py owns the human-answer check on every Stop attempt, including stop_hook_active; bin/config-land-check.py writes a landed event after each landing.",
             "Each merge or approve order Simon logged (decision ledger, pending or queued) is an obligation: pending past OVERDUE_MIN (30 min), or queued with no progress for OVERDUE_MIN since its queue run, is OVERDUE; an approve order's next action names trying every other allowed route before asking him (bin/obligations.test.py, the #2043 case).",
             "stats reports delegatedUnowned, firedUnactioned, openDelegated, openAgeHoursP90 and delegatedDoneLast24h for KPIS.md; kpi.py units reads it; no second ask store (the ledger is the record).",
             "open lists every open obligation from the ledger (latest line per #PR thread across all reconciles), decision_ledger merge orders, scheduled_tasks runs and worker hand-offs, each with owner, next action and minutes since progress; a Simon-owned item is under needs Simon, never overdue.",
-            "hook, on every UserPromptSubmit and at Stop: a READY, PASS, done-preserved or DATA REQUEST message becomes a hand-off item; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; Stop checks every open item and flags a reply promising a timed check with no scheduled task.",
-            "asks gives each typed ask one row (a bundled prompt one per list item, a queued mid-turn message its own; relays, notifications, pastes and acks excluded), closed only by a done, dropped or superseded reconcile verdict; a blocked verdict pauses its 4 h SLA; stats reports askClosedRatio and asksOpenPastSla; index rolls up every registered ledger and each --remote machine's index.",
+            "hook, on UserPromptSubmit: actionable reports, data requests and walk links remain tracked; plain status adds no work; quoted chat cannot mint a handoff and duplicate sender/body reports retain their original closure; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; next-input context reports an unregistered follow-up.",
+            "asks gives each typed ask one row (a bundled prompt one per list item, a queued mid-turn message its own; relays, notifications, pastes and acks excluded), addressed by its session’s nonempty final reply or a done, dropped or superseded verdict; the single Stop handler checks the current turn, and unfinished actions keep their own work rows (bin/obligations.test.py); a blocked verdict pauses its 4 h SLA; stats reports askClosedRatio and asksOpenPastSla; index rolls up every registered ledger and each --remote machine's index.",
             "an open item or ask whose worker owner has no live agent in hc ls --json (terminal gone, or only a shell left) is OVERDUE at once with a re-dispatch next action; an ask naming no owner is OVERDUE after OVERDUE_MIN; hc unavailable judges no owner dead.",
             "Owner liveness matches a listed terminal address, short address, name or name@machine through the machine registry; ambiguous names and cached absences stay unknown. Only fresh native inventory proves absence. A listed agent whose state is not finished remains alive even when status is None (bin/observed_progress.test.py).",
             "status prints one markdown table row per pending task (plan sections not done plus every open obligation, one row per #PR) sorted live > high > normal > low then oldest first, with Priority, linked Task, an 8-cell bar from stages done out of total, State or next step, Owner and Needs Simon? columns and rows past --max as +N more; the fixture of mixed priorities in bin/obligations.test.py checks the order and the bar.",
-            "A READY or BLOCKED worker report (RELAY_RE; a plain done or a data request is not) is marked relay; Stop blocks once per result set when this turn's reply names none of an unrelayed report's PR, link or sender (bin/obligations.test.py, the 2026-12-10 replay).",
-            "Stop checks session-created, re-owned or touched items; each needs a named Simon-only Action needed step, a proven busy owner with ETA, or a matching armed wake; idle actionable work and this session's refused queue branches produce refusals.",
-            "Prompt, Stop and heartbeat reconcile PR state and exact head, fired task results, retired owners and named worker reports into the existing obligation event store; failed probes never fabricate closure or owner death.",
+            "Ordinary prompts fold local obligations once without remote reads. Named worker reports update local items; explicit heartbeat reconciles PR heads, fired results and retired owners. Failed probes never fabricate closure or owner death.",
             "Snapshot subprocess probes share a six-second deadline. Untouched legacy and foreign rows stay outside the gate; a tagged update brings a legacy row into scope.",
-            "Retry obligation-store contention five times over two seconds, then defer without a Stop block, partial append or refusal-count increment. Other evidence errors retain their gate (bin/observed_progress.test.py).",
-            "Persist semantic item-state hashes without elapsed ages, volatile worker counters or identical-block timestamps. Unchanged findings stay quiet across turns; at most one visible block per input turn even with false active flags.",
-            "An initial active continuation without a baseline seeds it and allows; record the flag. Genuine evidence errors report once per input turn; transient lock contention never blocks (bin/observed_progress.test.py).",
-            "Human presentation receipts survive messages until facts change. Recorded or previously named worker ETAs admit a live owner or its child/background wait until expiry, including remote owners. Blocks update owner and next; identical repeats are no change. Presentation grants no permission (bin/observed_progress.test.py).",
+            "Retry obligation-store contention five times over two seconds, then defer without a Stop block, partial append or refusal-count increment. Evidence errors remain operational context (bin/observed_progress.test.py).",
+            "Human presentation receipts survive messages until facts change. Recorded ETAs describe local or remote worker waits until expiry. Blocks update owner and next; identical repeats are no change. Presentation grants no permission (bin/observed_progress.test.py).",
             "Reconcile agent status never mints work: project only unreconciled typed asks by stable ask ids; a recorded verdict adds no second obligation. Keep explicit timed clauses and unlinked human blockers. Project referenced ids onto existing items. Fold reports into one PR next step; later blocks cannot revive superseded reports. Retain post-deploy work (bin/observed_progress.test.py).",
-            "Infrastructure session wakes create no ask debt, including old recorded wake entries. Genuine unreconciled asks keep identical IDs in open and Stop (bin/observed_progress.test.py).",
+            "Infrastructure session wakes create no ask debt, including old recorded wake entries. Genuine unreconciled asks keep identical IDs in open and prompt context (bin/observed_progress.test.py).",
             "Cron wakes require matching task id, armed_session and CronList inventory; event listeners require a live process birth fingerprint and expiry; quota wakes require this session's pending checkpoint and native armed timer.",
-            "Stop runs closing_asks on the final reply (quoted blocks, fences and drafts stripped) and blocks once per reply, never on a stop_hook_active continuation, a worker session or a background-event turn: a go-or-hold, do-it-yourself or say-run-X start offer, or a fork with no recommendation phrase, is flagged. A production write, paid call, send, destructive step, another owner's PR or hold, Deploy TLDR write, shared or TEST deploy, credentials or login stays exempt. A flagged Action needed line clears no hold (bin/obligations.test.py, bin/observed_progress.test.py).",
         ],
     },
     "bin/work_queue.py": {
@@ -1986,7 +1995,7 @@ CONTRACTS: dict[str, dict] = {
             "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
             "check lists a slot idle IDLE_MIN (10) minutes or more beside a fitting item, a running row with no worker after 10 minutes and a waiting row with no named step, exit 1 on any; --apply hands each idle slot its item in the same call (bin/work_queue.test.py IdleFinding).",
             "A queue that ran empty is not the end: with nothing queued or running, open_work rebuilds it from this account's open PRs that are DIRTY, behind, failing a check or still draft and from open obligations not owned by Simon; check flags every worker done beside that work (QUEUE EMPTY WITH OPEN WORK, exit 1) and --apply queues it and hands it to idle workers whose machine's load per core is under 1.0 (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
-            "hook: UserPromptSubmit turns each <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; Stop runs check --apply and blocks once per finding set, only in a session whose transcript uses the queue; no daemon, no polling loop.",
+            "hook: an ended worker or consumed completion receives no repeat end instruction. UserPromptSubmit turns each actionable <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; next-input context reports local findings, only in a session whose transcript uses the queue; no daemon, no polling loop.",
             "check flags a machine running no Claude or Codex agent (hc ls, Herdr names mapped to registry names) while an item fits it (IDLE MACHINE) and --apply hands it out; the only exemption is quota_hold, every subscription past its floor or soft stop (bin/work_queue.test.py IdleFinding).",
             "Flag idle/done sources with open PR work and nudge once per 30 minutes; quota_hold exempts them. Derive PR ownership from native queue.pr/queue.role labels, falling back to terminal names for unbound owners (bin/work_queue.test.py StalledOwnership).",
             "Honor native queue.state superseded, and waiting/paused with a named queue.on event; omit capture/verifier/reviewer/helper roles from source escalation. A working helper never suppresses another unheld source (bin/work_queue.test.py StalledOwnership).",
@@ -2292,7 +2301,7 @@ CONTRACTS: dict[str, dict] = {
             "Simon's raw-ask clauses are always baseline: every clause gets a verdict, and an unfulfilled one is built or named with its blocker; the invented-criteria guard applies to criteria the agent derives, never to his words.",
             "Journey tests take their cases from the edge-case hunt in testing-strategy.md.",
             "A question-form clause is Met only by Simon's own decision or the build he asked about; an agent's answer leaves it Open for Simon in the questions block, never covered.",
-            "A runtime clause about a deployed system is Met only with production-observed evidence from a run after its deploy; code, a merge or a green test leaves it Awaiting production run, the loop re-checks it after each deploy and run, and the reconcile line carries its runtime: tag for the Stop hook.",
+            "A runtime clause about a deployed system is Met only with production-observed evidence from a run after its deploy; code, a merge or a green test leaves it Awaiting production run, the loop re-checks it after each deploy and run, and the reconcile line carries its runtime: tag for next-input context.",
             "Consults the living plan (.context/<slug>-plan.md) from "
             "/sk:plan-stable-persistent-dynamic-complete-full-plan as a baseline source when present, per "
             "rules/living-plan.md.",
@@ -3374,12 +3383,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/bare-reference-guard.py": {
         "mission": "Link advice helps readers open referenced work without interrupting delivery or requiring a rewrite.",
-        "purpose": "Optional Stop advisory, silent by default, using only the final assistant payload text.",
+        "purpose": "Manual link check and shared reader for the final assistant payload text.",
+        "activation": {"mode": "manual", "check_args": ["--check", "-"], "expected": "ok"},
         "criteria": [
             "BARE_REFERENCE_ADVISORY=1 opts in to at most one diagnostic line on stderr; every hook and --check call exits 0, with no blocking decision, additionalContext, transcript read or state marker.",
             "One linked mention covers the same PR/issue number or ticket key anywhere in the message; code spans, code blocks, quoted hook/tool output, markdown link labels and URLs are exempt.",
             "The advisory inspects only last_assistant_message through final_message; missing, empty or malformed text stays silent. The shared last_message transcript reader retains its behavior for other hooks. Delegated workers and malformed payloads pass silently.",
-            "hooks/bare-reference-guard.test.py pins opt-in advice, silent defaults, message-wide links, exempt text, final-message isolation, native Codex adapter integration and never-blocking output; the Stop HOOK_ROUTING case retains activation.",
+            "hooks/bare-reference-guard.test.py pins opt-in advice, silent defaults, message-wide links, exempt text, final-message isolation, native Codex adapter integration and never-blocking output; the Stop routing contract excludes advisories.",
         ],
     },
     "bin/haiku_judge.py": {
@@ -3526,8 +3536,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A finished config branch lands within 30 min without its agent waiting: one marshal owns the landing queue.",
         "purpose": "Merge-queue owner for config landings: enqueue a reviewed config-update/* worktree and hand off; one detached marshal per machine lands the queue serially through bin/config-land-check.py and records each outcome; status, kick, lag and waiting report it.",
         "criteria": [
-            "enqueue retains queued_by separately from the drafting owner; blocked and landed history retain by, so Stop assigns a refused submission to the session that queued it.",
-            "enqueue refuses a non-config-update branch, a dirty tracked tree or a hash that is not a sha256, marks the branch queued in bin/config_branches.py (the owner's Stop gate and the landable list release it) and starts the marshal only when none holds agent-config-marshal.lock.",
+            "enqueue retains queued_by separately from the drafting owner; blocked and landed history retain by, so next-input context assigns a refused submission to the session that queued it.",
+            "enqueue refuses a non-config-update branch, a dirty tracked tree or a hash that is not a sha256, marks the branch queued in bin/config_branches.py (the owner's next-input context and the landable list release it) and starts the marshal only when none holds agent-config-marshal.lock.",
             "The marshal lands entries oldest finished first, one at a time, records each landed sha and its finished-to-landed lag in agent-config-land-history.jsonl, removes the merged worktree and branch, and exits when the queue is empty; a second marshal exits at once.",
             "A branch another lander already put on origin/main is recorded as landed, never blocked. A head that moved after review is never landed; a failed land check becomes a config_branches.py block with its log path and the marshal goes on to the next entry; exit 75 retries at most MAX_ATTEMPTS (3) times, RETRY_AFTER_S (300 s) apart, then blocks.",
             "waiting lists unlanded, non-superseded branches past the window with queued, blocked or not-queued state; lag reports p50/p90 against the 30 min SLO in KPIS.md.",
@@ -3577,7 +3587,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "hooks/config-branch-gate.py": {
         "mission": "The session that drafted a config change lands it or records why it cannot, so no rule sits unlanded for days.",
-        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; Stop blocks a task turn while the session owns a landable (finished, no live lander) branch, and the archive line while it owns any unlanded branch with no recorded blocker.",
+        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; UserPromptSubmit reports a pending landing while the session owns a landable (finished, no live lander) branch, and the archive line while it owns any unlanded branch with no recorded blocker.",
         "criteria": [
             "Wired in settings.json on Stop and on PostToolUse Bash.",
             "Blocks a task turn of the owning session only for a landable branch (bin/config_branches.py landable), so each verified repair lands at the next turn boundary; blocks the archive line for any owned unlanded branch, names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
@@ -3679,12 +3689,7 @@ CONTRACTS: dict[str, dict] = {
             "Combine simultaneous submit notices into one valid hook JSON document for native host parsing.",
             "`note design` appends only board: <absolute path> or 'design source: none, <why>' lines; gate PASS refuses an ask matching DESIGN_ASK_RE with no design note, a noted board without a Verdict: PASS report, and passes each board to the landing gate.",
             "Stay silent and write nothing for a delegated worker (AGENT_DELEGATED_WORKER=1) in every mode.",
-            "The Stop reconciliation reason tells the model to open the final message by answering each question and point of the prompt that started the work, before status (rules/communication.md § Answer first). A reminder only: it never judges whether an answer is present and adds no extra block.",
-            "Require reconciliation after the newest ask, plan or pivot; ignore headings inside prompt fences and preserve stop_hook_active plus an unchanged-snapshot loop guard. Check freshness, never semantic completion.",
-            "At Stop, block once per ledger snapshot while the newest reconcile holds a `runtime: open` line outside a prompt fence, also on a stop_hook_active continuation (its own marker bounds it), naming each open line; it reads only that model-written tag, never judges the evidence.",
-            "At Stop, never block a work turn for an after-run analysis; block a final message holding the archive line once per ledger snapshot while this session has asks no `learning` note covers, naming N: with the newest reconcile clear it says to run the learning unasked and close the Herdr space, otherwise to end on the item for Simon and run no learning.",
             "`note learning` appends only a body holding 'session learning: done' or 'session learning: skipped', and only when the asks since the previous learning note approve or skip it: an ask naming go, skip, learning, config or self-improvement (typos included) goes to the Haiku step (kind learning-go), whose verdict decides, so a go on its own line of a numbered reply or a typo'd 'self imrpove' request passes and 'go ahead and merge' never does; with no verdict the keyword rule stands (a bare go or skip, or naming the session or config learning). A note holding 'needs Simon: none' also passes when no ask follows the newest reconcile note and that note holds no '-> open:' or '-> blocked:' verdict (the unasked learning of a finished session). Only ask records reach it, never peer, plan or assistant text; a note of any kind holding a learning heading is refused. `learning-count` prints N read-only.",
-            "At Stop, a stretch since the newest reconcile of at most 4 asks of at most 400 characters, with no plan, pivot or peer entry, that the Haiku step (kind status-only) reads as pure status questions or thanks ends the turn without the reconciliation block; new work, a longer stretch or no verdict keeps the block.",
             "Redacts credential-shaped values at capture with the regex from dotfiles/secret-scan.sh, "
             "character for character. A divergent copy is the drift one-owner-per-concern exists to "
             "stop.",
@@ -3708,8 +3713,8 @@ CONTRACTS: dict[str, dict] = {
             "BLOCKED, N/A and a light or standard PASS need a reason; a standard or deep "
             "PASS or BLOCKED is refused with exit 2 unless its reason holds 'All stages ran' or 'Not run:', a standard or deep PASS "
             "is refused with exit 2 when its reason holds 'Not run:' or names a stage run on an earlier head, while N/A and light "
-            "keep their own rules). Stop blocks once per set of "
-            "open pushes, also on a stop_hook_active continuation, until each branch's newest pushed head has "
+            "keep their own rules). Next-input context lists "
+            "open pushes until each branch's newest pushed head has "
             "a gate record; a record for an older head does not count, and a gate line inside a prompt fence "
             "never counts. Only the branch's latest head is judged: a recorded head is superseded by a later "
             "record of the branch from another checkout or a gate on the branch that descends from it (checked in "
@@ -3724,7 +3729,7 @@ CONTRACTS: dict[str, dict] = {
             "printing 'Not run: <stage>, ...' while a required stage has no receipt on the gated sha; a receipt on an "
             "older head never counts. 'All stages ran' in any record needs the same receipts, and a standard or deep "
             "BLOCKED names every stage without one. Receipts are read fence-aware, and `note` refuses a source carrying "
-            "a gate, receipt or ask heading, so none can be forged. Stop's ship-gate block lists each tier's missing "
+            "a gate, receipt or ask heading, so none can be forged. The stages command lists each tier's missing "
             "stages per pushed head; `stages <tier> [sha]` prints the list or the missing ones, read-only. For a light "
             "tier only, `gate` and `stages light <sha> <branch>` drop sk:ship-screenshot-changes when the branch has an "
             "open PR on a GitHub origin (the landing gate checks its Screenshots section) and sk:ship-resolve-pr-comments "
@@ -3734,11 +3739,11 @@ CONTRACTS: dict[str, dict] = {
             "every read, when the head descends from it and the PR's own commits since (base commits excluded, a merge "
             "counted by its conflict resolution) change at most CARRY_MAX_LINES (200) product lines, touch no product "
             "file matching DEEP_PATH_RE (money, auth, stored data, native builds), and no base merge between touched a "
-            "file the PR changes; deep receipts never carry. `stages` and the Stop block print 'All stages ran (carried "
+            "file the PR changes; deep receipts never carry. `stages` and the stage report print 'All stages ran (carried "
             "from <sha>...)'.",
             "Waiver: `gate <branch> <sha> N/A [tier] \"waived by Simon: <quote>\"` records only when the quote (8+ "
             "characters, case, curly quotes and whitespace normalized) appears in an ask recorded in the ledger; a "
-            "waiver as PASS exits 2. Stop treats the branch's later pushed heads as gated while the delta since the "
+            "waiver as PASS exits 2. The context report treats the branch's later pushed heads as gated while the delta since the "
             "waived head touches no DEEP_PATH_RE product file. Written \"waived by Simon: <quote> [order <id>]\", the "
             "quote is checked instead against that logged merge order (bin/decision_ledger.py quote <id>); the record "
             "then needs a tier, a receipt for every stage of it outside EVIDENCE_STAGES, and landing_check to pass "
@@ -4153,7 +4158,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/decision_ledger.py": {
         "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
-        "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit logs explicit orders with no model step and extracts the rest with one Haiku step, Stop binds them to new PRs, surfaces the merge once and follows queued merges, PostToolUse marks a PR merge queued, and the merge guard reads it.",
+        "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit logs explicit orders with no model step and extracts the rest with one Haiku step, the next input binds them to new PRs, surfaces changed merge instructions and follows queued merges, PostToolUse marks a PR merge queued, and the merge guard reads it.",
         "criteria": [
             "forward signs a decision this ledger logged from a typed prompt (bound to a PR) into a relay token; receive verifies it on the worker machine; relayed_for lets the worker guard merge only that PR and repo while the newest unexpired relay is a merge; relayed text is never an order (git-pr-deploy.md Relayed merge orders).",
             "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step; followup_for grants a PR whose body says 'Follow-up fix for #N' only when that order for #N predates the PR and its quote is in a typed message (bin/decision_ledger.test.py finish_line).",
@@ -4162,12 +4167,12 @@ CONTRACTS: dict[str, dict] = {
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only typed prompts create human decisions; supersession retargets existing signed decisions without a new quote or approval.",
             "supersede closes validated same-author/repo originals only after their heads are ancestors of the pushed open replacement named by its Supersedes body line; retain branches, move signed orders and holds without minting merge authority, preserve held/retracted states, and omit closed PRs from Standing merge orders (bin/decision_ledger.test.py supersession).",
-            "A bound unsuperseded merge decision is surfaced on each prompt and once at Stop with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; Stop follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
+            "A bound unsuperseded merge decision is surfaced on each prompt with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it still stands for the guard; prompt intake follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged, bound or returned by decision_for; decision_for finds a bound decision before any decision-bind call; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
             "A decision-extract that timed out or failed on a message holding a merge verb (no explicit order, not a "
-            "question) is kept as a signed `unextracted` record and extracted again at Stop (retry_unextracted, newest "
-            "first, within HAIKU_S); after UNEXTRACTED_TRIES failed tries it is marked lost and Stop blocks once naming "
+            "question) is kept as a signed `unextracted` record and retried at prompt intake (retry_unextracted, newest "
+            "first, within HAIKU_S); after UNEXTRACTED_TRIES failed tries it is marked lost and next-input context names "
             "the message (bin/decision_ledger.test.py order_survives_timeouts: the #2043 'ok so do that ie automerge').",
             "`quote <id>` (order_quote) prints the words of a signed merge decision that is pending, queued or executed and binds a PR, else of a verified unexpired relay token with that id, and exits 1 for anything else (a hold, a superseded or unknown id); intent-ledger.sh gate reads it for a \"[order <id>]\" waiver (bin/decision_ledger.test.py order_quote).",
             "Simon's merge order is never lost (bin/decision_ledger.test.py merge_orders_not_lost, the 10 Dec 2026 "

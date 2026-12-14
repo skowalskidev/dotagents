@@ -68,6 +68,29 @@ class SkillMatchTests(unittest.TestCase):
                        'Stop hook output about #1708. Please capture screenshots.'):
             self.assertIn('sk:ship-screenshot-changes',[r['skill'] for r in sm.match(prompt)])
 
+    def test_pasted_chat_does_not_request_or_decline_a_skill(self):
+        skill = "sk:ship-screenshot-changes"
+        decline = "Not using /" + skill + ": nothing visible changed."
+        paste = '<pasted_content id="chat">' + decline + '</pasted_content id="chat">'
+        self.assertNotIn(skill, [m["skill"] for m in sm.match("More examples. " + paste)])
+        request = paste + "\nPlease capture mobile screenshots for PR #1708."
+        self.assertIn(skill, [m["skill"] for m in sm.match(request)])
+        entries = [user(request), use("Bash", command="git status")]
+        self.assertTrue(any(skill in msg for msg in sm.check(self.transcript(entries))))
+        entries.append(say(decline))
+        self.assertEqual(sm.check(self.transcript(entries)), [])
+        entries += [user("More examples. " + paste), say("I read the examples.")]
+        self.assertEqual(sm.check(self.transcript(entries)), [])
+        self.assertEqual(sm.adherence(self.transcript(entries)), {"matched": 1, "honored": 1})
+
+    def test_tool_side_decline_satisfies_routing_without_chat_text(self):
+        event=sm._skill_event()
+        call={'command':"python3 ~/.agents/bin/skill_event.py decline sk:ship-screenshot-changes 'no visual surface'"}
+        self.assertEqual(event.declined('Bash',call),['sk:ship-screenshot-changes'])
+        self.assertEqual(event.invoked('Bash',call),[])
+        self.assertTrue(sm._honored({'skill':'sk:ship-screenshot-changes'},[{'text':'','uses':[('Bash',call,{})]}]))
+        self.assertEqual(event.declined('Bash',{'command':"echo 'bin/skill_event.py decline sk:ship-screenshot-changes reason'"}),[])
+
     def test_a_slack_read_that_asks_for_sign_in_with_routes_untried_flags(self):
         rows = sm.check(self.transcript(self.slack_read(say("Please run /mcp and sign in to Slack, then I'll read it."))))
         self.assertTrue(any(r.startswith("connector ladder:") and "slack/chrome-web" in r for r in rows), rows)

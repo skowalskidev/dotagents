@@ -574,7 +574,7 @@ ready <url>", "once it's ready, just merge it", "when you're done, merge this in
 `standing_order` reads it; a queue run never spends it and the Haiku judge never overrules it.
 DO re-queue an ejected merge at once, unasked: merge the base in (merge, never rebase), restamp migrations if
 they collide, wait for CI on the new head, then run `gh pr merge <N> -R github.com/<owner>/<name>
---match-head-commit <new head> --squash`. The Stop hook (`bin/decision_ledger.py follow_queue`) blocks once per
+--match-head-commit <new head> --squash`. The prompt hook (`bin/decision_ledger.py follow_queue`) reports each
 ejection with "left the merge queue without merging" until you do; a run the guard refused or an armed
 auto-merge is no ejection. TEST: no PR he ordered sits open, out of the queue and green, for longer than one
 CI run.
@@ -618,7 +618,7 @@ order (`hc send <session> "queue #N at <head>"`), forward his logged decision as
 (§ Relayed merge orders), then fix the guard's false decline as a config repair. DON'T hand him a command
 to run himself. The guard reads his logged order from the decision ledger with no model step (a decision
 logged in another session counts in the session holding the PR), reads a long session's transcript in
-seconds, and a decision-extract that timed out is kept and extracted again at Stop
+seconds, and a decision-extract that timed out is kept for extraction on a later input
 (`bin/decision_ledger.py retry_unextracted`). `bin/obligations.py` flags each merge or approve order of his
 that has made no progress for 30 min, a queued merge included, as OVERDUE.
 TEST: no hand-back asks Simon to rerun or retype an order while an untried route remains (the fix for
@@ -867,14 +867,14 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   to stop a process and DON'T kill another session's process; a live, progressing holder is waited on.
 - **Land at the next turn boundary, not the session's end:** a branch whose last commit is over 10 min old,
   in a clean worktree, with no lander or process working in it, is landable (`bin/config_branches.py
-  landable`). The Stop hook `hooks/config-branch-gate.py` blocks the owner's next turn with its land command,
+  landable`). The prompt hook `hooks/config-branch-gate.py` gives the owner its land command,
   and SessionStart lists every landable branch; the end-of-session pass only catches leftovers.
   A repair whose cited task check is red stays held: record it with `config_branches.py block`.
   Simon, 2026-12-08, on a repair in the way of his ask: "act on what I said, and the fix comes as a follow-up".
 TEST: two independent finished units land within one affected-only pre-land run each, three marshal landings
 get one post-merge, and a failing range reverts only the landing that first fails (`bin/config-land-check.test.py`,
 `bin/config_land_queue.test.py`); a finished owned branch
-blocks the next turn with its land command (`bin/config_branches.test.py`); a holder with no progress past
+appears in the next prompt with its land command (`bin/config_branches.test.py`); a holder with no progress past
 N loses the lock while a progressing one keeps it (`bin/config-land-check.test.py`).
 
 ### Test a change to Simon's live tools in a throwaway instance

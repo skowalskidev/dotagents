@@ -12,11 +12,9 @@ every check green on that sha, so a red CI shows here as no PASS.
 WHY: 2026-12-10, three workers sent "ready" for #2076 (gate BLOCKED standard at that head), #2057 (CI red) and
 #2036/#2065 (PASS light where standard was required); each cost Simon a merge round trip.
 
-Stop (`ready-claim-guard.py stop`). The same bar on the `REPORT TO ORCHESTRATOR:` lines of the turn's last
-assistant text, the channel a remote worker reports through (`REPORT TO ORCHESTRATOR: ready: merge #N at <sha>`, references/parallelization.md § Reports
-from a worker on another machine): an unbacked claim blocks the stop with the same cause, so the worker
-replaces it with its blocker. A delegated print-mode worker (AGENT_DELEGATED_WORKER=1) keeps no ledger: its
-parent runs `verify` before acting on its report, so both modes pass it.
+Prompt (`ready-claim-guard.py context`) checks the previous remote report and supplies
+quiet context for an unbacked ready claim. Stop is silent. PreToolUse still prevents an
+unbacked ready hand-back, and the parent still verifies a report before acting.
 
 The orchestrator's half, before it relays a worker's ready to Simon:
   hc file read --on <machine> <worker checkout>/.context/intent-ledger.md \
@@ -178,23 +176,24 @@ def last_assistant_text(path: str) -> str:
         return ""
 
 
-def stop() -> int:
+def context() -> int:
     try:
         payload = json.load(sys.stdin)
-    except Exception:
+    except (ValueError, OSError):
         return 0
-    if not isinstance(payload, dict) or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+    if (not isinstance(payload, dict) or payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart")
+            or os.environ.get("AGENT_DELEGATED_WORKER") == "1"):
         return 0
-    # Only the worker report channel: an orchestrator's message to Simon is held by the rule, not this hook.
     reports = [ln for ln in (str(payload.get("last_assistant_message") or "")
-                             or last_assistant_text(str(payload.get("transcript_path") or ""))).splitlines()
-               if REPORT.match(ln)]
-    found = claims("\n".join(reports))
-    problems = claim_problems(payload, found)
-    if not problems:
-        return 0
-    print(json.dumps({"decision": "block", "reason": BLOCK.format("; ".join(problems))
-                      + " Rewrite the report line with that blocker; never repeat the ready."}))
+               or last_assistant_text(str(payload.get("transcript_path") or ""))).splitlines() if REPORT.match(ln)]
+    problems = claim_problems(payload, claims("\n".join(reports)))
+    sys.path.insert(0, str(HERE.parent / "bin"))
+    import obligations
+    text = obligations.quiet_context(obligations._root(payload.get("cwd")),
+        str(payload.get("session_id") or ""), "ready-claim", problems)
+    if text:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"],
+                                               "additionalContext": text}}))
     return 0
 
 
@@ -225,6 +224,6 @@ def verify(argv: list) -> int:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["verify"]:
         sys.exit(verify(sys.argv[2:]))
-    if sys.argv[1:2] == ["stop"]:
-        sys.exit(stop())
+    if sys.argv[1:2] in (["stop"], ["context"]):
+        sys.exit(context())
     sys.exit(hook())

@@ -38,14 +38,20 @@ class Progress(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic','HC_TERMINAL_ID':'t1',
-                                                 'AGENT_MACHINE_HEALTH':'off'})
+                                                 'AGENT_MACHINE_HEALTH':'off', 'AGENT_QUIET_CONTEXT_STATE':str(self.root/'context')})
         self.environment.start()
         self.addCleanup(self.environment.stop)
-        # Main now persists Stop attempts before observation. Keep these incident replays offline.
-        self.stop_mark = patch.object(ob, '_stop_mark', return_value=self.root / 'stop.json')
-        self.stop_mark.start()
-        self.addCleanup(self.stop_mark.stop)
         self.term = dict(address='box/t7', name='walk', agent='codex', state='live', status='working', turn=12)
+
+    def test_changed_context_is_delivered_once_per_session_and_can_recur(self):
+        def deliver(findings, session="s1"):
+            return ob.quiet_context(self.root, session, "obligations", findings)
+        self.assertEqual(deliver([("a", "Check PR")]), "Check PR")
+        self.assertEqual(deliver([("a", "Check PR")]), "")
+        self.assertEqual(deliver([("a", "Check new head")]), "Check new head")
+        self.assertEqual(deliver([("a", "Check new head")], "s2"), "Check new head")
+        self.assertEqual(deliver([]), "")
+        self.assertEqual(deliver([("a", "Check PR")]), "Check PR")
 
     def human_snapshot(self):
         from types import SimpleNamespace
@@ -54,104 +60,19 @@ class Progress(unittest.TestCase):
         return SimpleNamespace(root=self.root, sid='s1', rows=[row], now=100, tasks=[],
                                terminal='t1', terms=[], transcript='', refused=[])
 
-    def test_human_delivery_receipt_survives_quiet_turn_and_resets(self):
-        snap = self.human_snapshot()
-        self.assertEqual(ob.continuation_gate(snap, 'Action needed: merge #101'), '')
-        for _ in range(5):
-            self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'), '')
-        self.assertEqual(ob.stop_miss_notice('s1'), '')
-        snap.rows[0]['next'] = 'walk the changed #101 head'
-        self.assertIn('h1', ob.continuation_gate(snap, 'Unchanged.'))
-        self.assertEqual(ob.continuation_gate(snap, 'Action needed: walk #101'), '')
-        ob.reset_human_delivery(self.root, 's1', 'okay', [])
-        self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'),'')
-
-    def test_named_reply_delivers_human_item_and_background_keeps_receipt(self):
-        snap = self.human_snapshot()
-        self.assertEqual(ob.continuation_gate(snap, 'Action needed: reply merge 101'), '')
-        for prompt in ('<hc from="t9">PASS #101</hc>', st.wake_prompt('s1')):
-            ob.reset_human_delivery(self.root, 's1', prompt, [])
-            self.assertEqual(ob.continuation_gate(snap, 'Unchanged.'), '')
-
-    def test_recorded_future_eta_admits_local_busy_and_present_remote_owner(self):
-        now=dt.datetime(2026,12,14,17).astimezone().timestamp()
-        for owner,address,screen in [('t12b','t12b','Working (2s · esc to interrupt)'),
-                                      ('t85','remote/t85','❯\n  ⏵⏵ auto mode on · 1 shell · esc to interrupt')]:
-            snap=self.human_snapshot();snap.now=now
-            snap.rows[0].update(owner=owner,next='complete work',reason='owner waits for CI, ETA 18:45',since=now-60)
-            snap.terms=[dict(address=address,agent='claude-code',state='live',status='working',turn=1)]
-            snap.worker_status=lambda _:wl.inspect_terminal(snap.terms[0],screen)
-            snap.busy=lambda _:snap.worker_status(owner)['verdict']=='RUNNING'
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
-    def test_named_eta_survives_background_turn_until_expiry(self):
-        snap=self.human_snapshot();snap.now=dt.datetime(2026,12,14,17).astimezone().timestamp()
-        snap.rows[0].update(owner='t9',next='finish work',since=snap.now)
-        snap.terms=[dict(address='remote/t9',agent='claude-code',state='live',status='working',turn=1)]
-        snap.worker_status=lambda _:dict(verdict='RUNNING');snap.busy=lambda _:True
-        self.assertEqual(ob.continuation_gate(snap,'h1 ETA 18:45'),'')
-        snap.turn_id='later';snap.now+=60
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        snap.turn_id='expired';snap.now+=7200
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-
-    def test_identical_block_preserves_progress_time_and_human_receipt(self):
+    def test_identical_block_preserves_progress_time(self):
         ob.store_add(self.root,dict(t='open',id='human',source='promise',owner='simon',session='s1',item='decide',next='approve',ts=1))
         for ts in (2,3):
             ob.store_add(self.root,dict(t='block',id='human',owner='simon',session='s1',reason='same ask',ts=ts))
         rows,_=ob.collect(self.root,'','s1',now=5,complete=True,include_old=True,facts={})
         self.assertEqual(rows[0]['since'],2)
-        snap=self.human_snapshot();snap.rows=rows
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: approve human'),'')
-        snap.rows[0]['since']=99;snap.rows[0]['status']='overdue';snap.turn_id='next'
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
 
-    def test_block_updates_owner_and_next_and_migrates_prior_human_receipt(self):
-        import hashlib
+    def test_block_updates_owner_and_next(self):
         ob.store_add(self.root,dict(t='open',id='human',source='promise',owner='t9',session='s1',item='decide',next='old step',ts=1))
         for ts in (2,3):
             ob.store_add(self.root,dict(t='block',id='human',owner='simon',session='s1',reason='same ask',ts=ts))
         rows,_=ob.collect(self.root,'','s1',now=5,complete=True,include_old=True,facts={})
         row=rows[0];self.assertEqual((row['owner'],row['next'],row['since']),('simon','same ask',2))
-        legacy=[str(self.root.resolve()),'human','decide','old step','simon',row.get('pr'),row.get('head'),3,'same ask',row.get('state'),row.get('status')]
-        (self.root/'stop.simon.json').write_text(json.dumps({'human':hashlib.sha256(json.dumps(legacy).encode()).hexdigest()}))
-        snap=self.human_snapshot();snap.rows=rows
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        snap.rows[0]['next']='a different approval'
-        self.assertIn('human',ob.continuation_gate(snap,'Unchanged.'))
-
-    def test_unchanged_findings_stay_quiet_on_later_turns(self):
-        snap=self.human_snapshot();snap.turn_id='one'
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        for turn in ('two','three','four'):
-            snap.turn_id=turn
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        snap.rows[0]['next']='new human-only step'
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        for n in range(5):
-            snap.rows[0]['next']='another step '+str(n)
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
-    def test_existing_unchanged_guidance_migrates_without_a_fresh_visible_dump(self):
-        snap=self.human_snapshot();snap.turn_id='new'
-        (self.root/'stop.seen.json').write_text(json.dumps(dict(turn='old',items={'h1':'prior-format'},observed={'h1':'prior-format'},row_ids=['h1'])))
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        snap.rows.append(dict(snap.rows[0],id='h2',item='new approval'))
-        self.assertIn('h2',ob.continuation_gate(snap,'Unchanged.'))
-
-    def test_native_unobserved_continuation_cannot_rearm_delivered_worker_guidance(self):
-        snap=self.human_snapshot();snap.turn_id='first'
-        snap.rows[0].update(owner='t9',next='waiting on a worker',reason='ETA 00:01',since=1)
-        term=dict(address='remote/t9',agent='codex',state='live',status='idle',turn=1)
-        snap.terms=[term];snap.worker_status=lambda _:dict(verdict='STALLED');snap.busy=lambda _:False
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        for n in range(3):
-            snap.terms=None;snap.stop_hook_active=True
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-            snap.turn_id='next'+str(n);snap.stop_hook_active=False;snap.terms=[term]
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
-
 
     def test_worker_reconcile_status_is_not_a_new_obligation(self):
         text='## 2026-12-14T00:01:00Z · reconcile\n<!-- session: s1 -->\n- t12g browser update -> open: browser test running | owner: t12g\n'
@@ -165,8 +86,6 @@ class Progress(unittest.TestCase):
         rows,_=ob.collect(self.root,pending,'s1',include_old=True,complete=True,facts={})
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]['source'],'ask')
-
-
 
     def test_reconcile_projects_existing_id_without_duplicate(self):
         ob.store_add(self.root, dict(t='open', id='p123abc', owner='simon', source='promise',
@@ -266,21 +185,6 @@ class Progress(unittest.TestCase):
                        'explicitly requests another pass','without claiming the old heads still merge cleanly'):
             self.assertIn(phrase,rule)
 
-    def test_stop_after_prior_refusals_clears_stale_kpi_notice(self):
-        snap=self.human_snapshot()
-        with patch.object(ob,'event') as log:
-            self.assertEqual([bool(ob.continuation_gate(snap,'Unchanged.')) for _ in range(3)], [True,False,False])
-            self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
-            self.assertEqual(ob.stop_miss_notice('s1'),'')
-            log.assert_not_called()
-
-    def test_foreign_cancelled_task_cannot_mask_human_message(self):
-        snap=self.human_snapshot()
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
-        task=dict(session='foreign',status='cancelled',prompt='check CI')
-        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
     def test_data_request_and_postdeploy_report_survive_ready_report(self):
         for ident, item in [('data','DATA REQUEST: credentials for #101'),
                             ('smoke','smoke #101 after deploy'),('ready','gate PASS #101')]:
@@ -322,15 +226,6 @@ class Progress(unittest.TestCase):
         self.assertEqual(wl.send_receipt({'stdout':receipt}),dict(started=True,status='done'))
         self.assertIsNone(wl.send_receipt(dict(stdout=receipt,is_error=True)))
 
-    def test_background_prompt_does_not_demand_reprinting_delivered_items(self):
-        snap=self.human_snapshot()
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
-        with patch.object(ob,'_root',return_value=self.root), patch.object(ob,'ObligationSnapshot',return_value=snap), \
-             patch.object(ob,'reconcile_obligations'), patch.object(ob,'record_handoffs'), \
-             patch.object(ob,'quiet_session_wake',return_value=False),patch.object(ob,'heartbeat',return_value={'findings':[]}):
-            snap.observe=lambda:snap
-            output=ob.hook(dict(hook_event_name='UserPromptSubmit',session_id='s1',prompt='<hc from="t9">still waiting</hc>'))
-            self.assertNotIn('NEEDS SIMON',output or '')
 
     def test_store_lock_recovers_after_transient_contention(self):
         import fcntl
@@ -356,75 +251,10 @@ class Progress(unittest.TestCase):
             self.assertEqual(sum(c.args[0] for c in pause.call_args_list),2)
         self.assertEqual(ob.store_rows(self.root),[])
 
-    def test_hook_transient_lock_preserves_prior_stop_budget_and_never_blocks(self):
-        mark=self.root/'stop.json'
-        before=json.dumps(dict(n=2,findings=['real work'],pending_notice=False))
-        mark.write_text(before)
-        def contended(_):
-            mark.write_text(json.dumps(dict(n=3,findings=['real work'])))
-            raise BlockingIOError('writer briefly holds the store')
-        with patch.object(ob,'_hook',side_effect=contended):
-            self.assertEqual(ob.hook(dict(hook_event_name='Stop',session_id='s1')),'')
-        self.assertEqual(mark.read_text(),before)
-        deferred=json.loads(mark.with_suffix('.deferred.json').read_text())
-        self.assertEqual(deferred['reason'],'store-lock-contention')
-        self.assertTrue(deferred['allowed'])
-        mark.unlink()
-        with patch.object(ob,'_hook',side_effect=contended):
-            self.assertEqual(ob.hook(dict(hook_event_name='Stop',session_id='s1')),'')
-        self.assertFalse(mark.exists())
-        with patch.object(ob,'_hook',side_effect=ValueError('bad evidence')):
-            with self.assertRaises(ValueError):
-                ob.hook(dict(hook_event_name='Stop',session_id='s1'))
-
-    def test_one_shot_firing_does_not_reset_delivered_human_steps(self):
-        snap=self.human_snapshot()
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
-        task=dict(session='s1',status='done',fired_session='s1',last_fired=st.stamp(st.now()),prompt='check CI')
-        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        task['status']='cancelled'
-        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: merge #101'),'')
-        task['status']='done'
-        task['last_fired']='2026-01-01T00:00:00'
-        ob.reset_human_delivery(self.root,'s1','check CI',[(task,'closed',None)])
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
     def test_blocked_until_human_approval_remains_a_human_wait(self):
         snap=self.human_snapshot()
         snap.rows[0].update(owner='t1',status='blocked',next='blocked until Simon approves the spend')
         self.assertTrue(ob.waits_on_simon(snap.rows[0]))
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: approve #101 spend'),'')
-
-    def test_native_hook_output_is_quiet_under_real_store_contention(self):
-        import fcntl,io,contextlib
-        lock=self.root / ob.STORE.with_name(ob.STORE.name+'.lock');lock.parent.mkdir(parents=True,exist_ok=True)
-        payload=json.dumps(dict(hook_event_name='Stop',session_id='s1',cwd=str(self.root),last_assistant_message='Unchanged.'))
-        with open(lock,'a') as held:
-            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            output=io.StringIO()
-            with patch.object(ob,'_root',return_value=self.root),patch.object(ob.sys,'stdin',io.StringIO(payload)), \
-                 patch.object(ob.time,'sleep'),contextlib.redirect_stdout(output):
-                self.assertEqual(ob.main(['hook']),0)
-        self.assertEqual(output.getvalue(),'')
-
-    def test_human_command_pointer_is_rejected_and_reply_words_work(self):
-        snap=self.human_snapshot()
-        reason=ob.continuation_gate(snap,'Action needed: run obligations.py open')
-        self.assertIn('yourself',reason)
-        self.assertNotIn('add an obligations.py open pointer',reason)
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: reply merge 101'),'')
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
-    def test_older_human_steps_are_rendered_without_command_pointer(self):
-        snap=self.human_snapshot()
-        old=dict(snap.rows[0],id='legacy',pr='102',session='',item='approve older PR',next='merge #102')
-        snap.rows.append(old)
-        said='Action needed: reply merge 101.\n- Reply merge 102 for the older PR.'
-        self.assertEqual(ob.continuation_gate(snap,said),'')
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
 
     def test_status_renders_merge_words_and_never_hands_over_shell_loops(self):
         row=dict(id='a',priority='normal',item='Review PR',link='',pr='101',done=0,total=0,
@@ -435,66 +265,9 @@ class Progress(unittest.TestCase):
         row.update(pr='',state='obligations.py open --root /task')
         self.assertNotIn('obligations.py open',ob.render_status([row]))
 
-    def test_same_turn_state_allows_repeated_false_and_true_stop_flags(self):
-        snap=self.human_snapshot();snap.turn_id='turn1';snap.stop_hook_active=False
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        for flag in (False,True,False,True):
-            snap.stop_hook_active=flag
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        self.assertEqual(ob.stop_miss_notice('s1'),'')
-        saved=json.loads((self.root/'stop.seen.json').read_text())
-        self.assertTrue(saved['stop_hook_active'])
-        self.assertEqual(saved['suppressed'],4)
-
-    def test_stop_continuation_reports_only_new_or_changed_items(self):
-        snap=self.human_snapshot();snap.turn_id='turn1';snap.stop_hook_active=False
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        snap.stop_hook_active=True
-        snap.rows.append(dict(snap.rows[0],id='h2',pr='102',item='second approval',next='merge #102'))
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        snap.turn_id='turn2';snap.stop_hook_active=False
-        reason=ob.continuation_gate(snap,'Unchanged.')
-        self.assertIn('h2',reason);self.assertNotIn('h1 (',reason)
-        snap.rows[0]['next']='approve the changed head'
-        snap.turn_id='turn3'
-        reason=ob.continuation_gate(snap,'Unchanged.')
-        self.assertIn('h1',reason);self.assertNotIn('h2 (',reason)
-        snap.turn_id='turn4';snap.stop_hook_active=False
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
-    def test_first_active_stop_without_prior_state_allows(self):
-        snap=self.human_snapshot();snap.turn_id='turn1';snap.stop_hook_active=True
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        snap.rows[0]['next']='approve a changed action'
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-
-    def test_evidence_errors_are_reported_once_even_if_active_stays_false(self):
-        payload=dict(hook_event_name='Stop',session_id='s1',stop_hook_active=False)
-        self.assertIn('ValueError',ob.stop_evidence_error(payload,ValueError('bad evidence')))
-        self.assertEqual(ob.stop_evidence_error(payload,ValueError('same evidence')),'')
-        self.assertIn('TypeError',ob.stop_evidence_error(payload,TypeError('changed evidence')))
-        (self.root/'stop.turn.json').write_text(json.dumps({'turn':'next'}))
-        self.assertIn('ValueError',ob.stop_evidence_error(payload,ValueError('new input')))
-
     def test_status_preserves_holds_prerequisites_and_choices(self):
         for step in ('Walk the preview before merge','Do not merge until QA passes','Choose merge or close'):
             self.assertEqual(ob.human_status_step(dict(pr='2048',simon=True,state=step)),step)
-
-    def test_reply_markdown_is_valid_but_fenced_shell_is_not_delivery(self):
-        snap=self.human_snapshot()
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: reply `merge 101`'),'')
-        ob.reset_human_delivery(self.root,'s1','new human message',[])
-        reason=ob.continuation_gate(snap,'Action needed: run this for #101\n```bash\ngh pr merge 101\n```')
-        self.assertIn('yourself',reason)
-
-    def test_fenced_action_draft_cannot_deliver_human_step(self):
-        for draft in ('```text\nAction needed: reply merge 101\n```\nDraft only.',
-                      '````text\n```\nAction needed: reply merge 101\n````\nDraft only.'):
-            snap=self.human_snapshot()
-            self.assertFalse(ob.action_block(draft))
-            ob.continuation_gate(snap,draft)
-            _,delivered=ob.human_delivery(snap)
-            self.assertEqual(delivered,{})
 
     def test_conditional_shell_status_preserves_trailing_prerequisite(self):
         step=ob.human_status_step(dict(pr='101',simon=True,state='Run gh pr merge 101 only after QA passes'))
@@ -502,59 +275,6 @@ class Progress(unittest.TestCase):
         self.assertNotIn('gh pr merge',step)
         step=ob.human_status_step(dict(pr='101',simon=True,state='gh pr merge 101 once QA passes'))
         self.assertIn('once QA passes',step)
-
-    def test_changed_human_title_with_same_next_step_is_new_guidance(self):
-        snap=self.human_snapshot();snap.turn_id='one'
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        snap.rows[0]['item']='approve rollout instead of design'
-        snap.turn_id='two'
-        self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-
-    def test_identical_missing_listener_guidance_is_not_reprinted(self):
-        snap=self.human_snapshot();snap.turn_id='one'
-        snap.rows[0].update(owner='t1',status='waiting',wake={'kind':'gh-event','expires':999,'pid':77,'identity':'live'},next='finish work')
-        with patch.object(ob,'_listener_identity',return_value=None):
-            snap.turn_id='two'
-            self.assertIn('h1',ob.continuation_gate(snap,'Unchanged.'))
-        with patch.object(ob,'_listener_identity',return_value='live'):
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-        with patch.object(ob,'_listener_identity',return_value=None):
-            snap.turn_id='three'
-            self.assertEqual(ob.continuation_gate(snap,'Unchanged.'),'')
-
-    def test_first_active_seed_includes_missing_wake_condition(self):
-        snap=self.human_snapshot();snap.turn_id='one';snap.stop_hook_active=True
-        snap.rows[0].update(owner='orchestrator',status='waiting',next='finish work')
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.',require_wake=True),'')
-        snap.stop_hook_active=False
-        self.assertEqual(ob.continuation_gate(snap,'Unchanged.',require_wake=True),'')
-
-    def test_alternating_errors_report_each_type_once_after_normal_baseline(self):
-        snap=self.human_snapshot();snap.turn_id='one'
-        self.assertEqual(ob.continuation_gate(snap,'Action needed: reply merge 101'),'')
-        (self.root/'stop.turn.json').write_text(json.dumps({'turn':'one'}))
-        payload=dict(hook_event_name='Stop',session_id='s1',stop_hook_active=True)
-        results=[bool(ob.stop_evidence_error(payload,err)) for err in (ValueError(),TypeError(),ValueError(),TypeError())]
-        self.assertEqual(results,[True,True,False,False])
-
-    def test_native_seed_records_global_wake_guidance_without_relisting(self):
-        snap=self.human_snapshot();snap.turn_id='native-one'
-        snap.rows[0].update(owner='orchestrator',status='waiting',next='finish work')
-        snap.observe=lambda:snap
-        with patch.object(ob,'_root',return_value=self.root),patch.object(ob,'ObligationSnapshot',return_value=snap), \
-             patch.object(ob,'reconcile_obligations'):
-            payload=dict(hook_event_name='Stop',session_id='s1',last_assistant_message='Unchanged.')
-            self.assertEqual(ob.hook(dict(payload,stop_hook_active=True)),'')
-            self.assertEqual(ob.hook(dict(payload,stop_hook_active=False)),'')
-
-    def test_existing_session_false_flags_use_stable_transcript_prompt_id(self):
-        snap=self.human_snapshot();path=self.root/'turn.jsonl';snap.transcript=str(path)
-        first=dict(type='user',promptId='same-native-turn',timestamp='2026-12-14T09:00:00Z',message={'content':'Stop hook feedback'})
-        path.write_text(json.dumps(first)+'\n')
-        before=ob.stop_turn(snap)
-        path.write_text(path.read_text()+json.dumps(dict(first,timestamp='2026-12-14T09:00:01Z'))+'\n')
-        self.assertEqual(ob.stop_turn(snap),before)
-        self.assertEqual(before,'prompt:same-native-turn')
 
     def test_wake_is_background_not_a_human_ask(self):
         self.assertEqual(ob.own_words(st.wake_prompt('s1')), '')
@@ -623,23 +343,6 @@ class Progress(unittest.TestCase):
                     ['hc', 'ls'], 0, json.dumps({'terminals': []}), '')):
                 self.assertFalse(ob.owner_alive('box/t7', ob.live_terminals()))
 
-    def test_human_ack_survives_next_reply_but_changed_steps_reblock(self):
-        row = dict(t='open', id='human', owner='simon', session='s', source='promise',
-                   item='approve production change', next='approve the write', pr='')
-        ob.store_add(self.root, row)
-        with patch.object(ob, 'refused_config', return_value=[]):
-            snap = ob.ObligationSnapshot(self.root, 's', now=100)
-            self.assertEqual(ob.continuation_gate(snap, 'Action needed: approve human production write.'), '')
-            # A second Stop and the next wake use a shorter final message.
-            for _ in range(4):
-                snap = ob.ObligationSnapshot(self.root, 's', now=101)
-                self.assertEqual(ob.continuation_gate(snap,
-                    'Unchanged.'), '')
-            ob.store_add(self.root, dict(t='update', id='human', session='s',
-                         changes={'next': 'approve the changed price'}, ts=102))
-            snap = ob.ObligationSnapshot(self.root, 's', now=103)
-            self.assertIn('human', ob.continuation_gate(snap,
-                'Unchanged.'))
 
     def test_old_recorded_wakes_create_no_ask_debt_in_either_view(self):
         text = ('## 2026-12-13T10:00:00Z · ask · session s\n\n```text\n'
@@ -862,31 +565,34 @@ class Progress(unittest.TestCase):
         self.assertEqual(st.session_wake(self.root, 's2', []), '')
         self.assertIn('CronDelete', st.session_wake(self.root, 's1', [dict(row, owner='simon', status='simon')]))
 
-    def test_stop_heartbeat_and_obligations_share_wedged_and_wake_checks(self):
+    def test_heartbeat_reports_wedged_and_wake_checks(self):
         row = dict(id='a', owner='box/t7', session='s1', status='worker', source='manual', item='finish #1', pr='1', next='finish', since=0)
         snap = ob.ObligationSnapshot.__new__(ob.ObligationSnapshot)
         snap.root, snap.sid, snap.terminal, snap.transcript = self.root, 's1', 't1', ''
         snap.now, snap.deadline = 100, 0
         snap.terms, snap.rows, snap.tasks = [dict(self.term,parent='t1')], [row], []
         snap.screens = {'box/t7':'Messages to be submitted after next tool call\n› \n'}
-        with patch.object(wl,'state_dir',return_value=self.root), patch.object(ob,'refused_config',return_value=[]), patch.object(ob,'bounded_stop',side_effect=lambda s,f:'\n'.join(f)), patch.object(ob,'_subagents',return_value=[]), patch.object(ob,'_land_queue',return_value=None), patch.object(ob,'_draft_rows',return_value=[]), patch.object(ob,'_fresh_tasks',return_value=0), patch.object(ob,'_ledger_text',return_value=''):
-            self.assertIn('WEDGED',ob.continuation_gate(snap,'#1 ETA 00:00'))
+        with patch.object(wl,'state_dir',return_value=self.root), patch.object(ob,'refused_config',return_value=[]), patch.object(ob,'_subagents',return_value=[]), patch.object(ob,'_land_queue',return_value=None), patch.object(ob,'_draft_rows',return_value=[]), patch.object(ob,'_fresh_tasks',return_value=0), patch.object(ob,'_ledger_text',return_value=''):
             hb=ob.heartbeat(self.root,'s1','t1',now=100,snapshot=snap)
             self.assertTrue(any('WEDGED' in f for f in hb['findings']))
             self.assertTrue(any('CronCreate' in f for f in hb['findings']))
             self.assertFalse(any('working' in f for f in hb['moving']))
+
+            snap.rows[0]['next'] = 'worker runs tests, ETA 23:59 UTC'
+            snap.terms[0]['status'] = 'done'
+            hb = ob.heartbeat(self.root, 's1', 't1', now=100, snapshot=snap)
+            self.assertFalse(any(f.startswith(('WEDGED WORKER', 'IDLE WORKER')) for f in hb['findings']), hb)
+            self.assertTrue(any('recorded ETA' in line for line in hb['moving']))
 
     def test_missing_cronlist_job_requires_wake_again(self):
         self.task()
         st.on_list(self.root,dict(session_id='s1',tool_response=[]))
         self.assertIn('CronCreate',st.session_wake(self.root,'s1',[dict(session='s1',owner='t1',status='waiting')]))
 
-    def test_wake_refusals_are_bounded_and_codex_has_no_impossible_gate(self):
+    def test_codex_requires_no_unsupported_wake(self):
         from types import SimpleNamespace
         row=dict(id='a',owner='orchestrator',session='s1',item='finish',status='waiting',source='manual',next='finish')
         snap=SimpleNamespace(root=self.root,sid='s1',terminal='t1',terms=[],rows=[row],tasks=[],now=100,transcript='')
-        with patch.object(ob,'refused_config',return_value=[]),patch.object(ob,'_stop_mark',return_value=self.root/'stop.json'):
-            self.assertEqual([bool(ob.continuation_gate(snap,'',require_wake=True)) for _ in range(4)],[True,False,False,False])
         snap.terms=[dict(address='t1',agent='codex')]
         self.assertEqual(ob.session_wake_requirement(snap),'')
 
