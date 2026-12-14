@@ -17,6 +17,53 @@
 #            performance, docker, docker-memory-cap, groups, android-libs, user-manager
 set -euo pipefail
 DOT="${AGENT_HOME:-$HOME/.agents}"
+[ -r "$DOT/dotfiles/apt-packages.txt" ] || { echo 'remote-box-sudo: apt package manifest missing' >&2; exit 1; }
+base_packages=(gh $(sed 's/#.*//' "$DOT/dotfiles/apt-packages.txt"))
+docker_packages=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
+android_packages=(libpulse0 libnss3 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxtst6 libgl1 libegl1 libxkbfile1 libbsd0)
+
+# remote-box-root-check-v1: read-only audit, also used by preflight on a provisioned box.
+# Keep this before sudo: ordinary verification must never refresh a sudo credential or prompt.
+check_root_setup() {
+  local missing=0 package target group
+  need() { if ! "$@" >/dev/null 2>&1; then echo "missing: $*" >&2; missing=1; fi; }
+  for package in "${base_packages[@]}" "${docker_packages[@]}" "${android_packages[@]}"; do
+    if [ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" != 'install ok installed' ]; then
+      echo "missing: installed package $package" >&2; missing=1
+    fi
+  done
+  if ! dpkg-query -W -f='${Status}' libasound2t64 2>/dev/null | grep -qx 'install ok installed' \
+    && ! dpkg-query -W -f='${Status}' libasound2 2>/dev/null | grep -qx 'install ok installed'; then
+    echo 'missing: installed ALSA runtime' >&2; missing=1
+  fi
+  for target in claude codex gitleaks; do need test -x "/usr/local/bin/$target"; done
+  for target in sleep suspend hibernate hybrid-sleep; do
+    if [ "$(systemctl is-enabled "$target.target" 2>/dev/null || true)" != masked ]; then
+      echo "missing: masked $target.target" >&2; missing=1
+    fi
+  done
+  for target in HandleSuspendKey HandleSuspendKeyLongPress HandleHibernateKey HandleLidSwitch \
+    HandleLidSwitchExternalPower HandleLidSwitchDocked IdleAction; do
+    need grep -qx "$target=ignore" /etc/systemd/logind.conf.d/90-agent-box.conf
+  done
+  need grep -q 'readonly TMOUT=60' /etc/profile.d/99-console-tmout.sh
+  need grep -q '/dev/tty\[0-9\]' /etc/profile.d/99-console-tmout.sh
+  need grep -q 'setterm --term linux --blank 1 --powerdown 1' /etc/systemd/system/getty@tty1.service.d/90-blank.conf
+  need grep -q 'kernel.printk = 3 4 1 3' /etc/sysctl.d/90-quiet-console.conf
+  need grep -q 'cgroup-parent.*docker-cap.slice' /etc/docker/daemon.json
+  need grep -q 'MemoryHigh=40%' /etc/systemd/system/docker-cap.slice
+  need grep -q 'MemoryMax=55%' /etc/systemd/system/docker-cap.slice
+  for group in docker kvm; do
+    if ! id -nG | tr ' ' '\n' | grep -qx "$group"; then echo "missing: group $group" >&2; missing=1; fi
+  done
+  if [ "$missing" -eq 0 ]; then echo 'remote-box-sudo: check: root setup complete; no sudo needed'; fi
+  return "$missing"
+}
+case "${1:-}" in
+  --check) [ "$#" -eq 1 ] || { echo 'usage: remote-box-sudo.sh [--check]' >&2; exit 2; }; check_root_setup; exit ;;
+  '') ;;
+  *) echo 'usage: remote-box-sudo.sh [--check]' >&2; exit 2 ;;
+esac
 sudo -v
 
 # cap: apt-tools
@@ -29,8 +76,7 @@ if ! command -v gh >/dev/null; then
     | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
 fi
 sudo apt-get update -q
-# shellcheck disable=SC2046
-sudo apt-get install -y -q gh $(sed 's/#.*//' "$DOT/dotfiles/apt-packages.txt")
+sudo apt-get install -y -q "${base_packages[@]}"
 
 # cap: browser-deps
 export PATH="$HOME/.local/share/fnm:$PATH"
@@ -109,7 +155,7 @@ printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: %s\n
   "$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")" "$(dpkg --print-architecture)" \
   | sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null
 sudo apt-get update -q
-sudo apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo apt-get install -y -q "${docker_packages[@]}"
 # cap: docker-memory-cap
 printf '[Unit]\nDescription=Memory cap for all Docker containers\n\n[Slice]\nMemoryHigh=40%%\nMemoryMax=55%%\n' \
   | sudo tee /etc/systemd/system/docker-cap.slice >/dev/null
@@ -131,8 +177,7 @@ sudo usermod -aG docker,kvm "$USER"
 # cap: android-libs
 # The Android emulator's runtime libraries (a headless -no-window boot still links them); the audio
 # package is libasound2t64 on Ubuntu 24.04+, libasound2 before it.
-sudo apt-get install -y -q libpulse0 libnss3 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxtst6 libgl1 libegl1 \
-  libxkbfile1 libbsd0 >/dev/null
+sudo apt-get install -y -q "${android_packages[@]}" >/dev/null
 sudo apt-get install -y -q libasound2t64 >/dev/null 2>&1 || sudo apt-get install -y -q libasound2 >/dev/null
 hello="$(sudo docker run --rm hello-world 2>&1 | grep -q 'Hello from Docker' && echo ok || echo FAIL)"
 

@@ -3881,6 +3881,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon learns every reach problem of a new remote box in one pass, each with the exact line he runs.",
         "purpose": "Read-only reach checks before a remote box setup: key in the agent, BatchMode login, a changed host key, passwordless sudo, and the box's hostname -s.",
         "criteria": [
+            "A provisioned root-setup audit passes without a sudo probe or another human sudo line; an unprovisioned box retains the checksum-pinned bootstrap pathway.",
             "Never edits ~/.ssh; each human-only fix is one `FIX (Simon):` line with the exact command, and the exit is 1 when any printed.",
             "A changed host key prints the ssh-keygen -R line for that host (REMOTE_BOX_SSH stubs ssh in the contract test).",
         ],
@@ -3898,6 +3899,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon types one sudo password for a remote box, once.",
         "purpose": "Every sudo step of a remote agent box: gh's apt repository, apt-packages.txt, Playwright system libraries, Docker Engine with its memory cap, the docker and kvm groups, the emulator libraries, and the claude, codex and gitleaks entries in /usr/local/bin.",
         "criteria": [
+            "The --check mode audits root prerequisites without invoking sudo or changing the machine, and normal verification needs no password or speculative sudoers grant.",
             "/usr/local/bin/codex execs bin/codex-launch.py with the native binary found under the npm root pinned in AGENT_CODEX_BIN.",
             "One `# cap:` section per capability row of a Linux box (browser deps through Android libraries), every root command under sudo, ending with a user manager restart when the run added a group and no agent runs on the box, else a reboot line (hooks/config-contract.test.py remote-box-one-root-script-covers-every-capability).",
             "Keeps a dedicated box awake: a logind drop-in ignoring suspend, hibernate, lid and idle, masked sleep targets, consoleblank=60, and a logind reload to apply it.",

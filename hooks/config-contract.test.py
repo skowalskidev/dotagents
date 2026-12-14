@@ -4589,6 +4589,7 @@ def host_platform():
 
 
 def check_remote_box_one_root_script_covers_every_capability() -> None:
+    import tempfile
     sudo = read("dotfiles/remote-box-sudo.sh")
     caps = re.findall(r"^# cap: ([\w-]+)$", sudo, re.M)
     want = ["apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
@@ -4613,6 +4614,40 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
     skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
     check("ONE root" in skill and "Simon's line" in skill,
           "setup-remote-machine-copilot must hand Simon the one root-script line the preflight prints.")
+    check('remote-box-root-check-v1' in sudo and 'check_root_setup; exit' in sudo
+          and sudo.index('check_root_setup; exit') < sudo.index('\nsudo -v'),
+          "The read-only root-setup audit must exit before the first sudo invocation.")
+    with tempfile.TemporaryDirectory() as directory:
+        temp = Path(directory)
+        calls = temp / 'calls'
+        stub = temp / 'ssh'
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ROOT_CHECK_CALLS"\n'
+                        'case "$*" in *"hostname -s"*) echo box;; *"remote-box-root-check-v1"*) exit 0;; '
+                        '*) echo "unexpected privileged probe" >&2; exit 90;; esac\n')
+        stub.chmod(0o755)
+        outcome = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box'],
+                      env={**os.environ, 'REMOTE_BOX_SSH': str(stub), 'ROOT_CHECK_CALLS': str(calls)})
+        check(outcome.returncode == 0 and 'root setup already complete' in outcome.stdout
+              and "Simon's line" not in outcome.stdout and 'sudo -n true' not in calls.read_text(),
+              f"A provisioned box must never re-ask for sudo: {outcome.stdout!r} {outcome.stderr!r}")
+        stub.write_text('#!/bin/sh\ncase "$*" in *"hostname -s"*) echo box;; *) exit 1;; esac\n')
+        bootstrap = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box'],
+                        env={**os.environ, 'REMOTE_BOX_SSH': str(stub)})
+        check('sudo needs his password' in bootstrap.stdout and 'sha256sum -c --quiet' in bootstrap.stdout,
+              "An unprovisioned box must retain the human-only checksum-pinned root bootstrap.")
+        denied = temp / 'sudo'
+        invoked = temp / 'sudo-called'
+        denied.write_text('#!/bin/sh\ntouch "$ROOT_CHECK_SUDO_CALLED"\nexit 90\n')
+        denied.chmod(0o755)
+        audit = run(['bash', str(ROOT / 'dotfiles/remote-box-sudo.sh'), '--check'],
+                    env={**os.environ, 'PATH': str(temp) + ':' + os.environ['PATH'],
+                         'ROOT_CHECK_SUDO_CALLED': str(invoked)})
+        check(audit.returncode in (0, 1) and not invoked.exists(),
+              f"Root setup --check must be unprivileged even on an incomplete host: {audit.stderr!r}")
+    verify = ref.split('## 7 · Verify', 1)[-1]
+    check('as the ordinary user' in verify and 'Record the actual method' in verify
+          and 'never bypasses' in verify and 'when a fetch tool is absent' in verify,
+          "Verify must stay unprivileged and record a public-page HTTP fallback only when a fetch tool is absent.")
 
 
 def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
