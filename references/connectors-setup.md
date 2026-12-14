@@ -588,8 +588,10 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
 - **Home side: DO start one bounded event-driven runner at remote-task dispatch:** prepare a mode-600
   home-owned config, then `python3 ~/.agents/bin/data_broker.py start --config <file> --parent <supervisor>`.
   `hc events --terminal` wakes it on worker transitions; it replies directly with `hc send` to the worker.
-  It runs at most 10 hours or 100 reads, ends on worker exit or `BROKER DONE: <task>`, and reports an
-  explicit timeout. Close its owned Herdr terminal with the task. No daemon, LaunchAgent or cron.
+  It runs at most 10 hours or 100 reads, ends on worker exit or native `broker.done=<task>` metadata
+  (`hc label <worker-terminal> broker.done=<task>` at task completion), and reports an
+  explicit timeout. A standalone final `BROKER DONE: <task>` after a new completed turn also ends it.
+  Close its owned Herdr terminal with the task. No daemon, LaunchAgent or cron.
 - **DO pre-approve fixed read templates once per task**, including every guarded-rollout checkpoint.
   Run `data_broker.py register --file <private-template-set>` to validate and record inactive definitions;
   bind the task only after the original PR is actually merged/deployed and exposure is confirmed.
@@ -604,7 +606,9 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   `request-id` per checkpoint. Templates accept no worker SQL substitutions. A changed query is refused.
   A `bindings: rollout-checkpoint` template accepts only `checkpoint-minutes` 15/60/120/240/480
   and log `day-offset` 0–7. Home binds the recorded UTC exposure time, elapsed checkpoint end and
-  verified merge SHA as API parameters, never interpolated SQL. Unmerged/unexposed registrations
+  verified merge SHA as typed values. For the timeout-wrapped SQL read, home serializes only those
+  independently validated canonical values as quoted literals; worker SQL fragments never enter the
+  statement. This avoids mixing extended-protocol parameters with multiple SQL commands. Unmerged/unexposed registrations
   remain unbound and execute nothing. Nested aggregates use an explicit `schema` per output column
   with JSON Schema type/properties/items/enum/format fields; unknown object properties are dropped.
   `serve` applies the existing read-only/credential gates, resolves and records registry routes in

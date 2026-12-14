@@ -350,13 +350,34 @@ _MONITOR = None
 def read_sql(query):
     """Reuse the monitor's one-statement SQL rule and the existing secret-probe gate."""
     global _MONITOR
-    if SECRET_VALUE.search(query):
+    if SECRET_VALUE.search(query) or CREDENTIAL_ASK.search(query):
         raise ValueError("secret-value probes are not read templates")
     if _MONITOR is None:
         spec = importlib.util.spec_from_file_location("broker_monitor", str(Path(__file__).with_name("health-pulse.py")))
         _MONITOR = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(_MONITOR)
     return _MONITOR.render_sql(query, _now(), _now())
+
+
+def inline_checkpoint_parameters(query, values):
+    """Serialize only the three home-generated typed values for the timeout-wrapped simple query."""
+    if len(values) != 3:
+        raise ValueError("checkpoint requires three typed parameters")
+    first, last = utc_time(values[0]), utc_time(values[1])
+    if first >= last or not re.fullmatch(r"[0-9a-f]{40}", values[2]):
+        raise ValueError("invalid canonical checkpoint parameters")
+    import connector_registry
+    literals = [connector_registry.sql_literal(first.isoformat()), connector_registry.sql_literal(last.isoformat()),
+                connector_registry.sql_literal(values[2])]
+    parts = re.split(r"('(?:''|[^'])*')", query)
+    for i in range(0, len(parts), 2):
+        def literal(match):
+            index = int(match[1])
+            if index not in (1, 2, 3):
+                raise ValueError("unknown checkpoint parameter")
+            return literals[index - 1]
+        parts[i] = re.sub(r"\$(\d+)", literal, parts[i])
+    return "".join(parts)
 
 
 def bind_template(template, config, request, now):
@@ -525,7 +546,7 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
             return {"verdict": "deferred", "reason": "connector quiet window"}
         # An MCP-only path cannot run in a stdlib process; record it and take the next route.
         secret = registry.secret_location(raw) or {}
-        if provider != "supabase" or route.get("kind") != "api" or config["token_env"] not in (secret.get("var") or [secret.get("env")]):
+        if provider != "supabase" or route.get("kind") != "api" or config["token_env"] not in registry.as_list(secret.get("var") or secret.get("env")):
             registry.record(provider, route_id, "fail", config["cwd"], reason="automatic read-only SQL adapter unavailable on this route")
             continue
         try:
@@ -548,9 +569,9 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
                 request = urllib.request.Request(base + "/analytics/endpoints/logs?" + urllib.parse.urlencode(params),
                                                 headers={"Authorization": "Bearer " + token})
             else:
-                body = {"query": "set local statement_timeout = '15s'; " + query}
                 if "parameters" in template:
-                    body["parameters"] = template["parameters"]
+                    query = inline_checkpoint_parameters(query, template["parameters"])
+                body = {"query": "set local statement_timeout = '15s'; " + query}
                 request = urllib.request.Request(base + "/database/query/read-only", method="POST", headers={
                     "Authorization": "Bearer " + token, "Content-Type": "application/json"}, data=json.dumps(body).encode())
             at = at_time()
@@ -564,6 +585,8 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
             if len(raw_body) > MAX_BODY:
                 raise ValueError("result exceeds aggregate response budget")
             result = json.loads(raw_body)
+            if isinstance(result, dict) and result.get("error"):
+                raise ValueError("provider reported a failed read")
             if isinstance(result, dict) and "result" in result:
                 result = result["result"]
             if not isinstance(result, list):
@@ -597,7 +620,13 @@ class TaskBroker:
             return
         for req in parse(screen):
             request_id = req.get("request_id") or str(turn)
-            rid = digest([request_id, req["capability"], req["query"]])
+            bindings = []
+            for name in ("checkpoint-minutes", "day-offset"):
+                value = req.get(name, "0" if name == "day-offset" else "")
+                try: value = int(value)
+                except ValueError: pass
+                bindings.append(value)
+            rid = digest([request_id, req["capability"], req["query"], bindings])
             if rid not in self.done and rid not in self.pending:
                 self.pending[rid] = req
 
@@ -706,7 +735,7 @@ def serve(path, max_seconds=36000):
     broker = TaskBroker(config, audit=audit)
     # Subscribe before the initial snapshot so no transition is lost between read and subscribe.
     events = subprocess.Popen(["hc", "events", "--terminal", terminal, "--json"],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     selector = selectors.DefaultSelector()
     selector.register(events.stdout, selectors.EVENT_READ)
     initial_turn, saw_working = None, False
@@ -717,7 +746,7 @@ def serve(path, max_seconds=36000):
                 initial_turn = state.get("turn", 0)
             if state.get("created_ms") != config["terminal_birth"]:
                 raise ValueError("worker terminal identity changed")
-            if state.get("state") != "live":
+            if state.get("state") != "live" or (state.get("labels") or {}).get("broker.done") == config["task"]:
                 return 0
             status = state.get("status") or {}
             saw_working = saw_working or status.get("state") == "working"
@@ -738,7 +767,7 @@ def serve(path, max_seconds=36000):
                     retry = now.replace(minute=QUIET[1] + 1, second=0, microsecond=0)
                 timeout = min(timeout, max(0.1, (retry - now).total_seconds()))
             if selector.select(timeout):
-                if not events.stdout.readline():
+                if not os.read(events.stdout.fileno(), 65536):
                     raise ValueError("worker event stream closed")
         raise ValueError("task broker deadline reached; task must be re-dispatched explicitly")
     finally:

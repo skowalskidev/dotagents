@@ -182,6 +182,7 @@ class Registry:
     locate = staticmethod(lambda *args: ({}, {}, "fixture"))
     route_windows = staticmethod(lambda *args: [])
     quiet_block = staticmethod(lambda *args: None)
+    as_list = staticmethod(lambda value: value if isinstance(value, list) else [value] if value else [])
     secret_location = staticmethod(lambda raw: {"var": ["FIXTURE_TOKEN"]})
     route_env = staticmethod(lambda *args, **kw: {"FIXTURE_TOKEN": "fixture-not-a-real-key"})
     records = []
@@ -348,6 +349,58 @@ with tempfile.TemporaryDirectory() as d:
         registration = db.register_templates(bundle, str(Path(d)/"registration.jsonl"))
     check(registration["active"] is False and registration["registered"] == ["arm-counts"],
           "template registration activated a pending rollout")
+
+
+# Final confirmation regressions: actual credential SQL, simple-query typed binds, all eight log windows and provider errors.
+try:
+    db.validate_templates([dict(TEMPLATE, query="select password as n from public.settings")])
+    check(False,"credential query hidden by a neutral alias was admitted")
+except ValueError:
+    pass
+result = db.execute_template(rollout, bound, registry=Registry, opener=opener, now=AT)
+outbound = json.loads(requests[-1].data)
+check(result["verdict"] == "ran" and "parameters" not in outbound and "$1" not in outbound["query"]
+      and "2026-12-01T09:00:00+00:00" in outbound["query"] and "statement_timeout" in outbound["query"],
+      "checkpoint mixed extended bind parameters with multiple SQL commands")
+check(db.inline_checkpoint_parameters("select '$1' as literal, $1 as bound, $2, $3", bound["parameters"]).startswith("select '$1' as literal, '2026"),
+      "typed literal serialization modified a quoted placeholder")
+with tempfile.TemporaryDirectory() as d:
+    config = copy.deepcopy(rollout); config["templates"] = [dict(TEMPLATE, adapter="supabase-logs", bindings="rollout-checkpoint")]
+    broker = db.TaskBroker(config, log=str(Path(d)/"r.jsonl"), key=b"fixture-key", now=lambda:AT)
+    screen = "DATA REQUEST:\n" + "".join("- capability: supabase.read | query: template:arm-counts | answers: x | why: x | request-id: checkpoint-15 | checkpoint-minutes: 15 | day-offset: %d\n" % offset for offset in range(8))
+    broker.collect(screen,1); broker.collect(screen,1)
+    check(len(broker.pending)==8,"log offsets disappeared or exact replay duplicated a window")
+class ErrorResponse(Response):
+    def read(self,size): return b'{"error":"fixture query failed","result":[]}'
+result = db.execute_template(CONFIG, TEMPLATE, registry=Registry, opener=lambda *a,**kw:ErrorResponse(), now=AT)
+check(result["verdict"] == "refused" and "rows" not in result,"provider error became a signed empty observation")
+for names in ("FIXTURE_TOKEN", ["FIXTURE_TOKEN"]):
+    with mock.patch.object(Registry,"secret_location",return_value={"store":"vault","env":names}):
+        result = db.execute_template(CONFIG,TEMPLATE,registry=Registry,opener=opener,now=AT)
+    check(result["verdict"] == "ran","Vault variable list form was refused")
+with mock.patch.object(db,"load_service_config",return_value=dict(CONFIG,task="A-very-long-checkpoint-task-name")):
+    calls=[]
+    def native(argv,**kw):
+        calls.append(argv)
+        return Completed({"state":"live","created_ms":42} if argv[1]=="get" else {"address":"t-broker"})
+    db.start_service("/fixture/config.json",run=native)
+    name=calls[-1][calls[-1].index("--name")+1]
+    check(len(name)<=32 and db.re.fullmatch(r"[a-z0-9_-]+",name) and "--no-notify" in calls[-1],
+          "broker startup violates Herdr names or sends parent exit notifications")
+
+
+# A native completion label closes a worker task even with TUI footers; no new read is started.
+events, selector = Events(), Selector()
+with mock.patch.object(db,"load_service_config",return_value=CONFIG), \
+     mock.patch("config_home.is_home",return_value=(True,"fixture")), \
+     mock.patch.object(db,"_now",return_value=AT), \
+     mock.patch.object(db.subprocess,"Popen",return_value=events) as popen, \
+     mock.patch.object(db.selectors,"DefaultSelector",return_value=selector), \
+     mock.patch.object(db.subprocess,"run",return_value=Completed({"state":"live","created_ms":42,"labels":{"broker.done":"watch-12"}})):
+    check(db.serve("/fixture/config.json")==0,"native task-done metadata was ignored")
+    check(popen.call_args.kwargs.get("bufsize")==0 and "text" not in popen.call_args.kwargs,
+          "event stream reintroduced text read-ahead buffering")
+check(events.stopped and selector.closed,"completion metadata leaked the subscription")
 
 for f in failures:
     print("FAIL", f)
