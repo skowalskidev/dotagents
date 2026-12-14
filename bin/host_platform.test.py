@@ -53,6 +53,18 @@ class HostPlatformTests(unittest.TestCase):
         self.assertEqual(row['steal_percent'],2)
         self.assertIsNone(row['cpu_instant_percent'])
 
+    def test_version_named_claude_workers_count_from_native_herdr_sessions(self):
+        import host_platform as hp
+        terms=[dict(address='t'+str(n),agent='claude-code',state='live') for n in range(4)]
+        terms += [dict(address='remote/t9',agent='codex',state='live'),
+                  dict(address='ta',agent='claude-code',state='closed'),dict(address='tb',agent='shell',state='live')]
+        result=subprocess.CompletedProcess([],0,json.dumps({'terminals':terms}),'')
+        with patch.object(hp.subprocess,'run',return_value=result),patch.object(hp,'_native_agent_count',return_value=1) as native:
+            self.assertEqual(hp._agent_count(),4)
+        native.assert_not_called()
+        self.assertNotIn('2.1.346',hp.AGENT_NAMES)
+        self.assertNotIn('MainThread',hp.AGENT_NAMES)
+
     def run_probe(self, fixture, *args):
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
             json.dump(fixture, handle)

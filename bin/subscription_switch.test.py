@@ -12,8 +12,15 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import importlib.util
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parent / 'subscription_switch.py'
+sys.path.insert(0,str(ENGINE.parent))
+spec = importlib.util.spec_from_file_location('switch_rebalance',ENGINE)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
 FAILURES: list = []
 
 FAKE_HC = r'''
@@ -27,14 +34,19 @@ cmd = args[0]
 if cmd == 'ls':
     print(json.dumps({'terminals': [t for t in d['terminals'] if not t.get('killed')]}))
 elif cmd == 'get':
-    t = next(t for t in d['terminals'] if t['address'] == args[1]); print(json.dumps(t))
+    t = next(t for t in d['terminals'] if t['address'] == args[1])
+    print(json.dumps(dict(t,status=dict(state=t['status'],app=t.get('agent')))))
 elif cmd == 'send':
     t = next(t for t in d['terminals'] if t['address'] == args[1])
     if t.get('acks', True):
         t['screen'] = 'CHECKPOINTED %s/.context/resume-codex.md' % t['worktree']
 elif cmd == 'read':
     t = next(t for t in d['terminals'] if t['address'] == args[1]); print(t.get('screen', ''))
+elif cmd == 'wait':
+    t = next((t for t in d['terminals'] if t['address'] == args[1]),None)
+    if t and t.get('screen','').startswith('CHECKPOINTED '): t['status'] = 'done'
 elif cmd == 'exec':
+    save()
     command = args[3]
     if command.startswith('test -e '):
         sys.exit(0 if os.path.exists(command[8:].strip("'")) else 1)
@@ -46,6 +58,7 @@ save()
 
 FAKE_LAUNCH = r'''
 import json, os, sys
+if os.environ.get('FAKE_LAUNCH_FAIL') == '1': sys.exit(1)
 state = os.environ['FAKE_STATE']
 d = json.load(open(state))
 a = sys.argv[1:]
@@ -138,8 +151,119 @@ def test_no_pickup_or_no_ack_keeps_old_agent():
     check(not d['launches'] and 'no checkpoint ack' in out, 'no ack: nothing relaunched or closed')
 
 
+def test_memory_rebalance_uses_shared_migration_and_remote_pickup():
+    for mode in ('pass','no-pickup','prepare-fails','launch-fails','owner-changed','turn-changed'):
+        tmp = setup()
+        d = json.loads((tmp/'state.json').read_text())
+        worker = dict(address='t2',agent='codex',status='working',state='live',name='project-build',
+                      worktree=str(tmp/'wt'/'project'),created_ms=77,turn=1)
+        Path(worker['worktree']).mkdir(parents=True)
+        d['terminals'].append(worker)
+        (tmp/'state.json').write_text(json.dumps(d))
+        target_note = tmp/'remote'/'project'/'.context'/'resume-codex.md'
+        target_note.parent.mkdir(parents=True)
+        env = dict(AGENT_HOME=str(tmp/'agents'),FAKE_STATE=str(tmp/'state.json'),HC_TERMINAL_ID='t9',
+                   SUBSCRIPTION_SWITCH_HC=str(tmp/'hc'),SUBSCRIPTION_SWITCH_LAUNCH=str(tmp/'launch.py'),
+                   FAKE_PICKUP='0' if mode == 'no-pickup' else '1',FAKE_LAUNCH_FAIL='1' if mode == 'launch-fails' else '0')
+        args = SimpleNamespace(to='openai',destination='vps',address='t2',include_orchestrator=False,
+                               dry_run=False,ack_wait=1,pickup_wait=0)
+        prep = dict(side_effect=ValueError('unprepared')) if mode == 'prepare-fails' else dict(return_value=str(target_note))
+        with patch.dict(os.environ,env),patch.object(m,'prepare_remote_checkpoint',**prep):
+            if mode in ('owner-changed','turn-changed'):
+                changed = dict(worker,created_ms=88,status='done') if mode == 'owner-changed' else dict(worker,turn=2,status='done')
+                with patch.object(m,'detail',side_effect=[worker,dict(worker,status='done'),changed]):
+                    m.cmd_migrate(args)
+            else:
+                m.cmd_migrate(args)
+        d = json.loads((tmp/'state.json').read_text())
+        old = next(t for t in d['terminals'] if t['address'] == 't2')
+        check(bool(old.get('killed')) == (mode == 'pass'),'rebalance close after confirmed pickup only: '+mode)
+        if mode == 'pass':
+            check(d['launches'] == [dict(role='worker',name='project-build-codex',cwd=str(target_note.parent.parent),on='vps')],
+                  'same-provider rebalance did not reuse the worker launcher at the remote note')
+            probes = [c for c in d['calls'] if c[0] == 'exec' and c[3].startswith('test -e ')]
+            check(probes and all(c[2] == 'vps' and str(target_note) in c[3] for c in probes),
+                  'pickup was checked on the source instead of the successor machine')
+            check(len([c for c in d['calls'] if c[0] == 'send']) == 1,'rebalance checkpointed more than one owner')
+
+
+def test_tonight_rebalance_pressure_and_pins():
+    import machine_allocator as a
+    import worker_launch
+    caps = {cap:True for cap in a.host_platform.REASONS}
+    def machine(name,local=False):
+        return dict(name=name,local=local,herdr=None if local else name,state='ready',boundary='personal',
+                    subscriptions=[dict(agent='codex',boundary='personal')],
+                    audit=dict(os='macos' if local else 'linux',capabilities=caps,
+                               hardware=dict(cores=8 if local else 4,ram_gib=24 if local else 15.6,disk_free_gib=100)))
+    mac, vps = machine('mac',True),machine('vps')
+    load = dict(load_per_core=16/8,load5_per_core=22/8,load15_per_core=32/8,agents=12,
+                mem_available_gib=5.5,ram_gib=24,swap_used_percent=11.5/13*100,
+                swap_io_mib_s=13.3,cpu_idle_percent=0,steal_percent=0,psi_memory_some10=0)
+    loads = dict(mac=load,vps=dict(load_per_core=3.3/4,load5_per_core=2.7/4,load15_per_core=2.8/4,
+                 agents=1,mem_available_gib=11.1,ram_gib=15.6,cpu_idle_percent=50,steal_percent=0,swap_io_mib_s=0))
+    term = dict(address='t2',name='build',agent='codex',status='working',state='live')
+    info = dict(created_ms=77)
+    receipt = dict(address='t2',created_ms=77,cwd='/dev/project-worktree',brief='Build the web feature',
+                   provider='openai',needs='any')
+    def select(receipt=receipt,info=info):
+        return m.rebalance_candidate([mac,vps],loads,[term],{'t2':info},{'t2':receipt})
+    with patch.object(worker_launch,'repo_boundary',return_value='personal'):
+        check(select()['destination']=='vps','measured paging did not move the eligible project owner to remote headroom')
+        for changed in (dict(receipt,needs='macos'),dict(receipt,brief='Run simulator checks'),
+                        dict(receipt,placement_reason='credential boundary Mac-only route'),
+                        dict(receipt,cwd=str(m.quota_resume.home()/'bin')),dict(receipt,created_ms=88)):
+            check(select(changed) is None,'native/config/boundary/stale receipt pin was ignored')
+        loads['mac']=dict(load,swap_io_mib_s=0)
+        check(select() is None,'RAM 18.5/24 and swap in use 11.5/13 alone were invented into measured thrash')
+        loads['mac']=load
+        loads['vps']['mem_available_gib']=0.2
+        check(select() is None,'a remote without memory headroom received a migration')
+
+
+def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        env = dict(os.environ,HOME=str(tmp/'remote'),GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME='Fixture',GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture',GIT_COMMITTER_EMAIL='fixture@example.invalid')
+        def git(*args):
+            return subprocess.run(['git',*map(str,args)],env=env,check=True,capture_output=True,text=True).stdout.strip()
+        origin,seed = tmp/'origin.git',tmp/'seed'
+        git('init','--bare',origin)
+        git('init','-b','main',seed)
+        (seed/'file').write_text('base')
+        git('-C',seed,'add','file');git('-C',seed,'commit','-m','fixture')
+        git('-C',seed,'remote','add','origin',origin)
+        git('-C',seed,'push','origin','main')
+        git('-C',seed,'switch','-c','feature')
+        (seed/'file').write_text('feature')
+        git('-C',seed,'commit','-am','fixture feature');git('-C',seed,'push','origin','feature')
+        head=git('-C',seed,'rev-parse','HEAD')
+        base=Path(env['HOME'])/'dev'/'project'
+        base.parent.mkdir(parents=True)
+        git('clone','-b','main',origin,base)
+        before=git('-C',base,'rev-parse','HEAD')
+        payload=dict(relative_repo='dev/project',origin=str(origin),branch='feature',head=head,key='fixture-owned',
+                     note_name='resume-codex.md',note='Resume the project feature; checkpoint fixture.')
+        def prepare():
+            return subprocess.run([sys.executable,'-c',m.REMOTE_CHECKPOINT],input=json.dumps(payload),env=env,
+                                  capture_output=True,text=True,timeout=30)
+        result=prepare()
+        check(result.returncode==0,'remote isolated worktree preparation failed: '+result.stderr[-300:])
+        note=Path(json.loads(result.stdout)['note'])
+        check(note.read_text()==payload['note'] and note.stat().st_mode & 0o777 == 0o600,'checkpoint transfer lost content or private mode')
+        check(git('-C',base,'rev-parse','HEAD')==before and git('-C',base,'branch','--show-current')=='main',
+              'preparation switched or reset the shared remote checkout')
+        check(prepare().returncode==0,'an owned preparation could not resume after a launch failure')
+        (note.parent/'rebalance-owner.json').write_text('{"key":"someone-else"}')
+        check(prepare().returncode!=0 and note.exists(),'another owner target was overwritten or deleted')
+
+
 if __name__ == '__main__':
-    for fn in (test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent):
+    for fn in (test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
+               test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
+               test_remote_checkpoint_preserves_existing_checkout_and_owned_retry):
         fn()
     print('subscription_switch.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

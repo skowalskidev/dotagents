@@ -941,6 +941,35 @@ class PriorityPlacement(unittest.TestCase):
 
 
 class FillFreeCapacity(unittest.TestCase):
+    def test_fill_starts_existing_migration_path_only_for_real_pressure(self):
+        import subscription_switch
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        load = dict(IDLE_MAC,swap_io_mib_s=13.3,agents=12,mem_available_gib=5.5,ram_gib=24)
+        data = dict(machines=[MAC,LINUX])
+        loads = dict(mac=load,box=dict(IDLE_LINUX))
+        with tempfile.TemporaryDirectory() as raw,ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ,AGENT_HOME=raw,AGENT_MACHINE_REGISTRY=str(Path(raw)/'machines.json')))
+            for key in ('AGENT_ALLOCATOR_PROBE_FIXTURE','AGENT_HOST_LOAD_FIXTURE'):
+                stack.enter_context(mock.patch.dict(os.environ,{key:''}))
+            for name,value in [('read_registry',data),('live_loads',(loads,[])),('read_parked',[]),
+                               ('fill_decision',([],{},{})),('live_reroute',[]),('run_hold_sync',[]),
+                               ('log_rows',None),('_write_rows',None),('apply_reservations',None)]:
+                stack.enter_context(mock.patch.object(alloc,name,return_value=value))
+            start=stack.enter_context(mock.patch.object(subscription_switch,'start_rebalance',return_value=123))
+            stack.enter_context(mock.patch.object(subscription_switch,'pending_rebalance',return_value=False))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True)),0)
+            start.assert_called_once()
+            start.reset_mock()
+            with mock.patch.dict(os.environ,AGENT_ALLOCATOR_PROBE_FIXTURE='replay-only'),contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
+            start.assert_not_called()
+            loads['mac']=dict(load,swap_io_mib_s=0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
+            start.assert_not_called()
+
     """2026-12-09: the 4-core box sat at 67% idle, 0.36 per core for hours while five paused heavy workers waited on a
     manual "resume heavy" the orchestrator forgot (Simon: "ensure the remote server is not wasting time if it's got
     free capacity ... don't overoptimise")."""

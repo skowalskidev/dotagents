@@ -429,6 +429,16 @@ def storage_metadata():
     return {"docker": out, "build_caches": "Docker Build Cache above; other cache cleanup stays with reaper"}
 
 
+def mark_agent_foregrounds(details, procs):
+    """Only native foreground PID ownership identifies a version-named agent executable."""
+    foreground = {int((d.get('foreground') or {}).get('pid') or 0) for d in details.values()}
+    raw = sum(p['kind'] == 'agents' for p in procs)
+    for proc in procs:
+        if proc['pid'] in foreground:
+            proc['kind'] = 'agents'
+    return raw
+
+
 def snapshot(since):
     now = time.time()
     counters, counter_at = network_counters(), time.monotonic()
@@ -477,11 +487,14 @@ def snapshot(since):
     procs = process_rows(text)
     processes_available = rc == 0
     rc, raw = run(["hc", "ls", "--json"])
+    herdr_available = False
     try:
-        terms = json.loads(raw).get("terminals", []) if rc == 0 else []
+        listing = json.loads(raw) if rc == 0 else {}
+        terms = listing.get('terminals') if isinstance(listing, dict) else None
+        herdr_available = isinstance(terms, list)
+        terms = terms if herdr_available else []
     except ValueError:
         terms = []
-    herdr_available = rc == 0
     details = {}
     def detail(t):
         code, raw = run(["hc", "get", t["address"], "--json"], 3)
@@ -493,6 +506,8 @@ def snapshot(since):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         details = dict(pool.map(detail, local))
     terminals = terminal_rows(local, details, procs, now)
+    # Attribute only proven native foreground PIDs, never generic MainThread build children.
+    raw_agents = mark_agent_foregrounds(details, procs) if processes_available else None
     totals = memory_kinds(procs)
     if linux:
         uptime = number(Path("/proc/uptime").read_text().split()[0])
@@ -513,7 +528,9 @@ def snapshot(since):
                disk_used_gib=disk.used / GIB, disk_total_gib=disk.total / GIB,
                disk_percent=percent(disk.used, disk.total), inode_percent=percent(fs.f_files - fs.f_favail, fs.f_files),
                uptime_s=uptime, memory=memory, load_probe=load, process_rss_mib=totals,
-               agent_processes=sum(p["kind"] == "agents" for p in procs) if processes_available else None,
+               agent_processes=raw_agents,
+               agent_sessions=host_platform.managed_agent_count(local) if herdr_available else None,
+               agent_count_source='Herdr native sessions' if herdr_available else 'unavailable',
                zombies=sum(p["zombie"] for p in procs) if processes_available else None,
                processes_available=processes_available, zombie_processes=zombie_identities(procs),
                stale_candidates=sum(t["stale_candidate"] for t in terminals), terminals=terminals,
@@ -599,7 +616,7 @@ def render(rows, samples=None):
                      fmt(r.get("disk_used_gib"), digits=0) + "/" + fmt(r.get("disk_total_gib"), digits=0) + " (" + fmt(r.get("disk_percent"), "%") + ")",
                      "/".join(fmt(totals.get(k, 0) / 1024 if r.get('processes_available', True) else None)
                               for k in ("agents", "builds", "containers")),
-                     str(r["agent_processes"] if r.get('processes_available', True) else '?') + "/" + str(r["stale_candidates"]),
+                     str(r.get('agent_sessions') if r.get('agent_sessions') is not None else '?') + "/" + str(r["stale_candidates"]),
                      fmt(r.get("uptime_s") / 3600 if r.get("uptime_s") is not None else None),
                      dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%m-%d %H:%M") if stamp else ("Jetsam " + dt.datetime.fromtimestamp(jetsam, dt.timezone.utc).strftime("%m-%d %H:%M") if jetsam else "unknown/none in 7d")])
     widths = [max(len(str(row[i])) for row in [columns, *body]) for i in range(len(columns))]
@@ -612,6 +629,8 @@ def render(rows, samples=None):
             continue
         measured_at = dt.datetime.fromtimestamp(r['cpu_average_at'], dt.timezone.utc).strftime('%H:%M:%S UTC') if r.get('cpu_average_at') else 'time unknown'
         out.append(f"{name} CPU headline: {r.get('cpu_average_source', 'unknown window')} {r.get('cpu_average_window_s', '?')}s at {measured_at}; instant is diagnostic, not the headline.")
+
+        out.append(f"{name} agents: {r.get('agent_count_source', 'unavailable')}; raw executable-name lower bound={r.get('agent_processes', '?')}.")
         history = [s for s in samples if s.get("machine") == name] + r.get("history", []) + [r]
         out.append(name + "  " + "  ".join(m.replace("_percent", "").upper() + " " + sparkline(history, m, r["at"]) for m in METRICS))
         out.append("  inodes=" + fmt(r.get("inode_percent"), "%") + " zombies=" + str(r.get("zombies")) +
