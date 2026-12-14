@@ -12,17 +12,21 @@ bits, its third-party skills were missing and a SSH check-mode re-auth was due e
 
 ## Ground rules
 
-**DO run every step you can over `ssh` yourself, and hand Simon numbered copy-paste steps only for
-the human-only ones:** a browser login (`gh auth login`, `claude auth login`, `codex login`), a
-`sudo` password prompt, and an install the permission classifier blocks (a `curl ... | bash`
-installer). Put all of them in ONE block at the first point you need them, then wait.
+**DO prepare the human-only steps in ONE named native terminal and the needed browser tabs.** Run
+authorized SSH/setup commands yourself until their verified human gate: Simon types the sudo
+password, completes the browser/device login or approves the native permission. Tell him the prepared
+tab name and exact action; never ask him to copy-paste an agent-doable command. Keep command text,
+checksums and expected results as reviewable evidence and agent recipes. Watch the existing terminal
+for login URLs and open the right approval page yourself; never type a password, approve as Simon,
+copy a credential or start a duplicate prompt. A blocked installer or permission widening keeps its
+native human approval; preparing its step does not authorize the agent to submit it.
 **DON'T copy production keys, a repo's root `.env` or any `~/.config` credential directory to the
 box.** Least privilege: the box writes code, runs tests and opens PRs; production reads stay on the
 machine that already holds the routes (`rules/connectors.md`). A task needing them stays there.
 **DO keep every agent task on the box in its own Herdr space** (`references/parallelization.md`
 § Herdr spaces). Bare `ssh` is for these setup and admin steps only.
-TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every step Simon ran is in
-the one block.
+TEST: the box holds no `.env`, no `~/.config/gcloud*`, no `firebase-keys`; every human action is ready
+in the named setup window, no password was typed by an agent and no command-pasting ask was sent.
 
 ## Setup learnings
 
@@ -95,7 +99,7 @@ TEST: boot-scoped VPS/wired hosts get no speculative network change, reboot or s
 an affected worker's receipt proves its authorized startup fix without human login. Encryption
 needing human authentication remains an explicit risk and is never disabled.
 
-## Run order: three scripts, one Simon block of two lines
+## Run order: three scripts, one prepared setup window
 
 DO derive the box's full capability profile before Simon's block, and cover all of it in that block:
 every task kind the platform can run (on Linux: the browser stack, launchers, never-sleep and screen-off,
@@ -105,35 +109,39 @@ script for all of it, one `# cap: <id>` section per row; a capability found miss
 in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
 "the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
 sudo and login steps over one night.)
-DO run the setup in this order, so Simon's block is two lines and he types one sudo password and three
-device codes in one terminal:
+DO run the setup in this order. The two command recipes below are agent preparation/evidence, not
+lines Simon must paste. Front-load the password, login and permission approvals in the named window:
 1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). An initial DHCP address
    is only the bootstrap route until tailnet enrollment. Each `FIX (Simon):` line
-   it prints goes first in his block; it also prints the box's `hostname -s`, the machine's name (§ 2).
+   it prints becomes a prepared native human step; it also prints the box's `hostname -s`, the machine's name (§ 2).
 2. `dotfiles/cloud-setup.sh` on the box (§ 5): no sudo needed, and it puts the scripts below on the box.
 3. `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` on the box, in the background
    (`run_in_background`, or `hc run --bg`; `hc exec` stops at about 60 s): Node and Deno from the
    repo's pins, Codex, Claude Code, Bun, ripgrep, uv, Node/Python Playwright with matching Chromium,
    and the PATH block (§§ 4, 6). A working user-space `rg` counts; its absence is an agent install,
    never a new sudo request or an authentication failure.
-4. Simon's block, both lines run in a Mac terminal (the first needs a tty):
+4. Prepare a named Mac/Herdr terminal with the checksum-pinned root/login recipe (it needs a tty).
+   Launch the authorized command yourself and leave its existing sudo prompt for Simon:
    ```
    ssh -t <host> 'cd ~/.agents && echo "<sha256>  dotfiles/remote-box-sudo.sh" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'
    ```
-   Copy it from the preflight's `Simon's line` output, which pins the home copy's checksum; a box whose
-   clone differs stops before any sudo.
-   The root script installs Tailscale and joins it before later setup work. Open its printed login URL
-   and disable this trusted worker's key expiry in the admin Machines page during this same block.
+   Take it from the preflight's `Simon's line` output as the agent recipe, not a human paste request.
+   It pins the home copy's checksum; a box whose clone differs stops before any sudo.
+   The root script installs Tailscale and joins it before later setup work. Watch for its login URL
+   and open its approval tab. Resolve the existing connector route for key expiry; use an authorized
+   capable API when available, otherwise prepare the exact trusted worker's admin **Machines** page
+   for Simon's **Disable key expiry** action. Keep all approvals in this same setup window.
    Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
-   opens on the Mac (the box has no browser or clipboard), then `github: <login>`,
+   completes in the browser tabs you opened (the box has no browser or clipboard), then `github: <login>`,
    `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
-   `additionalDirectories` line from § 4. Ask in the same block which accounts he logs in with
+   prepared `additionalDirectories` approval from § 4. Recover the known accounts first; ask only for a missing account choice
    (work or personal), for the allocator's `--sub` (§ 2).
 5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
    clone the repos, then § 7 with every job placed `--setup`; once every row passes, mark it ready
    yourself: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-TEST: Simon's block for a fresh box has at most the preflight FIX lines plus these two lines; a rerun
-of `remote-box-login.sh` on a set-up box prints `already logged in` three times and asks nothing.
+TEST: the fresh-box window contains the preflight human gates and both agent recipes; Simon only
+types the password/login code or approves. A rerun of `remote-box-login.sh` on a set-up box prints
+`already logged in` three times and asks nothing.
 
 ### After setup: agents work without a password
 
@@ -214,7 +222,8 @@ an agent to grant any other privileged operation.
 - **DO run `bin/remote-box-preflight.sh <user@host> [key]` before anything else.** It checks the key
   is in the agent (a passphrase key that is not fails BatchMode), logs in with BatchMode, and names a
   changed host key (a reinstalled box or a reused IP) with the exact `ssh-keygen -R` line. Agents may
-  not edit `~/.ssh`, so each fix is a line in Simon's block, never an agent step.
+  not edit `~/.ssh`; prepare any required human-owned change in the named window without asking him
+  to paste it or bypassing its native approval.
 - **DO refresh `known_hosts` after any SSH server change** (`ssh-keygen -R <host>` then one
   `ssh -o StrictHostKeyChecking=accept-new <alias> true`). A "Host key verification failed" from a
   tool on top (Herdr) is this.
@@ -434,9 +443,10 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   `agent_runtime.py subscriptions` on the box flags a missing one. Evidence (2026-12-03): hc-spawned server
   workers could not start codex; then a bare `codex` launcher skipped the hooks, so four Codex-prepped PRs had
   no stage receipts.
-- **DO sign both in on the subscription, never an API key:** hand Simon `dotfiles/remote-box-login.sh`
-  (`claude auth login` and `codex login --device-auth`, each skipped when already done) (or copy `~/.codex/auth.json` over `scp` at mode 600, which OpenAI
-  documents for headless machines: [Codex auth](https://developers.openai.com/codex/auth)).
+- **DO sign both in on the subscription, never an API key:** prepare `dotfiles/remote-box-login.sh` in the setup terminal
+  (`claude auth login` and `codex login --device-auth`, each skipped when already done). Keep each
+  authentication store local; never copy `auth.json` or credential directories to avoid a login
+  ([Codex device authentication](https://developers.openai.com/codex/auth)).
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
   prints nothing when both are on the subscription and one fix line per CLI when not. The
   SessionStart hook `hooks/config-status.sh` runs the same check on every session, on every machine.
@@ -452,11 +462,13 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   prompt ([openai/codex#14919](https://github.com/openai/codex/issues/14919)). DON'T turn the sysctl
   off machine-wide. Then run `bash ~/.agents/bin/agents-link.sh repair`, which writes Codex auto mode
   (`references/agent-hosts.md` § Auto mode and hook trust) into `~/.codex/config.toml`.
-- **DO hand Simon one human-only step that lets Claude sessions on the box read across worktrees and
+- **DO prepare one human-only approval that lets Claude sessions on the box read across worktrees and
   `/tmp` without a prompt.** It adds Claude Code's `permissions.additionalDirectories`
   ([Claude Code settings](https://code.claude.com/docs/en/settings)) to the box's untracked machine settings
   file, which `bin/claude-launch.py` passes with `--settings`. Agents never apply it: widening a permission
-  is Simon's own action. Give him exactly this, with the box's worktrees root filled in:
+  is Simon's own action. Stage this reviewable recipe in the appropriate native approval/input surface,
+  with the box's worktrees root filled in; Simon submits it himself. Never auto-submit or apply the
+  widening as an agent, and never ask him to paste the recipe:
   ```
   ! ssh <host> 'umask 077; f=~/.config/agents/claude-settings.local.json; mkdir -p "${f%/*}"; [ -s "$f" ] || echo "{}" > "$f"; jq ".permissions.additionalDirectories = (((.permissions.additionalDirectories // []) + [\"<worktrees root>\", \"/tmp\"]) | unique)" "$f" > "$f.tmp" && mv "$f.tmp" "$f" && jq -c .permissions "$f"'
   ```

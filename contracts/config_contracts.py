@@ -3021,7 +3021,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Read references/remote-machine-setup.md for the method; the skill only orders the run and never restates the commands.",
             "Apply the shared Setup learnings rule: collect open findings during setup, fold them in together after whole-setup verification.",
-            "Survey first and send every human-only step in one numbered block; keep doing the independent steps meanwhile.",
+            "Survey first and prepare one named terminal plus browser approval tabs; Simon only types passwords/login codes or approves, never pastes agent-doable recipes. Keep native permission widening human-approved and continue independent steps meanwhile.",
             "Hand back one pass table row per verify check with this run's evidence; a row without evidence is not ready.",
         ],
     },

@@ -1,6 +1,6 @@
 ---
 name: setup-remote-machine-copilot
-description: Guided co-pilot to set up a remote Linux machine (VPS, cloud VM, spare box) as an agent box that does real work on this config. Does every step it can over SSH and hands Simon one numbered block for the human-only ones (logins, sudo, a blocked installer). Covers SSH key login over the tailnet, Herdr remote machine and spaces, GitHub and git identity, Claude Code and Codex on their subscriptions, this config and its skills, the repo's pinned runtimes, then verifies with the CI gates, an agent end-to-end check, online research, subscription status and a load benchmark. Use for "set up the remote server", "set up a new machine for agents", "make the server do work", "is the remote fully set up", "give the server what it needs", or "check the remote box uses my config". The deep how-to is references/remote-machine-setup.md.
+description: Guided co-pilot to set up a remote Linux machine (VPS, cloud VM, spare box) as an agent box that does real work on this config. Runs SSH steps and prepares a named terminal/browser tabs for human-only logins, sudo and approvals; no command-pasting ask. Covers tailnet SSH, Herdr, GitHub, Claude Code and Codex subscriptions, config, pinned runtimes, CI gates, end-to-end agent/research checks and a load benchmark. Use for "set up the remote server", "set up a new machine for agents", "make the server do work", "is the remote fully set up", "give the server what it needs", or "check the remote box uses my config". The deep how-to is references/remote-machine-setup.md.
 argument-hint: "[ssh alias or host] [repo to clone]  — no arg = check the machines Herdr already knows"
 ---
 
@@ -21,7 +21,7 @@ whole verification passes.
   partial or missing.
 - With no argument, run this survey on every machine Herdr knows and report it as the pass table.
 
-## Step 1 · Front-load Simon's block
+## Step 1 · Prepare Simon's setup window
 
 - Join every remote to Tailscale at setup start (§ 1 in the reference), retaining OpenSSH keys;
   front-load its login URL and trusted-device key-expiry step. Register the verified MagicDNS name.
@@ -31,19 +31,14 @@ whole verification passes.
   requiring human unlock stays explicit and is never disabled. Do not assume a Wi-Fi laptop uses
   desktop NetworkManager: inspect its actual renderer first.
 
-Follow the reference's § Run order: preflight, config clone and the user-space script first, then
-Simon's two-line block, his only steps on the box (the sudo + login `ssh -t` line running the ONE root
-script that covers the box's whole capability profile, whose sudo script also keeps the box from ever sleeping per reference § 1b, and the `additionalDirectories` line) plus any
-preflight FIX lines. Walk the sudo line like the `additionalDirectories` step: the exact
-`ssh -t` line the preflight prints as `Simon's line` (checksum-pinned; drop the login part for a box
-already logged in), its expected `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`,
-then your own verify run of the reference's § 7 rows 6c and 6d (never sleeps, screen blanks at 60 s,
-the woken console asks for a password). Collect every human-only step the survey shows is missing (the reference's § Ground rules lists the
-kinds) into ONE numbered block with the exact command and its expected result. Verify `ssh <host> 'command -v codex claude'` (non-login) prints both, else install the
-launchers (reference § 4). Always include the
-`additionalDirectories` step from the reference's § 4 (the exact `! ssh <host> ...` line, its expected
-output, then your verify run). Simon runs it himself; never apply it for him. Ask the machine's role
-in the same block (`worker` by default, `orchestrator` only to move the role) and set it with
+Follow the reference's § Run order and § Ground rules. Prepare a named terminal and browser approval
+tabs yourself; the checksum-pinned `Simon's line` is an agent recipe/evidence, never a paste request.
+The ONE root script covers the capability profile. Leave its existing password prompt for Simon,
+watch its login URLs and open the approval pages. Stage `additionalDirectories` for his native
+approval; never apply or auto-submit that permission widening. Keep passwords, device logins and
+native approvals human-only, then verify § 7 rows 6c/6d and the non-login launchers yourself.
+Collect missing human actions once, reusing known accounts and the existing setup window. Ask the machine's role
+there only if unknown (`worker` by default, `orchestrator` only to move the role) and set it with
 `machine_allocator.py register --role` or `set-role` (`references/parallelization.md` § Machine roles). Send it once, then
 keep doing every step that does not depend on it.
 

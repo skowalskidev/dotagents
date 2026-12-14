@@ -4782,6 +4782,13 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
 
 
 def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
+    reference = read('references/remote-machine-setup.md')
+    skill = read('skills/sk/skills/setup-remote-machine-copilot/SKILL.md')
+    check('ONE named native terminal' in reference
+          and 'never ask him to copy-paste an agent-doable command' in reference
+          and 'never type a password' in reference and 'native human approval' in reference
+          and 'never apply or auto-submit' in skill,
+          'Setup must prepare native human gates without command-pasting asks, password typing or agent-applied permission widening')
     import tempfile
     scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
                "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
