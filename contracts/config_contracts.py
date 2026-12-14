@@ -713,6 +713,7 @@ CONTRACTS: dict[str, dict] = {
             "inspect_terminal requires live agent status plus a fresh non-idle Herdr screen; a stale working status at an idle prompt is STALLED, while Codex's input remaining visible during Working is RUNNING.",
             "Herdr workers are WEDGED when queued messages sit at an idle prompt without a busy indicator, or their turn and substantive screen stay unchanged past 2x ETA; obligations and heartbeat share these observations and give a relaunch next action.",
             "Accept started:true plus status:done as completed native delivery, even without a turn field. Otherwise require a turn advance; healthy busy delivery stays pending. Reject error receipts. Hooks observe only (bin/observed_progress.test.py).",
+            "The report command flags bare host times and clock zones different from the orchestrator zone, requires observed artifact markers before a wait relay, returns READY on a serving artifact despite a waiting claim, treats probe failure as UNVERIFIED, and challenges remaining ETAs over 10 min immediately. Native-send hooks flag bare times without blocking delivery.",
             "Python 3.9+, standard library only; keep bin/worker_liveness.test.py passing under /usr/bin/python3.",
         ],
     },

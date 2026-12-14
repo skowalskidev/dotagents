@@ -45,6 +45,7 @@ which is why benchmarking tools prefer counted work to timers.
 | Quality | Contract criteria failing on main | = 0 | `bin/config-land-check.py` |
 | Quality | Config parts broken past 24 h with no repair or named blocker: a hook or MCP server that cannot start or crashes without blocking, a failed `com.agents.*` job | = 0 | `bin/config_health.py` (SessionStart line via `hooks/config-status.sh`; a scan starts every nightly run, which repairs `config` parts first) |
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |
+| Speed | Time-to-human-ready: Simon-blocking waits relayed without observing the deliverable's current state | = 0 | `worker_liveness.py report`; `references/parallelization.md` § Verify readiness before relaying a wait |
 | Speed | Output tokens per request, median | down | `bin/kpi.py` (reported; load-independent effort) |
 | Speed | Stop-hook blocks per request | ≤ 0.3 | `bin/kpi.py` counts native Stop summaries; `bin/obligations.py hook` blocks only a turn with human input and no final answer |
 | Speed | Polls of a background task's output | = 0 | `hooks/check-cache-guard.py` |

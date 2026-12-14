@@ -80,9 +80,10 @@ turn: `references/parallelization.md` § Verify a worker is alive before you cal
 
 ### Never go silent on a long wait
 DO end each turn that answers Simon or hands back with one line per running job: what, progress,
-clock-time ETA; act at 3x its ETA (`references/dev-server-hygiene.md` § Waiting on a background job);
-never queue behind a lease or simulator this session holds. **DO give every orchestrator wait `run_in_background: true` or a worker, then end the
-turn; foreground calls stay under 30 s** (`hooks/foreground-wait-guard.py`).
+ETA in Simon's timezone with its zone, or a relative duration. DO apply the wait bounds and lease rule
+in `references/dev-server-hygiene.md` § Waiting on a background job; act at 3x its ETA.
+DO verify any Simon-blocking wait against the deliverable before relaying it, challenge an ETA over
+10 min immediately, and send READY as soon as it serves: `references/parallelization.md` § Verify readiness before relaying a wait.
 TEST: each such turn names every running job and its ETA; no message queued behind a wait.
 
 ### A message that arrives mid-run is a QUEUED task, not an interrupt
