@@ -1641,26 +1641,16 @@ def hold_context(root, session, path, prompt, *, offset=None, receipt=None):
                 row = json.loads(raw)
                 kind = row.get('type')
                 a = row.get('attachment') or {}
-                if kind == 'attachment' and a.get('type') == 'queued_command':
-                    if (a.get('origin') != {'kind':'human'} or a.get('humanTurn') is not True
-                            or a.get('commandMode') != 'prompt' or a.get('isMeta') or a.get('via')
-                            or not isinstance(a.get('prompt'),str)
-                            or a.get('timestamp') != row.get('timestamp')):
-                        previous = None
-                        continue
-                    # Apply the same native session, project, envelope and message checks as a typed prompt.
-                    row = {**row, 'type':'user', 'promptSource':'typed', 'turnOrigin':'human',
-                           'origin':a['origin'], 'message':{'role':'user','content':a['prompt']}}
-                elif kind == 'assistant' and any(b.get('type')=='text' for b in
+                if kind == 'assistant' and any(b.get('type')=='text' for b in
                         row.get('message',{}).get('content',[]) if isinstance(b,dict)):
                     previous = None
                     continue
-                elif kind != 'user':
+                elif kind != 'user' and not (kind == 'attachment' and a.get('type') == 'queued_command'):
                     continue
                 content = row.get('message',{}).get('content')
                 if isinstance(content,list) and content and all(isinstance(b,dict) and b.get('type')=='tool_result' for b in content):
                     continue
-                event = hr._standing_frame(json.dumps(row).encode(),path,session,project,at,repos)
+                event = hr._standing_frame(raw,path,session,project,at,repos)
                 if event and event['message'] == prompt and (offset is None or at == offset):
                     recorded = _instant((receipt or {}).get('ts') or now())
                     if offset is not None or abs((recorded-_instant(event['ts'])).total_seconds())<=2:
