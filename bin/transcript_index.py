@@ -62,10 +62,25 @@ def _tail(f, offset: int) -> str:
     return hashlib.sha1(f.read(offset - max(0, offset - HEAD_BYTES))).hexdigest()
 
 
+class Deferred(RuntimeError):
+    """An advisory reader needs more time or bytes; leave the existing index intact."""
+
+
+def read_index_text(path, limit):
+    if limit is None:
+        return path.read_text(encoding="utf-8")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise Deferred("index exceeds advisory read budget")
+    return data.decode("utf-8")
+
+
 class Streams:
     """Append-only side files of one fold. Reads see the file plus what this call appended; writes land on save."""
 
-    def __init__(self, base, fresh: bool):
+    def __init__(self, base, fresh: bool, max_bytes=None):
+        self.max_bytes = max_bytes
         self.base, self.fresh, self.buf, self.cache = base, fresh, {}, {}
 
     def path(self, stream: str) -> Path:
@@ -81,7 +96,7 @@ class Streams:
             disk = ""
             if not self.fresh and self.base is not None:
                 try:
-                    disk = self.path(stream).read_text(encoding="utf-8")
+                    disk = read_index_text(self.path(stream), self.max_bytes)
                 except OSError:
                     disk = ""
             self.cache[stream] = disk + "".join(self.buf.get(stream, []))
@@ -105,10 +120,17 @@ class Streams:
         self.buf, self.cache, self.fresh = {}, {}, False
 
 
-def _entries(f, offset: int):
+def _entries(f, offset: int, max_bytes=None, chunk=None):
     """(entries, new offset): every complete JSON line from offset on; a partial last line is left for later."""
     f.seek(offset)
-    data = f.read()
+    if chunk:
+        data = f.read(chunk)
+        if len(data) == chunk and b"\n" not in data:
+            data += f.readline()  # Preserve one oversized native record rather than publish a partial one.
+    else:
+        data = f.read() if max_bytes is None else f.read(max_bytes + 1)
+    if max_bytes is not None and len(data) > max_bytes:
+        raise Deferred("transcript exceeds advisory read budget")
     end = data.rfind(b"\n")
     if end < 0:
         return [], offset
@@ -125,7 +147,17 @@ def _entries(f, offset: int):
     return out, offset + end + 1
 
 
-def fold(path: str, name: str, version, init, step, streams=()):
+def fold(path: str, name: str, version, init, step, streams=(), *, max_bytes=None, checkpoint_bytes=None):
+    """Advance a complete fold. Background maintenance commits progress a chunk at a time."""
+    if checkpoint_bytes is None and os.environ.get("AGENT_PROMPT_BACKGROUND") == "1":
+        checkpoint_bytes = 4 * CHUNK
+    while True:
+        state, out, more = _fold_chunk(path, name, version, init, step, streams, max_bytes, checkpoint_bytes)
+        if not more:
+            return state, out
+
+
+def _fold_chunk(path, name, version, init, step, streams, max_bytes, chunk):
     """(state, Streams) of fold `name` over the transcript at `path`: init() is the empty state, step(state, entry,
     streams) consumes one entry in file order and returns the new state. Only bytes appended since the last call are
     parsed. `version` changes (a code change to step) rebuild from byte 0. Raises OSError when path is unreadable."""
@@ -136,33 +168,57 @@ def fold(path: str, name: str, version, init, step, streams=()):
         base = d / name
         lock = open(f"{base}.lock", "a")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
             try:
-                saved = json.loads(Path(f"{base}.json").read_text(encoding="utf-8"))
+                fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if max_bytes is not None or chunk else 0))
+            except BlockingIOError as exc:
+                raise Deferred("transcript index is busy") from exc
+            try:
+                saved = json.loads(read_index_text(Path(f"{base}.json"), max_bytes))
             except (OSError, ValueError):
                 saved = {}
             head = _head(f)
             fresh = (saved.get("v") != version or saved.get("ino") != st.st_ino or saved.get("head") != head
                      or not isinstance(saved.get("offset"), int) or saved["offset"] > st.st_size
                      or saved.get("tail") != _tail(f, saved["offset"]))
+            out = Streams(base, fresh, max_bytes)
+            if not fresh:
+                # A terminated worker may have appended streams just before its JSON checkpoint.
+                for stream, end in saved.get("stream_ends", {}).items():
+                    p = out.path(stream)
+                    size = p.stat().st_size if p.exists() else 0
+                    if size < end:
+                        fresh = True
+                        out = Streams(base, True, max_bytes)
+                        break
+                    if size > end:
+                        with p.open("r+b") as dst:
+                            dst.truncate(end)
             state = init() if fresh else saved["state"]
             offset = 0 if fresh else saved["offset"]
-            out = Streams(base, fresh)
-            entries, new_offset = _entries(f, offset)
+            if max_bytes is not None and st.st_size - offset > max_bytes:
+                raise Deferred("transcript index needs backfill")
+            entries, new_offset = _entries(f, offset, max_bytes, chunk)
             for e in entries:
                 state = step(state, e, out)
             if fresh or new_offset != offset:
-                out.flush(set(streams))
+                known = set(streams) | set(out.buf)
+                def ends():
+                    return {key: out.path(key).stat().st_size if out.path(key).exists() else 0 for key in known}
+                if chunk and not fresh and known and "stream_ends" not in saved:
+                    atomic_file.write_text(f"{base}.json", json.dumps(dict(saved, stream_ends=ends())), mode=0o600)
+                out.flush(known)
                 atomic_file.write_text(f"{base}.json", json.dumps(
                     {"v": version, "offset": new_offset, "ino": st.st_ino, "head": head, "tail": _tail(f, new_offset),
-                     "path": os.path.realpath(path), "state": state}), mode=0o600, encoding="utf-8")
-            return state, out
+                     "path": os.path.realpath(path), "state": state, "stream_ends": ends()}), mode=0o600, encoding="utf-8")
+            return state, out, bool(chunk and new_offset > offset and offset + chunk < st.st_size and new_offset < st.st_size)
         finally:
             lock.close()
 
 
 def fold_memory(path: str, init, step):
     """fold's result with no sidecar: the whole file parsed in memory (the fallback when the index cannot be used)."""
+    if os.environ.get("AGENT_PROMPT_BACKGROUND") == "1":
+        raise Deferred("deferred index cannot backfill without its persistent checkpoint")
     out, state = Streams(None, True), init()
     try:
         with open(path, "rb") as f:
@@ -175,7 +231,7 @@ def fold_memory(path: str, init, step):
     return state, out
 
 
-def reverse_lines(path: str):
+def reverse_lines(path: str, *, max_bytes=None):
     """The transcript's lines (bytes), newest first, read backwards in 1 MB chunks: the cost is what the caller reads."""
     try:
         f = open(path, "rb")
@@ -183,9 +239,10 @@ def reverse_lines(path: str):
         return
     with f:
         pos = f.seek(0, os.SEEK_END)
+        floor = 0 if max_bytes is None else max(0, pos - max_bytes)
         rest = b""
-        while pos > 0:
-            step = min(CHUNK, pos)
+        while pos > floor:
+            step = min(CHUNK, pos - floor)
             pos -= step
             f.seek(pos)
             buf = f.read(step) + rest
@@ -194,7 +251,7 @@ def reverse_lines(path: str):
             for line in reversed(parts[1:]):
                 if line.strip():
                     yield line
-        if rest.strip():
+        if floor == 0 and rest.strip():
             yield rest
 
 

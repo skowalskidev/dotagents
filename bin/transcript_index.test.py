@@ -146,6 +146,75 @@ def concurrent_case():
     check(outs == {f"{len(ref[0])} {ref[1]}"}, f"concurrent: four readers disagreed: {outs} vs {len(ref[0])} {ref[1]}")
 
 
+def bounded_prompt_case():
+    """Cold 356 MiB transcript, concurrent index lock, short appends and incomplete boundary."""
+    import fcntl
+    import statistics
+    path = TMP / "bounded" / "session.jsonl"
+    path.parent.mkdir()
+    last = b'{"type":"ready"}'
+    with path.open("wb") as f:
+        f.seek(356 * 1024 * 1024)
+        f.write(b"\n" + last + b"\n")
+    step = lambda state, item, streams: state + 1
+    times = []
+    for _ in range(100):
+        start = time.monotonic()
+        check(list(ti.reverse_lines(path, max_bytes=65536)) == [last], "bounded tail includes only complete records")
+        try:
+            ti.fold(path, "advice", 1, int, step, max_bytes=65536)
+        except ti.Deferred:
+            pass
+        else:
+            check(False, "cold advisory fold entered a full transcript")
+        times.append(time.monotonic()-start)
+    p99 = statistics.quantiles(times, n=100)[98]
+    print(f"  356 MiB cold advisory tail and fold p99: {p99:.4f}s (100 trials)")
+    check(p99 < 2.0, "cold advisory readers exceed prompt budget")
+    check(not (ti.key_dir(path)/"advice.json").exists(), "incomplete cold fold was published")
+    path.write_bytes(last + b"\n")
+    check(ti.fold(path, "advice", 1, int, step, max_bytes=65536)[0] == 1, "bounded fold processes small files")
+    with (ti.key_dir(path)/"advice.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            ti.fold(path, "advice", 1, int, step, max_bytes=65536)
+        except ti.Deferred:
+            pass
+        else:
+            check(False, "advisory tried to read a busy mutable index")
+    check(ti.fold(path, "advice", 1, int, step)[0] == 1, "complete index remains usable after contention")
+
+
+def checkpoint_case():
+    """A killed advisory worker resumes its last committed input and stream boundaries."""
+    from unittest.mock import patch
+    path = TMP / "checkpoint" / "session.jsonl"
+    path.parent.mkdir()
+    rows = [json.dumps({"seq": i, "text": "v" * 100}) + "\n" for i in range(14)]
+    path.write_text("".join(rows))
+    def step(state, row, streams):
+        streams.append("seq", str(row["seq"]) + "\n")
+        return state + 1
+    write = ti.atomic_file.write_text
+    calls = 0
+    def interrupted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("interrupted before cursor publication")
+        return write(*args, **kwargs)
+    with patch.object(ti.atomic_file, "write_text", side_effect=interrupted):
+        try:
+            ti.fold(path, "proof", 1, int, step, streams=("seq",), checkpoint_bytes=250)
+        except RuntimeError as exc:
+            check(str(exc) == "interrupted before cursor publication", "unexpected checkpoint error")
+    cursor = json.loads((ti.key_dir(path)/"proof.json").read_text())["offset"]
+    check(0 < cursor < path.stat().st_size, "unfinished background backfill retained a real cursor")
+    state, out = ti.fold(path, "proof", 1, int, step, streams=("seq",), checkpoint_bytes=250)
+    check(state == len(rows) and out.lines("seq") == list(map(str, range(len(rows)))),
+          "recovery duplicated or lost a native record after an interrupted stream append")
+
+
 def big_case():
     """Every hook reader of a large orchestrator transcript answers within 1 s once the index exists."""
     path = TMP / "big" / "s5.jsonl"
@@ -185,6 +254,8 @@ def big_case():
 
 
 def main():
+    checkpoint_case()
+    bounded_prompt_case()
     incremental_case()
     rewrite_case()
     readers_case()

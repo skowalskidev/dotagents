@@ -504,7 +504,7 @@ def native_hooks():
     if unsupported:
         raise ValueError('Unsupported Codex hook events: ' + ', '.join(sorted(unsupported)))
     command = shlex.join([sys.executable, str(ROOT / 'bin/agent_runtime.py'), 'hook'])
-    return {event: [{'hooks': [{'type': 'command', 'command': command + ' ' + event,
+    return {event: [{'hooks': [{'type': 'command', 'command': shlex.join([str(ROOT / 'hooks/prompt-intake.sh')]) if event == 'UserPromptSubmit' else command + ' ' + event,
                                'timeout': 3 if event in ('SessionEnd', 'Interrupt') else 60,
                                'additionalContextLimit': 120000}]}]
             for event in sorted(events)}
@@ -851,7 +851,41 @@ def stop_diagnostic(payload, finding):
         pass
 
 
+def intake_hooks(payload):
+    cwd = Path(payload.get('cwd') or os.getcwd())
+    rules = read_json(ROOT / 'settings.json').get('hooks', {}).get('UserPromptSubmit', [])
+    contexts = []
+    event = 'UserPromptSubmit'
+    # Claude runs matching intake hooks concurrently. Keep the native adapter
+    # on the same bounded advisory path; a timeout must not reject the input.
+    commands = [handler for group in rules for handler in group.get('hooks', [])
+                if handler.get('type') == 'command']
+
+    def intake(handler):
+        try:
+            completed = subprocess.run(handler['command'], shell=True, executable='/bin/bash',
+                input=json.dumps(payload), text=True, capture_output=True, cwd=cwd,
+                timeout=min(1.8, handler.get('timeout', 30)), start_new_session=True)
+            if completed.returncode or not completed.stdout.strip():
+                return ''
+            try:
+                output = json.loads(completed.stdout)
+            except json.JSONDecodeError:
+                return completed.stdout.strip()
+            return output.get('hookSpecificOutput', {}).get('additionalContext', '')
+        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
+            return ''
+
+    if commands:
+        contexts.extend(value for handler in commands if (value := intake(handler)))
+    if contexts:
+        return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': '\n\n'.join(contexts)}}, 0
+    return {}, 0
+
+
 def hook(event, payload):
+    if event == 'UserPromptSubmit':
+        return intake_hooks(payload)
     cwd = Path(payload.get('cwd') or os.getcwd())
     manifest_path, _, boundary = project(cwd)
     expected = subscription_home()

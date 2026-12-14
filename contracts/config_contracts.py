@@ -31,6 +31,27 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "hooks/prompt-intake.sh": {
+        "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
+        "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
+        "criteria": ["Sync admission includes startup and process cleanup. Deferred workers do not keep host pipes open."],
+    },
+    "bin/prompt_hook.py": {
+        "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
+        "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
+        "criteria": ["Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
+                     "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py."],
+    },
+    "bin/intent_intake.py": {
+        "mission": "Simon's typed instructions survive a slow prompt turn and reach their scoped work ledger.",
+        "purpose": "Capture the current input with bounded synchronous work and resume pending intake.",
+        "criteria": ["Durable intake identifies the native event before deferred reconciliation; persisted recovery pointers exclude raw prompt content and credentials."],
+    },
+    "contracts/prompt_hooks.json": {
+        "mission": "Every registered producer keeps an explicit prompt-intake mode.",
+        "purpose": "List foreground and deferred prompt callbacks for both native hosts.",
+        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable."],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
