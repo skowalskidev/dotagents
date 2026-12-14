@@ -14,10 +14,10 @@ changes. Each of Simon's skills owns its own method; this file owns what stacks 
 2. For a task that produces a change, the spine is `/sk:work-full-detailed-workflow`; the matched row's
    skill runs as a stage inside it, plus any stacked skill that genuinely adds a different lens.
 3. **DO invoke every skill the intake line marks `SKILLS REQUIRED` before acting, mid-run messages and
-   worker briefs included, or write one line `Not using /<skill>: <reason>`.** `bin/skill_match.py`
+   worker briefs included, or run `python3 ~/.agents/bin/skill_event.py decline <skill> "<reason>"`.** `bin/skill_match.py`
    finds them without a model call (a skill the prompt names, a trigger phrase quoted in a skill's
    description, and its `SIGNALS` for shapes skipped before: a connector read, a PR's screenshots);
-   `bin/routing_check.py` blocks the Stop once on a miss, and `bin/kpi.py` reports the miss rate
+   `bin/routing_check.py` reports a missing skill in next-input context, and `bin/kpi.py` reports the miss rate
    (KPIS.md). A new skipped shape is one `SIGNALS` row plus a replayed-transcript test (the fix for
    three skips in one day: a Slack read that stopped on its first denied route, and two PRs shipped
    without their mobile screenshots).
