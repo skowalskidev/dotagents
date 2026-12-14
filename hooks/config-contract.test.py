@@ -4426,6 +4426,10 @@ def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "| SLI | SLO |", "bin/kpi.py",
                  "sre.google", "never decides"):
         check(need in kpis, f"KPIS.md lost: {need}")
+    for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
+        check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)
+    check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),
+          "End-of-session learning still relies on a bookkeeping Stop gate.")
     check("KPIS.md" in read("CLAUDE.md"), "CLAUDE.md no longer points at KPIS.md.")
     check('"KPI:"' in read("bin/config-land-check.py"), "The land check no longer refuses a landing without a KPI: line.")
     for rel in ("references/session-performance.md",

@@ -3605,7 +3605,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Names the three KPIs in priority order with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
-            "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides.",
+            "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
