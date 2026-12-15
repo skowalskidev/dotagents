@@ -1623,6 +1623,11 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   stage report while stages remain, and no multi-stage worker brief lists `/security-review` (the fix
   for five ship workers that ended their turn after the built-in review's report, two after the
   earlier reference line).
+- **DO dispatch a dependent adaptation immediately when its dependency is approved or queued:**
+  name the dependency head and use § Stacked PRs verify in parallel in `references/git-pr-deploy.md`.
+  DON'T write “wait for #N to merge” in a brief or hand-back for available dependency code; only an
+  undecided design waits, with its unresolved decision named. TEST: zero approved-dependency landing
+  waits; every such brief directs integration, adaptation, tests and push before queue landing.
 - **DO carry `references/git-pr-deploy.md`'s one-base-merge rule into every ship or fix worker's brief:**
   the worker merges the default branch or a parent branch only at merge prep, once, or for a named conflict or needed
   change, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).

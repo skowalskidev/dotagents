@@ -274,7 +274,7 @@ PR whose own diff had not changed).
 
 **DO merge the default branch or a parent branch into a PR branch only for one of three reasons:**
 the merge conflicts (`git merge-tree --write-tree --name-only <branch> <source>` exits 1, or the PR
-reads DIRTY/CONFLICTING), the PR's own fix needs a change that landed there, or merge prep. A source
+reads DIRTY/CONFLICTING), the PR's own fix needs a change available there (approved or queued heads included), or merge prep. A source
 that moved, a BEHIND state or green CI on an older base is no reason: the merge queue builds and tests
 the real merge result itself ([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
 and git's own workflow guide forbids merging upstream into a topic "habitually"
@@ -302,6 +302,20 @@ This applies while a child still targets its parent's branch; once retargeted to
 (below), merge the default branch into it directly.
 
 ### Stacked PRs verify in parallel
+
+**DO start dependent work immediately from an approved or queued dependency's head, even before it
+merges.** Fetch and record PR A's current head; in PR B's own worktree merge A's head and the default
+branch, apply B's adaptation, test and push B. Keep both PRs in the merge queue in dependency order
+under their existing merge authority; the queue owns landing order, not worker start order.
+For a child still targeting A, bring the default branch through A as above; otherwise merge it into B
+directly. A changed dependency head requires one new integration and affected checks before B lands;
+coalesce intermediate pushes, then re-merge the latest head, never wait for A to land.
+**DON'T dispatch or hand back “wait for #N to merge” when that dependency is approved or queued.**
+Wait for A's design only while it is undecided, recording the exact unresolved decision.
+NUMBER: zero merge-completion waits for code already available on an approved or queued branch.
+TEST: B's brief names A's head and the immediate integration, adaptation, test and push; an approved
+parent queued for 40 minutes adds zero start delay (the fix for treating available code as unavailable
+until its PR merged).
 
 **DO point every finished PR in a stack at the default branch the moment its own work is done**
 (`gh pr edit <n> --base main`), so its diff carries the commits below it, then mark it ready
@@ -639,6 +653,8 @@ TEST: each monitoring-only merge traces to a gate PASS whose reason ends with th
 the hand-back reports it in one line; no hand-back asks Simon for a merge word his session already gave.
 
 ## Merging several PRs at once — one batch, one CI run, one deploy
+
+DO prepare dependent PRs before their parents land (§ Stacked PRs verify in parallel).
 
 Owned here; `/sk:ship-merge-batch` drives it. Applies when 2+ approved PRs wait on a default branch
 that requires branches to be up to date (ruleset `strict_required_status_checks_policy: true`): each

@@ -3000,7 +3000,12 @@ def check_ready_claim_guard_holds_worker_ready_to_the_gate_record() -> None:
     result = run(["python3", str(ROOT / "hooks/ready-claim-guard.test.py")])
     check(result.returncode == 0,
           f"Ready-claim guard regressions failed:\n{result.stdout}\n{result.stderr}")
+    deploy = read("references/git-pr-deploy.md")
+    check("approved or queued dependency's head" in deploy and "never wait for A to land" in deploy,
+          "Available approved dependency code must be integrated before its PR lands.")
     par = read("references/parallelization.md")
+    check("DO dispatch a dependent adaptation immediately" in par,
+          "Worker briefs must dispatch approved dependency adaptations immediately.")
     check("### Worker ready claims" in par and "ready-claim-guard.py verify" in par,
           "references/parallelization.md § Worker ready claims must hold the worker rule and the orchestrator's verify step.")
 

@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-GUARD = Path(__file__).parent / "ready-claim-guard.py"
+GUARD = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "ready-claim-guard.py"
 FAILS = []
 H = "566ec260b" + "1" * 31
 H2 = "2e6acd14c" + "2" * 31
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as d:
 
     ready = 'hc send t1 "ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"'
     why = run(t, ready, [f"feat-2466 {H} BLOCKED standard Not run: ship-review"])
-    check("#2076 replay: ready over a BLOCKED standard record is denied, naming the record",
+    check("#2076 replay: ready over a BLOCKED standard record is denied, naming the record: " + why,
           "BLOCKED standard" in why and "566ec260b" in why and "ship-review" in why)
     why = run(t, ready, [f"feat-2466 {H} PASS standard All stages ran",
                          f"feat-2466 {H} BLOCKED standard Not run: ship-review"])
@@ -90,6 +90,38 @@ with tempfile.TemporaryDirectory() as d:
         p = subprocess.run([sys.executable, str(GUARD), "stop"], input=json.dumps(payload), text=True,
                            capture_output=True, cwd=repo, env=env, timeout=60)
         return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else ""
+
+    def advice(tool, data, delegated=False):
+        payload = {"tool_name": tool, "tool_input": data, "cwd": str(t / "repo"), "session_id": "s1"}
+        env = dict(os.environ, AGENT_DELEGATED_WORKER="1" if delegated else "0")
+        p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), text=True,
+                           capture_output=True, env=env, timeout=30)
+        check("advisory hook exits cleanly", p.returncode == 0)
+        output = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+        check("dependency advisory does not deny the dispatch", "permissionDecision" not in output)
+        return output.get("additionalContext", "")
+
+    for tool, field in (("Agent", "prompt"), ("Task", "prompt"), ("spawn_agent", "message")):
+        for status in ("approved", "queued"):
+            text = f"Dependency #42 is {status}. Wait for #42 to merge, then adapt #99."
+            check(f"{tool}: {status} parent wait flags immediate adaptation",
+                  "adapt, test and push" in advice(tool, {field: text}))
+    for tool, field in (("Bash", "command"), ("exec_command", "cmd")):
+        text = 'hc send t1 "#42 is queued. Wait for #42 to merge, then start #99."'
+        check(f"{tool}: hand-back flags queued parent wait", "#42" in advice(tool, {field: text}))
+        check(f"{tool}: delegated hand-back retains advisory", "#42" in advice(tool, {field: text}, True))
+    check("immediate adaptation brief passes quietly",
+          advice("Agent", {"prompt": "#42 is approved. Merge its head into #99, adapt, test and push."}) == "")
+    check("a prohibition on merge waits passes quietly",
+          advice("Agent", {"prompt": "#42 is queued. Never wait for #42 to merge. Integrate its head."}) == "")
+    check("CI wait passes quietly", advice("Agent", {"prompt": "Wait for #42 CI to finish."}) == "")
+    check("undecided design wait passes quietly",
+          advice("Agent", {"prompt": "Wait for #42's undecided design: choose the storage model."}) == "")
+    check("unrelated shell text passes quietly",
+          advice("Bash", {"command": 'echo "wait for #42 to merge"'}) == "")
+    check("next-input context flags plain hand-back dependency wait",
+          "Dependency wait advisory" in stop("#42 is approved. Wait for #42 to merge.", event="UserPromptSubmit"))
+    check("Stop remains nonblocking for dependency waits", stop("Wait for #42 to merge.") == "")
 
     report = "Gate done.\nREPORT TO ORCHESTRATOR: ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"
     check("Stop: an unbacked remote ready report cannot block the reply",

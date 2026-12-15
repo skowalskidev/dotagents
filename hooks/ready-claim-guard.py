@@ -112,20 +112,41 @@ def deny(reason: str) -> int:
     return 0
 
 
+def dependency_wait_advice(text: str) -> str:
+    """Advisory only: local text cannot prove live approval or queue status."""
+    pattern = r"\bwait(?:ing)?\s+(?:for|on)\s+#(\d+)\s+to\s+(?:merge|land)\b"
+    found = sorted({m.group(1) for m in re.finditer(pattern, text, re.I)
+                    if not re.search(r"(?:never|don't|don’t|do not)\s+$", text[:m.start()], re.I)})
+    if not found:
+        return ""
+    prs = ", ".join("#" + n for n in found)
+    return (f"Dependency wait advisory ({prs}): check the dependency's current approval/queue status. "
+            "If approved or queued, merge its head and main into the dependent branch now, adapt, test "
+            "and push; enqueue in dependency order under existing merge authority. Re-merge a changed "
+            "dependency head. Only wait for an undecided design, naming its unresolved decision "
+            "(references/git-pr-deploy.md § Stacked PRs verify in parallel).")
+
+
 def hook() -> int:
     try:
         payload = json.load(sys.stdin)
         command = str((payload.get("tool_input") or {}).get("command") or "")
     except Exception:
         return 0
-    if payload.get("tool_name") != "Bash" or "send" not in command or "hc" not in command:
-        return 0
-    if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
-        return 0
-    problems = claim_problems(payload, [c for t in hc_texts(command) for c in claims(t)])
-    if not problems:
-        return 0
-    return deny(BLOCK.format("; ".join(problems)))
+    tool = payload.get("tool_name")
+    data = payload.get("tool_input") or {}
+    texts = hc_texts(command or str(data.get("cmd") or "")) if tool in {"Bash", "exec_command"} else []
+    if tool in {"Agent", "Task", "spawn_agent"}:
+        texts = [str(data.get("prompt") or data.get("message") or "")]
+    # Readiness enforcement stays unchanged; the dependency reminder never grants or denies access.
+    if tool == "Bash" and os.environ.get("AGENT_DELEGATED_WORKER") != "1":
+        problems = claim_problems(payload, [c for t in texts for c in claims(t)])
+        if problems:
+            return deny(BLOCK.format("; ".join(problems)))
+    advice = dependency_wait_advice("\n".join(texts))
+    if advice:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": advice}}))
+    return 0
 
 
 BLOCK = ("Blocked the ready hand-back: {}. A ready needs a gate PASS at that exact head, at the tier the branch "
@@ -195,9 +216,13 @@ def context() -> int:
     if (not isinstance(payload, dict) or payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart")
             or os.environ.get("AGENT_DELEGATED_WORKER") == "1"):
         return 0
-    reports = [ln for ln in (str(payload.get("last_assistant_message") or "")
-               or last_assistant_text(str(payload.get("transcript_path") or ""))).splitlines() if REPORT.match(ln)]
+    previous = (str(payload.get("last_assistant_message") or "")
+                or last_assistant_text(str(payload.get("transcript_path") or "")))
+    reports = [ln for ln in previous.splitlines() if REPORT.match(ln)]
     problems = claim_problems(payload, claims("\n".join(reports)))
+    advice = dependency_wait_advice(previous)
+    if advice:
+        problems.append(advice)
     sys.path.insert(0, str(HERE.parent / "bin"))
     import obligations
     text = obligations.quiet_context(obligations._root(payload.get("cwd")),

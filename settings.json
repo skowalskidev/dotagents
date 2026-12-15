@@ -194,6 +194,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|spawn_agent|exec_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/ready-claim-guard.py",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

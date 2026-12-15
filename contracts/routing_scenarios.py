@@ -748,3 +748,20 @@ HOOK_ROUTING += [
     for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
                  'mcp__playwright__browser_snapshot', 'mcp__cua_repl__js')
 ]
+
+# Dependency wait advice runs on native and Claude worker-dispatch channels without denying the tool.
+HOOK_ROUTING += [
+    {"event": "PreToolUse", "tool": tool,
+     "expect": (["quota_resume.py", "connector-first-guard.py", "orchestrator-walk-guard.py"]
+                if tool in ("Agent", "Task") else []) + ["ready-claim-guard.py"],
+     "tool_input": ({"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'} if tool == "exec_command"
+                    else {"message" if tool == "spawn_agent" else "prompt":
+                          "Dependency #42 is queued. Wait for #42 to merge, then adapt."}),
+     "decides": {"ready-claim-guard.py": "allow"}}
+    for tool in ("Agent", "Task", "spawn_agent", "exec_command")
+]
+
+for case in HOOK_ROUTING:
+    if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
+        if 'ready-claim-guard.py' not in case['expect']:
+            case['expect'].append('ready-claim-guard.py')

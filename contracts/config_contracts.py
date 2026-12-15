@@ -1349,7 +1349,7 @@ CONTRACTS: dict[str, dict] = {
             "Within 10 minutes of every production switch, flag, arm or rollout change, read production for each new or changed endpoint's status codes against the pre-flip window and the feature's own success records; a new 401, 403 or 5xx or zero records past 20 requests is a FAIL reported with its rollback, read again at 30 minutes or 100 requests.",
             "Owns the merge-word scope: Simon's merge or deploy word runs every step of that PR's Deploy TLDR in order with its checks, as the per-write yes for those listed writes only; a step is held only on his quoted keep-off or a Simon-only blocker, rolled back on a failed check, reported as ran or held, never re-asked; a PR body's second-approval wording is never a hold.",
             "Owns CI timing: a work PR stays draft with CI off until merge prep; a failing run finishes first, every failed job's log is read at once, fixed in one batch, the local gate list rerun, then one push.",
-            "Independent PRs, stacked ones included, run merge prep in parallel with one worktree and capacity owner each; a stacked child waits only for its parent's base merge, and each PR pushes once its own pass is green.",
+            "Independent PRs, stacked ones included, run merge prep in parallel with one worktree and capacity owner each; a stacked child integrates an approved or queued dependency head immediately, and each PR pushes once its own pass is green.",
             "After any production deploy, hand-back needs the deploy run for the merge sha passed (not skipped), production serving the new build, and the read-only Deploy TLDR smoke passed, reported with evidence and the rollback line on failure; only a device or account step only Simon has is handed to him.",
             "A tester access path's code-set is its own Deploy TLDR step with a smoke on a fresh signed-out device and a rollback that clears the code; Simon's merge word for the PR runs it.",
             "Owns deploy safety: a local merge train of the default branch plus every dependent or overlapping open PR in merge order, affected suites run once, conflicts fixed on the owning branch, never only on the train.",
@@ -4081,6 +4081,7 @@ CONTRACTS: dict[str, dict] = {
             "or PASS, and any command that is not hc send.",
             "Reads readiness records through bin/ship_evidence.py (_session_gates, _gate_records, TIER_RANK), "
             "the shared reader for readiness reports.",
+            "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. Readiness denials remain unchanged.",
             "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) in "
             "hooks/ready-claim-guard.test.py.",
         ],
