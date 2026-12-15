@@ -543,8 +543,6 @@ commands. The supervisor's asks, plan and intent ledger stay untouched. A comple
 receipt was suppressed can use the existing `receipt <stage> <checkout>` recovery path only after
 checking that stage actually ran on that head; `gate ... PASS <tier> ...` still checks required
 receipts, fetched PR landing rows and exact-head CI. No blanket MERGE verdict replaces these checks.
-The remote guard finds the branch's registered worktree and reads its worker ship evidence beside
-normal gate records, preserving full head, tier, commit-time, fence and newest-veto checks.
 A delegated worker records PASS or BLOCKED; the parent owns every waiver and the actual merge.
 TEST: the delegated #2072 pattern records a full-head PASS without any intent-ledger write, while
 missing stages, a newer head, lower tier, later BLOCKED or worker waiver fails.
@@ -552,10 +550,9 @@ missing stages, a newer head, lower tier, later BLOCKED or worker waiver fails.
 it; ask him again only after each route failed, naming each one and its failure.** For a merge, in order:
 rerun the same pinned command once (a timeout never voids his order), hand it to the session holding the
 order (`hc send <session> "queue #N at <head>"`), forward his logged decision as a verified relay token
-(§ Relayed merge orders), then fix the guard's false decline as a config repair. DON'T hand him a command
-to run himself. The guard reads his logged order from the decision ledger with no model step (a decision
-logged in another session counts in the session holding the PR), reads a long session's transcript in
-seconds, and a decision-extract that timed out is kept for extraction on a later input
+(§ Relayed merge orders), then diagnose the failed service or command. DON'T hand him a command to run himself.
+The decision ledger retains his logged order; a decision-extract that timed out is kept for extraction
+on a later input
 (`bin/decision_ledger.py retry_unextracted`). `bin/obligations.py` flags each merge or approve order of his
 that has made no progress for 30 min, a queued merge included, as OVERDUE.
 TEST: no hand-back asks Simon to rerun or retype an order while an untried route remains (the fix for
@@ -572,7 +569,7 @@ declares for its monitoring bot merges without his merge word once it meets the 
   `requiredChecks` (fields: `references/connectors-setup.md` § Registry schema). **DO declare only paths the bot alone owns:** no app, database, function, site
   or iOS path, and no workflow that holds the product's secrets, environments or deploys. A bot skill
   path is instruction text an agent later follows, so the judges confirm a skill change grants the bot
-  no new authority. A workflow counts only when listed by its literal path. The guard reads its
+  no new authority. A workflow counts only when listed by its literal path. The classifier reads its
   path, never its content, so a change adding a product secret, environment or deploy target is outside
   the class and takes Simon's merge word.
 - **DO pick these PRs up unasked:** on the session's first prompt in a repo whose overlay declares the paths `hooks/task-intake.sh` names the
@@ -583,8 +580,7 @@ declares for its monitoring bot merges without his merge word once it meets the 
   a session fixing the bot), a PASS at light or above (and at or above every tier recorded for the branch)
   recorded by an overlay `gateOwners` machine (the remote worker that ran the stages) counts as this
   session's bar PASS (2026-12-07: #1918, #1920 and #1921 refused with the PASS on the remote worker;
-  2026-12-10: a Light-sized SRE PR's light PASS was refused as "below standard"). When GitHub's compare is
-  cut at 300 files, the guard reads the base's renames from the local checkout instead.
+  2026-12-10: a Light-sized SRE PR's light PASS was refused as "below standard"). Verify complete changed-file and base-rename inventories before merging.
 - **DO record the gate last, then at once run exactly `gh pr merge <N> -R github.com/<owner>/<name>
   --match-head-commit <full head sha> --squash`** (`-R <owner>/<name>` is accepted the same) (`-s` is the same; never `--merge`, whose merge commit
   makes an ancestor PR's head part of main so GitHub marks that PR merged too, nor `--rebase`, which
@@ -1504,8 +1500,8 @@ DO retain native execution proof with `decision_ledger.py hook` PostToolUse or
 `guarded_rollback.py capture --file <native hook payload>`: the runtime re-reads the actual successful
 native tool event, checks GitHub reports the original PR MERGED at the bound SHA, and checks every
 later native hold, including Codex holds. An already-merged or already-queued retry proves nothing.
-Before an ordinary permitted merge, the guard records the open, not-queued PR and source base;
-this prospective receipt proves causality when the successful native CLI result has no output.
+Existing signed pre-state receipts remain valid source evidence. Without one, the successful native
+result must prove the transition; an empty output alone supplies no proof.
 A command that only queued is insufficient until GitHub reports MERGED.
 For a PR this session deployed after another session merged it, retain the native GitHub workflow
 dispatch and its returned run URL. Signed scope `production_deployment` names its exact `workflow`

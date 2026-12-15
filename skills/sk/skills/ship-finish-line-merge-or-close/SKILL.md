@@ -19,8 +19,8 @@ Simon's "cancel" means close.
   numbers in the ask → ask for them; never infer the set. A PR this session shipped itself needs no
   named set: at its bar it is stated and merged (`references/git-pr-deploy.md` § Stated merges).
 - **It also covers the follow-up fix PRs the post-deploy loop opens for a named PR, at most 3.** Put
-  `Follow-up fix for #N` in the fix PR's body: that line only binds it to #N. The guard grants the merge
-  from Simon's logged, typed finish-line order for #N made before the fix PR opened, while #N is merged
+  `Follow-up fix for #N` in the fix PR's body: that line only binds it to #N. Merge under
+  Simon's logged, typed finish-line order for #N made before the fix PR opened, while #N is merged
   and fewer than 3 follow-ups of #N have merged. The fourth is a FLAG.
 - **Any session may run it: Simon's, a cloud agent or a scheduled run.** It merges on the same bar
   wherever Simon's own order for that PR is recorded: his typed invocation or finish-line

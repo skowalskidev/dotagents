@@ -196,23 +196,6 @@ def append_receipt(path, row):
         stream.write(json.dumps(row) + "\n")
 
 
-def capture_before(payload):
-    """A future native merge's open/not-queued pre-state, recorded only after its ordinary guard allows it."""
-    session, source = str(payload.get("session_id") or ""), str(payload.get("transcript_path") or "")
-    ident = payload.get("tool_use_id") or payload.get("tool_call_id")
-    scope = merge_command(str((payload.get("tool_input") or {}).get("command") or ""))
-    if not ident or not scope or not native_path(source, session):
-        return
-    gh = github(payload.get("cwd") or os.getcwd())
-    owner, name = scope["repo"].split("/")
-    query = "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){state headRefOid baseRefOid mergeQueueEntry{id}}}}"
-    got = gh(["api", "graphql", "-f", "query=" + query, "-f", "o=" + owner, "-f", "n=" + name, "-F", "p=" + scope["pr"]])
-    pr = (((got or {}).get("data") or {}).get("repository") or {}).get("pullRequest") or {}
-    if (pr.get("state") == "OPEN" and pr.get("headRefOid") == scope["head"]
-            and pr.get("mergeQueueEntry") is None and SHA.fullmatch(str(pr.get("baseRefOid")))):
-        append_receipt(BEFORE, dict(t="guarded-native-before", session_id=session, native_id=ident,
-            transcript=source, source_base_sha=pr["baseRefOid"],
-            at=dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), **scope))
 
 
 def signed_rows(path):

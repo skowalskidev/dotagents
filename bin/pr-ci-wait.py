@@ -26,7 +26,6 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_CONFLICT, EXIT_NO_RUN, EXIT_HEAD_MOVED, EXIT_TIMEOUT = 0, 1, 2, 3, 4, 5, 6
 EXIT_NO_WORKFLOWS = 7  # the head defines no workflow and reports no check: there is no CI to wait on

@@ -50,9 +50,8 @@ Checks, all on the exact HEAD that will be pushed:
     for a config change);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
-The push goes to <remote> main for that sha only and is verified on the remote. The guard still
-lets a manual `git push origin HEAD:main` through for a recorded sha. A new commit is a new sha and
-needs a new run. The record is a seatbelt against an unchecked push, not a security boundary.
+The push goes to <remote> main for that sha only and is verified on the remote. The landing record
+feeds queue-stall monitoring. A changed head needs a fresh diff review and checks in the normal queue.
 """
 
 import argparse

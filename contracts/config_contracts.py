@@ -2139,8 +2139,8 @@ CONTRACTS: dict[str, dict] = {
             "Runs /sk:ship-verify-with-prod-data and a no-regression proof on every PR before its verdict: happy and paid paths by "
             "tests passing on base and head, speed and results per references/testing-strategy.md § Regression check, and "
             "/sk:test-automated-full-matrix; the hand-back gives each PR five lines (happy path, paid path, speed, results, prod data).",
-            "Merges at the bar with no question to Simon in any session, cloud and scheduled runs included, only where the merge "
-            "guard finds his logged or relayed order for that PR; a caller without one returns FLAG with merge #N as the ask.",
+            "Merges at the bar with no question to Simon in any session, cloud and scheduled runs included, only with his logged or "
+            "relayed order for that PR; a caller without one returns FLAG with merge #N as the ask.",
             "CLOSE only with cited evidence (superseded, refuted premise, duplicate), through gh pr close with a "
             "one-line reason, keeping the branch; a fixable defect is fixed or flagged, never closed.",
             "Records every verdict with its head sha via bin/finish_line_ledger.py record, and the end-of-session "
