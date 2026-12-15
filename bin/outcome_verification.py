@@ -200,14 +200,17 @@ def verdict(session, ask, before=None, records=None):
 
 
 def metadata(bodies):
+    """Retain every contributing commit's declared outcome and bounded observation."""
     fields = {}
     for key in ('outcome','observe'):
-        hit = re.search(r'^'+key+r':\s*(\S.*(?:\n(?![A-Za-z][\w-]*:|\n).+)*)', bodies, re.I|re.M)
-        if hit:
+        values=[]
+        for hit in re.finditer(r'^'+key+r':[ \t]*(\S.*(?:\n(?![A-Za-z][\w-]*:|\n).+)*)', bodies, re.I|re.M):
             value=' '.join(hit.group(1).split())
             if key=='observe' and not re.search(r'\b(?:within|after|next)\s+\d+\b|\b\d+[- ](?:hours?|minutes?|days?|events?|uses?|placements?)\b',value,re.I):
                 continue
-            fields[key]=value
+            values.append(value)
+        if values:
+            fields[key]='; '.join(dict.fromkeys(values))
     return fields
 
 

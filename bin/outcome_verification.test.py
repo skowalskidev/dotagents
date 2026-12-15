@@ -103,6 +103,14 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(outcome.metrics(asks)['observedBeforeCloseRatio'],0)
         self.assertFalse(outcome.metrics(asks)['observedBeforeCloseSloMet'])
         self.assertIsNone(outcome.metrics([])['observedBeforeCloseRatio'])
+    def test_all_contributing_commit_outcomes_survive_collection(self):
+        bodies='Outcome: follow-up control holds\nObserve: next 3 uses within 24 hours\n\nOutcome: intended result holds\nObserve: next 10 real events within 24 hours\n'
+        fields=outcome.metadata(bodies)
+        self.assertIn('follow-up control holds',fields['outcome'])
+        self.assertIn('intended result holds',fields['outcome'])
+        self.assertIn('next 10 real events',fields['observe'])
+        self.assertNotIn('outcome',outcome.metadata('Outcome:\nObserve: next 3 uses within 24 hours'))
+
     def test_missing_fields_and_changed_registration_refuse(self):
         with self.assertRaises(ValueError):outcome.register('s','a','','later')
         self.register()
