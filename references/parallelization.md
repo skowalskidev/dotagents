@@ -814,6 +814,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   receive no new work. No capacity window applies; the live allocator still checks capacity.
   Preserve an existing owner's launch requirements when rebuilding PR work; missing source requirements
   hold the row for recovery. Spare capacity can take fresh work even when every machine has a working agent.
+  Retry temporary receipt holds at later checks. For a source-only PR worktree, use a verified clone
+  with the same project identity and require the worker to prepare its own isolated PR checkout;
+  otherwise exclude that candidate for this dispatch. Native brief inference remains active.
   `fill` resumes pinned paused work and prints the explicit queue command for fresh work on spare capacity.
   TEST: `work_queue.test.py` dispatches an owner's queued
   fix to the cooler capable machine and retains queued rows when no machine can take them.

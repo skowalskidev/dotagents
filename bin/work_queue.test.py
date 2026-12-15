@@ -187,11 +187,70 @@ class ClaimedLaunch(unittest.TestCase):
                               AGENT_ORCHESTRATOR_LOG=str(root / 'events.jsonl'))
         self.env.start()
         self.addCleanup(self.env.stop)
+        subprocess.run(['git', 'init', '-q', str(root)], check=True)
+        subprocess.run(['git', '-C', str(root), 'remote', 'add', 'origin', 'git@example.test:team/test.git'], check=True)
         self.row = dict(row('run pinned suite', state='running'), decision_id='claim123',
                         machine='mac', to='box', agent='codex', size='big', stage='code',
                         cwd=str(root), started_at=12, needs=[], kind='general')
         self.args = argparse.Namespace(claim='claim123')
         wq.write([self.row])
+
+    def test_native_brief_selects_mac_and_supplies_platform_to_launcher(self):
+        self.row.update(machine=None, brief='Run xcodebuild for the fix', where='any')
+        wq.write([self.row])
+        def start(args, *, placement, before_start):
+            self.assertEqual(args.needs, 'macos')
+            self.assertEqual(placement['name'], 'mac')
+            before_start()
+            return 0, {'address': 't1'}
+        with patch('worker_launch.launch', side_effect=start):
+            self.assertEqual(wq.cmd_launch(self.args), 0)
+
+    def test_source_only_worktree_falls_back_to_verified_clone_or_next_host(self):
+        self.row.update(machine=None, stalled_followup=True, cwd='/repo/worktrees/pr12',
+                        project_root='/repo', brief='Finish PR #12 on its existing branch')
+        for remote_root_origin, expected in [('git@example.test:team/test.git', 'box'),
+                                             ('git@example.test:other/project.git', 'mac')]:
+            wq.write([self.row])
+            def origin(path, on, run, strict=False):
+                if on and path.endswith('pr12'):
+                    return ''
+                return remote_root_origin if on else 'git@example.test:team/test.git'
+            def start(args, *, placement, before_start):
+                self.assertEqual(placement['name'], expected)
+                self.assertEqual(args.cwd, '/repo' if expected == 'box' else '/repo/worktrees/pr12')
+                if expected == 'box':
+                    self.assertIn('own isolated worktree', args.brief)
+                before_start()
+                return 0, {'address': 'box/t5' if expected == 'box' else 't5'}
+            with patch('boundaries.origin', return_value='git@example.test:team/test.git'), \
+                    patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd), \
+                    patch('worker_launch.targets', side_effect=lambda on, run: (on, on)), \
+                    patch('worker_launch.checkout_origin', side_effect=origin), \
+                    patch('worker_launch.launch', side_effect=start):
+                self.assertEqual(wq.cmd_launch(self.args), 0)
+            wq.alloc._write_rows(wq.alloc.reservations_path(), [])
+
+    def test_transient_receipt_hold_recovers_and_permits_unrelated_refill(self):
+        terminal = dict(address='box/t4', name='codex-2116', agent='codex', status='done')
+        path = Path(self.row['cwd']) / 'receipt.json'
+        path.write_text(json.dumps(dict(terminal, created_ms=99, needs='macos', cwd='/repo',
+                                        provider='openai', brief='verify on Mac')))
+        pr = dict(number=2116, title='native suite', isDraft=True)
+        tasks = [row('legacy', boundary=None)]
+        with patch('worker_launch.receipt_path', return_value=path), \
+                patch('worker_liveness.hc_json', side_effect=[{}, dict(terminal, created_ms=99)]):
+            wq.stalled([terminal], [pr], 100, apply=True, rows=tasks, boundary='work')
+            self.assertTrue(tasks[-1]['constraints_pending'])
+            self.assertTrue(wq.needs_refill(tasks))
+            _, tasks, _ = wq.findings(tasks, {}, 100, MACHINES, apply=True, work=[('unrelated', 'fix')],
+                                      boundary='work', hold=True)
+            self.assertIn('unrelated', [r['label'] for r in tasks])
+            wq.stalled([terminal], [pr], 120, apply=True, rows=tasks, boundary='work')
+        followups = [r for r in tasks if r.get('stalled_followup')]
+        self.assertEqual(len(followups), 1)
+        self.assertNotIn('constraints_pending', followups[0])
+        self.assertEqual(followups[0]['platform'], 'macos')
 
     def test_fresh_pinned_placement_reaches_launcher_and_binds_exactly_once(self):
         def start(args, *, placement, before_start):

@@ -132,6 +132,9 @@ def select(rows, machines, loads, ts, record=False):
             except ValueError as exc:
                 reason = str(exc)
         task['agent'] = agent
+        task['platform'] = worker_launch.platform_need(argparse.Namespace(
+            needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
+            brief=task.get('brief') or task['label']))
         if task.get('constraints_pending'):
             reason = task['constraints_pending']
         elif not task.get('boundary'):
@@ -157,7 +160,7 @@ def select(rows, machines, loads, ts, record=False):
             task['machine'] = name
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts))
         if result['placements']:
-            return r, dict(result, agent=agent), ''
+            return r, dict(result, agent=agent, platform=task['platform']), ''
         if record:
             alloc.log_queued_placement(task, result, list(machines.values()), loads)
         why = dict(result['refused'], **result['busy'])
@@ -186,7 +189,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     row, placement, reason = select(rows, machines, loads, ts, record=reserve)
     if row is None:
         return None, reason, rows, workers
-    row['agent'] = placement['agent']
+    row.update(agent=placement['agent'], platform=placement['platform'])
     if reserve:
         decision = alloc.log_queued_placement(row, placement, list(machines.values()), loads)
         row['decision_id'] = decision['decision_id']
@@ -370,6 +373,11 @@ def all_done(rows):
     return not any(r.get('state', 'queued') in alloc.FILLABLE + ('running',) for r in rows)
 
 
+def needs_refill(rows):
+    return all_done([r for r in rows if r.get('state', 'queued') != 'queued'
+                     or (r.get('boundary') and not r.get('constraints_pending'))])
+
+
 def refill(rows, work, ts, boundary=None):
     """Queue each open-work item not already in the queue; returns (rows, added labels)."""
     have = {r.get('label') for r in rows}
@@ -444,7 +452,21 @@ def stalled_prs(terminal):
 
 
 PLACEMENT_FIELDS = ('kind', 'size', 'stage', 'needs', 'platform', 'machine', 'where', 'priority',
-                    'boundary', 'cwd', 'agent', 'brief')
+                    'boundary', 'cwd', 'agent', 'brief', 'project_root', 'source_cwd', 'source_machine')
+
+
+def project_checkout(root):
+    if not root:
+        return None
+    try:
+        common = subprocess.run(['git', '-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                capture_output=True, text=True, timeout=5, check=True)
+        path = Path(common.stdout.strip())
+        if path.is_absolute() and path.name == '.git':
+            return str(path.parent)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return str(root)
 
 
 def source_constraints(terminal, rows, boundary, cwd):
@@ -472,6 +494,7 @@ def source_constraints(terminal, rows, boundary, cwd):
     base.setdefault('platform', saved['needs'])
     base.setdefault('where', 'mac' if base['platform'] == 'macos' else 'any')
     base.setdefault('cwd', saved.get('project_cwd') or saved['cwd'])
+    base.update(source_cwd=saved['cwd'], source_machine=machine_of(address, machines_by_name()))
     base.setdefault('agent', worker_launch.AGENT_KIND[saved['provider']])
     base.setdefault('boundary', saved.get('boundary') or boundary)
     base.setdefault('brief', saved.get('brief') or '')
@@ -520,17 +543,23 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
                     out.append(head + '; run python3 ~/.agents/bin/work_queue.py check --apply')
                     continue
                 label = ('#%s %s' % (number, (pr.get('title') or '')[:60])).strip()
-                if any(r['label'] == label for r in rows):
+                existing = next((r for r in rows if r['label'] == label), None)
+                if existing and not (existing.get('constraints_pending') and existing.get('owner') == t['address']
+                                     and existing.get('state') == 'queued'):
                     continue
                 brief = f'Continue PR {pr.get("url") or "#" + number} on its existing branch. {why}.'
                 constraints = source_constraints(t, rows, boundary, cwd)
                 if constraints.get('brief'):
                     brief += '\nOriginal assignment: ' + constraints.pop('brief')
-                refill(rows, [(label, brief)], ts, boundary)
-                rows[-1].update(cwd=cwd, stalled_followup=True, owner=t['address'], agent='claude' if t.get('agent') == 'claude-code' else 'codex')
-                rows[-1].update(constraints)
-                if rows[-1].get('constraints_pending'):
-                    head += '; held: ' + rows[-1]['constraints_pending']
+                if existing is None:
+                    refill(rows, [(label, brief)], ts, boundary)
+                    existing = rows[-1]
+                existing.pop('constraints_pending', None)
+                existing.update(cwd=cwd, project_root=project_checkout(cwd), brief=brief, stalled_followup=True, owner=t['address'],
+                                agent='claude' if t.get('agent') == 'claude-code' else 'codex')
+                existing.update(constraints)
+                if existing.get('constraints_pending'):
+                    head += '; held: ' + existing['constraints_pending']
                 else:
                     seen[key] = ts
                     head += '; queued for fleet placement'
@@ -582,7 +611,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     out = []
-    if work and all_done([r for r in rows if not r.get('stalled_followup')]):
+    if work and needs_refill([r for r in rows if not r.get('stalled_followup')]):
         fresh = [w for w in work if w[0] not in {r.get('label') for r in rows}]
         if fresh:
             out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
@@ -775,6 +804,30 @@ def cmd_started(args):
     return 0 if hit else 1
 
 
+def checkout_candidate(row, machine, machines, expected_origin):
+    import monitoring_only
+    import worker_launch
+    target = None if machine.get('local') else machine['name']
+    source = (alloc.machine_alias({'machines': list(machines.values())}, row['source_machine'])
+              if row.get('source_machine') else None)
+    exact = row.get('source_cwd') if source == machine else None
+    exact = exact or worker_launch.destination_cwd(row.get('cwd') or os.getcwd(), target, subprocess.run)
+    ssh_on = worker_launch.targets(target, subprocess.run)[0] if target else None
+    paths = [(exact, False)]
+    if row.get('stalled_followup') and row.get('project_root'):
+        root = worker_launch.destination_cwd(row['project_root'], target, subprocess.run)
+        if root != exact:
+            paths.append((root, True))
+    for cwd, use_root in paths:
+        actual = worker_launch.checkout_origin(cwd, ssh_on, subprocess.run)
+        if actual and actual == expected_origin:
+            return cwd, use_root
+        slug = monitoring_only.repo_slug(expected_origin)
+        if slug and slug.lower() == monitoring_only.repo_slug(actual).lower():
+            return cwd, use_root
+    raise ValueError('no verified checkout of the source project at ' + ', '.join(p for p, _ in paths))
+
+
 def cmd_launch(args):
     """Revalidate a claimed row and run its single reserved launch through the normal worker entry point."""
     import worker_launch
@@ -797,16 +850,28 @@ def cmd_launch(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
         pending = dict(row, state='queued')
-        _, result, reason = select([pending], machines, loads, ts)
-        if result:
+        import boundaries
+        expected = boundaries.origin(row.get('project_root') or row.get('cwd') or os.getcwd())
+        result, reason, excluded = None, 'source project origin unavailable', {}
+        while expected:
+            pending['_unavailable_checkouts'] = excluded
+            _, result, reason = select([pending], machines, loads, ts)
+            if not result:
+                break
             p = result['placements'][0]
-            row['to'] = p['name']
+            try:
+                launch_cwd, use_root = checkout_candidate(row, machines[p['name']], machines, expected)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                excluded[p['name']] = str(exc)
+                continue
+            row.update(to=p['name'], platform=result['platform'])
             alloc.reserve([p], ts, dict(row, worker_name=name), row['label'])
+            break
     if not result:
         return release_claim(rows, row, reason)
     with alloc.migration_log() as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'],
-                    to=p['name'], load_before=alloc.load_snapshot(loads),
+                    to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
                     predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name'])))
     write(rows)
     def before_start():
@@ -814,11 +879,14 @@ def cmd_launch(args):
         write(rows)
     agent = result['agent']
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
-                                     cwd=row.get('cwd') or os.getcwd(), boundary=row['boundary'],
+                                     cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
                                      priority=row['priority'], label=row['label'], reason=None, parent=None,
                                      wait=60, setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+    if use_root:
+        launch_args.brief += ('\nYou are in the verified project root. Before editing, prepare your own isolated '
+                              'worktree for the named PR and verify its current branch and head.')
     try:
         rc, started = worker_launch.launch(launch_args, placement=p, before_start=before_start)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -891,7 +959,7 @@ def cmd_check(args):
     import obligations
     import worker_launch
     root = Path(args.root).resolve() if args.root else obligations._root(None)
-    if all_done(rows):
+    if needs_refill(rows):
         work = open_work(root, '')
     hold = quota_hold()
     try:

@@ -204,12 +204,15 @@ def on_machine(on, command, run):
     return r if r.returncode == 0 else None
 
 
-def repo_profile(cwd, on, ident, run, strict=False):
-    """The profile (bin/boundaries.py) of the worker's git origin, read on the worker's own machine."""
+def checkout_origin(cwd, on, run, strict=False):
     r = on_machine(on, 'git -C %s remote get-url origin' % shlex.quote(cwd), run)
     if strict and (not r or not (r.stdout or '').strip()):
         raise ValueError(f'cannot read git origin at {cwd} on {on or "here"}; prepare that checkout before launch')
-    return boundaries.profile_of((r.stdout or '').strip() if r else '', cwd, ident)
+    return (r.stdout or '').strip() if r else ''
+
+
+def repo_profile(cwd, on, ident, run, strict=False):
+    return boundaries.profile_of(checkout_origin(cwd, on, run, strict), cwd, ident)
 
 
 def repo_boundary(cwd, on, ident, run, strict=False):
